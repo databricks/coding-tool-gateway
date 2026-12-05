@@ -7,28 +7,32 @@ import time
 from pathlib import Path
 
 
-def _load_run():
+def _load_popen():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
     try:
-        from ucode.os_compatibility.subprocess_cross_os import run
+        from ucode.os_compatibility.subprocess_cross_os import popen
     finally:
         sys.path.pop(0)
-    return run
+    return popen
 
 
-run = _load_run()
+popen = _load_popen()
 
 
 def install(command):
     for attempt in range(1, 4):
-        result = run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        print(result.stdout, end="", flush=True)
-        if result.returncode == 0:
+        dns_error = False
+        with popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+            assert process.stdout is not None
+            for line in process.stdout:
+                print(line, end="", flush=True)
+                if re.fullmatch(r"npm (?:error|ERR!) code (?:ENOTFOUND|EAI_AGAIN)\s*", line):
+                    dns_error = True
+            status = process.wait()
+        if status == 0:
             return 0
-        if attempt == 3 or not re.search(
-            r"^npm (?:error|ERR!) code ENOTFOUND\s*$", result.stdout, re.MULTILINE
-        ):
-            return result.returncode
+        if attempt == 3 or not dns_error:
+            return status
         print(f"npm DNS lookup failed; retrying install ({attempt}/3)", flush=True)
         time.sleep(2 * attempt)
 

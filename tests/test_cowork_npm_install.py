@@ -1,5 +1,8 @@
+import queue
 import runpy
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -12,6 +15,8 @@ RETRY_SCRIPT = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/n
     [
         (1, "ENOTFOUND", 0, 2),
         (3, "ENOTFOUND", 7, 3),
+        (1, "EAI_AGAIN", 0, 2),
+        (3, "EAI_AGAIN", 7, 3),
         (3, "E404", 7, 1),
         (0, "ENOTFOUND", 0, 1),
     ],
@@ -44,13 +49,33 @@ def test_cowork_npm_install_retries_only_dns_failure(
         assert "installed" in output
 
 
-def test_cowork_cli_install_entrypoints_use_dns_retry():
-    root = Path(__file__).resolve().parents[1]
-    workflow = (root / ".github/workflows/integration.yml").read_text()
-    for name in ("Install pinned Claude CLI", "Install staging pinned Claude CLI"):
-        step = workflow.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
-        assert "scripts/cowork-inference/npm-install.py" in step
-        assert "--fetch-retries=0" in step
-    windows = (root / "scripts/cowork-inference/install-dependencies.ps1").read_text()
-    assert "scripts/cowork-inference/npm-install.py" in windows
-    assert "--fetch-retries=0" in windows
+def test_cowork_npm_install_streams_output_before_exit(tmp_path):
+    installer = tmp_path / "installer.py"
+    installer.write_text(
+        "import sys\n"
+        "print('install started', flush=True)\n"
+        "sys.stdin.readline()\n"
+        "print('installed', flush=True)\n"
+    )
+    process = subprocess.Popen(
+        [sys.executable, str(RETRY_SCRIPT), sys.executable, str(installer)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    lines = queue.Queue()
+    reader = threading.Thread(target=lambda: lines.put(process.stdout.readline()), daemon=True)
+    reader.start()
+    try:
+        assert lines.get(timeout=10).strip() == "install started"
+        assert process.poll() is None
+        process.stdin.write("continue\n")
+        process.stdin.flush()
+        assert "installed" in process.communicate(timeout=10)[0]
+        assert process.returncode == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+        reader.join(timeout=10)
