@@ -262,8 +262,8 @@ after three days.
 The named `desktop-ci` Databricks profile contains host/auth metadata, not a
 token. No Claude.ai login is used. The test verifies the configured provider/model
 and desktop response; it does not independently trace gateway HTTP requests.
-Code-tab, MCP services other than `system.ai.web_search`, file writes, and Cowork VM readiness are
-outside these tests.
+Code-tab, MCP services other than `system.ai.web_search`, file writes, and complete Cowork VM
+health are outside these tests.
 
 ## macOS
 
@@ -288,8 +288,12 @@ Folder-picker keyboard input uses System Events, as in the existing Codex macOS 
 Accessibility checks and clicks stay scoped to the active native dialog. A missing permission
 fails the job. UG configures the app through its public CLI,
 then the test accepts gateway onboarding, opens Cowork, verifies the configured
-model, sends the prompt, and requires both the exact answer and completion marker.
-Navigation supports the Cowork tab and the task screen exposed under Claude in the
+model, sends the prompt, and requires both the exact answer and completion marker. Before
+stopping that baseline Desktop process, the harness also waits for fresh VM readiness from the
+current launch, within 300 seconds of submission. A timeout fails setup; no task is replayed and
+no VM bundle is cached. The result and CI log record the observed warm-up and post-response wait.
+Only that post-response setup wait is excluded from the PR test-work budget; inference remains
+measured. Navigation supports the Cowork tab and the task screen exposed under Claude in the
 updated UI. It requires Scheduled, the prompt field, and Start task together before
 proceeding; a tab name alone does not establish readiness. Start task may remain
 disabled until the prompt is entered, and submission still waits for it to be enabled.

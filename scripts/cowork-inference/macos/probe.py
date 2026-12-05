@@ -18,6 +18,9 @@ from ucode.os_compatibility import subprocess_cross_os as process
 desktop_model_id = runpy.run_path(
     str(Path(__file__).parents[3] / "tests/integration/utils/model_discovery.py")
 )["claude_desktop_model_id"]
+connector_readiness = runpy.run_path(str(Path(__file__).parents[1] / "connector-readiness.py"))
+log_checkpoint = connector_readiness["log_checkpoint"]
+log_since_checkpoint = connector_readiness["log_since_checkpoint"]
 
 MODEL = os.environ.get("UG_COWORK_MODEL") or "system.ai.claude-haiku-4-5"
 PROVIDER = os.environ.get("UG_COWORK_PROVIDER", "")
@@ -37,6 +40,7 @@ EXIT_BUSY_TIMEOUT_SECONDS = 90
 VM_LOG = Path("Library/Logs/Claude-3p/cowork_vm_node.log")
 VM_RESTART_MARKER = "[VM:start] Auto-reinstalling workspace after startup failure"
 VM_RESTART_GRACE_SECONDS = 120
+VM_WARMUP_TIMEOUT_SECONDS = 300
 PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."
 )
@@ -125,6 +129,48 @@ def vm_restarts():
         return (Path.home() / VM_LOG).read_text(errors="replace").count(VM_RESTART_MARKER)
     except OSError:
         return 0
+
+
+def vm_ready(log, offset, prefix_hash, since):
+    data, _ = log_since_checkpoint(log, offset, prefix_hash)
+    ready = None
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        try:
+            at = datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+        if at <= since:
+            continue
+        message = line[20:]
+        if message.startswith(
+            ("[info] [VM:start] Beginning startup", "[info] [VM:shutdown] App quit")
+        ):
+            ready = None
+        elif message.startswith(
+            ("[error] [VM:start] Startup failed", f"[info] {VM_RESTART_MARKER}")
+        ):
+            ready = None
+        elif message.startswith("[info] [VM:start] Startup complete"):
+            ready = "startup complete"
+        elif message.startswith("[info] [startVM] VM already connected"):
+            ready = "already connected"
+    return ready
+
+
+def wait_for_vm_ready(log, offset, prefix_hash, since, deadline):
+    while time.monotonic() < deadline:
+        try:
+            ready = vm_ready(log, offset, prefix_hash, since)
+        except ProbeStopped:
+            raise
+        except OSError as exc:
+            raise RuntimeError("Cowork VM warm-up failed: could not read the VM log") from exc
+        remaining = deadline - time.monotonic()
+        if ready and remaining > 0:
+            return ready
+        if remaining > 0:
+            time.sleep(min(2, remaining))
+    raise RuntimeError("Cowork VM warm-up failed: no fresh VM readiness before the deadline")
 
 
 # Probe-wide, so a restart that starts between two waits still extends the next one.
@@ -453,6 +499,9 @@ def main(private, capability="inference"):
         if capability == "inference":
             model_label = configure()
             print("UG gateway profile configured", flush=True)
+            vm_log = Path.home() / VM_LOG
+            vm_offset, vm_prefix = log_checkpoint(vm_log)
+            vm_since = datetime.now().replace(microsecond=0)
         else:
             import tasks
 
@@ -517,6 +566,8 @@ def main(private, capability="inference"):
             wait_for(NEW_TASK_PAGE, role="AXWebArea")
             ui("type", "Write your prompt to Claude", PROMPT)
             ui("click", "Start task")
+            vm_started = time.monotonic()
+            vm_deadline = vm_started + VM_WARMUP_TIMEOUT_SECONDS
             print("Start task requested", flush=True)
             snapshot = wait_for(
                 ("Claude responded: 48213", "Claude finished the response"),
@@ -525,6 +576,19 @@ def main(private, capability="inference"):
             )
             save("response-ui.json", snapshot)
             report.update(responseAsserted=True, responseFinished=True, expectedResponse="48213")
+            wait_started = time.monotonic()
+            try:
+                signal_name = wait_for_vm_ready(vm_log, vm_offset, vm_prefix, vm_since, vm_deadline)
+            finally:
+                report["vmWarmupWaitSeconds"] = round(time.monotonic() - wait_started, 3)
+            report["vmReady"] = True
+            report["vmWarmupSeconds"] = round(time.monotonic() - vm_started, 3)
+            report["vmReadinessSignal"] = signal_name
+            print(
+                f"Cowork VM warm-up ready: {report['vmWarmupSeconds']}s "
+                f"(post-response wait {report['vmWarmupWaitSeconds']}s; {signal_name})",
+                flush=True,
+            )
     except Exception as exc:
         report["error"] = str(exc)
         report["responseAsserted"] = False

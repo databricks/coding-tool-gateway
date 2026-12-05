@@ -641,7 +641,7 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
-            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock" --vm-warmup-report "$RUNNER_TEMP/macos-cowork-evidence/result.json"; exit "$budget_status"' EXIT
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py
       - name: Assert Cowork file read

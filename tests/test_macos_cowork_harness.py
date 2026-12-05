@@ -9,6 +9,7 @@ import ssl
 import stat
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -187,6 +188,134 @@ def harness(monkeypatch, tmp_path):
         modules[name] = module
     (tmp_path / "macos-cowork-evidence").mkdir()
     return SimpleNamespace(**modules, root=tmp_path)
+
+
+def test_vm_readiness_requires_a_fresh_current_boot(harness):
+    log = harness.root / "vm.log"
+    log.write_text("2026-12-05 09:00:00 [info] [VM:start] Startup complete\n")
+    offset, prefix = harness.probe.log_checkpoint(log)
+    since = datetime(2026, 12, 5, 9, 0, 1)
+    assert harness.probe.vm_ready(log, offset, prefix, since) is None
+    with log.open("a") as stream:
+        stream.write("2026-12-05 09:00:01 [info] [VM:start] Startup complete\n")
+    assert harness.probe.vm_ready(log, offset, prefix, since) is None
+    with log.open("a") as stream:
+        stream.write("2026-12-05 09:00:02 [info] [VM:start] Startup complete\n")
+    assert harness.probe.vm_ready(log, offset, prefix, since) == "startup complete"
+    with log.open("a") as stream:
+        stream.write("2026-12-05 09:00:03 [info] [VM:start] Beginning startup\n")
+    assert harness.probe.vm_ready(log, offset, prefix, since) is None
+    with log.open("a") as stream:
+        stream.write("2026-12-05 09:00:04 [info] [startVM] VM already connected\n")
+    assert harness.probe.vm_ready(log, offset, prefix, since) == "already connected"
+    with log.open("a") as stream:
+        stream.write("2026-12-05 09:00:05 [error] [VM:start] Startup failed\n")
+    assert harness.probe.vm_ready(log, offset, prefix, since) is None
+
+    # A replacement longer than the checkpoint can contain old readiness messages.
+    log.write_text("2026-12-05 09:00:00 [info] [VM:start] Startup complete\n" + "x" * 200 + "\n")
+    assert harness.probe.vm_ready(log, offset, prefix, since) is None
+    with log.open("a") as stream:
+        stream.write("2026-12-05 09:00:05 [info] [VM:start] Startup complete\n")
+    assert harness.probe.vm_ready(log, offset, prefix, since) == "startup complete"
+    log.unlink()
+    assert harness.probe.vm_ready(log, offset, prefix, since) is None
+
+
+@pytest.mark.parametrize("state", ["ready", "timeout", "slow-read"])
+def test_vm_warmup_has_a_bounded_deadline(harness, monkeypatch, state):
+    now = [0.0]
+    monkeypatch.setattr(
+        harness.probe,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: now[0], sleep=lambda delay: now.__setitem__(0, now[0] + delay)
+        ),
+    )
+
+    def readiness(*args):
+        if state == "slow-read":
+            now[0] = 6
+            return "startup complete"
+        return "startup complete" if state == "ready" and now[0] >= 4 else None
+
+    monkeypatch.setattr(harness.probe, "vm_ready", readiness)
+    args = (harness.root / "vm.log", 0, "", datetime(2026, 1, 1), 5)
+    if state == "ready":
+        assert harness.probe.wait_for_vm_ready(*args) == "startup complete"
+        assert now[0] == 4
+    else:
+        with pytest.raises(RuntimeError, match="Cowork VM warm-up failed"):
+            harness.probe.wait_for_vm_ready(*args)
+        assert now[0] == (6 if state == "slow-read" else 5)
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_vm_warmup_preserves_stop_signals_and_reports_log_errors(harness, monkeypatch, stopped):
+    error = harness.probe.ProbeStopped("SIGTERM") if stopped else PermissionError("no access")
+
+    def readiness(*args):
+        raise error
+
+    monkeypatch.setattr(harness.probe, "vm_ready", readiness)
+    expected = harness.probe.ProbeStopped if stopped else RuntimeError
+    with pytest.raises(expected, match="SIGTERM" if stopped else "Cowork VM warm-up failed"):
+        harness.probe.wait_for_vm_ready(
+            harness.root / "vm.log", 0, "", datetime(2026, 1, 1), float("inf")
+        )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
+@pytest.mark.parametrize("ready", [True, False])
+def test_baseline_probe_requires_vm_warmup_without_repeating_the_task(
+    harness, monkeypatch, capsys, ready
+):
+    private = harness.root / "private"
+    private.mkdir()
+    log = harness.root / harness.probe.VM_LOG
+    log.parent.mkdir(parents=True)
+    log.write_text("2020-01-01 00:00:00 [info] [VM:start] Startup complete\n")
+    events = []
+
+    def ui(operation, *args, **kwargs):
+        if operation == "click" and args == ("Start task",):
+            events.append("submit")
+            if ready:
+                stamp = (datetime.now() + timedelta(seconds=1)).strftime("%Y-%m-%d %H:%M:%S")
+                with log.open("a") as output:
+                    output.write(f"{stamp} [info] [VM:start] Startup complete\n")
+        return "[]"
+
+    app = SimpleNamespace(
+        terminate=lambda: events.append("terminate"),
+        wait=lambda **kwargs: 0,
+        poll=lambda: 0,
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
+    monkeypatch.setattr(
+        harness.probe, "sys", SimpleNamespace(platform="darwin", executable=sys.executable)
+    )
+    monkeypatch.setattr(harness.probe, "configure", lambda: "Haiku")
+    monkeypatch.setattr(harness.probe, "open_cowork", lambda: "[]")
+    monkeypatch.setattr(harness.probe, "select_model", lambda *args: "Haiku")
+    monkeypatch.setattr(harness.probe, "wait_for", lambda *args, **kwargs: "[]")
+    monkeypatch.setattr(harness.probe, "ui", ui)
+    monkeypatch.setattr(harness.probe, "VM_WARMUP_TIMEOUT_SECONDS", 10 if ready else 0)
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(popen=lambda *args, **kwargs: app, run=lambda *args, **kwargs: None),
+    )
+    assert harness.probe.main(private) == (0 if ready else 1)
+    report = json.loads((harness.probe.EVIDENCE / "result.json").read_text())
+    assert events == ["submit", "terminate"]
+    assert report["responseAsserted"] is ready
+    assert report["vmWarmupWaitSeconds"] >= 0
+    if ready:
+        assert report["vmReady"] is True and report["vmReadinessSignal"] == "startup complete"
+        assert "Cowork VM warm-up ready:" in capsys.readouterr().out
+    else:
+        assert "Cowork VM warm-up failed" in report["error"]
 
 
 @pytest.mark.parametrize(
@@ -920,6 +1049,7 @@ def test_terminal_surfaces_wait_and_failure_diagnostics(harness, monkeypatch, ca
         private = Path(args[-1]).parent
         (private / "output.txt").write_text(
             'Cowork wait: {"condition":"native task", "elapsedSeconds":300}\n'
+            "Cowork VM warm-up ready: 180s (post-response wait 160s; startup complete)\n"
             "Cowork probe error: parent turn did not complete\n"
             "unrelated native chatter\n"
         )
@@ -930,6 +1060,7 @@ def test_terminal_surfaces_wait_and_failure_diagnostics(harness, monkeypatch, ca
     assert harness.terminal.run_terminal() == 1
     console = capsys.readouterr().out
     assert "elapsedSeconds" in console and "parent turn did not complete" in console
+    assert "Cowork VM warm-up ready: 180s" in console
     assert "unrelated native chatter" not in console
 
 

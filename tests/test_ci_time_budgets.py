@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -952,6 +953,80 @@ def test_test_work_budget_excludes_setup_upload_and_runner_stalls(tmp_path, run_
     assert f"run: {run_seconds}s / 20s" in result.stdout
     assert f"total: {run_seconds}s / 30s" in result.stdout
     assert "::notice::" in result.stdout
+
+
+def test_macos_cowork_budget_excludes_only_baseline_warmup_wait():
+    job = _workflow_jobs("integration.yml")["cowork-inference-macos"]
+    baseline = job.split(
+        "name: Configure and assert Cowork inference through macOS Accessibility", 1
+    )[1]
+    baseline = baseline.split("      - name: Assert Cowork file read", 1)[0]
+    assert '--vm-warmup-report "$RUNNER_TEMP/macos-cowork-evidence/result.json"' in baseline
+    assert "scripts/cowork-inference/macos/terminal.py\n" in baseline
+    assert job.count("--vm-warmup-report") == 1
+
+
+@pytest.mark.parametrize("wait", [0, 3.5])
+def test_step_clock_excludes_only_recorded_vm_warmup_wait(tmp_path, wait):
+    report = tmp_path / "result.json"
+    report.write_text(json.dumps({"vmWarmupWaitSeconds": wait}))
+    output = tmp_path / "env"
+    started = time.monotonic() - 10
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--finish", str(started), "--vm-warmup-report", str(report)],
+        env={**os.environ, "GITHUB_ENV": str(output), "BUDGET_RUN_SECONDS": "12.5"},
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    key, value = output.read_text().strip().split("=")
+    assert key == "BUDGET_RUN_SECONDS"
+    assert float(value) == pytest.approx(22.5 - wait, abs=1)
+
+
+@pytest.mark.parametrize("missing", ["report", "wait"])
+def test_step_clock_counts_all_work_without_vm_warmup_evidence(tmp_path, missing):
+    report = tmp_path / "result.json"
+    if missing == "wait":
+        report.write_text("{}")
+    output = tmp_path / "env"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--finish",
+            str(time.monotonic() - 10),
+            "--vm-warmup-report",
+            str(report),
+        ],
+        env={**os.environ, "GITHUB_ENV": str(output)},
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert float(output.read_text().strip().split("=")[1]) >= 10
+
+
+@pytest.mark.parametrize("wait", [-1, 11, "1", True, float("nan"), float("inf")])
+def test_step_clock_rejects_invalid_vm_warmup_wait(tmp_path, wait):
+    report = tmp_path / "result.json"
+    report.write_text(json.dumps({"vmWarmupWaitSeconds": wait}))
+    output = tmp_path / "env"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--finish",
+            str(time.monotonic() - 10),
+            "--vm-warmup-report",
+            str(report),
+        ],
+        env={**os.environ, "GITHUB_ENV": str(output)},
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode != 0
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("exit_code", [0, 7])

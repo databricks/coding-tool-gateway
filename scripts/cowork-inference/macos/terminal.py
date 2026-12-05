@@ -209,7 +209,10 @@ def run_terminal(capability="inference"):
             if output.exists():
                 for line in output.read_text(errors="replace").splitlines():
                     if (
-                        line in stages or line.startswith(("Cowork wait: ", "Cowork probe error: "))
+                        line in stages
+                        or line.startswith(
+                            ("Cowork wait: ", "Cowork probe error: ", "Cowork VM warm-up ready: ")
+                        )
                     ) and line not in reported:
                         print(line, flush=True)
                         reported.add(line)
