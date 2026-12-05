@@ -343,8 +343,7 @@ direct-reader case and UUID failure injection were removed.
 
 Windows and macOS Cowork desktop coverage, installation detection, and required
 integration gating are documented in the [main test guide](../README.md). The Windows routing
-fixture uses an ordinary invoice value, matching macOS; the parent and child completion
-requirements remain unchanged.
+fixture uses an ordinary invoice value, matching macOS.
 `../test_macos_cowork_harness.py` separately covers bounded Accessibility retries,
 ambiguous model labels, private logs, explicit expected-model forwarding through Terminal,
 and launch/timeout/cleanup/evidence-write failures. Forwarding checks cover present and absent
