@@ -190,11 +190,12 @@ recognition still needs validation. CUJ1 requires `prefer1m: true` on its hinted
 component checks also require it in local profiles and MDM policy. Native verification that
 Desktop shows a single 1M picker row remains outstanding. Native GPT/OSS inference and parent/child
 model correlation require the real Desktop runner checks; component passes do not establish them.
-Native file/skill evidence accepts dotted provider versions while rejecting other model identities.
-The shared explicit-task/routed-alias model comparison normalizes trailing `-on-<pool>-v<N>`
-suffixes, with optional `-colo` and `:<revision>` markers. GLM/Kimi component cases accept different
-deployment versions while rejecting different base models and variants; this is not fresh native
-validation of every deployment spelling.
+Cowork selection evidence follows the CLI hook contract in `test_ug_smart_routing_hooks.py`:
+UG's recorded `requested_model` must equal `selected_model`, with a matching completed native
+receipt. Routed-child backend names are diagnostic only. Explicit lanes with a hard-coded
+Claude response constant require exact singleton model equality; other explicit lanes have no
+independent model proof. Component regressions cover matching/mismatched requests, exact Claude
+responses, completed replies, correlated tool results and errors; they do not establish new live coverage.
 
 CUJ7's `test_ug_claude_saved_provider_smart_routing` and
 `test_ug_codex_saved_provider_smart_routing` configure a saved provider in the unmanaged

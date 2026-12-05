@@ -112,7 +112,8 @@ missing or empty completed replies, mismatched assignments and absent decisions.
 text passes; reply wording and file reads are not asserted. With routing on, a completed child
 must match a routing decision. An explicitly failed or incomplete extra delegation, including
 one whose transcript records an API error, does not invalidate a completed routed child.
-Missing outcomes, invalid decisions and completed-child model mismatches still fail.
+Missing outcomes, invalid decisions, mismatched UG requested/selected models and native receipt
+mismatches still fail; backend response model names remain diagnostic only.
 Pending-session checks retain child transcripts and history for timeout capture. macOS
 component checks cover partial/BOM transcripts and preservation of the original task error.
 Windows model-label matching and ambiguity cases run in the existing PowerShell preparation check.
@@ -1417,21 +1418,18 @@ bytes, whitespace, other namespaces, and unknown outer hints. Literal hosted Uni
 vectors check the UTF-8 contract; existing Claude hash aliases remain unchanged.
 These checks do not establish native inference, native context-window recognition,
 or prove which model backs a service.
-`test_cowork_session_evidence.py` also rejects missing or mismatched response model IDs for
-explicit-model native file/skill tasks, including successful tasks that silently used Claude.
-It recognizes dated Claude response IDs and the provider's dotted numeric versions, such as
-`glm-5.3-flash`, while rejecting different versions and variants. Every real response must
-match, even when another response in the same task matches.
-Explicit-task and routed-alias evidence strip trailing `-on-<pool>-v<N>` deployment suffixes,
-including optional `-colo` and `:<revision>` markers, without per-model entries. GLM and Kimi
-component cases accept new deployment versions while retaining cross-family/variant rejection
-and requiring the suffix to be complete and trailing.
-Synthetic recovery records do not count as inference; missing or wrong real model identities
-still fail. MCP task results retain the same verified
-identity ledger. Native runner model lookups encode hosted names through the independent
-evidence helper and retain provider targets unchanged.
-All native CI jobs enable expected-model checks. Additional macOS file-task legs select
-hosted GPT and OSS numeric aliases and require correlated inference and file-read evidence.
+`test_cowork_session_evidence.py` uses UG's own routing record as selection evidence:
+`requested_model` must match `selected_model`, and the native receipt must resolve to that
+selection. Component regressions accept different opaque backend response names, reject a
+mismatched or missing UG request, and retain completed-reply, assignment and receipt checks.
+Pinned Claude file/skill/MCP lanes require exact observed-model equality with a hard-coded
+response constant, matching CLI checks. Other explicit lanes retain completion/tool/UI proof
+and diagnostic response names but have no independent model proof. Synthetic records cannot
+prove completed inference. Normalization-specific cases were removed; routed children never
+compare backend response names.
+Native runner model lookups still encode hosted names through the independent evidence helper
+and retain provider targets unchanged. Additional macOS file-task legs select hosted GPT and
+OSS numeric aliases and require correlated inference and file-read evidence.
 
 Model-label component tests cover catalog display names in `labelOverride`, unchanged
 decoded model identity and order/duplicates, and readable fallback labels for missing/empty names

@@ -35,23 +35,20 @@ confirmed native policy consumption on both platforms: Desktop logged `Auto-upda
 by enterprise policy`. Windows used its cached MSIX and macOS its cached archive; the macOS
 verified installed-app cache-hit path still has ordering coverage only.
 
-Set `UG_COWORK_VERIFY_MODEL` to a canonical service ID for explicit-model file/skill checks.
-The native transcript must report that model (qualified or unqualified) on every assistant
-message, in addition to completing the task and its correlated tool calls. Missing model
-evidence or a silent Claude fallback fails the check. This does not verify child models;
-those require child transcripts correlated to the parent's Agent/Task calls.
-All three CI jobs set this value from their selected source. Dated Claude response IDs
-match the same undated version; dotted provider versions normalize without accepting a
-different version or variant. Synthetic recovery records are excluded.
-For explicit tasks and routed aliases, trailing `-on-<pool>-v<N>` deployment suffixes
-normalize to the base model, with optional `-colo` and `:<revision>` markers. This covers
-served GLM and Kimi deployments without per-model entries. Deployment versions may vary;
-different base models and variants, such as GPT versus GLM or GLM versus GLM Flash, still fail.
+Set `UG_COWORK_VERIFY_MODEL` to a canonical service ID for target-model selection.
+File/skill/MCP evidence requires a completed non-empty native reply and correlated successful
+tool calls. Pinned lanes with a hard-coded Claude response constant require the observed model
+set to equal that constant exactly, as in the CLI integration tests. Other explicit lanes record
+response names only for diagnostics and have no independent model proof. Synthetic recovery
+records do not prove completed inference. No response-name normalization is performed.
+Routing evidence instead requires each UG decision's `requested_model` to equal its
+`selected_model`, matching the CLI hook integration contract, and the completed native receipt
+to resolve to that selection. Missing or mismatched UG request records still fail.
 
 Two additional macOS file-task legs select `system.ai.gpt-6-luna` and
 `system.ai.glm-5-3-flash` through their numeric Desktop IDs. Each runs baseline inference
-and reads a hidden file through the native UI, requiring every real assistant response
-to identify the requested model. They use the existing Databricks Hosted time budget.
+and reads a hidden file through the native UI, requiring completed inference and successful
+file-read evidence. They use the existing Databricks Hosted time budget.
 
 The test installs a signed, SHA256-pinned Claude MSIX and drives the real app
 through Windows UI Automation. `--force-renderer-accessibility` exposes the app's
@@ -182,10 +179,10 @@ installed `ug cowork-smart-routing` commands. Each phase restarts Desktop and re
 its own evidence directory; this journey does not test toggling within a running session.
 
 Each task delegates a hidden-file read. Enabled evidence checks every classifier
-decision's assignment digest, tool-use ID and offered model. Decisions for explicitly
-failed or incomplete attempts remain diagnostic evidence; completed decisions must
-match a native receipt and the selected child model. A missing native outcome still fails.
-The parent model stays unchanged. A parent or completed-child transcript turn that Claude Code
+decision's assignment digest, tool-use ID, offered model and requested/selected model equality.
+Decisions for explicitly failed or incomplete attempts remain diagnostic evidence; completed
+decisions must match the native receipt's resolved model. A missing native outcome still fails.
+Backend response model names are not selection evidence. A parent or completed-child transcript turn that Claude Code
 records as an API error (`isApiErrorMessage`, `apiErrorStatus`, or a synthetic "API Error"
 reply) fails the task. Errors in failed or incomplete attempts are ignored, since native
 recovery can replace them, but a routed child must still complete. The parent and each completed child need a
