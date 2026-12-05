@@ -223,7 +223,9 @@ PRs and explicitly selected integration refs cannot publish those caches.
 
 `test_ci_live_contract.py` checks these triggers, draft and ready scheduling, conversion cancellation,
 unchanged fork and merge-group conditions, security-gate dependencies, and the required
-`e2e` rollup's response to passing, failed, skipped, and cancelled results. These are
+`e2e` rollup's response to passing, failed, skipped, and cancelled results. It also verifies
+that Windows Codex setup requires the installed wrapper's matching native payload
+and propagates installation failures before launching tests. These are
 workflow-contract tests; they do not verify GitHub event delivery or live suites.
 
 `test_ci_time_budgets.py` checks that PR CI jobs retain their setup, run and total limits,

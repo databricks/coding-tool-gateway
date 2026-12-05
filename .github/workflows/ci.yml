@@ -666,6 +666,18 @@ jobs:
         if: ${{ matrix.package != '' && matrix.group != 'gemini' }}
         run: |
           npm install -g "$AGENT_PACKAGE"
+          if [ "$RUNNER_OS" = Windows ] && [ "$AGENT_BINARY" = codex ]; then
+            # npm can succeed without Codex's optional native binary; require the matching payload.
+            native_package=$(node -e '
+              const path = require("node:path");
+              const metadata = require(path.join(process.argv[1], "@openai/codex/package.json"));
+              const name = "@openai/codex-win32-" + process.arch;
+              const spec = metadata.optionalDependencies[name];
+              if (!spec) throw new Error("Missing Codex native dependency: " + name);
+              console.log(name + "@" + spec);
+            ' "$(npm root -g)")
+            npm install -g "$native_package"
+          fi
           agent_executable="$(command -v "$AGENT_BINARY")"
           version=$("$agent_executable" --version)
           printf '%s\n' "$version"
