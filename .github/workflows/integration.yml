@@ -249,7 +249,6 @@ jobs:
             ${{ runner.temp }}/ug-integration/*.log
             ${{ runner.temp }}/ug-integration/artifacts/
             ${{ runner.temp }}/ug-integration/wheels/
-            ${{ runner.temp }}/ug-integration/ug-mock-llm/network-calls.jsonl
       - *budget-check
 
   cowork-inference-windows:
@@ -1285,7 +1284,6 @@ jobs:
             ${{ runner.temp }}/ug-integration/*.log
             ${{ runner.temp }}/ug-integration/artifacts/
             ${{ runner.temp }}/ug-integration/wheels/
-            ${{ runner.temp }}/ug-integration/ug-mock-llm/network-calls.jsonl
       - *budget-check
 
   full:
@@ -1687,7 +1685,6 @@ jobs:
             ${{ runner.temp }}/ug-integration/*.log
             ${{ runner.temp }}/ug-integration/artifacts/
             ${{ runner.temp }}/ug-integration/wheels/
-            ${{ runner.temp }}/ug-integration/ug-mock-llm/network-calls.jsonl
       - *budget-check
 
   managed-smart:
@@ -2145,7 +2142,6 @@ jobs:
             ${{ runner.temp }}/ug-integration/*.xml
             ${{ runner.temp }}/ug-integration/*.log
             ${{ runner.temp }}/ug-integration/artifacts/
-            ${{ runner.temp }}/ug-integration/ug-mock-llm/network-calls.jsonl
 
       - *budget-check
 
@@ -2263,5 +2259,4 @@ jobs:
             ${{ runner.temp }}/ug-integration/*.xml
             ${{ runner.temp }}/ug-integration/*.log
             ${{ runner.temp }}/ug-integration/artifacts/
-            ${{ runner.temp }}/ug-integration/ug-mock-llm/network-calls.jsonl
       - *budget-check
