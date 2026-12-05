@@ -430,7 +430,9 @@ def test_sandboxed_dry_run_and_purge_vscode_order(sandbox: dict[str, Path], tmp_
     (alice_home / ".codex/config.toml").write_text("user")
     shared_claude = root / "Library/Application Support/ClaudeCode"
     shared_claude.mkdir(parents=True)
-    (shared_claude / "managed-settings.json").write_text('{"apiKeyHelper": "/usr/local/bin/ug"}')
+    (shared_claude / "managed-settings.json").write_text(
+        '{"apiKeyHelper": "/usr/local/bin/ug", "extraKnownMarketplaces": {"ucode-plugins": {}}}'
+    )
     (root / "etc/codex").mkdir(parents=True)
     non_ug_codex = root / "etc/codex/requirements.toml"
     non_ug_codex.write_text("admin_only = true\n")
