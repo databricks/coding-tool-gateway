@@ -1722,18 +1722,35 @@ def test_session_command_timing_is_correlated_without_recording_arguments(
     session_id = "12345678-1234-1234-1234-123456789abc"
     transcript = harness.root / f"{session_id}.jsonl"
     transcript.write_text("")
+    now = [0.0]
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=lambda: now[0]))
     calls = iter([[], [{"message": {}}]])
-    monkeypatch.setitem(tasks.session_evidence, "read_records", lambda path: next(calls))
+
+    def read_records(path):
+        rows = next(calls)
+        if rows:
+            now[0] += 2
+        return rows
+
+    monkeypatch.setitem(tasks.session_evidence, "read_records", read_records)
     monkeypatch.setitem(tasks.session_evidence, "command_output", lambda *args: "complete")
 
     def followup(*args, record, **kwargs):
         record("navigation-start")
 
     monkeypatch.setattr(tasks, "type_followup", followup)
-    monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: None)
+
+    def send(*args, **kwargs):
+        now[0] += 5
+
+    def snapshot(*args, **kwargs):
+        now[0] += 3
+        return json.dumps([["AXStaticText", "complete", "", "", ""]])
+
+    monkeypatch.setattr(tasks, "pointer_click", send)
     desktop = SimpleNamespace(
         EVIDENCE=harness.probe.EVIDENCE,
-        ui=lambda *args, **kwargs: json.dumps([["AXStaticText", "complete", "", "", ""]]),
+        ui=snapshot,
         save=harness.probe.save,
     )
     tasks.run_session_command(desktop, transcript, action, ["complete"], name, task_page="page")
@@ -1750,6 +1767,14 @@ def test_session_command_timing_is_correlated_without_recording_arguments(
         "finish",
     ]
     assert all(event["phase"] == phase and event["session_id"] == session_id for event in events)
+    elapsed = {event["boundary"]: event["elapsed_seconds"] for event in events}
+    for start, end, minimum in [
+        ("snapshot-start", "snapshot-finish", 3),
+        ("send-start", "submitted", 5),
+        ("submitted", "observed", 2),
+        ("observed", "finish", 3),
+    ]:
+        assert elapsed[end] - elapsed[start] >= minimum
     assert "private-id" not in text
 
 
