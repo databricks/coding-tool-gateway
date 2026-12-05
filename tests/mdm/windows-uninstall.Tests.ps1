@@ -10,7 +10,7 @@ if ($errors.Count) { throw ($errors | Out-String) }
 # Load only pure helpers; never run the uninstaller or modify machine settings in this test
 $helpers = @(
   'Test-AllowedPrefix', 'Test-HasDeploymentMarker', 'Test-TrustedWindowsPrincipal',
-  'Update-MachinePathValue', 'Warn', 'Failed', 'Has-LinkInPath',
+  'Test-HasWriteRights', 'Update-MachinePathValue', 'Warn', 'Failed', 'Has-LinkInPath',
   'Test-TrustedElevatedBinary', 'Grant-AdminOwnership',
   'Remove-ItemWithAclFallback', 'Remove-TreeSafely', 'Strip-Profile',
   'Remove-DesktopMdmPolicy'
@@ -50,6 +50,12 @@ Assert-True (Test-TrustedWindowsPrincipal 'S-1-5-80-956008885-3418522649-1831038
 Assert-False (Test-TrustedWindowsPrincipal 'S-1-5-80-123456789-123456789-123456789-123456789-123456789') 'other service SID rejected'
 Assert-False (Test-TrustedWindowsPrincipal 'S-1-5-32-545') 'Users rejected'
 Write-Output 'PASS: Test-TrustedWindowsPrincipal trusts only SYSTEM, Administrators and exact TrustedInstaller'
+
+Assert-False (Test-HasWriteRights ([int][Security.AccessControl.FileSystemRights]::ReadAndExecute)) 'Users RX has no write rights'
+Assert-True (Test-HasWriteRights ([int][Security.AccessControl.FileSystemRights]::WriteData)) 'WriteData detected'
+Assert-True (Test-HasWriteRights 0x40000000) 'GENERIC_WRITE detected'
+Assert-True (Test-HasWriteRights 0x10000000) 'GENERIC_ALL detected'
+Write-Output 'PASS: Test-HasWriteRights detects generic write/all bits while allowing ReadAndExecute'
 
 $rawPath = '%SystemRoot%\system32;%SystemRoot%;C:\Program Files\UnityGateway\bin\;c:\program files\unitygateway\npm;C:\Tools'
 $updated = Update-MachinePathValue $rawPath @(

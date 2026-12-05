@@ -264,7 +264,7 @@ main() {
       done
       if user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && ug revert </dev/null'; then
         user_revert_ok[$i]=1
-      elif [ "$user_has_state" -eq 0 ] && [ -z "$root_ug" ]; then
+      elif [ "$user_has_state" -eq 0 ]; then
         user_revert_ok[$i]=1
       else
         if [ "$purge" -eq 1 ]; then

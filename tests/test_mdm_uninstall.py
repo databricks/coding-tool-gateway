@@ -503,3 +503,43 @@ main
     )
     assert res.returncode == 0, res.stderr
     assert foreign_catalog.exists()
+
+
+def test_sandboxed_all_users_clean_account_with_root_ug_exits_zero(
+    sandbox: dict[str, Path],
+) -> None:
+    """Under --all-users with machine ug present, a user who never used ug does not fail uninstall."""
+    root, mocks, test_script = sandbox["root"], sandbox["mocks"], sandbox["script"]
+    bob_home = root / "Users/bob"
+    bob_home.mkdir(parents=True)
+    ug_target = root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug"
+    ug_target.parent.mkdir(parents=True)
+    _executable(ug_target, "exit 0\n")
+    (root / "usr/local/bin").mkdir(parents=True)
+    ug_bin = root / "usr/local/bin/ug"
+    ug_bin.symlink_to(ug_target)
+
+    _executable(
+        mocks / "id", 'if [ "$1" = -u ] && [ "$#" -eq 1 ]; then echo 0; else echo 503; fi\n'
+    )
+    _executable(mocks / "dscacheutil", f"printf 'name: bob\\ndir: {bob_home}\\n'\n")
+
+    snippet = f"""
+source {shlex.quote(str(test_script))}
+PATH={shlex.quote(str(mocks))}:$PATH
+trusted_binary() {{ [ "$1" = {shlex.quote(str(ug_bin))} ]; }}
+user_command() {{
+  local u=$1 h=$2; shift 2
+  case "$*" in
+    *"ug revert"*) return 1 ;;
+    *"uv tool"*) return 0 ;;
+    *) HOME="$h" "$@" ;;
+  esac
+}}
+main --all-users
+"""
+    res = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", snippet], capture_output=True, text=True
+    )
+    assert res.returncode == 0, res.stderr
+    assert not ug_bin.exists()

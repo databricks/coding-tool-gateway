@@ -96,9 +96,7 @@ function Test-TrustedWindowsPrincipal([string]$Sid) {
   return ($trustedSids -contains $Sid)
 }
 
-function Test-TrustedElevatedBinary([string]$Path) {
-  if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
-  if (Has-LinkInPath $Path) { return $false }
+function Test-HasWriteRights([int]$Rights) {
   $writeMask = [int](
     [Security.AccessControl.FileSystemRights]::WriteData -bor
     [Security.AccessControl.FileSystemRights]::AppendData -bor
@@ -107,8 +105,16 @@ function Test-TrustedElevatedBinary([string]$Path) {
     [Security.AccessControl.FileSystemRights]::Delete -bor
     [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
     [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
-    [Security.AccessControl.FileSystemRights]::TakeOwnership
+    [Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+    0x40000000 -bor  # GENERIC_WRITE
+    0x10000000       # GENERIC_ALL
   )
+  return [bool]($Rights -band $writeMask)
+}
+
+function Test-TrustedElevatedBinary([string]$Path) {
+  if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+  if (Has-LinkInPath $Path) { return $false }
   $full = [IO.Path]::GetFullPath($Path)
   $driveRoot = [IO.Path]::GetPathRoot($full).TrimEnd('\')
   $target = $full
@@ -120,7 +126,7 @@ function Test-TrustedElevatedBinary([string]$Path) {
       foreach ($rule in $acl.Access) {
         if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
         if ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
-        if (-not (([int]$rule.FileSystemRights) -band $writeMask)) { continue }
+        if (-not (Test-HasWriteRights ([int]$rule.FileSystemRights))) { continue }
         try { $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
         catch { return $false }
         if (-not (Test-TrustedWindowsPrincipal $sid)) { return $false }
@@ -487,7 +493,17 @@ foreach ($userProfile in $selected) {
   $userHome = $userProfile.LocalPath
   $isElevatedUser = ($userProfile.SID -eq $identity.User.Value)
   if (-not $isElevatedUser) {
-    Warn "Skipping direct elevated deletion inside other user profile $userHome; clean per-user files under that user's own session."
+    $otherHasState = $false
+    foreach ($name in @('.ucode', '.claude\ucode-settings.json', '.codex\ucode.config.toml',
+        '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env')) {
+      if (Test-Path -LiteralPath (Join-Path $userHome $name)) { $otherHasState = $true; break }
+    }
+    if ($otherHasState) {
+      Warn "Skipping direct elevated deletion inside other user profile $userHome (UG state still present); run 'ug revert' under that user's session or re-run with -PurgeAgentSettings."
+      $retainedUserState = $true
+    } else {
+      Warn "Skipping direct elevated deletion inside other user profile $userHome; clean per-user files under that user's own session."
+    }
     continue
   }
   Write-Output "Cleaning profile $userHome"
@@ -561,11 +577,15 @@ if ($PurgeAgentSettings) {
 foreach ($path in @((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\profile.ps1'),
     (Join-Path $programFiles 'PowerShell\7\profile.ps1'))) { Strip-Profile $path }
 
-# Keep the ug runtime if Desktop policy, shared policy, or elevated user recovery state still depends on it.
+# Keep the ug runtime if Desktop policy, shared policy, or any user recovery state still depends on it.
 $retainRuntime = (-not $desktopPolicyCleaned) -or ((-not $PurgeAgentSettings) -and ($retainedMachineState -or $retainedUserState))
 $removeFullPrefix = $false
 if ($retainRuntime) {
-  Failed "Keeping ug runtime in $Prefix because Desktop policy, shared policy, or recovery state was retained; retry ug revert or re-run with -PurgeAgentSettings."
+  if ($SkipRevert -and $desktopPolicyCleaned) {
+    Warn "Keeping ug runtime in $Prefix because revert was skipped and policy or recovery state was retained; retry ug revert or re-run with -PurgeAgentSettings."
+  } else {
+    Failed "Keeping ug runtime in $Prefix because Desktop policy, shared policy, or user UG state was retained; retry ug revert or re-run with -PurgeAgentSettings."
+  }
 } else {
   foreach ($userProfile in $selected) {
     if ($userProfile.SID -ne $identity.User.Value) { continue }
