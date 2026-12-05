@@ -5,4 +5,4 @@
 
 Run 47538326806, job 145731291693 passed all 16 Gateway cases but exceeded the run budget (81.348s > 65s); the final MCP subprocess case occupied about 72s between completion log lines.
 The delay within startup, initialization, tool call or exit remains unresolved. Capture bounded, correlated process/MCP reply phases in `web-search-mcp-phases-<runner OS>` without payloads or credentials.
-Real-process regressions cover phase capture, timeout cleanup and privacy. Protocol assertions, the 120s deadline and budgets are unchanged; native Windows capture remains separate validation.
+Real-process regressions cover phase capture, timeout/early-exit cleanup and privacy. Native Windows capture passed in run 47543352253; the original delay remains unresolved. Protocol assertions, the 120s deadline and budgets are unchanged.

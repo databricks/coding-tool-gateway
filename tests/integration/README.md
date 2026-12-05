@@ -2,10 +2,11 @@
 
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 
-The legacy Gateway API web-search MCP subprocess keeps its full protocol assertions and
-120-second deadline while recording bounded reply-phase metadata. CI retains
-`web-search-mcp-phases-<runner OS>` for slow/failing runs without request or response contents;
-these observations distinguish initialization, tool-call and exit delay, not backend HTTP dispatch.
+The [legacy Gateway API MCP subprocess](../test_e2e.py) keeps its protocol assertions and
+120-second deadline. Every Gateway run retains bounded `web-search-mcp-phases-<runner OS>`
+metadata without request/response contents. Native Windows capture passed in
+[run 47543352253](https://github.com/databricks/unity-gateway/actions/runs/47543352253);
+phases distinguish initialization, tool-call and exit delay, not backend HTTP dispatch.
 
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
 the saved Claude policy enables plugin generation and routing without an enable command;

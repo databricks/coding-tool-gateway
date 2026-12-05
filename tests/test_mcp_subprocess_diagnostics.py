@@ -99,6 +99,15 @@ def test_nonzero_exit_is_not_hidden_by_capture(environment):
     assert result.returncode == 7 and events(environment)[-1]["exit_code"] == 7
 
 
+def test_early_stdin_close_keeps_the_child_exit_code_and_stderr(environment):
+    child = "import sys; sys.stdin.close(); print('startup failed',file=sys.stderr); sys.exit(7)"
+    result = run_mcp(
+        [sys.executable, "-c", child], input="x" * (2 * 1024 * 1024), env=environment, timeout=10
+    )
+    assert result.returncode == 7 and "startup failed" in result.stderr
+    assert any(row["event"] == "stdin_closed_early" for row in events(environment))
+
+
 def test_capture_failure_does_not_change_subprocess_result(environment):
     (Path(environment["RUNNER_TEMP"]) / "web-search-mcp-phases.jsonl").mkdir()
     result = run_mcp(

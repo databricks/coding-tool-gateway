@@ -1,5 +1,6 @@
 """Observe MCP reply timing without retaining request or response payloads."""
 
+import errno
 import json
 import re
 import subprocess
@@ -96,8 +97,16 @@ def run_mcp(command, *, input, env, timeout):
         reader = threading.Thread(target=read_replies, daemon=True)
         reader.start()
         try:
-            process.stdin.write(input)
-            process.stdin.close()
+            try:
+                try:
+                    process.stdin.write(input)
+                finally:
+                    process.stdin.close()
+            except OSError as error:
+                # Preserve the child's exit status and stderr when it stops reading early.
+                if error.errno not in (errno.EPIPE, errno.EINVAL):
+                    raise
+                _record(env, "stdin_closed_early", started, process)
             process.wait(timeout=max(0, timeout - (time.monotonic() - started)))
             reader.join(timeout=max(0, timeout - (time.monotonic() - started)))
             if reader.is_alive():
