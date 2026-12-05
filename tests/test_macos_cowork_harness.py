@@ -733,6 +733,12 @@ def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, rela
         "UG_COWORK_PROVIDER": "main.relay" if relay else "main.mps",
         "UG_COWORK_MODEL": "claude-haiku-4-5-20251001",
         "UG_COWORK_RELAY": "true" if relay else "false",
+        "GITHUB_RUN_ID": "12345",
+        "GITHUB_RUN_ATTEMPT": "2",
+        "GITHUB_JOB": "cowork-inference-macos",
+        "GITHUB_SHA": "a" * 40,
+        "GITHUB_SERVER_URL": "https://github.com",
+        "GITHUB_REPOSITORY": "databricks/unity-gateway",
     }
     if expected_model is not None:
         source["UG_COWORK_VERIFY_MODEL"] = expected_model
@@ -1110,6 +1116,145 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
     )
 
 
+def test_task_timing_artifact_retains_correlated_failure_without_private_content(
+    harness, tasks, monkeypatch
+):
+    monkeypatch.setenv("GITHUB_RUN_ID", "12345")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    monkeypatch.setenv("GITHUB_JOB", "cowork-inference-macos")
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "databricks/unity-gateway")
+    task = {
+        "capability": "routing",
+        "followup": True,
+        "taskPage": "private page",
+        "prompt": "private prompt test-bearer",
+        "sessionId": "12345678-1234-1234-1234-123456789abc",
+    }
+    desktop = SimpleNamespace(EVIDENCE=harness.probe.EVIDENCE)
+    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+    desktop.ui = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("private UI failure"))
+    desktop.save = harness.probe.save
+    with pytest.raises(RuntimeError, match="private UI failure"):
+        tasks.run_task(desktop, task, {})
+    text = (desktop.EVIDENCE / "phase-timing.jsonl").read_text()
+    events = [json.loads(line) for line in text.splitlines()]
+    assert [event["boundary"] for event in events] == ["start", "error"]
+    assert all(event["session_id"] == "12345678-1234-1234-1234-123456789abc" for event in events)
+    assert all(event["run_id"] == "12345" and event["run_attempt"] == "2" for event in events)
+    assert all(event["job"] == "cowork-inference-macos" for event in events)
+    assert all(event["commit"] == "a" * 40 for event in events)
+    assert all(
+        event["run_url"]
+        == "https://github.com/databricks/unity-gateway/actions/runs/12345/attempts/2"
+        for event in events
+    )
+    assert all(event["job_url"] is None for event in events)
+    assert "private" not in text and "test-bearer" not in text
+
+
+@pytest.mark.parametrize("capture_fails", [False, True])
+def test_task_timing_does_not_change_success(harness, tasks, monkeypatch, capture_fails):
+    session_id = "12345678-1234-1234-1234-123456789abc"
+    transcript = harness.root / f"{session_id}.jsonl"
+    transcript.write_text("{}\n")
+    task = {
+        "capability": "routing",
+        "routingEnabled": False,
+        "followup": True,
+        "taskPage": "existing page",
+        "prompt": "private prompt",
+        "sessionId": session_id,
+    }
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=lambda *args, **kwargs: "[]",
+        save=harness.probe.save,
+    )
+    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "runtime_task", lambda *args: object())
+    monkeypatch.setattr(
+        tasks, "inspect_sessions", lambda *args: {"status": "passed", "transcript": str(transcript)}
+    )
+    artifact = desktop.EVIDENCE / "phase-timing.jsonl"
+    if capture_fails:
+        artifact.mkdir()
+    report = {}
+    tasks.run_task(desktop, task, report)
+    assert report["passed"] and report["responseAsserted"]
+    if not capture_fails:
+        events = [json.loads(line) for line in artifact.read_text().splitlines()]
+        assert [event["boundary"] for event in events] == [
+            "start",
+            "submitted",
+            "observed",
+            "finish",
+        ]
+        assert all(event["session_id"] == session_id for event in events)
+        assert "private prompt" not in artifact.read_text()
+
+
+@pytest.mark.parametrize(
+    ("action", "name", "phase"),
+    [("off", "command", "off"), ("logs --id private-id", "logs-detail", "logs-detail")],
+)
+def test_session_command_timing_is_correlated_without_recording_arguments(
+    harness, tasks, monkeypatch, action, name, phase
+):
+    session_id = "12345678-1234-1234-1234-123456789abc"
+    transcript = harness.root / f"{session_id}.jsonl"
+    transcript.write_text("")
+    calls = iter([[], [{"message": {}}]])
+    monkeypatch.setitem(tasks.session_evidence, "read_records", lambda path: next(calls))
+    monkeypatch.setitem(tasks.session_evidence, "command_output", lambda *args: "complete")
+    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: None)
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=lambda *args, **kwargs: json.dumps([["AXStaticText", "complete", "", "", ""]]),
+        save=harness.probe.save,
+    )
+    tasks.run_session_command(desktop, transcript, action, ["complete"], name, task_page="page")
+    text = (desktop.EVIDENCE / "phase-timing.jsonl").read_text()
+    events = [json.loads(line) for line in text.splitlines()]
+    assert [event["boundary"] for event in events] == ["start", "submitted", "observed", "finish"]
+    assert all(event["phase"] == phase and event["session_id"] == session_id for event in events)
+    assert "private-id" not in text
+
+
+def test_timing_artifact_rejects_untrusted_identifiers(harness, tasks, monkeypatch):
+    for key in (
+        "GITHUB_RUN_ID",
+        "GITHUB_RUN_ATTEMPT",
+        "GITHUB_JOB",
+        "GITHUB_SHA",
+        "GITHUB_SERVER_URL",
+        "GITHUB_REPOSITORY",
+    ):
+        monkeypatch.setenv(key, "private-secret")
+    with tasks.phase_timing(harness.probe, "task", "private-secret", "private-secret"):
+        pass
+    text = (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
+    assert "private-secret" not in text
+    for line in text.splitlines():
+        event = json.loads(line)
+        assert all(
+            event[key] is None
+            for key in (
+                "capability",
+                "session_id",
+                "run_id",
+                "run_attempt",
+                "job",
+                "commit",
+                "run_url",
+                "job_url",
+            )
+        )
+
+
 @pytest.mark.parametrize("capability", ["file", "routing"])
 def test_pending_native_task_retains_elapsed_state_without_extending_deadline(
     harness, tasks, monkeypatch, capsys, capability
@@ -1352,7 +1497,11 @@ def test_routing_capture_retains_matching_parent_child_and_decision(harness, tas
     }
     tasks.capture_sessions(harness.probe, task)
     files = list(harness.probe.EVIDENCE.iterdir())
-    assert {path.read_text() for path in files} == {
+    timing = harness.probe.EVIDENCE / "phase-timing.jsonl"
+    events = [json.loads(line) for line in timing.read_text().splitlines()]
+    assert [event["boundary"] for event in events] == ["start", "finish"]
+    assert all(event["phase"] == "capture" for event in events)
+    assert {path.read_text() for path in files if path != timing} == {
         parent.read_text(),
         child.read_text(),
         history.read_text(),

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -33,6 +34,72 @@ TOOL_PERMISSION_LABELS = (
 
 def session_root():
     return Path.home() / "Library/Application Support/Claude-3p/local-agent-mode-sessions"
+
+
+@contextmanager
+def phase_timing(desktop, phase, capability=None, session_id=None):
+    started = time.monotonic()
+
+    def record(boundary, observed_session=None):
+        nonlocal session_id
+        try:
+            run_id = os.environ.get("GITHUB_RUN_ID", "")
+            attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+            job = os.environ.get("GITHUB_JOB", "")
+            commit = os.environ.get("GITHUB_SHA", "")
+            run_id = run_id if re.fullmatch(r"[0-9]{1,20}", run_id) else None
+            attempt = attempt if re.fullmatch(r"[0-9]{1,10}", attempt) else None
+            job = job if job == "cowork-inference-macos" else None
+            commit = commit if re.fullmatch(r"[0-9a-fA-F]{40}", commit) else None
+            session = Path(observed_session).stem if observed_session else session_id or ""
+            session = (
+                session
+                if re.fullmatch(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", session)
+                else None
+            )
+            if session:
+                session_id = session
+            server = os.environ.get("GITHUB_SERVER_URL", "")
+            repo = os.environ.get("GITHUB_REPOSITORY", "")
+            run_url = None
+            if (
+                run_id
+                and re.fullmatch(r"https://[A-Za-z0-9.-]+", server)
+                and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+            ):
+                run_url = f"{server}/{repo}/actions/runs/{run_id}"
+                if attempt:
+                    run_url += f"/attempts/{attempt}"
+            event = {
+                "phase": phase,
+                "boundary": boundary,
+                "at": datetime.now(UTC).isoformat(),
+                "elapsed_seconds": round(time.monotonic() - started, 3),
+                "capability": capability
+                if capability in {"file", "skill", "mcp", "routing"}
+                else None,
+                "session_id": session,
+                "run_id": run_id,
+                "run_attempt": attempt,
+                "job": job,
+                "commit": commit,
+                "run_url": run_url,
+                "job_url": None,
+            }
+            with (desktop.EVIDENCE / "phase-timing.jsonl").open("a", encoding="utf-8") as output:
+                output.write(json.dumps(event) + "\n")
+        except Exception:
+            # Diagnostics must not change a task's outcome.
+            pass
+
+    record("start")
+    try:
+        yield record
+    except BaseException:
+        record("error")
+        raise
+    else:
+        record("finish")
 
 
 def find_plugins(payload):
@@ -405,6 +472,11 @@ def capture_task_page(desktop, report, *, snapshot=None):
 
 
 def run_task(desktop, task, report, deadline=None):
+    with phase_timing(desktop, "task", task.get("capability"), task.get("sessionId")) as record:
+        return _run_task(desktop, task, report, deadline, record)
+
+
+def _run_task(desktop, task, report, deadline, record):
     if task["capability"] in {"file", "routing"} and not task.get("followup"):
         select_folder(desktop, task)
         report["folderSelected"] = True
@@ -421,6 +493,7 @@ def run_task(desktop, task, report, deadline=None):
     else:
         desktop.ui("click", "Start task")
     report["submitted"] = True
+    record("submitted")
     started = time.monotonic()
     if deadline is None:
         deadline = started + 300
@@ -459,6 +532,7 @@ def run_task(desktop, task, report, deadline=None):
         if result["status"] == "pending":
             time.sleep(3)
             continue
+        record("observed", result.get("transcript"))
         desktop.save(
             "session.jsonl",
             Path(result["transcript"]).read_text(encoding="utf-8", errors="replace"),
@@ -488,10 +562,23 @@ def run_task(desktop, task, report, deadline=None):
 
 
 def run_session_command(desktop, transcript, action, expected, name="command", *, task_page):
+    phase = (
+        action
+        if action in {"off", "on", "logs"}
+        else "logs-detail"
+        if name == "logs-detail"
+        else "other"
+    )
+    with phase_timing(desktop, phase, "routing", Path(transcript).stem) as record:
+        return _run_session_command(desktop, transcript, action, expected, name, task_page, record)
+
+
+def _run_session_command(desktop, transcript, action, expected, name, task_page, record):
     before = session_evidence["read_records"](transcript)
     type_followup(desktop, f"/smart-router {action}", task_page=task_page)
     desktop.save(f"{name}-before-ui.json", desktop.ui("snapshot"))
     pointer_click(desktop, "AXButton", "Send message")
+    record("submitted")
     deadline = time.monotonic() + 60
     command = None
     while time.monotonic() < deadline:
@@ -501,6 +588,7 @@ def run_session_command(desktop, transcript, action, expected, name="command", *
             None,
         )
         if command is not None:
+            record("observed")
             break
         time.sleep(1)
     snapshot = desktop.ui("snapshot")
@@ -599,6 +687,11 @@ def run_session_toggles(desktop, task, report):
 
 
 def capture_sessions(desktop, task):
+    with phase_timing(desktop, "capture", task.get("capability"), task.get("sessionId")):
+        return _capture_sessions(desktop, task)
+
+
+def _capture_sessions(desktop, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
     for index, path in enumerate(session_root().glob("**/*.jsonl")):
         try:

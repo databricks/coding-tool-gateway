@@ -194,8 +194,12 @@ UG routing roles in either the call or native receipt. Native recovery can creat
 is assumed. Artifacts retain parent/child transcripts and routing history.
 Pending results retain child transcript paths and routing history so timeouts still
 capture useful evidence. macOS activity capture tolerates partial transcript lines
-and preserves the original task error if diagnostic collection fails. Windows checks
-model-label ambiguity using the same matching rule as the picker.
+and preserves the original task error if diagnostic collection fails. Each macOS capability's
+`phase-timing.jsonl` records task, local-command and evidence-capture boundaries in that
+capability's artifact directory; follow-up phases have their own files. Use the elapsed
+values to distinguish UI submission, native completion observation and evidence collection.
+Submission does not prove a network request was dispatched. Windows checks model-label
+ambiguity using the same matching rule as the picker.
 
 The macOS driver chooses an exact matching recent-folder path through the visible
 UI when available; otherwise it uses the native picker. Both paths retain the
