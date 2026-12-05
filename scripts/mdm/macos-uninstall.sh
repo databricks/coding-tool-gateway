@@ -639,7 +639,7 @@ main() {
   # Always check unselected local accounts (including homes outside /Users) so removing ug does not strand configs.
   local other_user other_home other_uid is_selected j
   while IFS= read -r other_user; do
-    [ -n "$other_user" ] || continue
+    case "$other_user" in ''|root|*[!a-zA-Z0-9_.-]*) continue ;; esac
     other_uid=$(id -u "$other_user" 2>/dev/null || true)
     other_home=$(resolve_user_home "$other_user")
     [ -n "$other_uid" ] && [ "$other_uid" -ge 500 ] && [ -n "$other_home" ] && [ "$other_home" != / ] && [ -d "$other_home" ] && [ ! -L "$other_home" ] || continue
