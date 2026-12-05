@@ -4401,11 +4401,7 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         start = job.index(f"      - name: Assert Cowork {name}\n")
         assert inference < start
         step = job[start:].split("      - name: ", 2)[1]
-        inference_condition = (
-            "steps.cowork-inference.outputs.inference-passed == 'true'"
-            if capability == "file"
-            else "steps.cowork-inference.outcome == 'success'"
-        )
+        inference_condition = "steps.cowork-inference.outcome == 'success'"
         assert (
             f"        if: ${{{{ !cancelled() && {inference_condition} && "
             f"matrix.check == '{capability}' }}}}\n"
@@ -4420,7 +4416,7 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     routing = job.split("      - name: Assert Cowork Smart Routing on then off\n", 1)[1].split(
         "      - name: ", 1
     )[0]
-    assert "steps.cowork-inference.outputs.inference-passed == 'true'" in routing
+    assert "steps.cowork-inference.outcome == 'success'" in routing
     assert "cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}" in job
     assert (
         "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}\n"

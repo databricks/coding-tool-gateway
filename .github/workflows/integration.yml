@@ -664,14 +664,12 @@ jobs:
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
           if [ '${{ matrix.check }}' = file ]; then
-            status=0
-            "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability inference-file || status=$?
-            "$UG_COWORK_PYTHON" -c 'import json, pathlib; p = pathlib.Path("${{ runner.temp }}/macos-cowork-evidence/result.json"); print("inference-passed=" + str(p.exists() and json.loads(p.read_text()).get("responseAsserted") is True).lower())' >> "$GITHUB_OUTPUT"
-            exit "$status"
+            "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability inference-file
+            exit $?
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py
       - name: Assert Cowork file read
-        if: ${{ !cancelled() && steps.cowork-inference.outputs.inference-passed == 'true' && matrix.check == 'file' }}
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'file' }}
         timeout-minutes: 19
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -710,7 +708,7 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability mcp
       - name: Assert Cowork Smart Routing on then off
-        if: ${{ !cancelled() && steps.cowork-inference.outputs.inference-passed == 'true' && matrix.source.id == 'databricks' && matrix.check == 'file' }}
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' && matrix.check == 'file' }}
         timeout-minutes: 38
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}

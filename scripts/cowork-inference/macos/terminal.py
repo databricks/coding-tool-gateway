@@ -205,6 +205,7 @@ def run_terminal(capability="inference"):
         deadline = time.monotonic() + TERMINAL_TIMEOUT_SECONDS
         file_started = False
         reported = set()
+        seen_lines = 0
         stages = {
             "UG gateway profile configured",
             "Gateway onboarding accepted",
@@ -216,12 +217,15 @@ def run_terminal(capability="inference"):
         }
         while time.monotonic() < deadline:
             if output.exists():
-                for line in output.read_text(errors="replace").splitlines():
-                    if (
+                lines = output.read_text(errors="replace").splitlines(keepends=True)
+                lines = [line.rstrip("\r\n") for line in lines if line.endswith("\n")]
+                for line in lines[seen_lines:]:
+                    starts_file = (
                         capability == "inference-file"
                         and line == "Cowork inference passed"
                         and not file_started
-                    ):
+                    )
+                    if starts_file:
                         file_started = True
                         deadline = time.monotonic() + TERMINAL_TIMEOUT_SECONDS
                     if (
@@ -229,6 +233,9 @@ def run_terminal(capability="inference"):
                     ) and line not in reported:
                         print(line, flush=True)
                         reported.add(line)
+                    if starts_file:
+                        reported.clear()
+                seen_lines = len(lines)
             if status.exists():
                 result = status.read_text().strip()
                 if result:

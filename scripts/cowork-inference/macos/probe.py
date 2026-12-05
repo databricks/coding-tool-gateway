@@ -615,11 +615,18 @@ def main(private, capability="inference", shared_app=None):
                     tasks.capture_sessions(sys.modules[__name__], task)
                 except OSError as exc:
                     report["sessionCaptureError"] = str(exc)
+            if capability == "inference" and shared_app and not report["responseAsserted"]:
+                try:
+                    report["exitCode"] = stop_app(shared_app[0])
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    report["cleanupError"] = str(exc)
+                shared_app.clear()
             save("result.json", json.dumps(report, indent=2))
             print(
                 "Cowork inference passed"
                 if report["responseAsserted"]
-                else "Cowork probe failed; see evidence"
+                else "Cowork probe failed; see evidence",
+                flush=True,
             )
         finally:
             EVIDENCE = baseline_evidence
@@ -632,10 +639,20 @@ def run_inference_file(private):
     shared_app = []
     try:
         result = main(private, "inference", shared_app)
-        return result or main(private, "file", shared_app)
+        if result:
+            return result
+        main(private, "file", shared_app)
+        report = json.loads((BASE_EVIDENCE / "file/result.json").read_text())
+        return int(any(key in report for key in ("cleanupError", "logError")))
     finally:
         if shared_app:
-            stop_app(shared_app[0])
+            pending = sys.exception()
+            try:
+                stop_app(shared_app[0])
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                if pending is None:
+                    raise
+                print("Cowork cleanup failed: " + redact(str(exc)), file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":

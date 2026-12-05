@@ -214,7 +214,18 @@ def harness(monkeypatch, tmp_path):
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
 @pytest.mark.parametrize(
-    "failure", [None, "inference", "file", "file-setup", "file-log", "cleanup"]
+    "failure",
+    [
+        None,
+        "inference",
+        "inference-log",
+        "inference-log-cleanup",
+        "inference-result-cleanup",
+        "file",
+        "file-setup",
+        "file-log",
+        "cleanup",
+    ],
 )
 def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     harness, tasks, monkeypatch, failure
@@ -224,12 +235,16 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     evidence = harness.probe.EVIDENCE
     if failure == "file-log":
         (evidence / "file/native.log").mkdir(parents=True)
+    if failure in {"inference-log", "inference-log-cleanup"}:
+        (evidence / "native.log").mkdir()
+    if failure == "inference-result-cleanup":
+        (evidence / "result.json").mkdir()
     events = []
 
     class App:
         def terminate(self):
             events.append("terminate")
-            if failure == "cleanup":
+            if failure in {"cleanup", "inference-log-cleanup", "inference-result-cleanup"}:
                 raise OSError("termination failed")
 
         def wait(self, **kwargs):
@@ -273,7 +288,11 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
         harness.probe, "process", SimpleNamespace(popen=launch, run=lambda *a, **k: None)
     )
     monkeypatch.setattr(
-        harness.probe, "sys", SimpleNamespace(platform="darwin", modules=sys.modules)
+        harness.probe,
+        "sys",
+        SimpleNamespace(
+            platform="darwin", modules=sys.modules, exception=sys.exception, stderr=sys.stderr
+        ),
     )
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
     monkeypatch.setitem(sys.modules, "tasks", tasks)
@@ -288,11 +307,24 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     monkeypatch.setattr(tasks, "run_task", run_task)
     monkeypatch.setattr(tasks, "capture_sessions", lambda *a: None)
 
-    assert harness.probe.run_inference_file(private) == (0 if failure is None else 1)
+    if failure == "inference-result-cleanup":
+        with pytest.raises(IsADirectoryError):
+            harness.probe.run_inference_file(private)
+        assert events == ["launch", "terminate"]
+        return
+    assert harness.probe.run_inference_file(private) == (
+        1
+        if failure in {"inference", "inference-log", "inference-log-cleanup", "file-log", "cleanup"}
+        else 0
+    )
     assert events == ["launch", "terminate"]
     first = json.loads((evidence / "result.json").read_text())
-    assert first["responseAsserted"] is (failure != "inference")
-    if failure != "inference":
+    assert first["responseAsserted"] is (
+        failure not in {"inference", "inference-log", "inference-log-cleanup"}
+    )
+    if failure == "inference-log-cleanup":
+        assert first["logError"] and first["cleanupError"] == "termination failed"
+    if failure not in {"inference", "inference-log", "inference-log-cleanup"}:
         second = json.loads((evidence / "file/result.json").read_text())
         assert second["responseAsserted"] is (failure is None)
         if failure == "cleanup":
@@ -1178,6 +1210,23 @@ def test_shared_terminal_keeps_a_timeout_per_phase(harness, monkeypatch, case):
         with pytest.raises(RuntimeError, match="did not finish"):
             harness.terminal.run_terminal("inference-file")
         assert clock[0] == (10 if case == "inference-timeout" else 16)
+
+
+def test_shared_terminal_reports_both_phase_results(harness, monkeypatch, capsys):
+    def open_terminal(args, **kwargs):
+        private = Path(args[-1]).parent
+        (private / "output.txt").write_text(
+            "Cowork task screen ready\nCowork inference passed\n"
+            "Cowork task screen ready\nCowork inference passed\n"
+        )
+        (private / "status.txt").write_text("0")
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=open_terminal))
+    assert harness.terminal.run_terminal("inference-file") == 0
+    console = capsys.readouterr().out
+    assert console.count("Cowork task screen ready") == 2
+    assert console.count("Cowork inference passed") == 2
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
