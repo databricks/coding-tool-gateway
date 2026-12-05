@@ -340,8 +340,7 @@ def completed_reply(replies):
 
 
 def evaluate_routing(records, children, decisions, task):
-    # Only inference success and routing structure are asserted; reply wording, and whether the
-    # parent or child chose to Read the file, are model behavior and are deliberately unchecked.
+    # Reply wording is model behavior; routing evidence requires completed inference and delegation.
     if error := first_api_error(records):
         return {"status": "failed", "error": f"Parent inference call failed: {error}"}
     messages = [row["message"] for row in records if isinstance(row.get("message"), dict)]
@@ -384,7 +383,9 @@ def evaluate_routing(records, children, decisions, task):
     completed = {
         tool_id: receipt
         for tool_id, receipt in receipts.items()
-        if receipt.get("status") == "completed" and tool_id not in incomplete
+        if receipt.get("status") == "completed"
+        and tool_id in delegation_results
+        and tool_id not in incomplete
     }
     if not completed:
         return {**failure, "error": "No completed native delegation receipt"}

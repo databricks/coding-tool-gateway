@@ -189,6 +189,91 @@ def harness(monkeypatch, tmp_path):
     return SimpleNamespace(**modules, root=tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("operation", "error", "ax_status", "recorded_operation"),
+    [
+        ("pid", "Claude window is unavailable (AX error -25204)", -25204, "pid"),
+        ("snapshot", "Claude window is unavailable", 0, "snapshot"),
+        ("private-operation", "Claude window is unavailable", 0, "other"),
+    ],
+)
+def test_accessibility_window_failure_retains_bounded_metadata(
+    harness, monkeypatch, operation, error, ax_status, recorded_operation
+):
+    # Native Accessibility is unavailable; keep the real failure-to-artifact path.
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            run=lambda args, **kwargs: subprocess.CompletedProcess(args, 1, stderr=error)
+        ),
+    )
+    with pytest.raises(RuntimeError, match="Claude window is unavailable"):
+        harness.probe.ui(operation, "private-label", "private-prompt", wait_until_enabled=False)
+    path = harness.probe.EVIDENCE / "accessibility-failures.jsonl"
+    text = path.read_text()
+    event = json.loads(text)
+    assert event["operation"] == recorded_operation
+    assert event["ax_status"] == ax_status
+    assert event["at"]
+    assert "private" not in text
+
+
+def test_accessibility_capture_failure_preserves_original_error(harness, monkeypatch):
+    monkeypatch.setattr(harness.probe, "EVIDENCE", harness.root / "missing")
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            run=lambda args, **kwargs: subprocess.CompletedProcess(
+                args, 1, stderr="Claude window is unavailable (AX error -25204)"
+            )
+        ),
+    )
+    with pytest.raises(RuntimeError) as failure:
+        harness.probe.ui("pid")
+    assert str(failure.value) == "Claude window is unavailable (AX error -25204)"
+
+
+def test_accessibility_capture_stays_bounded(harness, monkeypatch):
+    path = harness.probe.EVIDENCE / "accessibility-failures.jsonl"
+    path.write_text("x" * 16_384)
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            run=lambda args, **kwargs: subprocess.CompletedProcess(
+                args, 1, stderr="Claude window is unavailable"
+            )
+        ),
+    )
+    with pytest.raises(RuntimeError, match="Claude window is unavailable"):
+        harness.probe.ui("snapshot")
+    assert path.stat().st_size == 16_384
+
+
+def test_accessibility_capture_does_not_swallow_probe_stop(harness, monkeypatch):
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            run=lambda args, **kwargs: subprocess.CompletedProcess(
+                args, 1, stderr="Claude window is unavailable"
+            )
+        ),
+    )
+    original_open = Path.open
+
+    def open_with_stop(path, *args, **kwargs):
+        if path.name == "accessibility-failures.jsonl":
+            raise harness.probe.ProbeStopped("probe stopped")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_with_stop)
+    with pytest.raises(harness.probe.ProbeStopped, match="probe stopped"):
+        harness.probe.ui("snapshot")
+
+
 def test_configure_reads_profile_from_current_home(harness, monkeypatch):
     monkeypatch.setattr(harness.probe.Path, "home", lambda: harness.root)
     monkeypatch.setattr(harness.probe, "MCP_SERVICE", "")
@@ -1013,7 +1098,7 @@ def tasks(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("returncode", [0, 1])
-def test_routing_task_uses_cli_controls_and_a_hidden_file(
+def test_routing_task_uses_cli_controls_without_a_file(
     harness, tasks, monkeypatch, enabled, returncode
 ):
     profile = harness.root / harness.probe.DESKTOP_PROFILE
@@ -1022,7 +1107,7 @@ def test_routing_task_uses_cli_controls_and_a_hidden_file(
     profile.write_text(json.dumps({"inferenceModels": [{"name": model} for model in models]}))
     mode = "on" if enabled else "off"
 
-    # The native CLI installation is external; task preparation and its file stay real.
+    # The native CLI installation is external; task preparation stays real.
     def configure(args, **kwargs):
         assert args == [str(Path(sys.executable).parent / "ug"), "cowork-smart-routing", mode]
         return subprocess.run(
@@ -1040,8 +1125,9 @@ def test_routing_task_uses_cli_controls_and_a_hidden_file(
     assert task["routingEnabled"] is enabled
     assert task["candidates"] == models
     assert task["parentModel"] == harness.probe.MODEL
-    assert Path(task["expectedFile"]).read_text() == task["expected"]
-    assert task["expected"] not in task["prompt"]
+    assert task["prompt"] == tasks.FIXTURE["prompts"]["routing"]
+    assert not {"folder", "expectedFile", "expected"} & task.keys()
+    assert not (harness.root / "Documents/CoworkProbe").exists()
     assert (harness.probe.EVIDENCE / "routing-configure.txt").read_text() == "[REDACTED]"
 
 
@@ -1109,8 +1195,10 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
         save=harness.probe.save,
         record_wait=harness.probe.record_wait,
     )
-    # Folder interaction is covered separately; run the real evidence and activity parsers.
-    monkeypatch.setattr(tasks, "select_folder", lambda *args: None)
+    # Routing does not need a folder; run the real evidence and activity parsers.
+    monkeypatch.setattr(
+        tasks, "select_folder", lambda *args: pytest.fail("unexpected folder selection")
+    )
     with pytest.raises(RuntimeError, match="No completed native delegation receipt"):
         tasks.run_task(desktop, task, {})
     assert (harness.probe.EVIDENCE / "session.jsonl").read_text() == text
@@ -1622,15 +1710,19 @@ def test_unreadable_desktop_log_does_not_fail_successful_toggles(harness, tasks,
 
     monkeypatch.setattr(Path, "read_bytes", read_log)
     monkeypatch.setattr(tasks, "run_session_command", lambda *args, **kwargs: None)
-    monkeypatch.setattr(tasks, "run_task", lambda desktop, task, report: report.update(passed=True))
+    followups = []
+
+    def run_task(desktop, task, report):
+        followups.append(task)
+        report.update(passed=True)
+
+    monkeypatch.setattr(tasks, "run_task", run_task)
     transcript = harness.root / "parent.jsonl"
     transcript.write_text(json.dumps({"uuid": "checkpoint"}) + "\n")
-    expected_file = harness.root / "input.txt"
     task = {
         "capability": "routing",
         "startedAfter": "2020-01-01T00:00:00+00:00",
-        "prompt": "read file",
-        "expectedFile": str(expected_file),
+        "prompt": "Ask a child to say hello",
         "routerLogDirectory": str(harness.root),
     }
     report = {
@@ -1642,6 +1734,8 @@ def test_unreadable_desktop_log_does_not_fail_successful_toggles(harness, tasks,
     }
     tasks.run_session_toggles(harness.probe, task, report)
     assert all(phase["passed"] for phase in report["togglePhases"])
+    assert [phase["routingEnabled"] for phase in followups] == [False, True]
+    assert all(not {"expected", "expectedFile", "folder"} & phase.keys() for phase in followups)
     assert (
         harness.probe.EVIDENCE / "session-off/desktop-log-Library-Logs-Claude-3p-b.log"
     ).read_text() == "available"
