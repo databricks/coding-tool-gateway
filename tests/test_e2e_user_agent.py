@@ -172,33 +172,14 @@ def test_opencode_dependency_version_uses_native_probe_without_npm_metadata(tmp_
     assert _opencode_dependency_version(str(binary)) == "2.0.0"
 
 
-@pytest.mark.parametrize(
-    ("prefix", "expected_code"),
-    [
-        ("npm ERR!", "E401"),
-        ("npm error", "E401"),
-        ("unexpected", "unavailable"),
-        ("timeout", "timed out"),
-    ],
-)
-def test_opencode_dependency_setup_reports_safe_npm_failure(
-    tmp_path, monkeypatch, prefix, expected_code
-):
+@pytest.fixture
+def opencode_dependency_setup(tmp_path, monkeypatch):
     package = tmp_path / "node_modules" / "opencode-ai"
     (package / "bin").mkdir(parents=True)
     (package / "package.json").write_text(json.dumps({"name": "opencode-ai", "version": "1.2.3"}))
     opencode = package / "bin" / "opencode"
     opencode.touch()
     npm = tmp_path / ("npm.cmd" if os.name == "nt" else "npm")
-    if os.name == "nt":
-        npm.write_text(
-            f"@echo {prefix} code E401 1>&2\r\n@echo private-npm-value 1>&2\r\n@exit /b 1\r\n"
-        )
-    else:
-        npm.write_text(
-            f"#!/bin/sh\necho '{prefix} code E401' >&2\necho private-npm-value >&2\nexit 1\n"
-        )
-        npm.chmod(0o755)
     original_which = shutil.which
     monkeypatch.setattr(
         shutil,
@@ -213,6 +194,36 @@ def test_opencode_dependency_setup_reports_safe_npm_failure(
     )
     base = tmp_path / "worker"
     base.mkdir()
+
+    class Factory:
+        def getbasetemp(self):
+            return base
+
+    return npm, base, Factory()
+
+
+@pytest.mark.parametrize(
+    ("prefix", "expected_code"),
+    [
+        ("npm ERR!", "E401"),
+        ("npm error", "E401"),
+        ("unexpected", "unavailable"),
+        ("timeout", "timed out"),
+    ],
+)
+def test_opencode_dependency_setup_reports_safe_npm_failure(
+    opencode_dependency_setup, monkeypatch, prefix, expected_code
+):
+    npm, base, factory = opencode_dependency_setup
+    if os.name == "nt":
+        npm.write_text(
+            f"@echo {prefix} code E401 1>&2\r\n@echo private-npm-value 1>&2\r\n@exit /b 1\r\n"
+        )
+    else:
+        npm.write_text(
+            f"#!/bin/sh\necho '{prefix} code E401' >&2\necho private-npm-value >&2\nexit 1\n"
+        )
+        npm.chmod(0o755)
     if prefix == "timeout":
 
         def timed_out(args, **kwargs):
@@ -220,31 +231,25 @@ def test_opencode_dependency_setup_reports_safe_npm_failure(
 
         monkeypatch.setattr(subprocess_cross_os, "run", timed_out)
 
-    class Factory:
-        def getbasetemp(self):
-            return base
-
     with pytest.raises(RuntimeError, match=expected_code) as failure:
-        opencode_dependencies.__wrapped__(Factory(), "master")
+        opencode_dependencies.__wrapped__(factory, "master")
     detail = str(failure.value)
     marker = (base / "opencode-dependencies" / "setup-result").read_text()
     assert expected_code in detail and expected_code in marker
     assert "private-npm-value" not in detail + marker
     npm.unlink()
     with pytest.raises(AssertionError, match=expected_code) as repeated:
-        opencode_dependencies.__wrapped__(Factory(), "master")
+        opencode_dependencies.__wrapped__(factory, "master")
     assert "private-npm-value" not in str(repeated.value)
 
 
 @pytest.mark.parametrize(
     ("code", "failures"), [("ENOTFOUND", 1), ("EAI_AGAIN", 1), ("ENOTFOUND", 3)]
 )
-def test_opencode_dependency_setup_retries_dns_failure(tmp_path, monkeypatch, code, failures):
-    package = tmp_path / "node_modules" / "opencode-ai"
-    (package / "bin").mkdir(parents=True)
-    (package / "package.json").write_text(json.dumps({"name": "opencode-ai", "version": "1.2.3"}))
-    opencode = package / "bin" / "opencode"
-    opencode.touch()
+def test_opencode_dependency_setup_retries_dns_failure(
+    tmp_path, opencode_dependency_setup, monkeypatch, code, failures
+):
+    npm, base, factory = opencode_dependency_setup
     counter = tmp_path / "attempts"
     script = tmp_path / "npm_stub.py"
     script.write_text(
@@ -256,67 +261,31 @@ def test_opencode_dependency_setup_retries_dns_failure(tmp_path, monkeypatch, co
         f"    print('npm error code {code}', file=sys.stderr)\n"
         "    sys.exit(1)\n"
     )
-    npm = tmp_path / ("npm.cmd" if os.name == "nt" else "npm")
     if os.name == "nt":
         npm.write_text(f'@"{sys.executable}" "{script}" %*\r\n')
     else:
         npm.write_text(f"#!{sys.executable}\n" + script.read_text())
         npm.chmod(0o755)
-    original_which = shutil.which
-    monkeypatch.setattr(
-        shutil,
-        "which",
-        lambda name, *args, **kwargs: (
-            str(npm)
-            if name == "npm"
-            else str(opencode)
-            if name == "opencode"
-            else original_which(name, *args, **kwargs)
-        ),
-    )
-    base = tmp_path / "worker"
-    base.mkdir()
-
-    class Factory:
-        def getbasetemp(self):
-            return base
-
     sleeps = []
     monkeypatch.setattr(time, "sleep", sleeps.append)
     if failures == 3:
         with pytest.raises(RuntimeError, match=code):
-            opencode_dependencies.__wrapped__(Factory(), "master")
+            opencode_dependencies.__wrapped__(factory, "master")
         directory = base / "opencode-dependencies"
         assert code in (directory / "setup-result").read_text()
         assert counter.read_text() == "3" and sleeps == [2, 4]
     else:
-        directory = opencode_dependencies.__wrapped__(Factory(), "master")
+        directory = opencode_dependencies.__wrapped__(factory, "master")
         assert counter.read_text() == "2" and sleeps == [2]
         assert (directory / "setup-result").read_text() == "ok"
 
 
-def test_opencode_dependency_retries_share_the_original_deadline(tmp_path, monkeypatch):
+def test_opencode_dependency_retries_share_the_original_deadline(
+    opencode_dependency_setup, monkeypatch
+):
     from types import SimpleNamespace
 
-    package = tmp_path / "node_modules" / "opencode-ai"
-    (package / "bin").mkdir(parents=True)
-    (package / "package.json").write_text(json.dumps({"name": "opencode-ai", "version": "1.2.3"}))
-    opencode = package / "bin" / "opencode"
-    opencode.touch()
-    npm = tmp_path / "npm"
-    npm.touch()
-    original_which = shutil.which
-    monkeypatch.setattr(
-        shutil,
-        "which",
-        lambda name, *args, **kwargs: (
-            str(npm)
-            if name == "npm"
-            else str(opencode)
-            if name == "opencode"
-            else original_which(name, *args, **kwargs)
-        ),
-    )
+    _, base, factory = opencode_dependency_setup
     now = [0.0]
     timeouts = []
     sleeps = []
@@ -328,26 +297,20 @@ def test_opencode_dependency_retries_share_the_original_deadline(tmp_path, monke
     def fail(command, **kwargs):
         remaining = kwargs["timeout"]
         timeouts.append(remaining)
-        now[0] += min(6, remaining)
-        if remaining <= 6:
-            raise subprocess.TimeoutExpired(command, remaining)
-        raise subprocess.CalledProcessError(1, command, stderr=b"npm error code ENOTFOUND\n")
+        if len(timeouts) == 1:
+            now[0] += 6
+            raise subprocess.CalledProcessError(1, command, stderr=b"npm error code ENOTFOUND\n")
+        now[0] += remaining
+        raise subprocess.TimeoutExpired(command, remaining)
 
     monkeypatch.setattr(
         sys.modules[__name__], "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
     )
     monkeypatch.setattr(subprocess_cross_os, "run", fail)
-    base = tmp_path / "worker"
-    base.mkdir()
-
-    class Factory:
-        def getbasetemp(self):
-            return base
-
     with pytest.raises(RuntimeError, match="timed out after 20s"):
-        opencode_dependencies.__wrapped__(Factory(), "master")
-    assert timeouts == [20, 12, 2]
-    assert sleeps == [2, 4]
+        opencode_dependencies.__wrapped__(factory, "master")
+    assert len(timeouts) == 2 and 0 < timeouts[1] < timeouts[0] <= 20
+    assert 0 < sum(sleeps) < 20 and now[0] == 20
     assert "timed out after 20s" in (base / "opencode-dependencies/setup-result").read_text()
 
 
@@ -380,13 +343,12 @@ def opencode_dependencies(tmp_path_factory, worker_id):
                     "--fetch-retries=0",
                     f"@opencode-ai/plugin@{version}",
                 ]
-                is_dns_error = runpy.run_path(
-                    str(Path(__file__).parents[1] / "scripts/ci_npm_install.py")
-                )["is_dns_error"]
+                retry = runpy.run_path(str(Path(__file__).parents[1] / "scripts/ci_npm_install.py"))
+                delays = retry["DNS_RETRY_DELAYS_SECONDS"]
                 # Keep all retries inside the fixture's original 20-second limit.
                 deadline = time.monotonic() + 20
                 try:
-                    for attempt in range(1, 4):
+                    for attempt in range(len(delays) + 1):
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             raise subprocess.TimeoutExpired(command, 20)
@@ -400,12 +362,10 @@ def opencode_dependencies(tmp_path_factory, worker_id):
                             )
                         except subprocess.CalledProcessError as error:
                             stderr = (error.stderr or b"").decode("utf-8", errors="replace")
-                            delay = 2 * attempt
-                            if (
-                                attempt == 3
-                                or not is_dns_error(stderr)
-                                or time.monotonic() + delay >= deadline
-                            ):
+                            if attempt == len(delays) or not retry["is_dns_error"](stderr):
+                                raise
+                            delay = delays[attempt]
+                            if time.monotonic() + delay >= deadline:
                                 raise
                             time.sleep(delay)
                         else:

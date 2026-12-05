@@ -17,6 +17,7 @@ def _load_popen():
 
 
 popen = _load_popen()
+DNS_RETRY_DELAYS_SECONDS = (2, 4)
 
 
 def is_dns_error(output):
@@ -27,7 +28,7 @@ def is_dns_error(output):
 
 
 def install(command):
-    for attempt in range(1, 4):
+    for attempt in range(len(DNS_RETRY_DELAYS_SECONDS) + 1):
         dns_error = False
         with popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
             assert process.stdout is not None
@@ -38,10 +39,13 @@ def install(command):
             status = process.wait()
         if status == 0:
             return 0
-        if attempt == 3 or not dns_error:
+        if attempt == len(DNS_RETRY_DELAYS_SECONDS) or not dns_error:
             return status
-        print(f"npm DNS lookup failed; retrying install ({attempt}/3)", flush=True)
-        time.sleep(2 * attempt)
+        print(
+            f"npm DNS lookup failed; retrying install ({attempt + 1}/{len(DNS_RETRY_DELAYS_SECONDS) + 1})",
+            flush=True,
+        )
+        time.sleep(DNS_RETRY_DELAYS_SECONDS[attempt])
 
 
 if __name__ == "__main__":
