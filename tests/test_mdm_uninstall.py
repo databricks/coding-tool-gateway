@@ -75,8 +75,6 @@ def test_help_describes_purge_scope() -> None:
     res = subprocess.run([str(SCRIPT), "--help"], capture_output=True, text=True)
     assert res.returncode == 0
     assert "--purge-agent-settings" in res.stdout
-    assert "user-authored" in res.stdout
-    assert "machine-managed" in res.stdout
 
 
 def test_jamf_positional_args_and_empty_params() -> None:

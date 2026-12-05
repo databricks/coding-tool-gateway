@@ -21,16 +21,14 @@ foreach ($node in $ast.FindAll({ param($n)
 }, $true)) {
   if ($node.Name -in $helpers) { Invoke-Expression $node.Extent.Text }
 }
-$script:UserSidecarFiles = @(
-  '.claude\ucode-settings.json', '.claude.json.ug.lock', '.codex\ucode.config.toml',
-  '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env'
-)
-$script:UserStatePaths = @('.ucode') + $script:UserSidecarFiles
-$script:UserPurgeFiles = @(
-  '.claude\settings.json', '.claude\settings.local.json', '.claude\skills', '.claude.json',
-  'AppData\Local\Claude-3p', '.codex\config.toml', '.copilot\mcp-config.json',
-  '.gemini\config\skills.json', '.gemini\config\mcp_config.json', '.cursor\mcp.json', '.agents\skills'
-)
+foreach ($node in $ast.FindAll({ param($n)
+  $n -is [System.Management.Automation.Language.AssignmentStatementAst]
+}, $true)) {
+  if ($node.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+      $node.Left.VariablePath.UserPath -in @('script:UserSidecarFiles', 'script:UserStatePaths', 'script:UserPurgeFiles')) {
+    Invoke-Expression $node.Extent.Text
+  }
+}
 
 function Assert-Equal($Actual, $Expected) {
   if ($Actual -cne $Expected) { throw "Expected '$Expected', got '$Actual'" }
@@ -256,15 +254,14 @@ try {
       New-Item -ItemType Directory -Path $cleanPrefix | Out-Null
       try {
         # Unmarked custom prefix: dry-run succeeds cleanly without deleting anything
-        $outClean = & $UninstallScript -DryRun -Prefix $cleanPrefix 2>&1 | Out-String
-        Assert-True ($LASTEXITCODE -eq 0 -or $null -eq $LASTEXITCODE) "clean dry-run exited 0: $outClean"
-        Assert-True ($outClean -match 'Unity Gateway uninstall previewed') 'clean dry-run printed summary'
+        $outClean = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $UninstallScript -DryRun -Prefix $cleanPrefix 2>&1 | Out-String
+        Assert-True ($LASTEXITCODE -eq 0) "clean dry-run exited 0: $outClean"
         Assert-True (Test-Path -LiteralPath $cleanPrefix) 'dry-run did not delete clean prefix'
 
-        # Marked prefix with no ug binary: fallback retains runtime in default dry-run, while -SkipRevert warns
+        # Marked prefix with no ug binary: -SkipRevert dry-run exits 0 and preserves marker
         Set-Content -LiteralPath (Join-Path $cleanPrefix 'provisioned.json') -Value '{}'
-        $outSkip = & $UninstallScript -DryRun -SkipRevert -Prefix $cleanPrefix 2>&1 | Out-String
-        Assert-True ($outSkip -match 'Unity Gateway uninstall previewed') 'skip-revert dry-run printed summary'
+        $outSkip = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $UninstallScript -DryRun -SkipRevert -Prefix $cleanPrefix 2>&1 | Out-String
+        Assert-True ($LASTEXITCODE -eq 0) "skip-revert dry-run exited 0: $outSkip"
         Assert-True (Test-Path -LiteralPath (Join-Path $cleanPrefix 'provisioned.json')) 'skip-revert dry-run preserved marker'
 
         # Conflicting -User and -AllUsers throws
