@@ -489,8 +489,8 @@ default, relay-only token forwarding, explicit expected-model forwarding through
 and rejection of wrong/partial/unfinished responses. Forwarding checks cover present and absent
 model expectations and exclude unrelated secrets. Navigation coverage includes the
 Cowork tab, the task screen under Claude, sidebar auto-opening, and refusal to proceed
-without Scheduled, the prompt field, and Start task together. A completed follow-up's lost
-window can recover once after a recorded VM reinstall without replay; pending tasks and
+without Scheduled, the prompt field, and Start task together. A completed follow-up's routing-live
+or response snapshot can recover once after a recorded VM reinstall without replay; pending tasks and
 unrelated UI failures still fail. Failure-path component tests cover launch, cleanup, and
 evidence-write errors, signal-handler restoration, temporary credential
 removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capture errors,

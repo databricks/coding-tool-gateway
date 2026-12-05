@@ -295,9 +295,10 @@ tasks are not guessed. Windows currently runs only independent new-task cases th
 own visible-control checks; it has no corresponding same-task restore path.
 JSON snapshots preserve multiline control values. Controls wait for an enabled exact label;
 individual Accessibility timeouts retry only within the current wait's remaining budget.
-If a completed task's snapshot loses its window during a recorded VM reinstall, the harness
-waits for Desktop and reopens the original task page once without resubmitting. It still requires
-the correlated transcript and routing display; an unfinished task or another UI error fails.
+If a completed task's routing-live or response snapshot loses its window during a recorded VM
+reinstall, the harness waits for Desktop and reopens the original task page once without
+resubmitting. It still requires the correlated transcript and routing display; an unfinished
+task, unavailable task page, later activity interaction, or another UI error fails.
 Response assertions wait up to four minutes. The target model must have a unique display
 label in the generated profile so another model cannot satisfy the selection check.
 There are no whole-test retries.
