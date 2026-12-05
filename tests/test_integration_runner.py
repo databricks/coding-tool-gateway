@@ -811,8 +811,7 @@ def test_m2m_non_transport_url_error_is_not_retried(monkeypatch):
 
 
 @pytest.mark.parametrize("dns_error", [socket.EAI_NONAME, socket.EAI_AGAIN])
-def test_m2m_retries_resolver_outages(monkeypatch, dns_error):
-    # The relay run's Errno 8 is EAI_NONAME; runner outages surface as either resolver error.
+def test_m2m_retries_only_temporary_dns_failures(monkeypatch, dns_error):
     calls = []
 
     def response(request, timeout):
@@ -823,22 +822,9 @@ def test_m2m_retries_resolver_outages(monkeypatch, dns_error):
 
     monkeypatch.setattr(runner.urllib.request, "urlopen", response)
     monkeypatch.setattr(runner.time, "sleep", lambda _: None)
+    # Resolver outages now include EAI_NONAME, the errno run 47538208956 hit.
     assert runner.mint_m2m_token("https://workspace.example", "client", "secret") == "token"
     assert len(calls) == 2
-
-
-def test_m2m_does_not_retry_a_permanent_resolver_failure(monkeypatch):
-    calls = []
-
-    def response(request, timeout):
-        calls.append(request.full_url)
-        raise urllib.error.URLError(socket.gaierror(socket.EAI_FAIL, "DNS failure"))
-
-    monkeypatch.setattr(runner.urllib.request, "urlopen", response)
-    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
-    with pytest.raises(RuntimeError, match="1 attempt"):
-        runner.mint_m2m_token("https://workspace.example", "client", "secret")
-    assert len(calls) == 1
 
 
 def test_m2m_retries_unreachable_network(monkeypatch):

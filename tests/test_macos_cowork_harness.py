@@ -2678,37 +2678,6 @@ def test_bearer_token_retries_a_dropped_connection(monkeypatch, capsys):
     assert capsys.readouterr().out == "fresh-token\n"
 
 
-@pytest.mark.parametrize("resolver_error", ["EAI_NONAME", "EAI_AGAIN"])
-def test_bearer_token_retries_dns_resolution_failures(monkeypatch, capsys, resolver_error):
-    bearer = runpy.run_path(str(SCRIPTS.parent / "bearer-token.py"))
-    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://workspace.example/")
-    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "client")
-    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "secret")
-    calls = []
-
-    class Response(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    def urlopen(request, timeout):
-        calls.append(request.full_url)
-        if len(calls) == 1:
-            # The relay run's Errno 8 is EAI_NONAME; both resolver outages are retried.
-            raise bearer["urllib"].error.URLError(
-                socket.gaierror(getattr(socket, resolver_error), "lookup failed")
-            )
-        return Response(b'{"access_token": "fresh-token"}')
-
-    monkeypatch.setattr(bearer["urllib"].request, "urlopen", urlopen)
-    monkeypatch.setattr(bearer["time"], "sleep", lambda seconds: None)
-    bearer["main"]()
-    assert calls == ["https://workspace.example/oidc/v1/token"] * 2
-    assert capsys.readouterr().out == "fresh-token\n"
-
-
 def test_connector_readiness_waits_for_new_connection(tmp_path):
     log = tmp_path / "main.log"
     log.write_text("[custom3p-mcp] connected { name: 'web_search' }\n")

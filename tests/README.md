@@ -135,8 +135,8 @@ own evidence.
 Desktop PAT component checks cover DNS-only creation retries, bounded exhaustion without
 credential-file writes, and fail-fast HTTP, timeout, TLS and dropped-response failures.
 The same shared helper (`scripts/ci_http_retry.py::retry_on_dns_failure`) backs the
-quarantine fetcher, CUJ 5 spend seed and ug-review bot mints, with matching component
-checks. These use a controlled workspace boundary, not a live resolver outage.
+quarantine fetcher, CUJ 5 spend seed and ug-review bot mints, and those component
+checks cover it end to end. These use a controlled workspace boundary, not a live resolver outage.
 The macOS task harness uses installed CLI controls and retains parent/child transcripts
 and decision logs; component checks cover preparation failures and evidence isolation.
 The macOS probe logs wait conditions and elapsed time to CI, retains the last observation

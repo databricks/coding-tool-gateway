@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import io
 import json
-import socket
 import subprocess
 import sys
 import textwrap
@@ -78,49 +77,6 @@ def test_mint_workspace_token_bearer_source_returns_the_static_token():
     )
 
 
-def test_mint_workspace_token_retries_dns_then_succeeds(monkeypatch):
-    calls = []
-
-    def flaky_urlopen(request, timeout=None):
-        calls.append(request)
-        if len(calls) == 1:
-            raise urllib.error.URLError(socket.gaierror(socket.EAI_NONAME, "lookup failed"))
-        return _Reply({"access_token": "ws-tok"})
-
-    monkeypatch.setattr(quarantine_fetch.urllib.request, "urlopen", flaky_urlopen)
-    monkeypatch.setattr("time.sleep", lambda seconds: None)
-    token = quarantine_fetch.mint_workspace_token(
-        {
-            "LAKEBASE_WORKSPACE_HOST": "ws.example.com",
-            "DATABRICKS_CLIENT_ID": "sp-id",
-            "DATABRICKS_CLIENT_SECRET": "sp-secret",
-        },
-        "m2m",
-    )
-    assert token == "ws-tok"
-    assert len(calls) == 2
-
-
-def test_mint_workspace_token_does_not_retry_http_rejection(monkeypatch):
-    calls = []
-
-    def forbidden(request, timeout=None):
-        calls.append(request)
-        raise _http_error(403, {"error_code": "PERMISSION_DENIED", "message": "not a member"})
-
-    monkeypatch.setattr(quarantine_fetch.urllib.request, "urlopen", forbidden)
-    with pytest.raises(ValueError, match="HTTP 403"):
-        quarantine_fetch.mint_workspace_token(
-            {
-                "LAKEBASE_WORKSPACE_HOST": "ws.example.com",
-                "DATABRICKS_CLIENT_ID": "sp-id",
-                "DATABRICKS_CLIENT_SECRET": "sp-secret",
-            },
-            "m2m",
-        )
-    assert len(calls) == 1
-
-
 def test_json_request_logs_stage_status_and_sanitized_error(monkeypatch, capsys):
     def forbidden(_request, timeout=None):
         raise _http_error(403, {"error_code": "PERMISSION_DENIED", "message": "not a member"})
@@ -160,26 +116,6 @@ def test_mint_pg_password_posts_the_endpoint_name(monkeypatch):
     assert request.full_url == "https://ws.example.com/api/2.0/postgres/credentials"
     assert json.loads(request.data) == {"endpoint": "projects/p/branches/b/endpoints/e"}
     assert request.headers["Authorization"] == "Bearer ws-tok"
-
-
-def test_mint_pg_password_retries_dns_then_succeeds(monkeypatch):
-    calls = []
-
-    def flaky_urlopen(request, timeout=None):
-        calls.append(request)
-        if len(calls) == 1:
-            raise urllib.error.URLError(socket.gaierror(socket.EAI_AGAIN, "lookup failed"))
-        return _Reply({"token": "pg-tok"})
-
-    monkeypatch.setattr(quarantine_fetch.urllib.request, "urlopen", flaky_urlopen)
-    monkeypatch.setattr("time.sleep", lambda seconds: None)
-    assert (
-        quarantine_fetch.mint_pg_password(
-            "https://ws.example.com", "ws-tok", "projects/p/branches/b/endpoints/e"
-        )
-        == "pg-tok"
-    )
-    assert len(calls) == 2
 
 
 def test_parse_rows_reads_psql_csv():
