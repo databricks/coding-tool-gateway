@@ -995,6 +995,9 @@ header and omit the payload field; disabled Codex presets omit routing metadata 
 Codex startup checks in `test_e2e_cuj_helpers.py` replay the 0.154/0.165 prompt layouts
 and delayed hook review. The driver waits for the model/directory footer before typing;
 the early startup draft is insufficient. These offline PTY checks do not run native agents.
+Captured-screen checks in `test_integration_evidence.py` also cover Codex 0.174's
+horizontal prompt separator, rejecting missing/wrong-directory footers and intervening
+text or other separator shapes. Live latest-agent journeys still require CI validation.
 
 Agent-specific smart-routing preset component checks cover shared base presets, explicit agent mappings,
 complete per-agent validation, session precedence, and preserving the preset selector

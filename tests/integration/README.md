@@ -1634,6 +1634,10 @@ startup draft may appear before hook review; the driver handles that review thro
 the visible trust choice and starts a fresh readiness interval after onboarding.
 Offline PTY checks in `../test_e2e_cuj_helpers.py` cover the 0.154/0.165 layouts and
 delayed hook review, without running native agents or model requests.
+Captured-screen checks in `../test_integration_evidence.py` accept Codex 0.174's
+horizontal prompt separator while retaining the project-directory/footer requirement;
+missing footers, intervening text and other separator shapes remain rejected.
+These offline checks do not establish a live latest-agent pass.
 
 A fixture file contains an unpredictable value absent from the prompt. Success
 requires an assistant answer in the real agent transcript containing that value,

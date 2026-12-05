@@ -293,6 +293,32 @@ def test_codex_session_footer_accepts_the_warning_badge(change, shown):
     assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
 
 
+# Prompt/footer excerpt captured with Codex 0.174.0 in harness job 145450350822.
+_CODEX_0_174_READY = (
+    "› Ask Codex to do anything\n"
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n"
+    "  smart router ON · Auto (system.ai.gpt-6-1-sol) · project with spaces\n"
+    "  ← for agents · ? for shortcuts                                                                                   ⚠ 1 warning · f2 to view"
+)
+
+
+@pytest.mark.parametrize(
+    ("change", "shown"),
+    [
+        (None, True),
+        (("project with spaces", "other project"), False),
+        (("  smart router ON · Auto (system.ai.gpt-6-1-sol) · project with spaces\n", ""), False),
+        (("─", "-"), False),
+        (("─", "━"), False),
+        (("  smart router ON", "Waiting for startup\n  smart router ON"), False),
+        (("\n  smart router ON", "\n──\n  smart router ON"), False),
+    ],
+)
+def test_codex_session_footer_accepts_the_captured_prompt_separator(change, shown):
+    screen = _CODEX_0_174_READY.replace(*change) if change else _CODEX_0_174_READY
+    assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
+
+
 @pytest.mark.parametrize(
     "missing_message",
     ['"SMART_ROUTER_ENV_UNSET"', "'MISSING_SMART_ROUTER_ENV'", '"$(Remove-Item important.txt)"'],
