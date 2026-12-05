@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -31,6 +32,38 @@ def _run_sourced(
         text=True,
         env=env,
     )
+
+
+def _rewrite_for_sandbox(source: str, root: Path) -> str:
+    """Redirect absolute macOS system paths to a temp sandbox without touching $HOME or /private."""
+    out_lines = []
+    for line in source.splitlines(keepends=True):
+        # Leave remove()'s macOS /etc/* and /var/* canonicalization arms untouched.
+        if "/etc/*)" in line or "/var/*)" in line:
+            out_lines.append(line)
+            continue
+        rewritten = re.sub(
+            r"(?<![\w$}])(/Users/|/Library/|/etc/|/var/root|/usr/local/)",
+            lambda m: str(root) + m.group(1),
+            line,
+        )
+        out_lines.append(rewritten)
+    return "".join(out_lines)
+
+
+@pytest.fixture
+def sandbox(tmp_path: Path) -> dict[str, Path]:
+    root = tmp_path / "fs"
+    root.mkdir()
+    mocks = tmp_path / "mocks"
+    mocks.mkdir()
+    test_script = tmp_path / "macos-uninstall-sandbox.sh"
+    test_script.write_text(_rewrite_for_sandbox(SCRIPT.read_text(), root))
+    test_script.chmod(0o755)
+    _executable(mocks / "launchctl", "exit 1\n")
+    _executable(mocks / "pkgutil", "exit 1\n")
+    _executable(mocks / "plutil", "exit 1\n")
+    return {"root": root, "mocks": mocks, "script": test_script}
 
 
 def test_syntax_check() -> None:
@@ -111,11 +144,11 @@ def test_strip_rc_block_valid_dry_run_and_malformed(tmp_path: Path) -> None:
         bad_rc = tmp_path / name
         bad_rc.write_text(bad)
         res = _run_sourced(
-            f"dry_run=0; strip_rc_block {shlex.quote(str(bad_rc))}; echo warnings=$warnings"
+            f"dry_run=0; strip_rc_block {shlex.quote(str(bad_rc))}; echo failures=$failures"
         )
         assert res.returncode == 0
         assert "Malformed unity-gateway markers" in res.stderr
-        assert "warnings=1" in res.stdout
+        assert "failures=1" in res.stdout
         assert bad_rc.read_text() == bad
 
 
@@ -133,7 +166,36 @@ def test_resolve_user_home_handles_spaces(tmp_path: Path) -> None:
     assert res.stdout == "[/Users/Jane Doe]"
 
 
-def test_remove_blocks_linked_parent_and_warns_on_rm_failure(tmp_path: Path) -> None:
+def test_trusted_binary_rejects_writable_and_accepts_root_owned(tmp_path: Path) -> None:
+    mocks = tmp_path / "mocks"
+    mocks.mkdir()
+    target = tmp_path / "bin/ug"
+    target.parent.mkdir()
+    _executable(target, "exit 0\n")
+
+    # Root-owned 755 passes.
+    _executable(mocks / "stat", "printf '0 755\\n'\n")
+    ok = _run_sourced(
+        f"PATH={shlex.quote(str(mocks))}:$PATH; trusted_binary {shlex.quote(str(target))}"
+    )
+    assert ok.returncode == 0
+
+    # Group-writable 775 is rejected.
+    _executable(mocks / "stat", "printf '0 775\\n'\n")
+    bad_mode = _run_sourced(
+        f"PATH={shlex.quote(str(mocks))}:$PATH; trusted_binary {shlex.quote(str(target))}"
+    )
+    assert bad_mode.returncode != 0
+
+    # Non-root owner is rejected.
+    _executable(mocks / "stat", "printf '501 755\\n'\n")
+    bad_owner = _run_sourced(
+        f"PATH={shlex.quote(str(mocks))}:$PATH; trusted_binary {shlex.quote(str(target))}"
+    )
+    assert bad_owner.returncode != 0
+
+
+def test_remove_blocks_linked_parent_and_records_failure_on_rm_error(tmp_path: Path) -> None:
     real_dir = tmp_path / "real"
     real_dir.mkdir()
     target = real_dir / "keep.txt"
@@ -141,13 +203,13 @@ def test_remove_blocks_linked_parent_and_warns_on_rm_failure(tmp_path: Path) -> 
     link_dir = tmp_path / "linked"
     link_dir.symlink_to(real_dir)
 
-    res = _run_sourced(f"remove {shlex.quote(str(link_dir / 'keep.txt'))}; echo warnings=$warnings")
+    res = _run_sourced(f"remove {shlex.quote(str(link_dir / 'keep.txt'))}; echo failures=$failures")
     assert res.returncode == 0
     assert "linked parent" in res.stderr
-    assert "warnings=1" in res.stdout
+    assert "failures=1" in res.stdout
     assert target.exists()
 
-    # Failure in rm must warn and continue instead of aborting under set -e.
+    # Failure in rm must record failure and continue instead of aborting under set -e.
     fail_file = tmp_path / "busy.txt"
     fail_file.write_text("busy")
     mocks = tmp_path / "mocks"
@@ -156,11 +218,11 @@ def test_remove_blocks_linked_parent_and_warns_on_rm_failure(tmp_path: Path) -> 
     res2 = _run_sourced(
         f"PATH={shlex.quote(str(mocks))}:$PATH\n"
         f"remove {shlex.quote(str(fail_file))}\n"
-        'echo "continued warnings=$warnings"\n'
+        'echo "continued failures=$failures"\n'
     )
     assert res2.returncode == 0
     assert "Could not remove" in res2.stderr
-    assert "continued warnings=1" in res2.stdout
+    assert "continued failures=1" in res2.stdout
 
 
 def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
@@ -198,9 +260,9 @@ def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
     assert "warnings=1" in res_foreign.stdout
 
 
-def test_sandboxed_main_user_failure_does_not_trigger_machine_fallback(tmp_path: Path) -> None:
-    """One user failing ug revert keeps their ~/.ucode without triggering machine fallback."""
-    root = tmp_path / "fs"
+def test_sandboxed_user_failure_keeps_recovery_state_and_runtime(sandbox: dict[str, Path]) -> None:
+    """One user failing ug revert keeps their ~/.ucode and ug runtime, exits nonzero, and does not trigger machine fallback."""
+    root, mocks, test_script = sandbox["root"], sandbox["mocks"], sandbox["script"]
     alice_home = root / "Users/alice"
     (alice_home / ".ucode").mkdir(parents=True)
     (alice_home / ".ucode/state.json").write_text("{}")
@@ -220,30 +282,18 @@ def test_sandboxed_main_user_failure_does_not_trigger_machine_fallback(tmp_path:
     (root / "etc/codex").mkdir(parents=True)
     (root / "etc/codex/requirements.toml").write_text("admin = true\n")
     (root / "usr/local/bin").mkdir(parents=True)
+    ug_bin = root / "usr/local/bin/ug"
+    _executable(ug_bin, "exit 0\n")
 
-    # Redirect absolute system paths in a copy of the script to tmp_path/fs.
-    patched = SCRIPT.read_text()
-    for path_prefix in ("/Users/", "/Library/", "/etc/", "/var/root", "/usr/local/"):
-        patched = patched.replace(path_prefix, str(root) + path_prefix)
-    test_script = tmp_path / "macos-uninstall-sandbox.sh"
-    test_script.write_text(patched)
-    test_script.chmod(0o755)
-
-    mocks = tmp_path / "mocks"
-    mocks.mkdir()
     _executable(
         mocks / "id", 'if [ "$1" = -u ] && [ "$#" -eq 1 ]; then echo 0; else echo 502; fi\n'
     )
     _executable(mocks / "dscacheutil", f"printf 'name: alice\\ndir: {alice_home}\\n'\n")
-    _executable(mocks / "launchctl", "exit 1\n")
-    _executable(mocks / "pkgutil", "exit 1\n")
-    _executable(mocks / "plutil", "exit 1\n")
 
-    # Root ug succeeds; user ug fails (simulated via overridden user_command + trusted_binary).
     snippet = f"""
 source {shlex.quote(str(test_script))}
 PATH={shlex.quote(str(mocks))}:$PATH
-trusted_binary() {{ [ "$1" = {shlex.quote(str(root / "usr/local/bin/ug"))} ]; }}
+trusted_binary() {{ [ "$1" = {shlex.quote(str(ug_bin))} ]; }}
 user_command() {{
   local u=$1 h=$2; shift 2
   case "$*" in
@@ -254,14 +304,13 @@ user_command() {{
 }}
 main --user alice
 """
-    _executable(root / "usr/local/bin/ug", "exit 0\n")
-
     res = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", snippet], capture_output=True, text=True
     )
-    assert res.returncode == 0, res.stderr
-    # Alice's ~/.ucode kept because her revert failed; sidecar removed; user config preserved.
+    assert res.returncode == 1
+    # Alice's ~/.ucode and the ug binary are kept so she can retry ug revert.
     assert (alice_home / ".ucode/state.json").exists()
+    assert ug_bin.exists()
     assert not (alice_home / ".codex/ucode.config.toml").exists()
     assert (alice_home / ".codex/config.toml").exists()
     # Machine revert succeeded, so shared admin policy was NOT touched and /var/root/.ucode was cleaned.
@@ -269,14 +318,13 @@ main --user alice
     assert (root / "etc/codex/requirements.toml").exists()
     assert not (root / "var/root/.ucode").exists()
     assert not (etc_ug / "agents-state.json").exists()
-    assert "Keeping " in res.stderr and ".ucode" in res.stderr
 
 
-def test_sandboxed_machine_fallback_preserves_shared_policy_and_recovery_state(
-    tmp_path: Path,
+def test_sandboxed_machine_fallback_preserves_shared_policy_and_runtime(
+    sandbox: dict[str, Path],
 ) -> None:
-    """When machine revert cannot run, fallback keeps shared policy files and agents-state.json."""
-    root = tmp_path / "fs"
+    """When machine revert cannot run, fallback keeps shared policy, agents-state.json, and ug runtime."""
+    root, mocks, test_script = sandbox["root"], sandbox["mocks"], sandbox["script"]
     shared_claude = root / "Library/Application Support/ClaudeCode"
     shared_claude.mkdir(parents=True)
     (shared_claude / "managed-settings.json").write_text('{"admin": true}')
@@ -290,20 +338,13 @@ def test_sandboxed_machine_fallback_preserves_shared_policy_and_recovery_state(
     (root / "etc/codex").mkdir(parents=True)
     (root / "etc/codex/requirements.toml").write_text("admin = true\n")
     (root / "etc/codex/ug-model-catalog.json").write_text("{}")
+    (root / "usr/local/unity-gateway/tools").mkdir(parents=True)
     (root / "usr/local/bin").mkdir(parents=True)
+    ug_bin = root / "usr/local/bin/ug"
+    _executable(ug_bin, "exit 1\n")
 
-    patched = SCRIPT.read_text()
-    for path_prefix in ("/Users/", "/Library/", "/etc/", "/var/root", "/usr/local/"):
-        patched = patched.replace(path_prefix, str(root) + path_prefix)
-    test_script = tmp_path / "macos-uninstall-sandbox.sh"
-    test_script.write_text(patched)
-    test_script.chmod(0o755)
-
-    mocks = tmp_path / "mocks"
-    mocks.mkdir()
     _executable(mocks / "id", "echo 0\n")
     _executable(mocks / "stat", "echo root\n")
-    _executable(mocks / "pkgutil", "exit 1\n")
 
     snippet = f"""
 source {shlex.quote(str(test_script))}
@@ -314,12 +355,14 @@ main
     res = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", snippet], capture_output=True, text=True
     )
-    assert res.returncode == 0, res.stderr
-    # Shared policy files and recovery state preserved.
+    assert res.returncode == 1
+    # Shared policy files, recovery state, and ug runtime are preserved.
     assert (shared_claude / "managed-settings.json").exists()
     assert (root / "etc/codex/requirements.toml").exists()
     assert (etc_ug / "agents-state.json").exists()
     assert (root / "var/root/.ucode/state.json").exists()
+    assert ug_bin.exists()
+    assert (root / "usr/local/unity-gateway/tools").exists()
     # Strictly ug-owned files removed.
     assert not (shared_claude / "ucode-plugins").exists()
     assert not (root / "etc/codex/ug-model-catalog.json").exists()
@@ -327,9 +370,9 @@ main
     assert "Leaving shared policy file" in res.stderr
 
 
-def test_sandboxed_dry_run_leaves_files_and_purge_runs_vscode_before_sweep(tmp_path: Path) -> None:
+def test_sandboxed_dry_run_and_purge_vscode_order(sandbox: dict[str, Path], tmp_path: Path) -> None:
     """Dry-run modifies nothing; purge invokes code CLI before deleting extension directories."""
-    root = tmp_path / "fs"
+    root, mocks, test_script = sandbox["root"], sandbox["mocks"], sandbox["script"]
     alice_home = root / "Users/alice"
     ext_dir = alice_home / ".vscode/extensions/databricks.unity-gateway-1.0.0"
     ext_dir.mkdir(parents=True)
@@ -340,33 +383,23 @@ def test_sandboxed_dry_run_leaves_files_and_purge_runs_vscode_before_sweep(tmp_p
     shared_claude.mkdir(parents=True)
     (shared_claude / "managed-settings.json").write_text('{"admin": true}')
     (root / "usr/local/bin").mkdir(parents=True)
-    _executable(root / "usr/local/bin/ug", "exit 0\n")
+    ug_bin = root / "usr/local/bin/ug"
+    _executable(ug_bin, "exit 0\n")
 
-    patched = SCRIPT.read_text()
-    for path_prefix in ("/Users/", "/Library/", "/etc/", "/var/root", "/usr/local/"):
-        patched = patched.replace(path_prefix, str(root) + path_prefix)
-    test_script = tmp_path / "macos-uninstall-sandbox.sh"
-    test_script.write_text(patched)
-    test_script.chmod(0o755)
-
-    mocks = tmp_path / "mocks"
-    mocks.mkdir()
     _executable(
         mocks / "id", 'if [ "$1" = -u ] && [ "$#" -eq 1 ]; then echo 0; else echo 502; fi\n'
     )
     _executable(mocks / "dscacheutil", f"printf 'name: alice\\ndir: {alice_home}\\n'\n")
-    _executable(mocks / "launchctl", "exit 1\n")
-    _executable(mocks / "pkgutil", "exit 1\n")
-    _executable(mocks / "plutil", "exit 1\n")
+    marker = tmp_path / "code_saw_ext"
     _executable(
         mocks / "code",
-        f"[ -d {shlex.quote(str(ext_dir))} ] || exit 99\nexit 0\n",
+        f"if [ -d {shlex.quote(str(ext_dir))} ]; then touch {shlex.quote(str(marker))}; fi\nexit 0\n",
     )
 
     dry_snippet = f"""
 source {shlex.quote(str(test_script))}
 PATH={shlex.quote(str(mocks))}:$PATH
-trusted_binary() {{ [ "$1" = {shlex.quote(str(root / "usr/local/bin/ug"))} ]; }}
+trusted_binary() {{ [ "$1" = {shlex.quote(str(ug_bin))} ]; }}
 main --dry-run --purge-agent-settings --user alice
 """
     dry = subprocess.run(
@@ -376,6 +409,7 @@ main --dry-run --purge-agent-settings --user alice
     assert (alice_home / ".codex/config.toml").exists()
     assert (shared_claude / "managed-settings.json").exists()
     assert ext_dir.exists()
+    assert not marker.exists()
 
     purge_snippet = f"""
 source {shlex.quote(str(test_script))}
@@ -395,6 +429,8 @@ main --purge-agent-settings --skip-revert --user alice
         ["bash", "-euo", "pipefail", "-c", purge_snippet], capture_output=True, text=True
     )
     assert purge.returncode == 0, purge.stderr
+    assert marker.exists(), "code --uninstall-extension must run before extension dir sweep"
     assert not (alice_home / ".codex/config.toml").exists()
     assert not (shared_claude / "managed-settings.json").exists()
     assert not ext_dir.exists()
+    assert not ug_bin.exists()

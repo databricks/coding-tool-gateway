@@ -11,17 +11,19 @@ all_users=0
 users=()
 user_count=0
 warnings=0
+failures=0
 
 usage() {
   printf '%s\n' \
     'Usage: sudo macos-uninstall.sh [--dry-run] [--purge-agent-settings] [--skip-revert] [--remove-mdm-tools] [--user NAME ... | --all-users]' \
     'Default: revert selected users and machine settings, remove ug-owned files, and uninstall ug.' \
     '--purge-agent-settings deletes all listed agent settings on the device, including user-authored Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, .ucode backups, and machine-managed Claude/Codex configs.' \
-    '--skip-revert skips ug revert (preserving recovery state and shared managed files unless --purge-agent-settings is also set).' \
-    '--remove-mdm-tools also removes MDM companion tools linked into /usr/local/unity-gateway.'
+    '--skip-revert skips ug revert (preserving recovery state, shared managed files, and ug runtime unless --purge-agent-settings is also set).' \
+    '--remove-mdm-tools also removes MDM-installed companion tools (global npm @anthropic-ai/claude-code and @openai/codex under /usr/local, and symlinks into /usr/local/unity-gateway).'
 }
 
 warn() { printf 'WARNING: %s\n' "$*" >&2; warnings=$((warnings + 1)); }
+fail() { warn "$@"; failures=$((failures + 1)); }
 
 run() {
   printf '%s' "$( [ "$dry_run" -eq 1 ] && printf '[dry run] ' )"
@@ -39,10 +41,10 @@ remove() {
     esac
     parent=${path%/*}
     while [ -n "$parent" ] && [ "$parent" != / ]; do
-      if [ -L "$parent" ]; then warn "Leaving $path: linked parent $parent."; continue 2; fi
+      if [ -L "$parent" ]; then fail "Leaving $path: linked parent $parent."; continue 2; fi
       parent=${parent%/*}
     done
-    run rm -rf -- "$path" || warn "Could not remove $path."
+    run rm -rf -- "$path" || fail "Could not remove $path."
   done
 }
 
@@ -92,7 +94,7 @@ user_command() {
     "PATH=$home/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@"
 }
 
-# Do not execute a user-writable ug or uv executable as root.
+# Do not execute a user-writable ug, uv, or npm executable as root.
 trusted_binary() {
   local path=$1 dir info owner mode target count=0
   while :; do
@@ -123,16 +125,16 @@ strip_rc_block() {
   local rc=$1
   [ -f "$rc" ] && [ ! -L "$rc" ] || return 0
   if ! awk '/^# BEGIN unity-gateway/ { if (inside) exit 1; inside=1; next } /^# END unity-gateway/ { if (!inside) exit 1; inside=0 } { next } END { if (inside) exit 1 }' "$rc"; then
-    warn "Malformed unity-gateway markers in $rc; left unchanged."
+    fail "Malformed unity-gateway markers in $rc; left unchanged."
     return 0
   fi
   if grep -q '^# BEGIN unity-gateway' "$rc"; then
     if [ "$dry_run" -eq 1 ]; then
       printf '[dry run] Strip unity-gateway block from %s\n' "$rc"
     elif [ "$(uname -s)" = Darwin ]; then
-      sed -i '' '/^# BEGIN unity-gateway/,/^# END unity-gateway/d' "$rc" || warn "Could not update $rc."
+      sed -i '' '/^# BEGIN unity-gateway/,/^# END unity-gateway/d' "$rc" || fail "Could not update $rc."
     else
-      sed -i '/^# BEGIN unity-gateway/,/^# END unity-gateway/d' "$rc" || warn "Could not update $rc."
+      sed -i '/^# BEGIN unity-gateway/,/^# END unity-gateway/d' "$rc" || fail "Could not update $rc."
     fi
   fi
 }
@@ -143,7 +145,7 @@ remove_owned_desktop_plist() {
   local helper=
   [ -e "$plist" ] || [ -L "$plist" ] || return 0
   if ! command -v plutil >/dev/null 2>&1; then
-    warn "Cannot inspect $plist without plutil; leaving it untouched."
+    fail "Cannot inspect $plist without plutil; leaving it untouched."
     return 1
   fi
   helper=$(plutil -extract inferenceCredentialHelper raw -o - "$plist" 2>/dev/null || true)
@@ -196,7 +198,7 @@ main() {
     if trusted_binary "$candidate"; then root_ug=$candidate; break; fi
   done
 
-  local machine_revert_ok=0 machine_fallback=0
+  local machine_revert_ok=0 machine_fallback=0 any_user_revert_failed=0
   if [ "$skip" -eq 1 ]; then
     warn 'Revert skipped; shared agent settings may still reference ug.'
   elif [ "$dry_run" -eq 1 ]; then
@@ -216,28 +218,40 @@ main() {
       if user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && ug revert </dev/null'; then
         user_revert_ok[$i]=1
       else
-        warn "ug revert failed or ug is missing for ${valid_users[$i]}; keeping ~/.ucode recovery state unless --purge-agent-settings is set."
+        any_user_revert_failed=1
+        if [ "$purge" -eq 1 ]; then
+          warn "ug revert failed or ug is missing for ${valid_users[$i]}; continuing with --purge-agent-settings."
+        else
+          fail "ug revert failed or ug is missing for ${valid_users[$i]}; keeping ~/.ucode recovery state."
+        fi
       fi
     done
     if [ -n "$root_ug" ] && run /usr/bin/env -i HOME=/var/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin "$root_ug" revert </dev/null; then
       machine_revert_ok=1
     else
-      warn 'Machine ug revert failed or no trusted ug was found; using ownership-aware fallback.'
       machine_fallback=1
+      if [ "$purge" -eq 1 ]; then
+        warn 'Machine ug revert failed or no trusted ug was found; continuing with --purge-agent-settings.'
+      else
+        fail 'Machine ug revert failed or no trusted ug was found; using ownership-aware fallback.'
+      fi
     fi
   fi
 
-  local remove_user_ucode
+  local remove_user_ucode retained_user_state=0
   for ((i=0; i<valid_count; i++)); do
     user=${valid_users[$i]} home=${homes[$i]} uid=${uids[$i]}
     if launchctl print "gui/$uid/com.databricks.ug-codex-otel" >/dev/null 2>&1; then
-      run launchctl bootout "gui/$uid/com.databricks.ug-codex-otel" || warn "Could not unload Codex service for $user."
+      run launchctl bootout "gui/$uid/com.databricks.ug-codex-otel" || fail "Could not unload Codex service for $user."
     fi
     remove_user_ucode=0
     if [ "${user_revert_ok[$i]}" -eq 1 ] || [ "$purge" -eq 1 ]; then
       remove_user_ucode=1
     else
-      warn "Keeping $home/.ucode for $user because ug revert did not succeed."
+      if [ -e "$home/.ucode" ]; then
+        warn "Keeping $home/.ucode for $user because ug revert did not succeed."
+        retained_user_state=1
+      fi
     fi
     # Run file cleanup as the user so links in a home cannot redirect root's deletions.
     user_command "$user" "$home" /bin/sh -c '
@@ -263,33 +277,44 @@ main() {
           [ ! -e "$path" ] && [ ! -L "$path" ] || rm -rf -- "$path"
         done
       fi
-    ' sh "$remove_user_ucode" "$purge" || warn "Could not remove all user files for $user."
-    user_command "$user" "$home" /bin/sh -c '
-      if command -v uv >/dev/null 2>&1; then
-        unset UV_TOOL_DIR UV_TOOL_BIN_DIR UV_PYTHON_INSTALL_DIR
-        installed=$(uv tool list 2>/dev/null || true)
-        for package in unity-gateway ucode; do
-          printf "%s\n" "$installed" | grep -qE "^${package} " && uv tool uninstall "$package" || :
-        done
-      else
-        exit 1
-      fi
-    ' || warn "Could not run user uv cleanup for $user; check their uv tool installs."
+    ' sh "$remove_user_ucode" "$purge" || fail "Could not remove all user files for $user."
+    if [ "$remove_user_ucode" -eq 1 ]; then
+      user_command "$user" "$home" /bin/sh -c '
+        if command -v uv >/dev/null 2>&1; then
+          unset UV_TOOL_DIR UV_TOOL_BIN_DIR UV_PYTHON_INSTALL_DIR
+          installed=$(uv tool list 2>/dev/null || true)
+          for package in unity-gateway ucode; do
+            printf "%s\n" "$installed" | grep -qE "^${package} " && uv tool uninstall "$package" || :
+          done
+        else
+          exit 1
+        fi
+      ' || warn "Could not run user uv cleanup for $user; check their uv tool installs."
+    fi
   done
 
   # Remove owned Desktop MDM policy before deleting its helper directory.
+  local desktop_policy_ok=1
   if remove_owned_desktop_plist; then
     remove '/Library/Application Support/UnityGateway' '/Library/Application Support/Claude/org-plugins/ug'
   else
+    desktop_policy_ok=0
     warn 'Keeping /Library/Application Support/UnityGateway and Claude Desktop org plugin because Desktop policy could not be checked.'
   fi
   remove /etc/unitygateway/managed-settings.json /etc/codex/ug-model-catalog.json \
     '/Library/Application Support/ClaudeCode/ucode-plugins'
+  local retained_machine_state=0
   if [ "$machine_revert_ok" -eq 1 ] || [ "$purge" -eq 1 ]; then
     remove /var/root/.ucode /etc/unitygateway/agents-state.json
   else
-    [ ! -e /var/root/.ucode ] || warn 'Keeping /var/root/.ucode because machine ug revert did not succeed.'
-    [ ! -e /etc/unitygateway/agents-state.json ] || warn 'Keeping /etc/unitygateway/agents-state.json because machine ug revert did not succeed.'
+    if [ -e /var/root/.ucode ]; then
+      warn 'Keeping /var/root/.ucode because machine ug revert did not succeed.'
+      retained_machine_state=1
+    fi
+    if [ -e /etc/unitygateway/agents-state.json ]; then
+      warn 'Keeping /etc/unitygateway/agents-state.json because machine ug revert did not succeed.'
+      retained_machine_state=1
+    fi
   fi
   if [ "$purge" -eq 1 ]; then
     remove '/Library/Application Support/ClaudeCode/managed-settings.json' \
@@ -300,6 +325,7 @@ main() {
       /etc/codex/managed_config.toml /etc/codex/requirements.toml /etc/codex/config.toml; do
       if [ -e "$shared" ] || [ -L "$shared" ]; then
         warn "Leaving shared policy file $shared (revert did not run or failed; remove manually or re-run with --purge-agent-settings)."
+        retained_machine_state=1
       fi
     done
   fi
@@ -308,34 +334,65 @@ main() {
   local rc
   for rc in /etc/zshrc /etc/bashrc; do strip_rc_block "$rc"; done
 
-  local prefix=/usr/local/unity-gateway installed package bin link target
-  if trusted_binary /usr/local/bin/uv; then
-    installed=$(/usr/bin/env UV_TOOL_DIR="$prefix/tools" UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR="$prefix/python" /usr/local/bin/uv tool list 2>/dev/null || true)
-    for package in unity-gateway ucode; do
-      if printf '%s\n' "$installed" | grep -qE "^${package} "; then
-        run /usr/bin/env UV_TOOL_DIR="$prefix/tools" UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR="$prefix/python" /usr/local/bin/uv tool uninstall "$package" || true
-      fi
-    done
-  elif [ -e "$prefix/tools" ]; then
-    warn 'No trusted MDM uv found; removing the MDM tool directory directly.'
+  # Keep the ug runtime if shared policy, Desktop policy, or recovery state still depends on it.
+  local retain_runtime=0
+  if [ "$desktop_policy_ok" -eq 0 ]; then
+    retain_runtime=1
+  elif [ "$purge" -eq 0 ] && { [ "$retained_machine_state" -eq 1 ] || [ "$retained_user_state" -eq 1 ]; }; then
+    retain_runtime=1
   fi
-  remove /usr/local/bin/ug /usr/local/bin/ucode "$prefix/tools" "$prefix/python" "$prefix"/.tmp-*
-  if [ "$remove_tools" -eq 1 ]; then
-    for bin in codex codex-code-mode-host claude databricks uv; do
-      link=/usr/local/bin/$bin
-      if [ -L "$link" ]; then
-        target=$(readlink "$link")
-        case "$target" in "$prefix"/*) remove "$link" ;; *) warn "Leaving $link (not linked into $prefix)." ;; esac
-      elif [ -e "$link" ]; then warn "Leaving $link (MDM ownership cannot be established)."; fi
-    done
-    remove "$prefix"
-  elif [ -d "$prefix" ] && [ ! -L "$prefix" ]; then
-    run rmdir "$prefix" 2>/dev/null || printf 'Keeping companion files in %s\n' "$prefix"
+
+  local prefix=/usr/local/unity-gateway installed package bin link target pkg
+  if [ "$retain_runtime" -eq 1 ]; then
+    warn 'Keeping ug runtime (/usr/local/bin/ug and /usr/local/unity-gateway) because shared policy or recovery state was retained; retry ug revert or re-run with --purge-agent-settings.'
+  else
+    if trusted_binary /usr/local/bin/uv; then
+      installed=$(/usr/bin/env UV_TOOL_DIR="$prefix/tools" UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR="$prefix/python" /usr/local/bin/uv tool list 2>/dev/null || true)
+      for package in unity-gateway ucode; do
+        if printf '%s\n' "$installed" | grep -qE "^${package} "; then
+          run /usr/bin/env UV_TOOL_DIR="$prefix/tools" UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR="$prefix/python" /usr/local/bin/uv tool uninstall "$package" || true
+        fi
+      done
+    elif [ -e "$prefix/tools" ]; then
+      warn 'No trusted MDM uv found; removing the MDM tool directory directly.'
+    fi
+    remove /usr/local/bin/ug /usr/local/bin/ucode "$prefix/tools" "$prefix/python" "$prefix"/.tmp-*
+    if [ "$remove_tools" -eq 1 ]; then
+      for bin in codex codex-code-mode-host claude databricks uv; do
+        link=/usr/local/bin/$bin
+        if [ -L "$link" ]; then
+          target=$(readlink "$link")
+          case "$target" in
+            "$prefix"/*) remove "$link" ;;
+            ../lib/node_modules/@anthropic-ai/claude-code/*|*/lib/node_modules/@anthropic-ai/claude-code/*)
+              if trusted_binary /usr/local/bin/npm; then
+                run /usr/bin/env npm_config_prefix=/usr/local /usr/local/bin/npm uninstall -g @anthropic-ai/claude-code || fail 'Could not uninstall global npm @anthropic-ai/claude-code.'
+              else
+                remove "$link" /usr/local/lib/node_modules/@anthropic-ai/claude-code
+              fi
+              ;;
+            ../lib/node_modules/@openai/codex/*|*/lib/node_modules/@openai/codex/*)
+              if trusted_binary /usr/local/bin/npm; then
+                run /usr/bin/env npm_config_prefix=/usr/local /usr/local/bin/npm uninstall -g @openai/codex || fail 'Could not uninstall global npm @openai/codex.'
+              else
+                remove "$link" /usr/local/lib/node_modules/@openai/codex
+              fi
+              ;;
+            *) warn "Leaving $link (not linked into $prefix or MDM npm packages)." ;;
+          esac
+        elif [ -e "$link" ]; then warn "Leaving $link (MDM ownership cannot be established)."; fi
+      done
+      remove "$prefix"
+    elif [ -d "$prefix" ] && [ ! -L "$prefix" ]; then
+      run rmdir "$prefix" 2>/dev/null || printf 'Keeping companion files in %s\n' "$prefix"
+    fi
+    if command -v pkgutil >/dev/null 2>&1 && pkgutil --pkg-info com.databricks.unitygateway.dev >/dev/null 2>&1; then
+      run pkgutil --forget com.databricks.unitygateway.dev || fail 'Could not forget legacy package receipt.'
+    fi
   fi
-  if command -v pkgutil >/dev/null 2>&1 && pkgutil --pkg-info com.databricks.unitygateway.dev >/dev/null 2>&1; then
-    run pkgutil --forget com.databricks.unitygateway.dev || warn 'Could not forget legacy package receipt.'
-  fi
-  printf '\nUnity Gateway uninstall %s. Warnings: %s.\n' "$( [ "$dry_run" -eq 1 ] && printf 'previewed' || printf 'finished' )" "$warnings"
+  printf '\nUnity Gateway uninstall %s. Warnings: %s; failures: %s.\n' \
+    "$( [ "$dry_run" -eq 1 ] && printf 'previewed' || printf 'finished' )" "$warnings" "$failures"
+  [ "$failures" -eq 0 ] || exit 1
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

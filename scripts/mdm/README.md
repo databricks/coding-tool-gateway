@@ -144,9 +144,10 @@ back to ownership-aware direct cleanup:
 - Owned Claude Desktop MDM policy (macOS plist matching ug's helper; Windows
   `HKLM\SOFTWARE\Policies\Claude` values recorded in `ownership.json`) is removed before deleting
   the helper files.
-- Recovery state (`.ucode`, `/var/root/.ucode`, `agents-state.json`) is **retained** when revert did
-  not succeed so `ug revert` can be retried, unless `--purge-agent-settings` / `-PurgeAgentSettings`
-  is explicitly passed.
+- Recovery state (`.ucode`, `/var/root/.ucode`, `agents-state.json`) and the `ug` runtime are
+  **retained** when revert did not succeed or Desktop policy could not be removed so `ug revert`
+  can be retried without breaking referenced policy helpers, unless `--purge-agent-settings` /
+  `-PurgeAgentSettings` is explicitly passed.
 
 | macOS option | Windows parameter | Effect |
 | --- | --- | --- |
@@ -155,7 +156,7 @@ back to ownership-aware direct cleanup:
 | `--all-users` | `-AllUsers` | Select all real local user profiles. |
 | `--purge-agent-settings` | `-PurgeAgentSettings` | Delete all listed agent settings on the device: user-authored Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, `.ucode` backups, VS Code extension, and machine-managed Claude/Codex policy files. |
 | `--skip-revert` | `-SkipRevert` | Do not run `ug revert`. |
-| `--remove-mdm-tools` | `-RemoveMdmTools` | Also remove MDM companion tools (on macOS, only symlinks into the prefix; on Windows, requires a ug deployment marker inside `-Prefix`). |
+| `--remove-mdm-tools` | `-RemoveMdmTools` | Also remove MDM companion tools (on macOS, symlinks into `/usr/local/unity-gateway` and global npm `@anthropic-ai/claude-code`/`@openai/codex` under `/usr/local`; on Windows, requires a ug deployment marker inside `-Prefix`). |
 | `--help`, `-h` | — | Show macOS usage. |
 | — | `-Prefix PATH` | Override the Windows installation prefix (default `%ProgramW6432%\UnityGateway`). |
 

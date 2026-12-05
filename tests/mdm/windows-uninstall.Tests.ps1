@@ -10,8 +10,9 @@ if ($errors.Count) { throw ($errors | Out-String) }
 # Load only pure helpers; never run the uninstaller or modify machine settings in this test
 $helpers = @(
   'Test-AllowedPrefix', 'Update-MachinePathValue', 'Warn', 'Failed',
-  'Has-LinkInPath', 'Grant-AdminOwnership', 'Remove-ItemWithAclFallback',
-  'Remove-TreeSafely', 'Strip-Profile'
+  'Has-LinkInPath', 'Test-TrustedElevatedBinary', 'Grant-AdminOwnership',
+  'Remove-ItemWithAclFallback', 'Remove-TreeSafely', 'Strip-Profile',
+  'Remove-DesktopMdmPolicy'
 )
 foreach ($node in $ast.FindAll({ param($n)
   $n -is [System.Management.Automation.Language.FunctionDefinitionAst]
@@ -73,6 +74,24 @@ try {
   Assert-Equal ([IO.File]::ReadAllText($badProfile)) $badText
   Write-Output 'PASS: Strip-Profile preserves encoding without BOM and rejects malformed markers'
 
+  # Remove-DesktopMdmPolicy preserves foreign Desktop files without ownership.json
+  $absentRoot = Join-Path $dir 'absent-desktop-mdm'
+  $absentPlugin = Join-Path $dir 'absent-org-plugin'
+  Assert-True (Remove-DesktopMdmPolicy $absentRoot $absentPlugin) 'absent Desktop MDM returns true'
+  $foreignPlugin = Join-Path $dir 'foreign-org-plugin'
+  New-Item -ItemType Directory -Path $foreignPlugin | Out-Null
+  Assert-False (Remove-DesktopMdmPolicy $absentRoot $foreignPlugin) 'foreign plugin without ownership.json returns false'
+
+  # Non-numeric kind value in ownership.json reports failure without throwing
+  $badOwnerRoot = Join-Path $dir 'bad-ownership'
+  New-Item -ItemType Directory -Path $badOwnerRoot | Out-Null
+  '{"version":1,"registry":{"inferenceProvider":["databricks","not-a-number"]},"pending_registry":{}}' |
+    Set-Content -LiteralPath (Join-Path $badOwnerRoot 'ownership.json') -Encoding UTF8
+  $beforeFailures = $failures
+  Assert-False (Remove-DesktopMdmPolicy $badOwnerRoot $absentPlugin) 'non-numeric kind returns false without throwing'
+  Assert-True ($failures -eq ($beforeFailures + 1)) 'non-numeric kind increments failure'
+  Write-Output 'PASS: Remove-DesktopMdmPolicy preserves foreign plugins and handles invalid ownership records safely'
+
   # Remove-TreeSafely deletes nested tree without following junctions
   $tree = Join-Path $dir 'tree'
   $sub = Join-Path $tree 'sub'
@@ -88,6 +107,15 @@ try {
   Assert-False (Test-Path -LiteralPath $tree) 'tree removed'
   Assert-True (Test-Path -LiteralPath (Join-Path $external 'keep.txt')) 'external junction target untouched'
   Write-Output 'PASS: Remove-TreeSafely removes tree and junctions without touching target'
+
+  # Test-TrustedElevatedBinary rejects missing or user-owned temp files
+  $userExe = Join-Path $dir 'fake.exe'
+  Set-Content -LiteralPath $userExe -Value 'stub'
+  Assert-False (Test-TrustedElevatedBinary (Join-Path $dir 'missing.exe')) 'missing binary rejected'
+  if ($env:OS -eq 'Windows_NT') {
+    Assert-False (Test-TrustedElevatedBinary $userExe) 'user temp binary rejected'
+  }
+  Write-Output 'PASS: Test-TrustedElevatedBinary rejects untrusted paths'
 } finally {
   if (Test-Path -LiteralPath $dir) { Remove-Item -Recurse -Force -LiteralPath $dir -ErrorAction SilentlyContinue }
 }
