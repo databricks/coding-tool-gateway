@@ -428,7 +428,7 @@ def select_folder(desktop, task, recovery=None):
         desktop.ui("click", "Allow")
         if recovery:
             recovery.folder_grant = task["folder"]
-    # A prior Allow can survive a relaunch. Re-select the exact full path, not just its basename.
+    # The picker above selects the full path; this popup confirms the displayed folder name.
     selected = desktop.wait_for(folder_name, enabled=True, role="AXPopUpButton")
     desktop.save("folder-selected.json", selected)
 
@@ -802,7 +802,6 @@ def finish_input_preparation(
     if time.monotonic() >= recovery.deadline:
         raise RuntimeError("Cowork task deadline expired before submission")
     desktop.wait_for("Send message" if followup else "Start task", enabled=True)
-    prepared_pid = desktop.ui("pid").strip() if followup else None
     state = recovery.restart_state()
     restarted = recovery.new_restart(state)
     if capture or recovered or restarted:
@@ -819,9 +818,12 @@ def finish_input_preparation(
                 if recovery.new_restart():
                     raise RestartedTaskPage("Prepared input changed after a VM restart") from None
                 raise
-        if restarted:
-            # Acknowledge only the marker whose complete draft and context were verified.
-            recovery.acknowledge_restart(state)
+    prepared_pid = desktop.ui("pid").strip() if followup else None
+    if recovery.restart_state() != state:
+        raise RestartedTaskPage("VM restarted while binding the prepared input process")
+    if restarted:
+        # Bind the verified draft and native PID to the same observed restart checkpoint.
+        recovery.acknowledge_restart(state)
     if time.monotonic() >= recovery.deadline:
         raise RuntimeError("Cowork task deadline expired before submission")
     return prepared_pid

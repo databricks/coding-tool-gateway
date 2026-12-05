@@ -4895,7 +4895,14 @@ def test_inference_uncertain_start_does_not_adopt_unproven_old_response(
 
 
 @pytest.mark.parametrize(
-    "boundary", ["context-loss", "final-readiness", "during-verification", "partial-final-draft"]
+    "boundary",
+    [
+        "context-loss",
+        "final-readiness",
+        "during-verification",
+        "partial-final-draft",
+        "pid-relaunch",
+    ],
 )
 def test_command_real_composer_readiness_recovers_restart_before_typing(
     harness, tasks, monkeypatch, boundary
@@ -4915,7 +4922,10 @@ def test_command_real_composer_readiness_recovers_restart_before_typing(
     def native(args, **kwargs):
         if Path(args[0]).name == "desktop-ui":
             if args[1] == "pid":
-                return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
+                pid = "456" if state["faulted"] else "123"
+                if boundary == "pid-relaunch" and state["typed"] and not state["faulted"]:
+                    state.update(markers=1, faulted=True, input=text[:4])
+                return subprocess.CompletedProcess(args, 0, stdout=pid, stderr="")
             assert args[1] == "snapshot"
             state["reads"] += 1
             if state["typed"]:
@@ -4956,13 +4966,15 @@ def test_command_real_composer_readiness_recovers_restart_before_typing(
     monkeypatch.setattr(harness.probe, "vm_restarts", lambda: state["markers"])
     monkeypatch.setattr(harness.probe, "vm_restart_checkpoint", lambda: None)
     recovery = tasks.VmRestartRecovery(harness.probe, deadline=60, page=page)
-    tasks.prepare_command_input(harness.probe, "logs", "logs", page, recovery)
+    prepared_pid = tasks.prepare_command_input(harness.probe, "logs", "logs", page, recovery)
     assert recovery.recoveries == (boundary != "final-readiness")
     assert state["typed"] == (
-        2 if boundary in {"during-verification", "partial-final-draft"} else 1
+        2 if boundary in {"during-verification", "partial-final-draft", "pid-relaunch"} else 1
     )
     assert state["input"] == text and recovery.deadline == 60
     assert not recovery.new_restart()
+    if boundary == "pid-relaunch":
+        assert prepared_pid == "456"
 
 
 @pytest.mark.parametrize("operation", ["inference", "task"])
@@ -5050,13 +5062,14 @@ def test_preflight_acknowledges_only_the_checkpoint_actually_verified(harness, t
         state["markers"] = 2
 
     monkeypatch.setattr(tasks, "verify_prepared_input", verify_then_restart)
-    tasks.finish_input_preparation(
-        desktop,
-        recovery,
-        "private draft",
-        followup=False,
-        recovered=False,
-        capture=False,
-        snapshot_name="draft.json",
-    )
-    assert recovery.markers == 1 and recovery.new_restart()
+    with pytest.raises(tasks.RestartedTaskPage, match="binding the prepared input process"):
+        tasks.finish_input_preparation(
+            desktop,
+            recovery,
+            "private draft",
+            followup=False,
+            recovered=False,
+            capture=False,
+            snapshot_name="draft.json",
+        )
+    assert recovery.markers == 0 and recovery.new_restart()
