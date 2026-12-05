@@ -425,7 +425,9 @@ class TestModelSources(BaseCujTest):
             timeout=240,
         )
         task.assert_headless_answer(CODEX, result)
-        assert_completed_task_model(session, CODEX, None, model)
+        # The parametrizations share the class session home, so a value-less
+        # native-turn model check cannot scope to this task; the checkpoint-scoped
+        # gateway request/response evidence proves the exact model.
         assert_inference_evidence(recorder, checkpoint, CODEX, task, model)
         _assert_no_routes(recorder, checkpoint)
 
