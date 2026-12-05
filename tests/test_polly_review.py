@@ -278,10 +278,11 @@ def test_compose_accepts_support_row_with_slash_and_test_reference():
     assert "queue/thread" in summary.compose_review(review, STATS)
 
 
-def test_compose_accepts_parameter_ids_and_unlabelled_support_row():
+@pytest.mark.parametrize("parent", ["`test_one`.", "test_one."])
+def test_compose_accepts_parameter_ids_and_unlabelled_support_row(parent):
     review = REVIEW.replace(
         "`tests/test_a.py`\n",
-        "`tests/test_a.py`\nCases below belong to `test_one`.\n",
+        f"`tests/test_a.py`\nCases below belong to {parent}\n",
     ).replace(
         "| `test_one` | helper output | unit | keep | covers the happy path |",
         "| `[one]` | helper output | unit | keep | parameterized case |\n"
@@ -303,6 +304,18 @@ def test_compose_rejects_parameter_ids_without_a_named_parent(prose):
         summary.compose_review(review, STATS)
 
 
+@pytest.mark.parametrize("identifier", ["[tests/other.py]", "`[tests/other.py]`"])
+def test_compose_rejects_bracketed_foreign_paths(identifier):
+    review = REVIEW.replace(
+        "`tests/test_a.py`\n", "`tests/test_a.py`\nCases belong to `test_one`.\n"
+    ).replace(
+        "| `test_one` | helper output | unit | keep | covers the happy path |",
+        f"| {identifier} | helper output | unit | keep | wrong file |",
+    )
+    with pytest.raises(ValueError, match="unassessed test files"):
+        summary.compose_review(review, STATS)
+
+
 def test_compose_rejects_support_row_without_an_assessed_case():
     review = REVIEW.replace(
         "| `test_one` | helper output | unit | keep | covers the happy path |",
@@ -312,7 +325,9 @@ def test_compose_rejects_support_row_without_an_assessed_case():
         summary.compose_review(review, STATS)
 
 
-@pytest.mark.parametrize("path", ["tests/other.py", "/tmp/tests/other.py queue/thread"])
+@pytest.mark.parametrize(
+    "path", ["tests/other.py", "/tmp/tests/other.py queue/thread", "integration/test_flow"]
+)
 def test_compose_rejects_other_test_path_with_test_reference(path):
     review = REVIEW.replace(
         "### Scope",
