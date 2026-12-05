@@ -317,27 +317,33 @@ end run"""
 def open_task_page(desktop, task_page):
     task_label = task_page.removesuffix(" - Claude")
     snapshot = desktop.wait_for((task_page, task_label, NEW_TASK_PAGE, "Show sidebar"))
-    on_task = matches_labels(snapshot, task_page, role="AXWebArea")
-    if not on_task:
-        if matches_labels(snapshot, "Show sidebar", enabled=True, role="AXButton"):
-            pointer_click(desktop, "AXButton", "Show sidebar")
-        snapshot = desktop.wait_for(task_label, enabled=True, role="AXButton")
-        candidates = [
-            row
-            for row in json.loads(snapshot)
-            if len(row) == 7 and row[0] == "AXButton" and row[-2] == "1" and task_label in row[1:5]
-        ]
-        if len(candidates) != 1:
-            raise RuntimeError("Could not uniquely identify the original Cowork task")
-        pointer_click(desktop, "AXButton", task_label)
+    if matches_labels(snapshot, task_page, role="AXWebArea"):
+        return snapshot
+    if matches_labels(snapshot, "Show sidebar", enabled=True, role="AXButton"):
+        pointer_click(desktop, "AXButton", "Show sidebar")
+    snapshot = desktop.wait_for(task_label, enabled=True, role="AXButton")
+    candidates = [
+        row
+        for row in json.loads(snapshot)
+        if len(row) == 7 and row[0] == "AXButton" and row[-2] == "1" and task_label in row[1:5]
+    ]
+    if len(candidates) != 1:
+        raise RuntimeError("Could not uniquely identify the original Cowork task")
+    pointer_click(desktop, "AXButton", task_label)
     return desktop.wait_for(task_page, role="AXWebArea")
 
 
-def type_followup(desktop, text, *, task_page):
+def type_followup(desktop, text, *, task_page, record=lambda boundary: None):
+    record("navigation-start")
     open_task_page(desktop, task_page)
-    pointer_click(desktop, "AXTextArea", "Write your prompt to Claude", task_page=task_page)
+    record("navigation-ready")
+    pointer_click(
+        desktop, "AXTextArea", "Write your prompt to Claude", task_page=task_page, record=record
+    )
+    record("input-start")
     if text.startswith("/"):
         keyboard(desktop, "text", text)
+        record("input-entered")
         return
     result = process.run(
         ["/usr/bin/pbcopy"],
@@ -349,15 +355,20 @@ def type_followup(desktop, text, *, task_page):
     if result.returncode:
         raise RuntimeError("Could not copy the follow-up prompt: " + result.stderr.strip())
     keyboard(desktop, "paste")
+    record("input-entered")
 
 
-def pointer_click(desktop, role, label, *, task_page=None, prepared_pid=None):
+def pointer_click(
+    desktop, role, label, *, task_page=None, prepared_pid=None, record=lambda boundary: None
+):
     if prepared_pid is None:
+        record("readiness-start")
         if role == "AXTextArea" and label == "Write your prompt to Claude":
             desktop.wait_for_followup_prompt(task_page=task_page)
         else:
             desktop.wait_for(label, enabled=True)
         prepared_pid = desktop.ui("pid").strip()
+        record("composer-ready")
     result = process.run(
         [
             str(desktop.TEMP / "desktop-pointer"),
@@ -374,6 +385,7 @@ def pointer_click(desktop, role, label, *, task_page=None, prepared_pid=None):
     )
     if result.returncode:
         raise NativeInputError("Native mouse click failed: " + result.stderr.strip())
+    record("composer-focused")
 
 
 def select_folder(desktop, task, recovery=None):
@@ -777,7 +789,15 @@ def wait_for_inference(desktop, report, recovery):
 
 
 def finish_input_preparation(
-    desktop, recovery, text, *, followup, recovered, capture, snapshot_name
+    desktop,
+    recovery,
+    text,
+    *,
+    followup,
+    recovered,
+    capture,
+    snapshot_name,
+    record=lambda boundary: None,
 ):
     if time.monotonic() >= recovery.deadline:
         raise RuntimeError("Cowork task deadline expired before submission")
@@ -786,8 +806,10 @@ def finish_input_preparation(
     state = recovery.restart_state()
     restarted = recovery.new_restart(state)
     if capture or recovered or restarted:
+        record("snapshot-start")
         snapshot = desktop.ui("snapshot")
         desktop.save(snapshot_name, snapshot)
+        record("snapshot-finish")
         if recovery.restart_state() != state:
             raise RestartedTaskPage("VM restarted during input verification")
         if recovered or restarted:
@@ -805,7 +827,7 @@ def finish_input_preparation(
     return prepared_pid
 
 
-def prepare_task_input(desktop, task, report, recovery):
+def prepare_task_input(desktop, task, report, recovery, record=lambda boundary: None):
     recovered = False
     while True:
         try:
@@ -816,7 +838,9 @@ def prepare_task_input(desktop, task, report, recovery):
                     select_folder(desktop, task, recovery)
                     report["folderSelected"] = True
                 if task.get("followup"):
-                    type_followup(desktop, task["prompt"], task_page=task["taskPage"])
+                    type_followup(
+                        desktop, task["prompt"], task_page=task["taskPage"], record=record
+                    )
                 else:
                     desktop.wait_for(NEW_TASK_PAGE, role="AXWebArea")
                     desktop.ui("type", "Write your prompt to Claude", task["prompt"])
@@ -835,12 +859,14 @@ def prepare_task_input(desktop, task, report, recovery):
             recovered = True
 
 
-def prepare_command_input(desktop, action, name, task_page, recovery):
+def prepare_command_input(desktop, action, name, task_page, recovery, record=lambda boundary: None):
     recovered = False
     while True:
         try:
             with recovery.budget():
-                type_followup(desktop, f"/smart-router {action}", task_page=task_page)
+                type_followup(
+                    desktop, f"/smart-router {action}", task_page=task_page, record=record
+                )
                 prepared_pid = finish_input_preparation(
                     desktop,
                     recovery,
@@ -849,6 +875,7 @@ def prepare_command_input(desktop, action, name, task_page, recovery):
                     recovered=recovered,
                     capture=True,
                     snapshot_name=f"{name}-before-ui.json",
+                    record=record,
                 )
             return prepared_pid
         except (RuntimeError, subprocess.TimeoutExpired) as error:
@@ -863,7 +890,7 @@ def run_task(desktop, task, report, deadline=None):
 
 def _run_task(desktop, task, report, deadline, record):
     recovery = VmRestartRecovery(desktop, deadline, task.get("taskPage") or NEW_TASK_PAGE)
-    prepared_pid = prepare_task_input(desktop, task, report, recovery)
+    prepared_pid = prepare_task_input(desktop, task, report, recovery, record=record)
     if time.monotonic() >= recovery.deadline:
         raise RuntimeError("Cowork task deadline expired before submission")
     started = time.monotonic()
@@ -971,11 +998,12 @@ def run_session_command(desktop, transcript, action, expected, name="command", *
 def _run_session_command(desktop, transcript, action, expected, name, task_page, record):
     before = session_evidence["read_records"](transcript)
     recovery = VmRestartRecovery(desktop, page=task_page)
-    prepared_pid = prepare_command_input(desktop, action, name, task_page, recovery)
+    prepared_pid = prepare_command_input(desktop, action, name, task_page, recovery, record=record)
     deadline = min(time.monotonic() + 60, recovery.deadline)
     recovery.deadline = deadline
     if time.monotonic() >= deadline:
         raise RuntimeError("Command deadline expired before submission")
+    record("send-start")
     try:
         with recovery.budget():
             pointer_click(desktop, "AXButton", "Send message", prepared_pid=prepared_pid)
