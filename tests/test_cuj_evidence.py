@@ -343,9 +343,9 @@ def _claude_rows(rows):
 
 
 @pytest.mark.parametrize(
-    "parts,ended",
+    "parts,stop_reason,ended",
     [
-        ([{"type": "text", "text": "done"}], True),
+        ([{"type": "text", "text": "done"}], "end_turn", True),
         (
             [
                 {
@@ -355,18 +355,20 @@ def _claude_rows(rows):
                     "input": {"message": "x"},
                 }
             ],
+            None,
             True,
         ),
-        ([{"type": "tool_use", "id": "t", "name": "Read", "input": {}}], False),
-        ([{"type": "text", "text": "  "}], False),
+        ([{"type": "tool_use", "id": "t", "name": "Read", "input": {}}], "end_turn", False),
+        ([{"type": "text", "text": "  "}], "end_turn", False),
+        ([{"type": "text", "text": "let me delegate"}], None, False),
     ],
 )
-def test_claude_turn_ended_requires_an_end_signal(parts, ended):
+def test_claude_turn_ended_requires_an_end_signal(parts, stop_reason, ended):
     from tests.integration.utils.evidence import _claude_turn_ended
 
     records = _claude_rows([{"type": "text", "text": "prompt placeholder"}])
     records[-1]["message"]["content"] = parts
-    records[-1]["message"]["stop_reason"] = "end_turn" if ended else None
+    records[-1]["message"]["stop_reason"] = stop_reason
     assert _claude_turn_ended(records) is ended
 
 

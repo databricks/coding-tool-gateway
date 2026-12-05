@@ -215,7 +215,7 @@ def _assert_copilot_inference(recorder, checkpoint, task, model, models):
         assert_served(recorder, served, model)
 
 
-def _assert_copilot_selection(session, task, model, models, *, exclude=frozenset()):
+def _assert_copilot_selection(session, model, models, *, exclude=frozenset()):
     records = [
         records
         for path, records in agent_sessions(session, COPILOT).items()
@@ -355,7 +355,6 @@ class TestModelSources(BaseCujTest):
         assert_completed_task_model(session, COPILOT, None, SOURCE_COPILOT_DEFAULT_MODEL)
         _assert_copilot_selection(
             session,
-            task,
             SOURCE_COPILOT_DEFAULT_MODEL,
             expected_models,
             exclude=copilot_sessions,
@@ -455,7 +454,7 @@ class TestModelSources(BaseCujTest):
             COPILOT, "--model", model, "-p", task.prompt, *COPILOT_HEADLESS_FLAGS, timeout=240
         )
         task.assert_headless_answer(COPILOT, result)
-        _assert_copilot_selection(session, task, model, models, exclude=copilot_sessions)
+        _assert_copilot_selection(session, model, models, exclude=copilot_sessions)
         _assert_copilot_inference(recorder, checkpoint, task, model, models)
         _assert_no_routes(recorder, checkpoint)
         assert_no_session_registry_left(session)
