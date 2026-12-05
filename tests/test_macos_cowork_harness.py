@@ -4900,6 +4900,8 @@ def _exercise_command_window_restart(
     reopen_seconds=0,
     probe_deadline=None,
     reopen_visible=True,
+    send_seconds=0,
+    receipt_at=None,
 ):
     transcript = harness.root / "session.jsonl"
     transcript.write_text("")
@@ -4930,11 +4932,18 @@ def _exercise_command_window_restart(
 
     def send(*args, **kwargs):
         sends.append(action)
-        state.update(submitted=True, restarts=0 if defect == "no-restart" else 1)
+        state.update(
+            submitted=True, restarts=0 if defect == "no-restart" or lost_window is None else 1
+        )
+        state["now"] += min(send_seconds, desktop.ui_deadline - state["now"])
 
     def snapshot(*args, **kwargs):
+        if args and args[0] == "pid":
+            return "123"
         if not state["submitted"]:
             return "[]"
+        if lost_window is None:
+            return visible
         state["reads"] += 1
         if lost_window == "visibility-poll" and state["reads"] == 1:
             return json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])
@@ -4960,7 +4969,13 @@ def _exercise_command_window_restart(
     monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
     monkeypatch.setattr(tasks, "pointer_click", send)
     monkeypatch.setitem(
-        tasks.session_evidence, "read_records", lambda _: completed if state["submitted"] else []
+        tasks.session_evidence,
+        "read_records",
+        lambda _: (
+            completed
+            if state["submitted"] and (receipt_at is None or state["now"] >= receipt_at)
+            else []
+        ),
     )
     monkeypatch.setattr(
         tasks,
@@ -4982,6 +4997,9 @@ def _exercise_command_window_restart(
     if (
         defect
         or not reopen_visible
+        or receipt_at is not None
+        and probe_deadline is not None
+        and receipt_at >= probe_deadline
         or probe_deadline is not None
         and probe_deadline < reopen_seconds
     ):
@@ -5001,6 +5019,10 @@ def _exercise_command_window_restart(
     assert sends == [action]
     events = (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
     assert output not in events and f"/smart-router {action}" not in events
+    if lost_window is None:
+        assert not recoveries
+        assert state["now"] == min(receipt_at, probe_deadline)
+        return
     if defect in {"no-restart", "wrong-output", "inference", "other-error"}:
         assert not recoveries
     else:
@@ -5106,6 +5128,7 @@ def test_inference_uncertain_start_does_not_adopt_unproven_old_response(
         "during-verification",
         "partial-final-draft",
         "pid-relaunch",
+        "pid-swap",
     ],
 )
 def test_command_real_composer_readiness_recovers_restart_before_typing(
@@ -5127,8 +5150,14 @@ def test_command_real_composer_readiness_recovers_restart_before_typing(
         if Path(args[0]).name == "desktop-ui":
             if args[1] == "pid":
                 pid = "456" if state["faulted"] else "123"
-                if boundary == "pid-relaunch" and state["typed"] and not state["faulted"]:
-                    state.update(markers=1, faulted=True, input=text[:4])
+                if (
+                    boundary in {"pid-relaunch", "pid-swap"}
+                    and state["typed"]
+                    and not state["faulted"]
+                ):
+                    state["faulted"] = True
+                    if boundary == "pid-relaunch":
+                        state.update(markers=1, input=text[:4])
                 return subprocess.CompletedProcess(args, 0, stdout=pid, stderr="")
             assert args[1] == "snapshot"
             state["reads"] += 1
@@ -5170,6 +5199,12 @@ def test_command_real_composer_readiness_recovers_restart_before_typing(
     monkeypatch.setattr(harness.probe, "vm_restarts", lambda: state["markers"])
     monkeypatch.setattr(harness.probe, "vm_restart_checkpoint", lambda: None)
     recovery = tasks.VmRestartRecovery(harness.probe, deadline=60, page=page)
+    if boundary == "pid-swap":
+        with pytest.raises(RuntimeError, match="process changed while verifying"):
+            tasks.prepare_command_input(harness.probe, "logs", "logs", page, recovery)
+        assert state["markers"] == 0 and recovery.recoveries == 0
+        assert state["typed"] == 1 and state["input"] == text
+        return
     prepared_pid = tasks.prepare_command_input(harness.probe, "logs", "logs", page, recovery)
     assert recovery.recoveries == (boundary != "final-readiness")
     assert state["typed"] == (
@@ -5440,3 +5475,19 @@ def test_reopen_episode_uses_existing_vm_grace_without_renewal(
     assert state["now"] == min(owner_seconds, harness.probe.VM_RESTART_GRACE_SECONDS)
     assert set(seen_budgets) == {state["now"]}
     assert recovery.deadline == owner_seconds
+
+
+@pytest.mark.parametrize("probe_deadline", [50, 200])
+def test_command_receipt_budget_starts_after_single_send_attempt(
+    harness, tasks, monkeypatch, probe_deadline
+):
+    _exercise_command_window_restart(
+        harness,
+        tasks,
+        monkeypatch,
+        "logs",
+        None,
+        probe_deadline=probe_deadline,
+        send_seconds=20,
+        receipt_at=70,
+    )

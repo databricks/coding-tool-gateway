@@ -841,6 +841,7 @@ def finish_input_preparation(
         raise RuntimeError("Cowork task deadline expired before submission")
     desktop.wait_for("Send message" if followup else "Start task", enabled=True)
     state = recovery.restart_state()
+    initial_pid = desktop.ui("pid").strip() if followup else None
     restarted = recovery.new_restart(state)
     if capture or recovered or restarted:
         record("snapshot-start")
@@ -859,6 +860,8 @@ def finish_input_preparation(
     prepared_pid = desktop.ui("pid").strip() if followup else None
     if recovery.restart_state() != state:
         raise RestartedTaskPage("VM restarted while binding the prepared input process")
+    if initial_pid != prepared_pid:
+        raise RuntimeError("Desktop process changed while verifying prepared input")
     if restarted and restore_model:
         raise RestartedTaskPage("VM restart requires restoring the selected task model")
     if restarted:
@@ -1066,17 +1069,20 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
     recovery = VmRestartRecovery(desktop, page=task_page)
     operation_deadline = recovery.deadline
     prepared_pid = prepare_command_input(desktop, action, name, task_page, recovery, record=record)
-    deadline = min(time.monotonic() + 60, recovery.deadline)
-    recovery.deadline = deadline
-    if time.monotonic() >= deadline:
+    if time.monotonic() >= operation_deadline:
         raise RuntimeError("Command deadline expired before submission")
     record("send-start")
+    submission_uncertain = False
     try:
         with recovery.budget():
             pointer_click(desktop, "AXButton", "Send message", prepared_pid=prepared_pid)
     except (RuntimeError, subprocess.TimeoutExpired) as error:
         if not recovery.transient(error):
             raise
+        submission_uncertain = True
+    deadline = min(time.monotonic() + 60, operation_deadline)
+    recovery.deadline = deadline
+    if submission_uncertain:
         record("submission-uncertain")
     record("submitted")
     command = None

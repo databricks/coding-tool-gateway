@@ -343,10 +343,11 @@ same owner deadline. The episode allowance is fixed and is not renewed by later 
 restoration needs a fresh marker; another distinct restart during reopening is tracked too. `phase-timing.jsonl` records fixed
 `vm-recovery`, `vm-navigation-restart` and `submission-uncertain` events without input text.
 Task results also report the number of successful UI reopens. Command receipt polling keeps its
-60-second limit. After a valid receipt, native observation/reopening uses the original fixed
+60-second limit after the single dispatch attempt, still capped by the original owner deadline.
+After a valid receipt, native observation/reopening uses the original fixed
 probe budget; the 15-second output polling window starts after the first ready snapshot and
 is never renewed during later recovery. Final readiness and complete-draft
-verification share one check: a pre-submission marker is acknowledged only for the stable
+verification bracket the snapshot with stable native PID reads before Send and share one check: a pre-submission marker is acknowledged only for the stable
 checkpoint actually verified. Markers arriving during or after verification remain actionable.
 Unmarked native inference snapshot timeouts can settle through read-only polls within the
 original deadline, without navigation or another Start.

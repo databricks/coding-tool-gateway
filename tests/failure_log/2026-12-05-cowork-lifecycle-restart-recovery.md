@@ -66,3 +66,9 @@ generic unmarked RuntimeErrors; context and recovery-navigation failures remain 
 A reopen episode uses the existing 120-second VM grace capped by its original owner deadline,
 without renewal for new markers. This supports the observed 61-second relaunch while bounding
 a permanently unavailable desktop and retaining its native error as the failure cause.
+
+Command receipt polling starts its original 60-second window after the single dispatch
+attempt; dispatch and polling both retain the original outer deadline. A 20-second Send
+with receipt at 70 seconds succeeds under a 200-second owner, while a 50-second owner fails.
+Native PID reads bracket draft verification; a PID-only replacement without a new VM marker
+fails closed before Send rather than returning a process unbound to the verified snapshot.
