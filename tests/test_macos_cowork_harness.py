@@ -18,7 +18,28 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos"
 redact = runpy.run_path(str(SCRIPTS / "diagnostics.py"))["redact"]
-matches_labels = runpy.run_path(str(SCRIPTS / "controls.py"))["matches_labels"]
+controls = runpy.run_path(str(SCRIPTS / "controls.py"))
+matches_labels = controls["matches_labels"]
+claude_unavailable_details = controls["claude_unavailable_details"]
+
+
+@pytest.mark.parametrize(
+    ("error", "details"),
+    [
+        ("Claude window is unavailable", ("window", 0)),
+        ("Claude window is unavailable (AX error -25204)", ("window", -25204)),
+        ("Claude window is unavailable (AX error 0)", ("window", 0)),
+        ("Claude window is unavailable (AX error 123456789012)", None),
+        ("Claude process is unavailable", ("process", 0)),
+        ("Claude process is unavailable (AX error -25204)", ("process", -25204)),
+        ("Control unavailable: Show sidebar", None),
+        ("Accessibility service is unavailable", None),
+        ("Claude window is unavailable (AX error -25204) extra", None),
+        ("AXPress failed for Show sidebar: -25204", None),
+    ],
+)
+def test_claude_unavailable_details(error, details):
+    assert claude_unavailable_details(error) == details
 
 
 def test_desktop_evidence_redacts_credentials_and_preserves_diagnostics(monkeypatch):
@@ -1363,14 +1384,73 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
     ("restart", "failures", "error", "status", "task_page", "recovers"),
     [
         ("during", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", True),
+        (
+            "during",
+            (2,),
+            "Claude window is unavailable (AX error -25204)",
+            "passed",
+            "Invoice - Claude",
+            True,
+        ),
         ("during", (3,), "Claude process is unavailable", "passed", "Invoice - Claude", True),
+        (
+            "during",
+            (2,),
+            "Accessibility service is unavailable",
+            "passed",
+            "Invoice - Claude",
+            False,
+        ),
+        ("none", (2,), "Accessibility service is unavailable", "passed", "Invoice - Claude", False),
+        (
+            "during",
+            (2,),
+            "Accessibility service is unavailable",
+            "pending",
+            "Invoice - Claude",
+            False,
+        ),
+        ("during", (2,), "Accessibility service is unavailable", "passed", None, False),
         ("submit", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", True),
         ("prior", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", False),
         ("none", (2,), "Claude window is unavailable", "passed", "Invoice - Claude", False),
         ("none", (3,), "Claude process is unavailable", "passed", "Invoice - Claude", False),
         ("during", (2,), "Claude window is unavailable", "pending", "Invoice - Claude", False),
         ("during", (2,), "Accessibility permission denied", "passed", "Invoice - Claude", False),
+        (
+            "during",
+            (2,),
+            "AXPress failed for Show sidebar: -25204",
+            "passed",
+            "Invoice - Claude",
+            False,
+        ),
+        (
+            "during",
+            (2,),
+            "wrapped: Claude window is unavailable (AX error -25204) extra",
+            "passed",
+            "Invoice - Claude",
+            False,
+        ),
+        (
+            "none",
+            (2,),
+            "Claude window is unavailable (AX error -25204)",
+            "passed",
+            "Invoice - Claude",
+            False,
+        ),
+        (
+            "during",
+            (2,),
+            "Claude window is unavailable (AX error -25204)",
+            "pending",
+            "Invoice - Claude",
+            False,
+        ),
         ("during", (2,), "Claude window is unavailable", "passed", None, False),
+        ("during", (2,), "Claude window is unavailable (AX error -25204)", "passed", None, False),
         ("during", (2, 3), "Claude window is unavailable", "passed", "Invoice - Claude", False),
     ],
 )
@@ -1439,8 +1519,9 @@ def test_completed_followup_recovers_a_snapshot_only_after_vm_restart(
         assert display_checks == [True]
         assert (desktop.EVIDENCE / "routing-live-1-ui.json").read_text() == snapshot
     else:
-        with pytest.raises(RuntimeError, match=error):
+        with pytest.raises(RuntimeError) as failure:
             tasks.run_task(desktop, task, report)
+        assert str(failure.value) == error
         assert not report.get("passed", False)
     assert submitted == ["Send message"]
 
