@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextvars
 import re
+import sys
 import threading
 import time
 from collections.abc import Iterable, Mapping
@@ -261,6 +262,36 @@ def _probe(
         _HTTP_TRACE.reset(trace_token)
 
 
+def _probe_wait_site(probe: threading.Thread) -> str:
+    """Identify a blocked network operation without retaining stack contents or locals."""
+    frame = None
+    try:
+        if probe.ident is None or not probe.is_alive():
+            return "not-running"
+        frame = sys._current_frames().get(probe.ident)
+        for _ in range(64):
+            if frame is None:
+                break
+            site = f"{frame.f_globals.get('__name__')}.{frame.f_code.co_name}"
+            if site in {
+                "socket.getaddrinfo",
+                "socket.create_connection",
+                "socket.readinto",
+                "ssl.do_handshake",
+                "ssl.read",
+                "httpcore._backends.sync.read",
+                "httpcore._backends.sync.write",
+            }:
+                return site
+            frame = frame.f_back
+    except Exception:
+        # Stack inspection can be denied by an audit hook; keep the original timeout.
+        pass
+    finally:
+        del frame
+    return "unavailable"
+
+
 @metrics.timed(
     metrics.ROUTE_VALIDATION_DURATION_MS, reason_result=True, continued_with_fallback=True
 )
@@ -282,7 +313,9 @@ def _check_route_options(
     probe.join(VALIDATION_TIMEOUT_SECONDS)
     payload, reason = outcome.get("response", (None, ROUTE_VALIDATION_TIMED_OUT))
     diagnostics = (
-        timings.summary() if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON else None
+        f"{timings.summary()}, probe_wait={_probe_wait_site(probe)}"
+        if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON
+        else None
     )
     return payload, diagnostics, reason
 
