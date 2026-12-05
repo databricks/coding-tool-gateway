@@ -213,6 +213,14 @@ def test_wait_for_task_default_still_asserts_parent_answer():
     assert task.asserted
 
 
+def test_wait_for_task_requires_a_predicate_for_a_relaxed_task():
+    terminal = _TaskWaitTerminal(None, ["ready"])
+    task = _Task()
+    task.value = None
+    with pytest.raises(AssertionError, match="must supply a completion predicate"):
+        terminal.wait_for_task(task)
+
+
 def test_wait_for_task_custom_evidence_does_not_hide_api_errors():
     terminal = _TaskWaitTerminal(None, ["unexpected status 401"])
     with pytest.raises(AssertionError, match="terminal API error"):

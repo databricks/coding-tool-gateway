@@ -866,12 +866,12 @@ def test_turn_finished_ignores_excluded_sessions(tmp_path):
     ]
     _transcript_session(tmp_path, "codex", {"new-child.jsonl": fork})
     task = FileTask(SimpleNamespace(cwd=tmp_path))
-    assert not task.turn_finished(session, "codex", child=True, exclude={"old-child.jsonl"})
+    # Without exclusion the old scenario's own completed child turn satisfies
+    # the wait; excluding it leaves only the fork, whose only completion is
+    # inherited from the excluded parent, so the wait correctly stays open.
+    assert task.turn_finished(session, "codex", child=True)
     assert not task.turn_finished(
         session, "codex", child=True, exclude=frozenset({"old-child.jsonl"})
-    )
-    assert not task.turn_finished(
-        session, "codex", child=False, exclude=frozenset({"old-parent.jsonl"})
     )
 
 

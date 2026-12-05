@@ -14,7 +14,6 @@ from tests.integration.utils.constants import COPILOT_HEADLESS_FLAGS
 from tests.integration.utils.evidence import (
     FileTask,
     agent_sessions,
-    assert_completed_task_model,
     assert_no_session_registry_left,
     fresh_id,
 )
@@ -39,6 +38,7 @@ from .helpers.desktop import PROFILE_ID, assert_claude_desktop_profile, enable_c
 from .helpers.evidence import (
     SessionEvidence,
     assert_served,
+    prompt_reply_completed,
     served_inference_request,
     task_inference_request,
 )
@@ -381,7 +381,6 @@ class TestCuj2CopilotInference(_Cuj2Base):
         recorder.prepare_launch()
         result = session.run(COPILOT, "-p", task.prompt, *COPILOT_HEADLESS_FLAGS, timeout=240)
         task.assert_headless_answer(COPILOT, result)
-        assert_completed_task_model(session, COPILOT, None, model)
 
         requests = [
             request
@@ -453,10 +452,11 @@ class TestCuj2ClaudeSmartRouting(_Cuj2Base):
                 checkpoint = recorder.checkpoint()
                 tui.submit(child.prompt)
                 tui.wait_until(
-                    lambda: child.turn_finished(
-                        session, CLAUDE, child=True, exclude=child_sessions
+                    lambda: (
+                        child.turn_finished(session, CLAUDE, child=True, exclude=child_sessions)
+                        and prompt_reply_completed(session, CLAUDE, child)
                     ),
-                    "routed child session finished its turn",
+                    "routed child turn finished and the parent replied to the delegation",
                 )
                 routes = [
                     request

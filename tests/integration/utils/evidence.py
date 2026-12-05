@@ -130,14 +130,12 @@ def is_child_session(agent: str, path: str, records: list[dict]) -> bool:
     return _AGENT_HELPERS.get(agent, codex).is_child_session(path, records)
 
 
-def completed_task_models(session, agent: str, answer_value: str | None) -> set[str]:
-    """Read parent task model evidence, not proof of the gateway's destination.
-
-    ``answer_value=None`` accepts any nonempty completed reply."""
+def completed_task_models(session, agent: str, answer_value: str) -> set[str]:
+    """Read parent task model evidence, not proof of the gateway's destination."""
     assert agent in _AGENT_HELPERS, f"Unsupported evidence agent: {agent}"
     adapter = _AGENT_HELPERS[agent]
-    assert answer_value is None or (isinstance(answer_value, str) and answer_value.strip()), (
-        "Expected a nonempty answer value or None"
+    assert isinstance(answer_value, str) and answer_value.strip(), (
+        "Expected a nonempty answer value"
     )
     sessions = agent_sessions(session, agent)
     session.record("agent-sessions.json", sessions)
@@ -149,14 +147,12 @@ def completed_task_models(session, agent: str, answer_value: str | None) -> set[
     }
 
 
-def assert_completed_task_model(
-    session, agent: str, answer_value: str | None, expected: str
-) -> None:
+def assert_completed_task_model(session, agent: str, answer_value: str, expected: str) -> None:
     expected = _evidence_id(expected, "expected model")
     observed = completed_task_models(session, agent, answer_value)
     adapter = _AGENT_HELPERS[agent]
     session.record(
-        f"completed-task-model-{agent}-{(answer_value or 'any-reply')[:12]}.json",
+        f"completed-task-model-{agent}-{answer_value[:12]}.json",
         {
             "expected": expected,
             "observed": sorted(observed),

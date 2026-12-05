@@ -45,6 +45,7 @@ from .helpers.evidence import (
     assert_served,
     claude_file_task,
     message_text,
+    prompt_reply_completed,
     served_inference_request,
 )
 from .helpers.terminal import Terminal
@@ -490,10 +491,11 @@ class TestModelSources(BaseCujTest):
             tui.boot(timeout=150)
             tui.submit(task.prompt)
             tui.wait_until(
-                lambda: task.turn_finished(
-                    session, CLAUDE, child=True, exclude=delegation_sessions
+                lambda: (
+                    task.turn_finished(session, CLAUDE, child=True, exclude=delegation_sessions)
+                    and prompt_reply_completed(session, CLAUDE, task)
                 ),
-                "routed child session finished its turn",
+                "routed child turn finished and the parent replied to the delegation",
             )
             tui.wait_for_background_tasks()
             tui.exit_normally()

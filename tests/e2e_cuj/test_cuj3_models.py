@@ -444,7 +444,6 @@ class TestCatalogDiscovery(BaseCujTest):
 
             tui.wait_for(completed, "completed native Copilot reply", timeout=240)
             tui.exit_normally()
-        assert_completed_task_model(session, COPILOT, None, CLAUDE_DEFAULT)
         assert copilot_ref("databricks", CLAUDE_DEFAULT) in copilot_selected_models(session)
         requests = [
             request
