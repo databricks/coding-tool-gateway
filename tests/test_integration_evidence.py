@@ -308,14 +308,40 @@ _CODEX_0_174_READY = (
         (None, True),
         (("project with spaces", "other project"), False),
         (("  smart router ON · Auto (system.ai.gpt-6-1-sol) · project with spaces\n", ""), False),
-        (("─", "-"), False),
-        (("─", "━"), False),
+        (("─", "-"), True),
+        (("─", "━"), True),
         (("  smart router ON", "Waiting for startup\n  smart router ON"), False),
-        (("\n  smart router ON", "\n──\n  smart router ON"), False),
+        (("\n  smart router ON", "\n──\n  smart router ON"), True),
+        (("project with spaces", "other project with spaces"), False),
+        (("› Ask Codex to do anything", "› 1. Trust and continue"), False),
+        (("› Ask Codex to do anything", "Ask Codex to do anything"), False),
+        (("  smart router ON", "Approve filesystem access?\n  smart router ON"), False),
+        (("  smart router ON", "Warning: hooks need review\n  smart router ON"), False),
     ],
 )
 def test_codex_session_footer_accepts_the_captured_prompt_separator(change, shown):
     screen = _CODEX_0_174_READY.replace(*change) if change else _CODEX_0_174_READY
+    assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
+
+
+@pytest.mark.parametrize(
+    ("decoration", "shown"),
+    [
+        ("", True),
+        ("\n", True),
+        ("---\n", True),
+        ("  ===\n\n+---+\n|   |\n+---+\n\n", True),
+        ("\n┌──┐\n│  │\n└──┘\n\n", True),
+        ("\n" * 7, False),
+        ("──\n" * 7, False),
+        ("--- warning ---\n", False),
+        ("---\n1. Allow\n", False),
+    ],
+)
+def test_codex_session_footer_requires_nearby_status_across_only_decoration(decoration, shown):
+    screen = (
+        f"› Ask Codex to do anything\n{decoration}  GPT-6-Sol default · /tmp/project with spaces\n"
+    )
     assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
 
 
