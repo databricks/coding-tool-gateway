@@ -966,6 +966,39 @@ def test_macos_cowork_budget_excludes_only_baseline_warmup_wait():
     assert job.count("--vm-warmup-report") == 1
 
 
+@pytest.mark.parametrize(
+    ("exit_code", "invalid", "expected"), [(7, False, 7), (7, True, 7), (0, True, 1)]
+)
+def test_macos_warmup_clock_preserves_probe_failure(tmp_path, exit_code, invalid, expected):
+    bash = shutil.which("bash")
+    assert bash is not None
+    job = _workflow_jobs("integration.yml")["cowork-inference-macos"]
+    step = job.split(
+        "name: Configure and assert Cowork inference through macOS Accessibility\n", 1
+    )[1]
+    body = step.split("        run: |\n", 1)[1].split("      - name: Assert Cowork file read", 1)[0]
+    body = textwrap.dedent(body).replace(
+        '"$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py', f"exit {exit_code}"
+    )
+    evidence = tmp_path / "macos-cowork-evidence"
+    evidence.mkdir()
+    (evidence / "result.json").write_text("{" if invalid else "{}")
+    result = subprocess.run(
+        [bash, "-eo", "pipefail", "-c", body],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "GITHUB_EVENT_NAME": "pull_request",
+            "GITHUB_ENV": str(tmp_path / "env"),
+            "BUDGET_PYTHON": sys.executable,
+            "RUNNER_TEMP": str(tmp_path),
+        },
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("wait", [0, 3.5])
 def test_step_clock_excludes_only_recorded_vm_warmup_wait(tmp_path, wait):
     report = tmp_path / "result.json"
