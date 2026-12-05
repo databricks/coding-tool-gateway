@@ -121,11 +121,14 @@ class _Collector(ThreadingHTTPServer):
 
 
 class _Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(2)
+
     def log_message(self, *args):
         pass
 
     def do_POST(self):
-        self.connection.settimeout(2)
         if self.path not in (
             f"/{self.server.token}/v1/logs",
             f"/{self.server.token}/v1/metrics",

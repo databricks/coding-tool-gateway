@@ -4,6 +4,7 @@ import http.client
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -217,6 +218,22 @@ def test_truncation_across_native_batches(tmp_path, monkeypatch, extra):
     artifact = json.loads((tmp_path / f"{CASE}.json").read_text())
     assert len(artifact["native_events"]) == 100
     assert artifact["events_truncated"] is bool(extra)
+
+
+def test_collector_closes_incomplete_headers(tmp_path, monkeypatch):
+    monkeypatch.setenv("UG_GEMINI_DIAGNOSTICS_DIR", str(tmp_path))
+
+    def run(cmd, *, env, timeout):
+        endpoint = urlsplit(env["GEMINI_TELEMETRY_OTLP_ENDPOINT"])
+        with socket.create_connection((endpoint.hostname, endpoint.port), timeout=8) as connection:
+            connection.sendall(b"POST / HTTP/1.1\r\nHost:")
+            try:
+                assert connection.recv(1) == b""
+            except ConnectionResetError:
+                pass
+        return subprocess.CompletedProcess(cmd, 0)
+
+    run_with_diagnostics(run, ["cmd"], {}, 3, CASE, MODEL, attempt=2)
 
 
 @pytest.mark.parametrize("invalid", ["wrong-token", "oversized-fixed", "oversized-chunked"])
