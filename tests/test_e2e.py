@@ -20,6 +20,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib import error as urllib_error
+from urllib import request as urllib_request
 
 import pytest
 
@@ -27,7 +29,7 @@ from tests.conftest import e2e_state_for
 from tests.e2e_diagnostics import sanitize
 from tests.pi_timeout_diagnostics import run_pi
 from ucode.agents.request_tags import request_tags_header_value
-from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR
+from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.databricks import (
     build_shared_base_urls,
     build_tool_base_url,
@@ -710,6 +712,124 @@ class TestWebSearchMcpSubprocess:
 # ---------------------------------------------------------------------------
 
 
+def _run_gemini_gateway_smoke(workspace: str, model: str, token: str) -> str:
+    """Call the Gemini gateway directly with a text-only prompt.
+
+    This keeps auth recovery coverage focused on the recovered Databricks token
+    instead of Gemini CLI's separate tool-calling request shape.
+    """
+    url = f"{build_tool_base_url('gemini', workspace)}/v1beta/models/{model}:generateContent"
+    payload = {
+        "contents": [
+            {"role": "user", "parts": [{"text": "say hi in 5 words or less"}]},
+        ],
+    }
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    tags = request_tags_header_value(os.environ)
+    if tags:
+        headers[AI_GATEWAY_REQUEST_TAGS_HEADER] = tags
+    case_id = json.loads(tags or "{}").get("ug_ci_case", "unavailable")
+    context = f"model={model} ug_ci_case={case_id}"
+    req = urllib_request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    timeout_seconds = 30
+    try:
+        with urllib_request.urlopen(req, timeout=timeout_seconds) as response:
+            body = response.read().decode("utf-8")
+    except urllib_error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+        raise AssertionError(
+            f"Gemini gateway smoke failed: {context} HTTP {exc.code}: {body[:500]}"
+        ) from exc
+    except (TimeoutError, urllib_error.URLError) as exc:
+        if isinstance(exc, urllib_error.URLError) and not isinstance(exc.reason, TimeoutError):
+            raise
+        # Matches the e2e shards' `--only-rerun 'timed out after [0-9]+s'`, so a slow live
+        # model gets the same single rerun as the CLI launch tests.
+        raise AssertionError(
+            f"Gemini gateway smoke for {context} timed out after {timeout_seconds}s"
+        ) from exc
+
+    data = json.loads(body)
+    return data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+
+
 class TestGeminiAuthRecovery:
     """Gemini uses get_databricks_token() at launch — verify it reauths and
     recovers when the first token fetch returns empty."""
+
+    def test_recovers_when_initial_token_empty(
+        self, tmp_path, monkeypatch, e2e_state, e2e_workspace, e2e_token
+    ):
+        import ucode.config_io as config_io_mod
+        from ucode.agents import gemini
+
+        _require_binary("gemini")
+        gemini_models: list = e2e_state.get("gemini_models") or []
+        if not gemini_models:
+            pytest.skip("No Gemini models available on this workspace")
+
+        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
+        monkeypatch.setattr(gemini, "GEMINI_ENV_PATH", tmp_path / "ucode.env")
+        monkeypatch.setattr(gemini, "GEMINI_BACKUP_PATH", tmp_path / "gemini-ucode-env.backup")
+        monkeypatch.setattr(gemini, "GEMINI_HOME_DIR", tmp_path / ".gemini-home")
+        monkeypatch.setattr(
+            gemini, "GEMINI_SETTINGS_PATH", tmp_path / ".gemini-home" / ".gemini" / "settings.json"
+        )
+
+        model = gemini_models[0]
+        fake_db_dir = _make_reauth_fake_databricks(tmp_path / "fake_db", e2e_token)
+
+        with pytest.MonkeyPatch().context() as mp:
+            mp.setattr("ucode.state.save_state", lambda s: None)
+            mp.setenv("PATH", f"{fake_db_dir}{os.pathsep}{os.environ['PATH']}")
+            # get_databricks_token will fail first, reauth, then return e2e_token
+            _, recovered_token = gemini.write_tool_config(
+                {**e2e_state, "workspace": e2e_workspace}, model
+            )
+
+        assert recovered_token == e2e_token, (
+            "Expected recovered token after reauth, got empty. "
+            "get_databricks_token may not be retrying after auth login."
+        )
+
+        assert _run_gemini_gateway_smoke(e2e_workspace, model, recovered_token).strip()
+
+
+def _make_reauth_fake_databricks(tmp_path, real_token: str) -> str:
+    """Write a fake `databricks` binary that returns empty on the first `auth token`
+    call, then returns a real token on subsequent calls (simulating session expiry
+    followed by successful re-auth). Returns the directory containing the binary."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    call_count = tmp_path / "db_calls"
+    call_count.write_text("0")
+    script = tmp_path / "fake_databricks.py"
+    script.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        f"calls = Path({str(call_count)!r})\n"
+        "count = int(calls.read_text())\n"
+        "calls.write_text(str(count + 1))\n"
+        # auth login is a silent no-op (re-auth succeeds immediately)
+        "if 'auth login' in ' '.join(sys.argv[1:]):\n"
+        "    sys.exit(0)\n"
+        # first auth token call returns empty (simulates expired session)
+        f"token = '' if count == 0 else {real_token!r}\n"
+        "print(json.dumps({'access_token': token, 'token_type': 'Bearer'}))\n"
+    )
+    # Windows finds the `.cmd` shim through PATHEXT; POSIX needs an executable `databricks`.
+    if os.name == "nt":
+        (tmp_path / "databricks.cmd").write_text(f'@"{sys.executable}" "{script}" %*\r\n')
+    else:
+        fake = tmp_path / "databricks"
+        fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+        fake.chmod(0o755)
+    return str(tmp_path)
