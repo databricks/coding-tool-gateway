@@ -1437,13 +1437,15 @@ These checks do not establish native inference, native context-window recognitio
 or prove which model backs a service.
 `test_cowork_session_evidence.py` uses UG's own routing record as selection evidence:
 `requested_model` must match `selected_model`, and the native receipt must resolve to that
-selection. Component regressions accept different opaque backend response names, reject a
-mismatched or missing UG request, and retain completed-reply, assignment and receipt checks.
+selection. Component regressions reject mismatched or missing UG requests and retain
+completed-reply, assignment and receipt checks.
 Pinned Claude file/skill/MCP lanes require exact observed-model equality with a hard-coded
-response constant, matching CLI checks. Other explicit lanes retain completion/tool/UI proof
-and diagnostic response names but have no independent model proof. Synthetic records cannot
-prove completed inference. Normalization-specific cases were removed; routed children never
-compare backend response names.
+response constant, matching CLI checks. Non-Claude explicit tasks and routed children require
+an expected-model response keyword with case/digit-version equivalence and token boundaries.
+Longer matching model IDs from the configured inventory prevent confusing base and Flash variants.
+Component cases cover GLM/Kimi, cross-family and Claude fallback rejection, both platform profile
+layouts, and missing/unreadable inventory failures. Synthetic records cannot prove completed
+inference; no deployment suffix is enumerated or removed.
 Native runner model lookups still encode hosted names through the independent evidence helper
 and retain provider targets unchanged. Additional macOS file-task legs select hosted GPT and
 OSS numeric aliases and require correlated inference and file-read evidence.

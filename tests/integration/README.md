@@ -200,10 +200,11 @@ Desktop shows a single 1M picker row remains outstanding. Native GPT/OSS inferen
 model correlation require the real Desktop runner checks; component passes do not establish them.
 Cowork selection evidence follows the CLI hook contract in `test_ug_smart_routing_hooks.py`:
 UG's recorded `requested_model` must equal `selected_model`, with a matching completed native
-receipt. Routed-child backend names are diagnostic only. Explicit lanes with a hard-coded
-Claude response constant require exact singleton model equality; other explicit lanes have no
-independent model proof. Component regressions cover matching/mismatched requests, exact Claude
-responses, completed replies, correlated tool results and errors; they do not establish new live coverage.
+receipt. Known pinned Claude lanes require exact singleton response-model equality. Explicit
+non-Claude tasks and routed OSS children require the expected response keyword; longer matching
+IDs from the UG catalog reject model-variant confusion. Missing/unreadable explicit-task catalogs
+fail clearly. Component checks cover these contracts on both profile layouts, completed replies,
+correlated tool results and errors; they do not establish new live coverage.
 
 CUJ7's `test_ug_claude_saved_provider_smart_routing` and
 `test_ug_codex_saved_provider_smart_routing` configure a saved provider in the unmanaged

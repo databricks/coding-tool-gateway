@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from ucode.smart_routing.routing import encode_anthropic_gateway_model
+
 session_evidence = runpy.run_path(
     str(Path(__file__).parents[1] / "scripts/cowork-inference/session-evidence.py")
 )
@@ -608,22 +610,122 @@ def test_pinned_claude_task_requires_the_exact_response_model_set(
     assert evaluate(records, task)["status"] == status
 
 
-@pytest.mark.parametrize("model", ["provider-response-name", "another-provider-model"])
-def test_non_claude_task_records_response_names_without_comparing_them(evidence, model):
+@pytest.mark.parametrize("kind", ["explicit", "routed"])
+@pytest.mark.parametrize(
+    ("expected", "reported", "status"),
+    [
+        ("system.ai.glm-5-3", "GLM-5.3-worker-7", "passed"),
+        ("system.ai.glm-5-3-flash", "glm-5-3-flash-worker-7", "passed"),
+        ("system.ai.glm-5-3", "glm-5-3-flash-worker-7", "failed"),
+        ("system.ai.glm-5-3-flash", "glm-5-3-worker-7", "failed"),
+        ("system.ai.kimi-k3", "provider_KIMI-K3_worker-2", "passed"),
+        ("system.ai.gpt-6-luna", "glm-5-3-worker-7", "failed"),
+        ("system.ai.glm-5-3", "claude-haiku-4-5", "failed"),
+        ("system.ai.glm-5-3", "glm-5-30-worker-7", "failed"),
+        ("system.ai.glm-5-3", "otherglm-5-3-worker-7", "failed"),
+        ("system.ai.glm-5-3", None, "failed"),
+    ],
+)
+def test_non_claude_response_requires_the_catalog_model_keyword(
+    evidence, routed_evidence, kind, expected, reported, status
+):
+    candidates = [
+        encode_anthropic_gateway_model(model)
+        for model in (
+            "system.ai.glm-5-3",
+            "system.ai.glm-5-3-flash",
+            "system.ai.kimi-k3",
+            "system.ai.gpt-6-luna",
+        )
+    ]
+    if kind == "explicit":
+        records, task = evidence
+        task.update(expectedModel=expected, candidates=candidates)
+        for record in records:
+            if record["message"]["role"] == "assistant":
+                record["message"]["model"] = reported
+        result = evaluate(records, task)
+    else:
+        parent, children, decisions, task = routed_evidence
+        selected = encode_anthropic_gateway_model(expected)
+        task["candidates"] = candidates
+        decisions[0].update(selected_model=selected, requested_model=selected)
+        parent[1]["toolUseResult"]["resolvedModel"] = selected
+        for row in children["child"]:
+            if row["message"]["role"] == "assistant":
+                row["message"]["model"] = reported
+        result = evaluate_routing(parent, children, decisions, task)
+    assert result["status"] == status
+
+
+@pytest.mark.parametrize("platform", ["macos", "windows"])
+@pytest.mark.parametrize(
+    ("reported", "status"),
+    [("GLM-5.3-worker-7", "passed"), ("glm-5-3-flash-worker-7", "failed")],
+)
+def test_explicit_task_loads_ug_profile_inventory_for_variant_checks(
+    evidence, tmp_path, platform, reported, status
+):
     records, task = evidence
-    task["expectedModel"] = "system.ai.requested-model"
-    for record in records:
-        if record["message"]["role"] == "assistant":
-            record["message"]["model"] = model
-    result = evaluate(records, task)
-    assert result["status"] == "passed"
-    assert result["assistantModels"] == [model, model]
+    application = tmp_path / (
+        "Library/Application Support/Claude-3p"
+        if platform == "macos"
+        else "AppData/Local/Claude-3p"
+    )
+    root = application / "local-agent-mode-sessions"
+    transcript = root / "account/org/run/.claude/projects/session/current.jsonl"
+    transcript.parent.mkdir(parents=True)
+    task.update(expectedModel="system.ai.glm-5-3", startedAfter="2020-01-01T00:00:00+00:00")
+    for row in records:
+        if row["message"]["role"] == "assistant":
+            row["message"]["model"] = reported
+    transcript.write_text("\n".join(map(json.dumps, records)))
+    profile = application / "configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+    profile.parent.mkdir()
+    profile.write_text(
+        json.dumps(
+            {
+                "inferenceModels": [
+                    {"name": encode_anthropic_gateway_model(name)}
+                    for name in ("system.ai.glm-5-3", "system.ai.glm-5-3-flash")
+                ]
+            }
+        )
+    )
+    assert inspect_sessions(root, task)["status"] == status
+
+
+@pytest.mark.parametrize("defect", ["missing", "unreadable", "invalid", "empty"])
+def test_missing_or_unreadable_inventory_cannot_skip_model_variant_checks(
+    tmp_path, monkeypatch, defect
+):
+    root = tmp_path / "local-agent-mode-sessions"
+    root.mkdir()
+    profile = tmp_path / "configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+    if defect != "missing":
+        profile.parent.mkdir()
+        profile.write_text("invalid" if defect == "invalid" else '{"inferenceModels": []}')
+    if defect == "unreadable":
+        read_text = Path.read_text
+
+        def denied(path, *args, **kwargs):
+            if path == profile:
+                raise PermissionError("profile is unreadable")
+            return read_text(path, *args, **kwargs)
+
+        # File-access denial is external; inventory loading and error propagation stay real.
+        monkeypatch.setattr(Path, "read_text", denied)
+    result = inspect_sessions(
+        root, {"expectedModel": "system.ai.glm-5-3", "startedAfter": "2020-01-01T00:00:00+00:00"}
+    )
+    assert result["status"] == "failed"
+    assert "model inventory" in result["error"]
 
 
 @pytest.mark.parametrize("real_model", ["gpt-6-luna", "claude-haiku-4-5", None, "<synthetic>"])
 def test_completed_tool_task_requires_a_real_reply_despite_synthetic_records(evidence, real_model):
     records, task = evidence
-    task["expectedModel"] = "system.ai.gpt-6-luna"
+    task.update(expectedModel="system.ai.gpt-6-luna", candidates=["system.ai.gpt-6-luna"])
     for record in records:
         if record["message"]["role"] == "assistant":
             record["message"]["model"] = real_model
@@ -633,9 +735,7 @@ def test_completed_tool_task_requires_a_real_reply_despite_synthetic_records(evi
 
     result = evaluate(records, task)
 
-    assert result["status"] == (
-        "passed" if real_model and real_model != "<synthetic>" else "failed"
-    )
+    assert result["status"] == ("passed" if real_model == "gpt-6-luna" else "failed")
     assert result["assistantModels"] == (
         [] if real_model == "<synthetic>" else [real_model, real_model]
     )
@@ -890,16 +990,16 @@ def test_mcp_search_requires_a_shared_official_databricks_url(mcp_evidence):
 
 
 @pytest.mark.parametrize("model", ["gpt-6-luna", "claude-haiku-4-5", None])
-def test_mcp_search_records_response_names_without_comparing_them(mcp_evidence, model):
+def test_mcp_search_requires_the_expected_non_claude_keyword(mcp_evidence, model):
     records, task = mcp_evidence
-    task["expectedModel"] = "system.ai.gpt-6-luna"
+    task.update(expectedModel="system.ai.gpt-6-luna", candidates=["system.ai.gpt-6-luna"])
     for record in records:
         if record["message"]["role"] == "assistant":
             record["message"]["model"] = model
 
     result = evaluate(records, task)
 
-    assert result["status"] == ("passed" if model else "failed")
+    assert result["status"] == ("passed" if model == "gpt-6-luna" else "failed")
     assert result["assistantModels"] == [model, model]
 
 

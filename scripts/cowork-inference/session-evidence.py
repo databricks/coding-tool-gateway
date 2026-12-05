@@ -165,6 +165,35 @@ PINNED_CLAUDE_RESPONSE_MODELS = {
 }
 
 
+def model_keyword(model):
+    if not isinstance(model, str):
+        return ""
+    from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
+
+    model = unwrap_anthropic_gateway_model(model, hosted_only=False).casefold()
+    if model.startswith("system.ai."):
+        model = model.removeprefix("system.ai.").removesuffix("[1m]").removesuffix("[200k]")
+    return re.sub(r"(?<=\d)\.(?=\d)", "-", model)
+
+
+def response_matches_model(response, expected, candidates):
+    # Cowork filters out OSS models; verify the response family so an OSS lane cannot
+    # pass after silently running a Claude model.
+    response = model_keyword(response)
+    expected = model_keyword(expected)
+    known = {model_keyword(candidate) for candidate in candidates}
+    if not expected or expected not in known:
+        return False
+    matched = {
+        name
+        for name in known
+        if name and re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", response)
+    }
+    return expected in matched and not any(
+        name.startswith(expected + "-") for name in matched if name != expected
+    )
+
+
 def evaluate(records, task):
     paths = posixpath if task.get("platform") == "macos" else ntpath
     messages = [
@@ -204,6 +233,15 @@ def evaluate(records, task):
                 "status": "failed",
                 "error": "Native assistant response model differs from the pinned Claude model",
                 "expectedModel": expected_model,
+                "assistantModels": assistant_models,
+            }
+        if expected_model not in PINNED_CLAUDE_RESPONSE_MODELS and any(
+            not response_matches_model(model, expected_model, task.get("candidates", []))
+            for model in assistant_models
+        ):
+            return {
+                "status": "failed",
+                "error": "Native assistant response does not match the pinned non-Claude model",
                 "assistantModels": assistant_models,
             }
     blocks = [block for message in messages for block in content_blocks(message.get("content"))]
@@ -418,6 +456,14 @@ def evaluate_routing(records, children, decisions, task):
         assistant = model_replies(row.get("message", {}) for row in rows)
         if not completed_reply(assistant):
             return {**failure, "error": "Child has no completed non-empty assistant reply"}
+        if not model_keyword(expected_model).startswith("claude-") and any(
+            not response_matches_model(message.get("model"), expected_model, task["candidates"])
+            for message in assistant
+        ):
+            return {
+                **failure,
+                "error": "Child response does not match the selected non-Claude model",
+            }
         child_models.append(expected_model)
     return {
         "status": "passed",
@@ -450,6 +496,23 @@ def transcript_checkpoint(path):
 
 def inspect_sessions(root, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
+    if (
+        task.get("expectedModel")
+        and task["expectedModel"] not in PINNED_CLAUDE_RESPONSE_MODELS
+        and not task.get("candidates")
+    ):
+        profile = root.parent / "configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+        try:
+            inventory = json.loads(profile.read_text(encoding="utf-8-sig"))["inferenceModels"]
+            candidates = [entry["name"] for entry in inventory]
+            if not candidates or any(not isinstance(name, str) or not name for name in candidates):
+                raise ValueError("invalid model inventory")
+        except (OSError, ValueError, TypeError, KeyError):
+            return {
+                "status": "failed",
+                "error": "UG Desktop model inventory is missing or unreadable",
+            }
+        task = {**task, "candidates": candidates}
     paths = []
     for path in root.glob("**/projects/session/*.jsonl"):
         try:

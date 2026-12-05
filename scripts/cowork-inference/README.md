@@ -38,9 +38,12 @@ verified installed-app cache-hit path still has ordering coverage only.
 Set `UG_COWORK_VERIFY_MODEL` to a canonical service ID for target-model selection.
 File/skill/MCP evidence requires a completed non-empty native reply and correlated successful
 tool calls. Pinned lanes with a hard-coded Claude response constant require the observed model
-set to equal that constant exactly, as in the CLI integration tests. Other explicit lanes record
-response names only for diagnostics and have no independent model proof. Synthetic recovery
-records do not prove completed inference. No response-name normalization is performed.
+set to equal that constant exactly, as in the CLI integration tests. Non-Claude explicit tasks
+and routed children require the expected base model as a case-insensitive response keyword,
+with digit-separated dots equivalent to dashes. Token boundaries and longer matching IDs from
+the UG profile inventory distinguish model variants. A missing or unreadable inventory fails
+explicit non-Claude tasks. No deployment suffix is enumerated or removed. Synthetic recovery
+records do not prove completed inference.
 Routing evidence instead requires each UG decision's `requested_model` to equal its
 `selected_model`, matching the CLI hook integration contract, and the completed native receipt
 to resolve to that selection. Missing or mismatched UG request records still fail.
