@@ -806,6 +806,58 @@ def test_codex_forked_child_turn_unfinished_while_only_parent_history_is_inherit
     assert not task.turn_finished(session, "codex", child=True)
 
 
+def test_turn_finished_ignores_excluded_sessions(tmp_path):
+    """Class-scoped CUJ homes keep earlier scenarios' sessions on disk.
+
+    A finished turn from a previous scenario must not satisfy a later
+    scenario's wait once its session files are excluded (CI run 47546214485,
+    CUJ 4 subagent_orch_v0_blind_subagent_model-codex)."""
+    parent = [
+        {"type": "session_meta", "payload": {"id": "old-parent", "source": "cli"}},
+        {
+            "type": "turn_context",
+            "payload": {"turn_id": "old-parent-turn", "model": "parent-model"},
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "old-parent-turn",
+                "last_agent_message": "earlier scenario reply",
+            },
+        },
+    ]
+    child = [
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "old-child",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "old-parent"}}},
+            },
+        },
+        {
+            "type": "turn_context",
+            "payload": {"turn_id": "old-child-turn", "model": "routed-model"},
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "old-child-turn",
+                "last_agent_message": "earlier scenario child reply",
+            },
+        },
+    ]
+    session = _transcript_session(
+        tmp_path, "codex", {"old-parent.jsonl": parent, "old-child.jsonl": child}
+    )
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    assert task.turn_finished(session, "codex", child=True)
+    assert task.turn_finished(session, "codex", child=False)
+    assert not task.turn_finished(session, "codex", child=True, exclude={"old-child.jsonl"})
+    assert not task.turn_finished(session, "codex", child=False, exclude={"old-parent.jsonl"})
+
+
 def _claude_child_handback(value):
     return {
         "type": "assistant",

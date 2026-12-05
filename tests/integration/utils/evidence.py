@@ -288,15 +288,24 @@ class FileTask:
             for path, records in agent_sessions(session, agent).items()
         )
 
-    def turn_finished(self, session, agent: str, *, child: bool) -> bool:
+    def turn_finished(
+        self, session, agent: str, *, child: bool, exclude: frozenset[str] = frozenset()
+    ) -> bool:
         """A parent or delegated child session ended a turn; answer content is not required.
 
         Forked Codex children inherit the parent's rollout, so only the child's
-        own turn IDs count as its work."""
+        own turn IDs count as its work. ``exclude`` names session files from
+        earlier scenarios sharing the session home, whose finished turns must
+        not satisfy this wait."""
+        sessions = {
+            path: records
+            for path, records in agent_sessions(session, agent).items()
+            if path not in exclude
+        }
         if agent == "codex" and child:
             inherited_turn_ids = {
                 row["payload"]["turn_id"]
-                for records in agent_sessions(session, agent).values()
+                for records in sessions.values()
                 if not is_child_session(agent, "", records)
                 for row in records
                 if row.get("type") == "turn_context" and row["payload"].get("turn_id")
@@ -309,17 +318,17 @@ class FileTask:
                     and row["payload"].get("turn_id") not in inherited_turn_ids
                     for row in records
                 )
-                for path, records in agent_sessions(session, agent).items()
+                for path, records in sessions.items()
             )
         if agent == "claude":
             # Claude streams text mid-turn; only an ending reply proves the turn finished.
             return any(
                 is_child_session(agent, path, records) == child and _claude_turn_ended(records)
-                for path, records in agent_sessions(session, agent).items()
+                for path, records in sessions.items()
             )
         return any(
             is_child_session(agent, path, records) == child and assistant_answers(agent, records)
-            for path, records in agent_sessions(session, agent).items()
+            for path, records in sessions.items()
         )
 
     def wrong_final_answer(self, session, agent: str) -> str | None:

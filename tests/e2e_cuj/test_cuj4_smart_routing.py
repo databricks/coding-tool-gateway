@@ -722,8 +722,12 @@ class TestCujSmartRouting(BaseCujTest):
                 tui.submit(child_task.prompt)
                 tui.wait_until(
                     lambda: (
-                        child_task.turn_finished(session, agent, child=True)
-                        and child_task.turn_finished(session, agent, child=False)
+                        child_task.turn_finished(
+                            session, agent, child=True, exclude=existing_sessions
+                        )
+                        and child_task.turn_finished(
+                            session, agent, child=False, exclude=existing_sessions
+                        )
                     ),
                     "routed child and parent turns ended",
                     on_screen=check_subagent_screen,
