@@ -169,8 +169,8 @@ back to ownership-aware direct cleanup:
 | — | `-Prefix PATH` | Override the Windows installation prefix (default `%ProgramW6432%\UnityGateway`). |
 
 Without user selection, macOS uses `SUDO_USER` or the console user; Windows uses the elevated user,
-or interactive users with Explorer sessions when running as SYSTEM. For unattended MDM policies
-(where no console user may be logged in), pass `--all-users` / `-AllUsers` so remaining user
+or all real local profiles when running as `SYSTEM`. For unattended macOS MDM policies
+(where no console user may be logged in), pass `--all-users` so remaining user
 profiles do not cause the runtime to be retained. If no users are found, the scripts warn and clean
 only machine-wide files. `--user` and `--all-users` (or their Windows counterparts) are mutually
 exclusive. Jamf passes its three standard arguments before any macOS script options; unlike

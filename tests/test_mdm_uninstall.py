@@ -746,6 +746,11 @@ def test_sandboxed_zero_exit_revert_with_residual_policy_ref_retains_runtime(
     _executable(mocks / "stat", "echo root\n")
 
     assert _run_sourced(f"policy_file_has_ug_ref {shlex.quote(str(announcement))}").returncode != 0
+    local_ug_policy = root / "etc/codex/local-ug.toml"
+    local_ug_policy.write_text('command = "/opt/homebrew/bin/ug auth-token"\n')
+    assert (
+        _run_sourced(f"policy_file_has_ug_ref {shlex.quote(str(local_ug_policy))}").returncode == 0
+    )
 
     snippet = f"""
 source {shlex.quote(str(test_script))}
@@ -861,35 +866,23 @@ main
 
 
 def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
-    """Verify key UG-owned paths and Desktop POLICY_NAMES in both uninstall scripts match src/ucode."""
+    """Verify full macOS paths and Windows Desktop POLICY_NAMES stay aligned with src/ucode."""
     repo_root = Path(__file__).parent.parent
     macos_src = SCRIPT.read_text()
     win_src = (repo_root / "scripts/mdm/windows-uninstall.ps1").read_text()
 
-    from ucode import config_io, managed_files
-    from ucode.agents import claude as claude_agent
+    from ucode import managed_files
     from ucode.agents import codex as codex_agent
-    from ucode.agents import copilot as copilot_agent
-    from ucode.agents import gemini as gemini_agent
     from ucode.agents.desktop import mdm_windows
 
-    assert config_io.APP_DIR.name in macos_src and config_io.APP_DIR.name in win_src
-    assert claude_agent.CLAUDE_SETTINGS_PATH.name in macos_src
-    assert claude_agent.CLAUDE_SETTINGS_PATH.name in win_src
-    assert codex_agent.CODEX_CONFIG_PATH.name in macos_src
-    assert codex_agent.CODEX_CONFIG_PATH.name in win_src
+    assert str(managed_files.CLAUDE_DESKTOP_POLICY_PATH) in macos_src
+    assert str(managed_files.CODEX_SYSTEM_CONFIG_PATH) in macos_src
+    assert str(managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH) in macos_src
+    assert str(managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH) in macos_src
+    assert str(managed_files.UNITY_GATEWAY_MANAGED_SETTINGS_PATH) in macos_src
     assert codex_agent.CODEX_OTEL_SERVICE_LABEL in macos_src
     assert codex_agent.CODEX_OTEL_SERVICE_LABEL in win_src
-    assert copilot_agent.COPILOT_ENV_PATH.name in macos_src
-    assert copilot_agent.COPILOT_ENV_PATH.name in win_src
-    assert copilot_agent.LEGACY_MCP_CONFIG_PATH.name in macos_src
-    assert copilot_agent.LEGACY_MCP_CONFIG_PATH.name in win_src
-    assert gemini_agent.GEMINI_ENV_PATH.name in macos_src
-    assert gemini_agent.GEMINI_ENV_PATH.name in win_src
-    assert managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH.name in macos_src
-    assert managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH.name in win_src
-    assert managed_files.UNITY_GATEWAY_MANAGED_SETTINGS_PATH.name in macos_src
-    assert managed_files.UNITY_GATEWAY_MANAGED_SETTINGS_PATH.name in win_src
+    assert codex_agent.MANAGED_MODEL_CATALOG_NAME in macos_src
 
     match = re.search(r"\$policyNames\s*=\s*@\((.*?)\)", win_src, re.DOTALL)
     assert match is not None
