@@ -235,6 +235,8 @@ def test_required_tests_rollup_requires_the_security_gate(tmp_path, gate):
     ],
 )
 def test_windows_codex_requires_matching_native_payload(tmp_path, runner_os, agent, native_exit):
+    if not shutil.which("node") and not os.environ.get("CI"):
+        pytest.skip("needs Node to parse the Codex manifest")
     assert shutil.which("node"), "CI installer contract requires Node"
     package = "@openai/codex" if agent == "codex" else "@anthropic-ai/claude-code"
     root = tmp_path / "npm-root"
