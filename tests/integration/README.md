@@ -1,5 +1,11 @@
 # Integration tests
 
+The shared live-lane action makes a best-effort, cacheless warm-up of the pinned uv toolcache
+before its required setup step. A transient manifest fetch therefore gets one additional
+bootstrap opportunity; the final setup failure remains fatal. No test, checksum, pin, cache
+trust rule or deadline changes. Workflow-contract checks cover the attempt bound and enforced
+final step; native manifest-fetch recovery has not been injected locally.
+
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:

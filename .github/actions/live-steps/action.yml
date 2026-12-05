@@ -32,6 +32,13 @@ runs:
       with:
         path: ${{ runner.tool_cache }}/node/22.19.0
         key: node-toolcache-${{ runner.os }}-${{ runner.arch }}-22.19.0
+    # A manifest-fetch failure must not exhaust setup before the enforced attempt.
+    - name: Warm pinned uv toolcache
+      continue-on-error: true
+      uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      with:
+        version: 0.13.5
+        enable-cache: false
     - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
       with:
         version: 0.13.5

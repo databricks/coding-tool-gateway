@@ -1,5 +1,11 @@
 # Test suites and user journeys
 
+Shared live-lane bootstrap first warms the pinned uv toolcache without dependency caching,
+then requires the normal pinned setup to succeed. This permits one setup recovery before any
+test runs; it does not retry tests or relax pins, checksums, cache trust or deadlines.
+`test_integration_contract.py` checks the two-attempt limit, matching pins and required final
+step. These are workflow contracts, not an injected native manifest-fetch failure.
+
 The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. Standalone live suites using `--confcutdir` do not load the root plugin.
 
 Pi launch CI uploads `pi-launch-diagnostics-<runner OS>` on failure or success. Its bounded

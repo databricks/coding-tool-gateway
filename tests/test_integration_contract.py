@@ -2621,6 +2621,18 @@ def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
         )
 
 
+def test_live_uv_bootstrap_has_one_cacheless_warm_attempt_and_a_required_setup():
+    steps = re.findall(r"(?ms)^    - (.*?)(?=^    - |\Z)", LIVE_STEPS.read_text())
+    setup = [step for step in steps if "uses: astral-sh/setup-uv@" in step]
+    assert len(setup) == 2
+    warm, required = setup
+    assert "continue-on-error: true" in warm and "enable-cache: false" in warm
+    assert "continue-on-error:" not in required
+    assert "enable-cache: ${{ inputs.ref == '' }}" in required
+    for field in (r"uses: (astral-sh/setup-uv@[a-f0-9]{40})", r"version: ([0-9.]+)"):
+        assert re.search(field, warm).group(1) == re.search(field, required).group(1)
+
+
 def test_windows_integration_ci_uses_shared_claude_version():
     contents = WORKFLOW.read_text()
 
