@@ -1,7 +1,7 @@
 - date: 2026-12-05
 - test: `tests/integration/test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_skill_calls_mcp`
 - kind: caught regression
-- PR: pending
+- PR: #2120
 
 The harness-latest Desktop job in run 47450358836 used MCP SDK 2.3.0. Native
 logs recorded startup rejection because MCP-Protocol-Version was missing. With
