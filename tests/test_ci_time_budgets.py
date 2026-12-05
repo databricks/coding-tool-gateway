@@ -100,6 +100,63 @@ def test_job_over_budget_fails(tmp_path):
     assert "over budget" in result.stdout.lower()
 
 
+@pytest.mark.parametrize(
+    ("workflow", "job", "name", "seconds", "exit_code"),
+    [
+        ("integration", "managed-opencode", "Managed OpenCode self-managed", 215.952, 0),
+        (
+            "integration",
+            "dedicated-cuj",
+            "E2E CUJs · CUJ 8 · Second managed-settings writer",
+            305.115,
+            0,
+        ),
+        ("integration", "antigravity", "Full journeys · Antigravity · Linux", 630.908, 0),
+        ("ci", "unit-windows", "Unit tests · Windows · 6/64", 92.774, 0),
+        ("ci", "e2e-shards", "Agent launch tests · OpenCode · Linux", 364.069, 0),
+        ("ci", "e2e-shards", "Agent launch tests · OpenCode · Linux", 356.023, 0),
+        ("integration", "managed-opencode", "Managed OpenCode self-managed", 240, 0),
+        ("integration", "managed-opencode", "Managed OpenCode self-managed", 240.001, 1),
+    ],
+)
+def test_retry_budget_covers_recovered_runs_and_rejects_overruns(
+    tmp_path, workflow, job, name, seconds, exit_code
+):
+    # JUnit suite time includes failed attempts and retry delays, even after recovery.
+    report = tmp_path / "junit.xml"
+    report.write_text(f'<testsuites><testsuite time="{seconds}"/></testsuites>')
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--budgets",
+            str(BUDGETS),
+            "--workflow",
+            workflow,
+            "--job",
+            job,
+            "--name",
+            name,
+            "--started",
+            "100",
+            "--run-started",
+            "110",
+            "--ended",
+            "1000",
+            "--run-seconds",
+            "0",
+            "--junit",
+            str(report),
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    assert f"run: {seconds:g}s /" in result.stdout
+    if exit_code:
+        assert "::error::Over budget" in result.stdout
+
+
 def test_live_shard_setup_summary_shows_download_stalls_outside_test_budget(tmp_path):
     source = (WORKFLOWS / "integration.yml").read_text(encoding="utf-8")
     job = source.split("\n  live-shard-times:\n", 1)[1].split("\n  cujs:\n", 1)[0]

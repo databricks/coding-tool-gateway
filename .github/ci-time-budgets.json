@@ -10,13 +10,13 @@
     "claude-mod": {
       "Claude mod · 2.1.290": {
         "setup": 25,
-        "run": 285,
-        "total": 295
+        "run": 570,
+        "total": 590
       },
       "Claude mod · 2.1.325": {
         "setup": 40,
-        "run": 370,
-        "total": 400
+        "run": 740,
+        "total": 800
       }
     },
     "e2e": {
@@ -29,73 +29,73 @@
     "e2e-shards": {
       "Agent launch tests · Claude · Linux": {
         "setup": 30,
-        "run": 45,
-        "total": 70
+        "run": 90,
+        "total": 140
       },
       "Agent launch tests · Claude · Windows": {
         "setup": 100,
-        "run": 80,
-        "total": 165
+        "run": 160,
+        "total": 330
       },
       "Agent launch tests · Codex · Linux": {
         "setup": 45,
-        "run": 205,
-        "total": 240
+        "run": 410,
+        "total": 480
       },
       "Agent launch tests · Codex · Windows": {
         "setup": 105,
-        "run": 560,
-        "total": 645
+        "run": 1120,
+        "total": 1290
       },
       "Agent launch tests · Copilot · Linux": {
         "setup": 45,
-        "run": 170,
-        "total": 195
+        "run": 340,
+        "total": 390
       },
       "Agent launch tests · Copilot · Windows": {
         "setup": 100,
-        "run": 240,
-        "total": 325
+        "run": 480,
+        "total": 650
       },
       "Agent launch tests · Gemini · Linux": {
         "setup": 70,
-        "run": 250,
-        "total": 290
+        "run": 500,
+        "total": 580
       },
       "Agent launch tests · Gemini · Windows": {
         "setup": 225,
-        "run": 210,
-        "total": 405
+        "run": 420,
+        "total": 810
       },
       "Agent launch tests · OpenCode · Linux": {
         "setup": 40,
-        "run": 240,
-        "total": 285
+        "run": 480,
+        "total": 570
       },
       "Agent launch tests · OpenCode · Windows": {
         "setup": 165,
-        "run": 1045,
-        "total": 1140
+        "run": 2090,
+        "total": 2280
       },
       "Agent launch tests · Pi · Linux": {
         "setup": 40,
-        "run": 470,
-        "total": 495
+        "run": 940,
+        "total": 990
       },
       "Agent launch tests · Pi · Windows": {
         "setup": 365,
-        "run": 345,
-        "total": 650
+        "run": 690,
+        "total": 1300
       },
       "Gateway API tests · Linux": {
         "setup": 25,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Gateway API tests · Windows": {
         "setup": 60,
-        "run": 65,
-        "total": 120
+        "run": 130,
+        "total": 240
       }
     },
     "managed-quota-probe": {
@@ -129,123 +129,123 @@
     "unit-linux": {
       "Unit tests · Linux · 1/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 10/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 11/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 12/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 13/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 14/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 15/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 16/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 17/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 18/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 19/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 2/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 20/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 21/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 22/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 23/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 24/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 3/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 4/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 5/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 6/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 7/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 8/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       },
       "Unit tests · Linux · 9/24": {
         "setup": 20,
-        "run": 55,
-        "total": 60
+        "run": 110,
+        "total": 120
       }
     },
     "unit-test-times": {
@@ -258,323 +258,323 @@
     "unit-windows": {
       "Unit tests · Windows · 1/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 10/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 11/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 12/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 13/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 14/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 15/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 16/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 17/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 18/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 19/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 2/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 20/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 21/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 22/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 23/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 24/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 25/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 26/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 27/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 28/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 29/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 3/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 30/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 31/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 32/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 33/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 34/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 35/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 36/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 37/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 38/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 39/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 4/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 40/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 41/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 42/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 43/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 44/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 45/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 46/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 47/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 48/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 49/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 5/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 50/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 51/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 52/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 53/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 54/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 55/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 56/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 57/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 58/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 59/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 6/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 60/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 61/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 62/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 63/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 64/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 7/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 8/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       },
       "Unit tests · Windows · 9/64": {
         "setup": 60,
-        "run": 70,
-        "total": 85
+        "run": 140,
+        "total": 170
       }
     },
     "vscode-extension": {
@@ -596,65 +596,65 @@
     "anthropic-mps": {
       "Anthropic MPS - Staging workspace · Claude · Linux": {
         "setup": 50,
-        "run": 270,
-        "total": 310
+        "run": 540,
+        "total": 620
       },
       "Anthropic MPS - Staging workspace · Claude · Windows": {
         "setup": 230,
-        "run": 1130,
-        "total": 1320
+        "run": 2260,
+        "total": 2640
       }
     },
     "anthropic-mps-copilot": {
       "Anthropic MPS - Staging workspace · Copilot · Linux": {
         "setup": 45,
-        "run": 95,
-        "total": 135
+        "run": 190,
+        "total": 270
       },
       "Anthropic MPS - Staging workspace · Copilot · Windows": {
         "setup": 235,
-        "run": 220,
-        "total": 400
+        "run": 440,
+        "total": 800
       }
     },
     "antigravity": {
       "Full journeys · Antigravity · Linux": {
         "setup": 30,
-        "run": 575,
-        "total": 600
+        "run": 1150,
+        "total": 1200
       }
     },
     "codex-desktop-macos": {
       "Codex desktop inference · macOS": {
         "setup": 100,
-        "run": 685,
-        "total": 740
+        "run": 1370,
+        "total": 1480
       }
     },
     "codex-desktop-windows": {
       "Codex desktop inference · Windows": {
         "setup": 185,
-        "run": 2910,
-        "total": 3075
+        "run": 5820,
+        "total": 6150
       }
     },
     "codex-relay": {
       "Codex relay login and inference": {
         "setup": 50,
-        "run": 105,
-        "total": 150
+        "run": 210,
+        "total": 300
       }
     },
     "copilot": {
       "Full journeys · Copilot · Linux": {
         "setup": 30,
-        "run": 915,
-        "total": 940
+        "run": 1830,
+        "total": 1880
       },
       "Full journeys · Copilot · Windows": {
         "setup": 65,
-        "run": 1170,
-        "total": 1220
+        "run": 2340,
+        "total": 2440
       }
     },
     "cowork-inference-macos": {
@@ -703,63 +703,63 @@
     "dedicated-cuj": {
       "E2E CUJs · CUJ 1 · Explicit models, tracing, headers": {
         "setup": 50,
-        "run": 445,
-        "total": 490
+        "run": 890,
+        "total": 980
       },
       "E2E CUJs · CUJ 2 · MPS and named MCP": {
         "setup": 50,
-        "run": 455,
-        "total": 500
+        "run": 910,
+        "total": 1000
       },
       "E2E CUJs · CUJ 2 · Named skills": {
         "setup": 55,
-        "run": 280,
-        "total": 325
+        "run": 560,
+        "total": 650
       },
       "E2E CUJs · CUJ 3 · UC MCP discovery": {
         "setup": 55,
-        "run": 340,
-        "total": 390
+        "run": 680,
+        "total": 780
       },
       "E2E CUJs · CUJ 3 · UC model discovery": {
         "setup": 50,
-        "run": 650,
-        "total": 695
+        "run": 1300,
+        "total": 1390
       },
       "E2E CUJs · CUJ 3 · UC skill discovery": {
         "setup": 50,
-        "run": 290,
-        "total": 330
+        "run": 580,
+        "total": 660
       },
       "E2E CUJs · CUJ 4 · Smart routing": {
         "setup": 50,
-        "run": 820,
-        "total": 865
+        "run": 1640,
+        "total": 1730
       },
       "E2E CUJs · CUJ 5 · Budget-driven defaults": {
         "setup": 50,
-        "run": 300,
-        "total": 345
+        "run": 600,
+        "total": 690
       },
       "E2E CUJs · CUJ 6 · Repeated config and removal": {
         "setup": 55,
-        "run": 870,
-        "total": 920
+        "run": 1740,
+        "total": 1840
       },
       "E2E CUJs · CUJ 7 · Unmanaged model discovery": {
         "setup": 170,
-        "run": 475,
-        "total": 525
+        "run": 950,
+        "total": 1050
       },
       "E2E CUJs · CUJ 8 · Second managed-settings writer": {
         "setup": 50,
-        "run": 280,
-        "total": 330
+        "run": 560,
+        "total": 660
       },
       "E2E CUJs · CUJ 9 · Model sources": {
         "setup": 50,
-        "run": 635,
-        "total": 680
+        "run": 1270,
+        "total": 1360
       }
     },
     "dedicated-cuj-plan": {
@@ -772,123 +772,123 @@
     "full": {
       "Full journeys · Claude · Linux": {
         "setup": 45,
-        "run": 1135,
-        "total": 1165
+        "run": 2270,
+        "total": 2330
       },
       "Full journeys · Claude · Windows": {
         "setup": 70,
-        "run": 595,
-        "total": 645
+        "run": 1190,
+        "total": 1290
       },
       "Full journeys · Codex · Linux": {
         "setup": 35,
-        "run": 970,
-        "total": 1000
+        "run": 1940,
+        "total": 2000
       },
       "Full journeys · Codex · Linux · Smart routing": {
         "setup": 35,
-        "run": 1035,
-        "total": 1050
+        "run": 2070,
+        "total": 2100
       },
       "Full journeys · Codex · Windows · Smart routing": {
         "setup": 70,
-        "run": 490,
-        "total": 540
+        "run": 980,
+        "total": 1080
       }
     },
     "full-codex-windows": {
       "Full journeys · Codex · Windows": {
         "setup": 65,
-        "run": 1250,
-        "total": 1305
+        "run": 2500,
+        "total": 2610
       }
     },
     "headless-windows": {
       "Windows headless journey · Claude": {
         "setup": 65,
-        "run": 140,
-        "total": 205
+        "run": 280,
+        "total": 410
       }
     },
     "installation": {
       "Installation tests": {
         "setup": 30,
-        "run": 50,
-        "total": 75
+        "run": 100,
+        "total": 150
       }
     },
     "installation-windows": {
       "Windows installation tests": {
         "setup": 60,
-        "run": 65,
-        "total": 115
+        "run": 130,
+        "total": 230
       }
     },
     "managed": {
       "Managed config · Claude": {
         "setup": 40,
-        "run": 440,
-        "total": 465
+        "run": 880,
+        "total": 930
       },
       "Managed config · Codex": {
         "setup": 40,
-        "run": 200,
-        "total": 230
+        "run": 400,
+        "total": 460
       }
     },
     "managed-smart": {
       "Managed config · Codex · Smart routing": {
         "setup": 35,
-        "run": 1075,
-        "total": 1095
+        "run": 2150,
+        "total": 2190
       }
     },
     "managed-opencode": {
       "Managed OpenCode self-managed": {
         "setup": 35,
-        "run": 120,
-        "total": 150
+        "run": 240,
+        "total": 300
       }
     },
     "opencode": {
       "Full journeys · OpenCode · Linux": {
         "setup": 35,
-        "run": 90,
-        "total": 115
+        "run": 180,
+        "total": 230
       },
       "Full journeys · OpenCode · Windows": {
         "setup": 65,
-        "run": 140,
-        "total": 195
+        "run": 280,
+        "total": 390
       }
     },
     "smoke": {
       "Smoke journeys · Claude · Linux": {
         "setup": 40,
-        "run": 125,
-        "total": 155
+        "run": 250,
+        "total": 310
       },
       "Smoke journeys · Claude · Windows": {
         "setup": 90,
-        "run": 250,
-        "total": 300
+        "run": 500,
+        "total": 600
       },
       "Smoke journeys · Codex · Linux": {
         "setup": 30,
-        "run": 105,
-        "total": 130
+        "run": 210,
+        "total": 260
       },
       "Smoke journeys · Codex · Windows": {
         "setup": 70,
-        "run": 180,
-        "total": 240
+        "run": 360,
+        "total": 480
       }
     },
     "vscode": {
       "Full journeys · VS Code Copilot Chat · Linux": {
         "setup": 60,
-        "run": 400,
-        "total": 450
+        "run": 800,
+        "total": 900
       }
     },
     "workspace": {
@@ -917,13 +917,13 @@
     "tests": {
       "Publisher tests (Python 3.12)": {
         "setup": 85,
-        "run": 65,
-        "total": 145
+        "run": 130,
+        "total": 290
       },
       "Publisher tests (Python 3.13)": {
         "setup": 50,
-        "run": 60,
-        "total": 95
+        "run": 120,
+        "total": 190
       }
     }
   },
@@ -1066,15 +1066,15 @@
         "samples": 256,
         "run_p99": 32.0,
         "run_max": 57,
-        "run_margin": 13,
+        "run_margin": 83,
         "outlier_run": "45562891003",
         "outlier_job": 139031483052,
         "phase_margin": {
           "setup": 9.0,
-          "run": 13,
-          "total": 12.0
+          "run": 83,
+          "total": 97.0
         },
-        "reason": "Shard 16 had a 26-second pre-session startup outlier while recent main and PR medians remained 17 seconds. Main run phases use plan-to-final-step timestamps; PR run phases use budget-clock output."
+        "reason": "Shard 16 had a 26-second pre-session startup outlier while recent main and PR medians remained 17 seconds. Main run phases use plan-to-final-step timestamps; PR run phases use budget-clock output. Run and total budgets doubled on 2026-12-05 to allow one pytest retry; recorded samples are unchanged."
       }
     }
   },
