@@ -286,7 +286,7 @@ try {
     $report.model = $targetModel
     $editor = Wait-Control -Names @('Write your prompt to Claude')
     Save-UI 'new-task'
-    if ($task.capability -in @('file', 'routing')) { Select-Folder }
+    if ($task.capability -eq 'file') { Select-Folder }
     $editor = Wait-Control -Names @('Write your prompt to Claude')
     $valuePattern = $null
     if ($editor.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {

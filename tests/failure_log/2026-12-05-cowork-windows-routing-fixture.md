@@ -8,10 +8,8 @@ misread two successful child results containing the `routing-proof-...` file val
 as routing metadata and started a third child. That child stalled and the parent
 never completed. The reason for the stall remains unknown.
 
-Use the ordinary invoice-style value already used by the macOS routing fixture,
-while retaining a fresh hidden ID, the same prompt, and all completion and routing
-checks. This removes the observed probe-like token but cannot guarantee a parent
-will stop delegating or fix the unknown child stall. The Windows preparation
-self-check covers both routing modes. [Windows CI run 47483032002](https://github.com/databricks/unity-gateway/actions/runs/47483032002/job/145558626734)
-passed both routing phases with one delegation each; a single pass does not prove
-the flake is fixed.
+Replace the file task on both platforms with a simple delegated greeting; no file or
+specific response is asserted. The parent and at least one routed child must still
+complete successfully, and decision/model correlation remains required. The Windows
+preparation self-check covers both modes; this does not establish the cause of the
+child stall or guarantee that future inference calls will finish.

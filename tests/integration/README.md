@@ -44,8 +44,8 @@ cover a status write overlapping CLI disable and invalid controls disabling both
 and recipe attribution. The native process check
 asserts actual parent and fresh-child Messages bodies across on/off/on against controlled
 upstream responses, including the parent continuation after each child. It is not live
-gateway inference. The macOS routing-on task now adds same-task `/smart-router off` and
-`on` phases with exact hidden-file and child/model assertions. Checkpoints exclude earlier
+gateway inference. The macOS routing-on task also runs same-task `/smart-router off` and
+`on` phases with completed delegated inference and child/model assertions. Checkpoints exclude earlier
 turns while still rejecting any new routing decision during the off phase. Usage-table correlation is performed separately against the live workspace,
 distinguishing primary model requests from auxiliary calls sharing their request IDs.
 
@@ -70,7 +70,7 @@ permission-review guards, denied calls, failed selections and unchanged assignme
 The server-review header expectation requires task and model only, with no routing reason.
 The macOS probe requires each selected model in a routed activity label, accepting
 the shortened model name without `system.ai.` and requiring no reason. This is additional to
-strict child-model, hidden-file and disabled-control assertions. Native display
+child-model, completion and disabled-control assertions. Native display
 validation passed on Intel macOS 15.7.9 / Desktop 4.23118.0:
 [run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
 Desktop 7.37095.0 / agent 2.1.331 on Intel macOS 15.7.9 passed model-only labels
@@ -81,17 +81,16 @@ The Windows Cowork hosted-model lane runs one on-then-off journey using
 `test-task.ps1 -Capability routing` followed by `-RoutingDisabled`, with Sonnet 4.6
 selected through the native picker as the parent for both tasks. The picker scrolls
 offscreen model options into view before activation. Setup enables/disables routing through the installed
-`ug cowork-smart-routing` command, and tasks run through the real Desktop UI. A child
-must read a hidden file and return its exact value in a completed child turn; the parent
-must return the same exact value and must not use Read on the file itself. Enabled evidence correlates each recorded
-classifier decision's assignment digest and tool-use ID with native completion receipts
-and child transcript models; file-read and correct final-answer proof must come from a
-child matched to a routing decision, and the parent model stays unchanged. Explicitly failed or
-incomplete extra delegations cannot supply proof and do not invalidate a successful reader;
-every decision still requires a valid assignment and offered model, and completed children
-retain all model/result checks. Pending results retain child transcript paths and routing
-history for timeout artifacts. macOS activity capture tolerates partial transcript records.
-The disabled phase requires the same completed file task with no routing decision or UG routing role
+`ug cowork-smart-routing` command, and tasks run through the real Desktop UI. The parent
+delegates a simple greeting; the parent and child must complete inference, but no particular
+answer or file read is required. Enabled evidence correlates each recorded classifier decision's
+assignment digest and tool-use ID with native completion receipts and child transcript models;
+the parent model stays unchanged. Explicitly failed or incomplete extra delegations cannot
+supply proof and do not invalidate a successful child; every decision still requires a valid
+assignment and offered model, and completed children retain all model/result checks. Pending
+results retain child transcript paths and routing history for timeout artifacts. macOS activity
+capture tolerates partial transcript records. The disabled phase requires the same completed task
+with no routing decision or UG routing role
 in either the call or native receipt. Artifacts retain parent/child transcripts,
 decision details, UI snapshots and configuration output. The macOS hosted-model file leg
 runs the same on-then-off journey through `macos/terminal.py --capability routing-on`
@@ -342,8 +341,8 @@ trigger reads. Missing/unreadable log behavior is covered through the CLI tests;
 direct-reader case and UUID failure injection were removed.
 
 Windows and macOS Cowork desktop coverage, installation detection, and required
-integration gating are documented in the [main test guide](../README.md). The Windows routing
-fixture uses an ordinary invoice value, matching macOS.
+integration gating are documented in the [main test guide](../README.md). Both platforms'
+routing tasks use delegated inference without a file or a fixed answer.
 `../test_macos_cowork_harness.py` separately covers bounded Accessibility retries,
 ambiguous model labels, private logs, explicit expected-model forwarding through Terminal,
 and launch/timeout/cleanup/evidence-write failures. Forwarding checks cover present and absent

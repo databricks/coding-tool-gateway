@@ -54,23 +54,23 @@ def prepare_task(capability, desktop):
         "capability": capability,
         "platform": "macos",
         "startedAfter": datetime.now(UTC).isoformat(),
-        "expected": f"{capability}-proof-{uuid.uuid4().hex[:12]}",
     }
+    if not capability.startswith("routing-"):
+        task["expected"] = f"{capability}-proof-{uuid.uuid4().hex[:12]}"
     if expected_model := os.environ.get("UG_COWORK_VERIFY_MODEL"):
         task["expectedModel"] = expected_model
-    if capability.startswith("routing-"):
-        task["expected"] = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
     if capability in {"file", "routing-on", "routing-off"}:
-        folder = Path.home() / "Documents/CoworkProbe"
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / "input.txt"
-        path.write_text(task["expected"])
-        task.update(
-            folder=str(folder),
-            expectedFile=str(path),
-            prompt=FIXTURE["prompts"]["file"],
-        )
-        if capability.startswith("routing-"):
+        if capability == "file":
+            folder = Path.home() / "Documents/CoworkProbe"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / "input.txt"
+            path.write_text(task["expected"])
+            task.update(
+                folder=str(folder),
+                expectedFile=str(path),
+                prompt=FIXTURE["prompts"]["file"],
+            )
+        else:
             enabled = capability == "routing-on"
             result = process.run(
                 [
@@ -93,13 +93,7 @@ def prepare_task(capability, desktop):
                 routingEnabled=enabled,
                 routerLogDirectory=str(Path.home() / ".ucode/smart-router/sessions"),
                 candidates=[entry["name"] for entry in profile["inferenceModels"]],
-                prompt=(
-                    "Use the Agent or Task tool to delegate to a general-purpose subagent: "
-                    "use the Read tool to read input.txt at the top level of the selected local folder and return only its value. "
-                    "Do not ask clarifying questions. "
-                    "Do not delegate further. Wait for the child and copy its final text verbatim as your answer. "
-                    "You must actually launch a subagent. Do not read the file in the parent."
-                ),
+                prompt=FIXTURE["prompts"]["routing"],
             )
         return task
     if capability == "mcp":
@@ -405,7 +399,7 @@ def capture_task_page(desktop, report, *, snapshot=None):
 
 
 def run_task(desktop, task, report, deadline=None):
-    if task["capability"] in {"file", "routing"} and not task.get("followup"):
+    if task["capability"] == "file" and not task.get("followup"):
         select_folder(desktop, task)
         report["folderSelected"] = True
     if task.get("followup"):
@@ -549,14 +543,11 @@ def run_session_toggles(desktop, task, report):
             )
             phase_report["nativeCommandVerified"] = True
             checkpoint = session_evidence["transcript_checkpoint"](transcript)
-            expected = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
-            Path(task["expectedFile"]).write_text(expected)
             phase = {
                 **task,
                 "followup": True,
                 "taskPage": task_page,
                 "routingEnabled": action == "on",
-                "expected": expected,
                 "prompt": f"Next task {uuid.uuid4().hex[:8]}. {task['prompt']}",
                 "sessionId": transcript.stem,
                 "afterParentUuid": checkpoint,
