@@ -134,6 +134,10 @@ control text. Component checks cover capture failures and privacy, deadline pres
 structured UI redaction, Terminal log forwarding, and unreadable optional Desktop logs. A native
 empty-window capture passed in [CI](https://github.com/databricks/unity-gateway/actions/runs/47527098577);
 native AX-error capture remains unverified.
+Sidebar component checks cover AX invalid-element after expansion for onboarding and
+new-task navigation, requiring the enabled Hide sidebar button without replaying the
+press. Wrong-role/disabled postconditions and unrelated AX errors remain fatal;
+these controlled AX-boundary tests do not establish a native macOS recovery.
 
 `test_agent_claude.py` and `test_databricks.py` cover Claude gateway cache refresh scope, client-identity header exclusion, a bounded stalled request, invalid UTF-8 recovery, and refresh-specific telemetry. Routed launch tests verify the refreshed catalog is reused. These component checks do not measure a live launch.
 
