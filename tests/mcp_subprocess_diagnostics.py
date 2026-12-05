@@ -110,7 +110,7 @@ def run_mcp(command, *, input, env, timeout):
                 _record(env, "stdin_closed_early", started, process)
             process.wait(timeout=max(0, timeout - (time.monotonic() - started)))
             # The child met its deadline; observer drain must not create a model timeout.
-            reader.join(timeout=5)
+            reader.join(timeout=max(5, timeout - (time.monotonic() - started)))
             if reader.is_alive():
                 raise RuntimeError("MCP stdout did not close after the child exited")
         except BaseException as error:
