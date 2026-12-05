@@ -829,6 +829,9 @@ def _compare_gemini_thinking(cmd, env, model, timeout):
         summary["model_found"] = bool(stats)
         for key, value in (
             ("thoughts", stats.get("tokens", {}).get("thoughts")),
+            ("prompt_tokens", stats.get("tokens", {}).get("prompt")),
+            ("candidate_tokens", stats.get("tokens", {}).get("candidates")),
+            ("total_tokens", stats.get("tokens", {}).get("total")),
             ("requests", stats.get("api", {}).get("totalRequests")),
             ("api_latency_ms", stats.get("api", {}).get("totalLatencyMs")),
         ):
