@@ -57,6 +57,8 @@ def _events(payload):
                 name = attrs.get("event.name", {}).get("stringValue")
                 if name not in _EVENTS:
                     continue
+                if len(result) == _MAX_EVENTS:
+                    return result, True
                 status = attrs.get("status_code", {}).get("intValue")
                 status = (
                     int(status) if str(status).isdigit() and 100 <= int(status) <= 599 else None
@@ -72,9 +74,7 @@ def _events(payload):
                         "status_code": status,
                     }
                 )
-                if len(result) == _MAX_EVENTS:
-                    return result
-    return result
+    return result, False
 
 
 def _read_body(handler):
@@ -110,6 +110,7 @@ class _Collector(ThreadingHTTPServer):
         self.lock = threading.Lock()
         self.received = False
         self.failed = False
+        self.truncated = False
         super().__init__(("127.0.0.1", 0), _Handler)
 
     def handle_error(self, request, client_address):
@@ -133,11 +134,11 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             body = _read_body(self)
             if self.path.endswith("/v1/logs"):
-                events = _events(json.loads(body))
+                events, truncated = _events(json.loads(body))
                 with self.server.lock:
-                    self.server.events.extend(
-                        events[: max(0, _MAX_EVENTS - len(self.server.events))]
-                    )
+                    remaining = max(0, _MAX_EVENTS - len(self.server.events))
+                    self.server.events.extend(events[:remaining])
+                    self.server.truncated |= truncated or len(events) > remaining
                     self.server.received = True
             self.send_response(200)
             self.end_headers()
@@ -201,6 +202,7 @@ def run_with_diagnostics(run, cmd, env, timeout, case_id, model):
             with collector.lock:
                 events = collector.events.copy()
                 received = collector.received
+                truncated = collector.truncated
             info = {
                 "case_id": case_id if re.fullmatch(r"[0-9a-f]{24}", case_id or "") else None,
                 "model": model if re.fullmatch(r"system\.ai\.[a-z0-9-]{1,80}", model) else None,
@@ -224,7 +226,7 @@ def run_with_diagnostics(run, cmd, env, timeout, case_id, model):
                 else "received"
                 if received
                 else "unavailable",
-                "events_truncated": len(events) == _MAX_EVENTS,
+                "events_truncated": truncated,
                 "native_events": events,
             }
             if info["case_id"]:

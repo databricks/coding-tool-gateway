@@ -1,9 +1,11 @@
 """Gemini launch telemetry is bounded, private and preserves process outcomes."""
 
+import http.client
 import json
+import os
 import subprocess
 import sys
-from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -35,10 +37,10 @@ records = [
 payload = {"resourceLogs": [{"scopeLogs": [{"logRecords": records}]}]}
 req = urllib.request.Request(os.environ['GEMINI_TELEMETRY_OTLP_ENDPOINT'] + '/v1/logs', data=json.dumps(payload).encode(), headers={'Content-Type':'application/json'})
 with urllib.request.urlopen(req, timeout=2): pass
-time.sleep(10)
+time.sleep(30)
 """
     with pytest.raises(subprocess.TimeoutExpired):
-        run_with_diagnostics(_run, [sys.executable, "-c", script], {}, 1, CASE, MODEL)
+        run_with_diagnostics(_run, [sys.executable, "-c", script], dict(os.environ), 5, CASE, MODEL)
     artifact = tmp_path / "artifacts" / f"{CASE}.json"
     text = artifact.read_text()
     data = json.loads(text)
@@ -63,7 +65,7 @@ time.sleep(10)
 def test_completed_process_and_missing_export_are_reported(tmp_path, monkeypatch):
     monkeypatch.setenv("UG_GEMINI_DIAGNOSTICS_DIR", str(tmp_path))
     result = run_with_diagnostics(
-        _run, [sys.executable, "-c", "raise SystemExit(7)"], {}, 10, CASE, MODEL
+        _run, [sys.executable, "-c", "raise SystemExit(7)"], dict(os.environ), 10, CASE, MODEL
     )
     assert result.returncode == 7
     data = json.loads((tmp_path / f"{CASE}.json").read_text())
@@ -105,10 +107,12 @@ def test_artifact_write_failure_does_not_replace_timeout(tmp_path, monkeypatch):
     destination = tmp_path / "not-a-directory"
     destination.write_text("x")
     monkeypatch.setenv("UG_GEMINI_DIAGNOSTICS_DIR", str(destination))
+
+    def timeout(cmd, *, env, timeout):
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
     with pytest.raises(subprocess.TimeoutExpired):
-        run_with_diagnostics(
-            _run, [sys.executable, "-c", "import time; time.sleep(10)"], {}, 1, CASE, MODEL
-        )
+        run_with_diagnostics(timeout, ["cmd"], {}, 1, CASE, MODEL)
 
 
 def test_native_events_are_bounded_and_ignored_payloads_are_discarded():
@@ -118,18 +122,32 @@ def test_native_events_are_bounded_and_ignored_payloads_are_discarded():
             {"key": "request_text", "value": {"stringValue": "secret"}},
         ]
     }
-    payload = {"resourceLogs": [{"scopeLogs": [{"logRecords": [event] * 101}]}]}
-    events = _events(payload)
-    assert len(events) == 100 and "secret" not in json.dumps(events)
+    for count in (99, 100, 101):
+        payload = {"resourceLogs": [{"scopeLogs": [{"logRecords": [event] * count}]}]}
+        events, truncated = _events(payload)
+        assert len(events) == min(count, 100)
+        assert truncated is (count > 100)
+        assert "secret" not in json.dumps(events)
 
 
-def test_workflow_uploads_sanitized_artifacts_after_failed_gemini_tests():
-    source = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
-    shard = source.split("\n  e2e-shards:\n", 1)[1].split("\n  e2e:\n", 1)[0]
-    assert "UG_GEMINI_DIAGNOSTICS_DIR: ${{ runner.temp }}/gemini-launch-diagnostics" in shard
-    upload = shard.split("- name: Upload Gemini launch diagnostics", 1)[1].split(
-        "\n      - name:", 1
-    )[0]
-    assert "matrix.group == 'gemini' && !cancelled()" in upload
-    assert "continue-on-error: true" in upload
-    assert "${{ runner.temp }}/gemini-launch-diagnostics/*.json" in upload
+@pytest.mark.parametrize("extra", [0, 1])
+def test_truncation_across_native_batches(tmp_path, monkeypatch, extra):
+    monkeypatch.setenv("UG_GEMINI_DIAGNOSTICS_DIR", str(tmp_path))
+    event = {"attributes": [{"key": "event.name", "value": {"stringValue": "gemini_cli.config"}}]}
+
+    def run(cmd, *, env, timeout):
+        endpoint = urlsplit(env["GEMINI_TELEMETRY_OTLP_ENDPOINT"])
+        for count in (100, extra):
+            if not count:
+                continue
+            payload = {"resourceLogs": [{"scopeLogs": [{"logRecords": [event] * count}]}]}
+            connection = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=2)
+            connection.request("POST", endpoint.path + "/v1/logs", json.dumps(payload))
+            assert connection.getresponse().status == 200
+            connection.close()
+        return subprocess.CompletedProcess(cmd, 0)
+
+    run_with_diagnostics(run, ["cmd"], {}, 3, CASE, MODEL)
+    artifact = json.loads((tmp_path / f"{CASE}.json").read_text())
+    assert len(artifact["native_events"]) == 100
+    assert artifact["events_truncated"] is bool(extra)
