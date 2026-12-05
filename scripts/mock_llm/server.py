@@ -191,7 +191,8 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
             snapshots=self.snapshots,
             offline=self.offline,
         )
-        self.tls = EphemeralLoopbackTls(self.state_dir) if enable_https_proxy else None
+        self._enable_https_proxy = enable_https_proxy
+        self._tls: EphemeralLoopbackTls | None = None
         self.upstream_ssl_ctx = ssl.create_default_context()
         self._lock = threading.Lock()
         self._seq = 0
@@ -206,6 +207,16 @@ class LoopbackMockLlmServer(ThreadingHTTPServer):
         self._recorded_calls: list[dict[str, Any]] = []
         self._blocked_outbound: list[dict[str, Any]] = []
         super().__init__(server_address, _LoopbackHandler)
+
+    @property
+    def tls(self) -> EphemeralLoopbackTls | None:
+        """Lazily initialize ephemeral TLS certs on first CONNECT (or eagerly in offline mode)."""
+        if not self._enable_https_proxy:
+            return None
+        with self._lock:
+            if self._tls is None:
+                self._tls = EphemeralLoopbackTls(self.state_dir)
+            return self._tls
 
     def record_blocked_outbound(self, host: str, port: int, *, method: str) -> None:
         entry = {
@@ -408,6 +419,7 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
     def _handle_control_api(self, method: str, path: str) -> bool:
         """Handle `/__ug_mock/*` declarative test control endpoints."""
         if method == "GET" and path == "/__ug_mock_llm_health":
+            tls_inst = self.server._tls
             self._send_json_and_close(
                 200,
                 {
@@ -418,9 +430,9 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
                     "whitelist": sorted(self.server.gateway.whitelist),
                     "strict": self.server.strict,
                     "offline": self.server.offline,
-                    "ca_cert": str(self.server.tls.ca_cert_path) if self.server.tls else "",
-                    "ca_bundle": str(self.server.tls.ca_bundle_path) if self.server.tls else "",
-                    "ca_spki": self.server.tls.ca_spki_sha256 if self.server.tls else "",
+                    "ca_cert": str(tls_inst.ca_cert_path) if tls_inst else "",
+                    "ca_bundle": str(tls_inst.ca_bundle_path) if tls_inst else "",
+                    "ca_spki": tls_inst.ca_spki_sha256 if tls_inst else "",
                 },
             )
             return True
@@ -919,6 +931,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=("mock", "passthrough"), default="mock")
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--offline", action="store_true", help="100% offline strict mode")
+    parser.add_argument(
+        "--eager-tls",
+        action="store_true",
+        help="Generate ephemeral loopback CA certificates before writing ready.json",
+    )
     args = parser.parse_args(argv)
 
     srv = LoopbackMockLlmServer(
@@ -928,6 +945,7 @@ def main(argv: list[str] | None = None) -> int:
         mode=args.mode,
         offline=True if args.offline else None,
     )
+    tls_inst = srv.tls if (args.offline or args.eager_tls) else None
 
     def _shutdown(signum: int, _frame: Any) -> None:
         threading.Thread(target=srv.shutdown, daemon=True).start()
@@ -947,16 +965,23 @@ def main(argv: list[str] | None = None) -> int:
                 "whitelist": sorted(srv.gateway.whitelist),
                 "strict": srv.strict,
                 "offline": srv.offline,
-                "ca_cert": str(srv.tls.ca_cert_path) if srv.tls else "",
-                "ca_bundle": str(srv.tls.ca_bundle_path) if srv.tls else "",
-                "ca_spki": srv.tls.ca_spki_sha256 if srv.tls else "",
+                "ca_cert": str(tls_inst.ca_cert_path) if tls_inst else "",
+                "ca_bundle": str(tls_inst.ca_bundle_path) if tls_inst else "",
+                "ca_spki": tls_inst.ca_spki_sha256 if tls_inst else "",
             },
             indent=2,
         )
         + "\n",
         encoding="utf-8",
     )
-    ready_tmp.replace(ready_path)
+    for attempt in range(10):
+        try:
+            ready_tmp.replace(ready_path)
+            break
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.05)
     print(
         f"[mock-gateway] listening on {srv.url} mode={args.mode} "
         f"whitelist={sorted(srv.gateway.whitelist)}",

@@ -13,6 +13,30 @@ import urllib.request
 from pathlib import Path
 
 
+def _wait_for_ready_file(
+    ready_path: Path, log_path: Path, *, timeout: float = 45.0
+) -> dict[str, object]:
+    """Poll ready.json until it exists and parses cleanly (retrying Windows NTFS lock races)."""
+    deadline = time.monotonic() + timeout
+    last_err: Exception | None = None
+    while time.monotonic() < deadline:
+        if ready_path.is_file():
+            try:
+                parsed = json.loads(ready_path.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict) and parsed.get("url"):
+                    return parsed
+            except (PermissionError, OSError, json.JSONDecodeError) as exc:
+                last_err = exc
+        time.sleep(0.1)
+    tail = (
+        log_path.read_text(encoding="utf-8", errors="replace")[-2000:] if log_path.is_file() else ""
+    )
+    extra = f" (last error: {last_err})" if last_err else ""
+    raise RuntimeError(
+        f"Mock LLM server did not become ready within {timeout:.0f}s{extra}:\n{tail}"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Launch loopback Mock LLM server detached")
     parser.add_argument("--upstream", default="")
@@ -53,6 +77,8 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if args.offline:
         cmd.append("--offline")
+    if args.export_proxy_env:
+        cmd.append("--eager-tls")
     env = dict(os.environ)
     env["PYTHONPATH"] = str(repo_root) + (
         os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
@@ -77,24 +103,24 @@ def main(argv: list[str] | None = None) -> int:
         kwargs["stdout"] = log_file
         subprocess.Popen(cmd, **kwargs)  # noqa: TID251  # type: ignore[arg-type]
 
-    deadline = time.monotonic() + 15.0
-    while time.monotonic() < deadline:
-        if ready_path.is_file():
-            break
-        time.sleep(0.1)
-    else:
-        tail = log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
-        raise RuntimeError(f"Mock LLM server did not become ready within 15s:\n{tail}")
-
-    ready = json.loads(ready_path.read_text(encoding="utf-8"))
+    ready = _wait_for_ready_file(ready_path, log_path, timeout=45.0)
     url = str(ready["url"])
     ca_cert = str(ready.get("ca_cert") or "")
     ca_bundle = str(ready.get("ca_bundle") or "")
     ca_spki = str(ready.get("ca_spki") or "")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(f"{url}/__ug_mock_llm_health", timeout=10) as resp:
-        assert resp.status == 200, f"Unexpected health status {resp.status}"
-        health = json.loads(resp.read().decode("utf-8"))
+    health: dict[str, object] = {}
+    health_deadline = time.monotonic() + 10.0
+    while True:
+        try:
+            with opener.open(f"{url}/__ug_mock_llm_health", timeout=5) as resp:
+                assert resp.status == 200, f"Unexpected health status {resp.status}"
+                health = json.loads(resp.read().decode("utf-8"))
+                break
+        except OSError:
+            if time.monotonic() >= health_deadline:
+                raise
+            time.sleep(0.1)
     print(f"[mock-llm] ready: {health}", flush=True)
 
     gh_env = os.environ.get("GITHUB_ENV")

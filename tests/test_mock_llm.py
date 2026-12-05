@@ -1650,7 +1650,8 @@ def test_100_percent_offline_https_proxy_catalog_mcp_pat_and_outbound_blocking(t
                     s.close()
 
             # 2. HTTPS_PROXY blocks external non-Databricks hosts with HTTP 403!
-            with httpx.Client(proxy=srv.url, verify=ca_bundle, trust_env=False) as http:
+            ssl_ctx = ssl.create_default_context(cafile=ca_bundle)
+            with httpx.Client(proxy=srv.url, verify=ssl_ctx, trust_env=False) as http:
                 with pytest.raises(httpx.ProxyError):
                     http.get("https://example.com/")
                 r_http_ext = http.get("http://example.com/test")
@@ -1713,7 +1714,7 @@ def test_100_percent_offline_https_proxy_catalog_mcp_pat_and_outbound_blocking(t
                 # 6. Offline OIDC M2M JWT minting + local PAT create -> SCIM 200 -> delete -> inference 401!
                 r_oidc = http.post(
                     f"{ws}/oidc/v1/token",
-                    data="grant_type=client_credentials&scope=all-apis",
+                    content=b"grant_type=client_credentials&scope=all-apis",
                 )
                 assert r_oidc.status_code == 200
                 assert r_oidc.json()["access_token"].count(".") == 2
@@ -1756,3 +1757,47 @@ def test_100_percent_offline_https_proxy_catalog_mcp_pat_and_outbound_blocking(t
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_start_loopback_retries_windows_permission_error_and_lazy_tls(tmp_path, monkeypatch):
+    """Verify Windows ready.json PermissionError retry and lazy ephemeral TLS initialization."""
+    from pathlib import Path
+
+    from scripts.mock_llm.start_loopback import _wait_for_ready_file
+
+    # 1. LoopbackMockLlmServer does not eagerly spawn openssl/CA keygen until `.tls` is accessed
+    srv = LoopbackMockLlmServer(
+        ("127.0.0.1", 0),
+        default_upstream="https://demo.cloud.databricks.com",
+        state_dir=tmp_path / "lazy",
+        mode="mock",
+    )
+    try:
+        assert srv._tls is None
+        assert not (tmp_path / "lazy" / "ephemeral-ca.pem").exists()
+        assert srv.tls is not None
+        assert (tmp_path / "lazy" / "ephemeral-ca.pem").is_file()
+    finally:
+        srv.server_close()
+
+    # 2. _wait_for_ready_file retries transient PermissionError & partial JSON reads on Windows
+    ready_path = tmp_path / "ready.json"
+    log_path = tmp_path / "mock-llm.log"
+    ready_path.write_text(json.dumps({"url": "http://127.0.0.1:43210"}), encoding="utf-8")
+
+    orig_read_text = Path.read_text
+    attempts = {"count": 0}
+
+    def flaky_read_text(self: Path, *args, **kwargs):
+        if self == ready_path:
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise PermissionError(13, "Permission denied", str(self))
+            if attempts["count"] == 2:
+                return "{partial"
+        return orig_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read_text)
+    parsed = _wait_for_ready_file(ready_path, log_path, timeout=5.0)
+    assert parsed["url"] == "http://127.0.0.1:43210"
+    assert attempts["count"] == 3
