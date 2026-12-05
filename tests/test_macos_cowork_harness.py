@@ -733,6 +733,12 @@ def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, rela
         "UG_COWORK_PROVIDER": "main.relay" if relay else "main.mps",
         "UG_COWORK_MODEL": "claude-haiku-4-5-20251001",
         "UG_COWORK_RELAY": "true" if relay else "false",
+        "GITHUB_RUN_ID": "12345",
+        "GITHUB_RUN_ATTEMPT": "2",
+        "GITHUB_JOB": "cowork-inference-macos",
+        "GITHUB_SHA": "a" * 40,
+        "GITHUB_SERVER_URL": "https://github.com",
+        "GITHUB_REPOSITORY": "databricks/unity-gateway",
     }
     if expected_model is not None:
         source["UG_COWORK_VERIFY_MODEL"] = expected_model
@@ -940,6 +946,7 @@ from pathlib import Path
 
 sys.path.insert(0, sys.argv[2])
 from probe import stop_probe
+from diagnostics import ProbeStopped
 
 private = Path(sys.argv[1])
 evidence = Path(os.environ['RUNNER_TEMP']) / 'macos-cowork-evidence'
@@ -949,7 +956,7 @@ signal.signal(signal.SIGTERM, stop_probe)
 try:
     print('ready', flush=True)
     signal.pause()
-except TimeoutError as exc:
+except ProbeStopped as exc:
     (private / 'output.txt').write_text(str(exc) + ' test-bearer')
 finally:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -1111,6 +1118,305 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
         "No native agent activity labels"
         in (harness.probe.EVIDENCE / "agent-activity-error.txt").read_text()
     )
+
+
+def test_task_timing_artifact_retains_correlated_failure_without_private_content(
+    harness, tasks, monkeypatch
+):
+    monkeypatch.setenv("GITHUB_RUN_ID", "12345")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    monkeypatch.setenv("GITHUB_JOB", "cowork-inference-macos")
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "databricks/unity-gateway")
+    task = {
+        "capability": "routing",
+        "followup": True,
+        "taskPage": "private page",
+        "prompt": "private prompt test-bearer",
+        "sessionId": "12345678-1234-1234-1234-123456789abc",
+    }
+    desktop = SimpleNamespace(EVIDENCE=harness.probe.EVIDENCE)
+    (desktop.EVIDENCE / "version.txt").write_text("4.23118.0\n")
+    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+    desktop.ui = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("private UI failure"))
+    desktop.save = harness.probe.save
+    with pytest.raises(RuntimeError, match="private UI failure"):
+        tasks.run_task(desktop, task, {})
+    text = (desktop.EVIDENCE / "phase-timing.jsonl").read_text()
+    events = [json.loads(line) for line in text.splitlines()]
+    assert [event["boundary"] for event in events] == ["start", "error"]
+    assert all(event["session_id"] == "12345678-1234-1234-1234-123456789abc" for event in events)
+    assert all(event["run_id"] == "12345" and event["run_attempt"] == "2" for event in events)
+    assert all(event["job"] == "cowork-inference-macos" for event in events)
+    assert all(event["commit"] == "a" * 40 for event in events)
+    assert all(
+        event["run_url"]
+        == "https://github.com/databricks/unity-gateway/actions/runs/12345/attempts/2"
+        for event in events
+    )
+    assert all(event["job_url"] is None for event in events)
+    assert all(event["desktop_version"] == "4.23118.0" for event in events)
+    assert all(
+        event["python_version"] == ".".join(map(str, sys.version_info[:3])) for event in events
+    )
+    assert all(
+        event[key] is None for event in events for key in ("child_id", "request_id", "trace_id")
+    )
+    assert "private" not in text and "test-bearer" not in text
+
+
+@pytest.mark.parametrize(
+    ("capture_mode", "initial_session"),
+    [("ok", False), ("ok", True), ("io-error", False), ("io-timeout", False), ("alarm", False)],
+)
+def test_task_timing_does_not_change_success(
+    harness, tasks, monkeypatch, capture_mode, initial_session
+):
+    session_id = "12345678-1234-1234-1234-123456789abc"
+    transcript = harness.root / f"{session_id}.jsonl"
+    transcript.write_text("{}\n")
+    task = {
+        "capability": "routing",
+        "routingEnabled": False,
+        "followup": True,
+        "taskPage": "existing page",
+        "prompt": "private prompt",
+    }
+    if initial_session:
+        task["sessionId"] = session_id
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=lambda *args, **kwargs: "[]",
+        save=harness.probe.save,
+    )
+    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "runtime_task", lambda *args: object())
+    monkeypatch.setattr(
+        tasks, "inspect_sessions", lambda *args: {"status": "passed", "transcript": str(transcript)}
+    )
+    artifact = desktop.EVIDENCE / "phase-timing.jsonl"
+    if capture_mode == "io-error":
+        artifact.mkdir()
+    elif capture_mode in {"alarm", "io-timeout"}:
+        original_open = Path.open
+
+        class BoundaryWriter:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                self.stream.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self.stream.__exit__(*args)
+
+            def write(self, text):
+                if json.loads(text)["boundary"] == "finish":
+                    if capture_mode == "alarm":
+                        raise tasks.ProbeStopped("SIGALRM")
+                    raise TimeoutError("artifact I/O timeout")
+                return self.stream.write(text)
+
+        def open_with_alarm(path, *args, **kwargs):
+            stream = original_open(path, *args, **kwargs)
+            return BoundaryWriter(stream) if path == artifact else stream
+
+        monkeypatch.setattr(Path, "open", open_with_alarm)
+    report = {}
+    if capture_mode == "alarm":
+        with pytest.raises(TimeoutError, match="SIGALRM"):
+            tasks.run_task(desktop, task, report)
+    else:
+        tasks.run_task(desktop, task, report)
+    assert report["passed"] and report["responseAsserted"]
+    if capture_mode == "ok":
+        events = [json.loads(line) for line in artifact.read_text().splitlines()]
+        assert [event["boundary"] for event in events] == [
+            "start",
+            "submitted",
+            "observed",
+            "finish",
+        ]
+        assert [event["session_id"] for event in events] == [
+            session_id if initial_session else None,
+            session_id if initial_session else None,
+            session_id,
+            session_id,
+        ]
+        assert "private prompt" not in artifact.read_text()
+
+
+@pytest.mark.parametrize("alarm", [False, True])
+def test_timing_version_read_distinguishes_io_timeout_from_probe_alarm(
+    harness, tasks, monkeypatch, alarm
+):
+    original_open = Path.open
+
+    def open_with_alarm(path, *args, **kwargs):
+        if path.name == "version.txt":
+            if alarm:
+                raise tasks.ProbeStopped("SIGALRM")
+            raise TimeoutError("artifact I/O timeout")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_with_alarm)
+    if alarm:
+        with pytest.raises(TimeoutError, match="SIGALRM"):
+            with tasks.phase_timing(harness.probe, "task"):
+                pass
+    else:
+        with tasks.phase_timing(harness.probe, "task"):
+            pass
+        events = [
+            json.loads(line)
+            for line in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text().splitlines()
+        ]
+        assert all(event["desktop_version"] is None for event in events)
+
+
+def test_timing_samples_boundaries_before_metadata_io(harness, tasks, monkeypatch):
+    now = [0.0]
+    reads = []
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    original_open = Path.open
+
+    class SlowVersion(io.StringIO):
+        def read(self, size=-1):
+            reads.append(size)
+            now[0] += 7
+            return super().read(size)
+
+    def open_slow_version(path, *args, **kwargs):
+        if path.name == "version.txt":
+            return SlowVersion("4.23118.0")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_slow_version)
+    with tasks.phase_timing(harness.probe, "task"):
+        pass
+    events = [
+        json.loads(line)
+        for line in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text().splitlines()
+    ]
+    assert [event["elapsed_seconds"] for event in events] == [0, 7]
+    assert reads == [129]
+    assert all(event["desktop_version"] == "4.23118.0" for event in events)
+
+
+@pytest.mark.parametrize(
+    ("action", "name", "phase"),
+    [("off", "command", "off"), ("logs --id private-id", "logs-detail", "logs-detail")],
+)
+def test_session_command_timing_is_correlated_without_recording_arguments(
+    harness, tasks, monkeypatch, action, name, phase
+):
+    session_id = "12345678-1234-1234-1234-123456789abc"
+    transcript = harness.root / f"{session_id}.jsonl"
+    transcript.write_text("")
+    calls = iter([[], [{"message": {}}]])
+    monkeypatch.setitem(tasks.session_evidence, "read_records", lambda path: next(calls))
+    monkeypatch.setitem(tasks.session_evidence, "command_output", lambda *args: "complete")
+    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: None)
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=lambda *args, **kwargs: json.dumps([["AXStaticText", "complete", "", "", ""]]),
+        save=harness.probe.save,
+    )
+    tasks.run_session_command(desktop, transcript, action, ["complete"], name, task_page="page")
+    text = (desktop.EVIDENCE / "phase-timing.jsonl").read_text()
+    events = [json.loads(line) for line in text.splitlines()]
+    assert [event["boundary"] for event in events] == ["start", "submitted", "observed", "finish"]
+    assert all(event["phase"] == phase and event["session_id"] == session_id for event in events)
+    assert "private-id" not in text
+
+
+@pytest.mark.parametrize(("kind", "delay"), [("task", 301), ("command", 61)])
+def test_timing_write_does_not_extend_default_deadlines(harness, tasks, monkeypatch, kind, delay):
+    from contextlib import contextmanager
+
+    now = [0.0]
+    monkeypatch.setattr(
+        tasks, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda _: None)
+    )
+
+    @contextmanager
+    def slow_timing(*args, **kwargs):
+        def record(boundary, *args):
+            if boundary == "submitted":
+                now[0] += delay
+
+        yield record
+
+    monkeypatch.setattr(tasks, "phase_timing", slow_timing)
+    monkeypatch.setattr(tasks, "select_folder", lambda *args: None)
+    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: None)
+    monkeypatch.setitem(tasks.session_evidence, "read_records", lambda path: [])
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        wait_for=lambda *args, **kwargs: None,
+        ui=lambda *args, **kwargs: "[]",
+        save=lambda *args: None,
+        record_wait=lambda *args: None,
+    )
+    if kind == "task":
+        with pytest.raises(RuntimeError, match="No completed native task"):
+            tasks.run_task(desktop, {"capability": "file", "prompt": "probe"}, {})
+    else:
+        with pytest.raises(RuntimeError, match="did not complete locally"):
+            tasks.run_session_command(
+                desktop, harness.root / "session.jsonl", "off", [], task_page="page"
+            )
+    assert now[0] == delay
+
+
+def test_timing_artifact_rejects_untrusted_identifiers(harness, tasks, monkeypatch):
+    for key in (
+        "GITHUB_RUN_ID",
+        "GITHUB_RUN_ATTEMPT",
+        "GITHUB_JOB",
+        "GITHUB_SHA",
+        "GITHUB_SERVER_URL",
+        "GITHUB_REPOSITORY",
+    ):
+        monkeypatch.setenv(key, "private-secret")
+    with tasks.phase_timing(harness.probe, "task", "private-secret", "private-secret"):
+        pass
+    text = (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
+    assert "private-secret" not in text
+    for line in text.splitlines():
+        event = json.loads(line)
+        assert all(
+            event[key] is None
+            for key in (
+                "capability",
+                "session_id",
+                "run_id",
+                "run_attempt",
+                "job",
+                "commit",
+                "run_url",
+                "job_url",
+            )
+        )
+
+
+def test_timing_artifact_bounds_metadata(harness, tasks, monkeypatch):
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://" + "a" * 254)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "a/b")
+    (harness.probe.EVIDENCE / "version.txt").write_text("1" * 500)
+    with tasks.phase_timing(harness.probe, "task"):
+        pass
+    events = [
+        json.loads(line)
+        for line in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text().splitlines()
+    ]
+    assert all(event["run_url"] is None and event["desktop_version"] is None for event in events)
 
 
 @pytest.mark.parametrize("capability", ["file", "routing"])
@@ -1361,7 +1667,11 @@ def test_routing_capture_retains_matching_parent_child_and_decision(harness, tas
     }
     tasks.capture_sessions(harness.probe, task)
     files = list(harness.probe.EVIDENCE.iterdir())
-    assert {path.read_text() for path in files} == {
+    timing = harness.probe.EVIDENCE / "phase-timing.jsonl"
+    events = [json.loads(line) for line in timing.read_text().splitlines()]
+    assert [event["boundary"] for event in events] == ["start", "finish"]
+    assert all(event["phase"] == "capture" for event in events)
+    assert {path.read_text() for path in files if path != timing} == {
         parent.read_text(),
         child.read_text(),
         history.read_text(),
