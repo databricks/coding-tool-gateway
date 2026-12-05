@@ -376,7 +376,7 @@ def pointer_click(desktop, role, label, *, task_page=None, prepared_pid=None):
         raise NativeInputError("Native mouse click failed: " + result.stderr.strip())
 
 
-def select_folder(desktop, task):
+def select_folder(desktop, task, recovery=None):
     folder_name = Path(task["folder"]).name
     initial = desktop.ui("snapshot")
     if matches_labels(initial, folder_name, enabled=True, role="AXPopUpButton"):
@@ -408,9 +408,14 @@ def select_folder(desktop, task):
         "Allow Claude to access “CoworkProbe”?",
         "Allow Claude to work in “CoworkProbe”?",
     )
-    selected = desktop.wait_for((*permission_labels, folder_name))
+    confirmed_grant = recovery and recovery.folder_grant == task["folder"]
+    selected = desktop.wait_for(
+        (*permission_labels, folder_name) if confirmed_grant else permission_labels
+    )
     if matches_labels(selected, permission_labels):
         desktop.ui("click", "Allow")
+        if recovery:
+            recovery.folder_grant = task["folder"]
     # A prior Allow can survive a relaunch. Re-select the exact full path, not just its basename.
     selected = desktop.wait_for(folder_name, enabled=True, role="AXPopUpButton")
     desktop.save("folder-selected.json", selected)
@@ -547,6 +552,7 @@ class VmRestartRecovery:
             else getattr(desktop, "vm_restart_checkpoint", lambda: None)()
         )
         self.recoveries = 0
+        self.folder_grant = None
 
     @contextmanager
     def budget(self):
@@ -676,19 +682,22 @@ def verify_prepared_input(snapshot, page, text):
 
 def prepare_desktop(desktop, report, model_label, inference):
     recovery = VmRestartRecovery(desktop)
+    onboarding_accepted = False
     while True:
         try:
             with recovery.budget():
                 if inference:
-                    snapshot = desktop.wait_for(
-                        ("Get started", "Continue", NEW_TASK_PAGE, "Cowork", "Show sidebar")
-                    )
+                    labels = ("Get started", "Continue")
+                    if onboarding_accepted:
+                        labels += (NEW_TASK_PAGE, "Cowork", "Show sidebar")
+                    snapshot = desktop.wait_for(labels)
                     desktop.save("initial-ui.json", snapshot)
                     if matches_labels(snapshot, "Get started"):
                         desktop.ui("click", "Get started")
                         snapshot = desktop.wait_for("Continue")
                     if matches_labels(snapshot, "Continue"):
                         desktop.ui("click", "Continue")
+                        onboarding_accepted = True
                     snapshot = desktop.open_cowork()
                 else:
                     snapshot = new_task(desktop)
@@ -698,6 +707,7 @@ def prepare_desktop(desktop, report, model_label, inference):
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             recovery.consume_restart(error)
             with phase_timing(desktop, "vm-navigation-restart"):
+                # No execution is replayed; the next iteration rebuilds pre-task UI state.
                 pass
 
 
@@ -707,8 +717,17 @@ def run_inference(desktop, report, model_label):
     prepare_task_input(desktop, task, report, recovery)
     recovery.deadline = min(recovery.deadline, time.monotonic() + 240)
     # Initial inference has no saved session checkpoint until its task page is observed.
-    with recovery.budget():
-        desktop.ui("click", "Start task", wait_until_enabled=False)
+    try:
+        with recovery.budget():
+            desktop.ui("click", "Start task", wait_until_enabled=False)
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        if not recovery.transient(error):
+            raise
+        with phase_timing(desktop, "inference") as record:
+            record("submission-uncertain")
+        raise RuntimeError(
+            "Original inference task page was not identified before uncertain Start delivery"
+        ) from error
     print("Start task requested", flush=True)
     recovery.page = None
     return wait_for_inference(desktop, report, recovery)
@@ -739,7 +758,7 @@ def prepare_task_input(desktop, task, report, recovery):
                 if recovered and not task.get("followup") and task.get("modelLabel"):
                     desktop.select_model(desktop.ui("snapshot"), task["modelLabel"])
                 if task["capability"] == "file" and not task.get("followup"):
-                    select_folder(desktop, task)
+                    select_folder(desktop, task, recovery)
                     report["folderSelected"] = True
                 if task.get("followup"):
                     type_followup(desktop, task["prompt"], task_page=task["taskPage"])
@@ -838,7 +857,6 @@ def _run_task(desktop, task, report, deadline, record):
         "waitingFor": "completed native task with successful tool evidence",
     }
     result = {"status": "pending"}
-    recovery.deadline = min(recovery.deadline, deadline)
     capture_page = (
         task["capability"] == "routing" and task["routingEnabled"] and not task.get("followup")
     )

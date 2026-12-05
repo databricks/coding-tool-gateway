@@ -324,7 +324,7 @@ macOS restart handling follows the operation's delivery boundary:
 | Stage | Recovery contract |
 | --- | --- |
 | Onboarding, navigation, model selection | Re-read visible state and repeat only these pre-task UI operations after a new VM reinstall marker. |
-| Input preparation and Send readiness | Reopen the exact page, replace input using the existing native input path, and require its full value on that page before dispatch. New-task model/folder preparation is restored too; exact folder paths are reselected and a persisted grant is not repeated. |
+| Input preparation and Send readiness | Reopen the exact page, replace input using the existing native input path, and require its full value on that page before dispatch. New-task model/folder preparation is restored too; exact folder paths are reselected and only a previously confirmed native Allow receipt permits skipping a missing permission prompt. |
 | Start/Send dispatch | Attempt once. A native transport error after a new restart marker leads to observation of the original nonce/session/checkpoint or local-command receipt, never a second click. |
 | Pending/completed task and command output | Continue observing the original execution and reopen only an already-identified task page. Completion, model, routing, output and context assertions remain mandatory. |
 | Routing activity and model cards | Restart only read-only activity navigation from the original page, preserve already-visible groups, then recheck the required cards. |
@@ -343,7 +343,9 @@ unrelated errors and exhausted deadlines fail. A fresh Start whose window disapp
 its task page was identified cannot be safely mapped back to a conversation: its original
 execution is still inspected, but the UI assertion fails rather than guessing a Recents entry.
 Initial inference has a UI oracle and likewise fails when original context/delivery cannot be
-proved. These are transient-UI recovery rules, not a guarantee that every VM restart succeeds
+proved. An ambiguous Allow without a confirmed native receipt or a reappearing permission
+prompt also fails closed. Initial gateway onboarding requires a successful Continue click;
+an early task page or a restart marker alone cannot bypass it. These are transient-UI recovery rules, not a guarantee that every VM restart succeeds
 or that a passed macOS test established VM readiness. Windows retains its separate VM-readiness
 and UIAutomation checks.
 Response assertions wait up to four minutes. The target model must have a unique display

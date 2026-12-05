@@ -553,8 +553,6 @@ def main(private, capability="inference"):
             if capability == "routing-on":
                 tasks.run_session_toggles(sys.modules[__name__], task, report)
         else:
-            import tasks
-
             snapshot = tasks.run_inference(sys.modules[__name__], report, model_label)
             save("response-ui.json", snapshot)
             report.update(responseAsserted=True, responseFinished=True, expectedResponse="48213")

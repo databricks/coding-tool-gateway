@@ -15,3 +15,11 @@ missing results fail. Retry only read/navigation work during a fresh-marker reco
 budget. Existing pending-task and pre-submission deadline regressions now exercise the new
 contract while retaining unrelated-error, no-marker, privacy and missing-context failures.
 Linux fault injection is separate from outstanding native macOS verification.
+
+First-head validation in run 47561248698/job 145802951947 exposed a related regression:
+the initial snapshot briefly showed New task before gateway onboarding changed to Welcome
+to Claude / Continue. The broadened initial navigation accepted that early page while the
+previous harness required Continue. Restore the mandatory successful onboarding gate;
+a marker alone cannot bypass it. Delayed-transition component cases reproduce the boundary.
+Folder tests distinguish a confirmed Allow followed by snapshot loss from ambiguous Allow
+delivery; a stale selected basename cannot replace permission evidence.

@@ -2978,6 +2978,8 @@ composer readiness/focus/partial input, pre-send reads, ambiguous single-shot su
 pending/result observation, activity details and card display. They require exact recovered
 input/context, one submission, valid original completion, a fresh marker per recovery episode and
 unchanged deadlines. Unknown initial task context, absent/wrong receipts, inference in local
-commands, post-recovery failure without a fresh marker and expired budgets still fail. Recovery events
+commands, ambiguous folder permission without a confirmed Allow receipt, post-recovery failure
+without a fresh marker and expired budgets still fail. Initial task UI cannot bypass the mandatory
+gateway Continue screen. Recovery events
 contain no prompt text. Linux fault injection does not establish native macOS restart behavior;
 Windows keeps its distinct fresh-VM-ready gate.
