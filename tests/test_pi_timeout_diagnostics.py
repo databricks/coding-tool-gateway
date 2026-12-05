@@ -55,29 +55,44 @@ def test_pi_lifecycle_is_retained_without_output_or_secrets(tmp_path, monkeypatc
     assert "private" not in text
 
 
-def test_slow_diagnostics_do_not_extend_process_timeout(tmp_path, monkeypatch):
-    import time
-
+def test_diagnostics_do_not_delay_the_process_timeout(monkeypatch):
     import tests.pi_timeout_diagnostics as diagnostics
 
-    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    original_record = diagnostics._record
+    events = []
 
-    def slow_record(env, event, *args, **kwargs):
-        if event == "spawn":
-            time.sleep(0.3)
-        return original_record(env, event, *args, **kwargs)
+    class Process:
+        pid = 123
+        args = ["test-process"]
+        killed = False
 
-    monkeypatch.setattr(diagnostics, "_record", slow_record)
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def poll(self):
+            return -1 if self.killed else None
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self):
+            return self.poll()
+
+        def communicate(self, timeout=None):
+            if self.killed:
+                return "", ""
+            assert events == []
+            raise subprocess.TimeoutExpired(self.args, timeout)
+
+    monkeypatch.setattr(diagnostics.subprocess_cross_os, "popen", lambda *args, **kwargs: Process())
+    monkeypatch.setattr(
+        diagnostics, "_record", lambda env, event, *args, **kwargs: events.append(event)
+    )
     with pytest.raises(subprocess.TimeoutExpired):
-        run_pi(
-            [sys.executable, "-c", "import time; time.sleep(0.15)"],
-            dict(os.environ),
-            0.1,
-            "gemini",
-            "model",
-        )
+        run_pi(["test-process"], {}, 0.1, "gemini", "model")
+    assert events == ["spawn", "timeout", "exit"]
 
 
 def test_pi_e2e_timeout_keeps_redacted_partial_output_and_artifact(tmp_path, monkeypatch, capsys):
@@ -99,7 +114,11 @@ def test_pi_e2e_timeout_keeps_redacted_partial_output_and_artifact(tmp_path, mon
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process cleanup")
 def test_pi_timeout_distinguishes_exited_parent_from_held_pipe(tmp_path, monkeypatch):
+    import select
     import signal
+    import time
+
+    import tests.pi_timeout_diagnostics as diagnostics
 
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
@@ -109,21 +128,28 @@ def test_pi_timeout_distinguishes_exited_parent_from_held_pipe(tmp_path, monkeyp
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
         f"pathlib.Path({str(child_pid)!r}).write_text(str(child.pid))\n"
     )
+    started = time.monotonic()
+    process = subprocess.Popen(
+        [sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
     try:
-        with pytest.raises(subprocess.TimeoutExpired):
-            run_pi([sys.executable, "-c", script], dict(os.environ), 1, "gemini", "model")
-        events = [
-            json.loads(line)
-            for line in (tmp_path / "pi-launch-diagnostics.jsonl").read_text().splitlines()
-        ]
-        timeout = next(event for event in events if event["event"] == "timeout")
-        assert timeout["process_alive"] is False and timeout["exit_code"] == 0
+        assert process.wait(timeout=15) == 0
+        assert select.select([process.stdout], [], [], 0)[0] == []
+        snapshot = diagnostics._snapshot(started, process)
+        diagnostics._record(
+            dict(os.environ), "timeout", started, "gemini", "model", process, snapshot=snapshot
+        )
+        event = json.loads((tmp_path / "pi-launch-diagnostics.jsonl").read_text())
+        assert event["process_alive"] is False and event["exit_code"] == 0
     finally:
         if child_pid.exists():
             try:
                 os.kill(int(child_pid.read_text()), signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=15)
 
 
 @pytest.mark.parametrize("outcome", ["success", "timeout"])

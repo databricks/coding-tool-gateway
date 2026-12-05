@@ -9,6 +9,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR
 from ucode.os_compatibility import subprocess_cross_os
 
 
@@ -18,7 +19,7 @@ def _validated(value, pattern):
 
 def _case_id(env):
     try:
-        tags = json.loads(env.get("AI_GATEWAY_REQUEST_TAGS", "{}"))
+        tags = json.loads(env.get(AI_GATEWAY_REQUEST_TAGS_ENV_VAR, "{}"))
     except (TypeError, ValueError):
         return None
     return _validated(tags.get("ug_ci_case"), r"[0-9a-f]{24}") if isinstance(tags, dict) else None
