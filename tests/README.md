@@ -2,6 +2,13 @@
 
 The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. Standalone live suites using `--confcutdir` do not load the root plugin.
 
+Pi launch CI uploads `pi-launch-diagnostics-<runner OS>` on failure or success. Its bounded
+process events include the case tag, run metadata, timestamps, byte counts and whether the
+immediate process was alive at timeout; they contain no output, prompt or credential text.
+A running process does not prove network dispatch, and request/response IDs remain unavailable.
+`test_pi_timeout_diagnostics.py` exercises process and failure-artifact capture locally;
+native Windows timeout behavior still needs CI verification.
+
 Cowork inherits Claude's saved managed Smart Routing default without a separate enable
 command. The component journey in `test_cowork_routing.py` checks real plugin generation,
 child routing, status, policy refresh, agent/workspace isolation and explicit on/off
