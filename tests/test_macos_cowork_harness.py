@@ -1654,7 +1654,15 @@ def test_session_command_timing_is_correlated_without_recording_arguments(
     tasks.run_session_command(desktop, transcript, action, ["complete"], name, task_page="page")
     text = (desktop.EVIDENCE / "phase-timing.jsonl").read_text()
     events = [json.loads(line) for line in text.splitlines()]
-    assert [event["boundary"] for event in events] == ["start", "submitted", "observed", "finish"]
+    assert [event["boundary"] for event in events] == [
+        "start",
+        "snapshot-start",
+        "snapshot-finish",
+        "send-start",
+        "submitted",
+        "observed",
+        "finish",
+    ]
     assert all(event["phase"] == phase and event["session_id"] == session_id for event in events)
     assert "private-id" not in text
 
@@ -3506,7 +3514,7 @@ def test_followup_does_not_type_when_desktop_returns_home_during_composer_readin
         nonlocal snapshots
         if Path(args[0]).name == "desktop-ui" and args[1] == "snapshot":
             snapshots += 1
-            page = "Invoice - Claude" if snapshots <= 2 else "New task - Claude"
+            page = "Invoice - Claude" if snapshots == 1 else "New task - Claude"
             return subprocess.CompletedProcess(
                 args,
                 0,
@@ -3580,3 +3588,46 @@ def test_initial_cowork_input_requires_the_new_task_web_area(harness, tasks, mon
                 deadline=0,
             )
         assert not delivered
+
+
+def test_open_task_page_reuses_the_matching_snapshot(tasks):
+    snapshot = json.dumps([["AXWebArea", "Invoice - Claude", "", "", "", "1", "0"]])
+    snapshots = iter([snapshot])
+    desktop = SimpleNamespace(wait_for=lambda *args, **kwargs: next(snapshots))
+    assert tasks.open_task_page(desktop, "Invoice - Claude") == snapshot
+
+
+@pytest.mark.parametrize("prompt", ["/smart-router logs", "Follow-up task"])
+def test_followup_timing_separates_navigation_readiness_focus_and_input(
+    harness, tasks, monkeypatch, prompt
+):
+    now = [0.0]
+    page = "Invoice - Claude"
+    snapshot = json.dumps(
+        [
+            ["AXWebArea", page, "", "", "", "1", "0"],
+            ["AXTextArea", "", "Write your prompt to Claude", "", "", "1", "0"],
+        ]
+    )
+
+    def native_process(args, **kwargs):
+        # Only native macOS transport is external; orchestration and timing remain real.
+        now[0] += 1
+        output = snapshot if Path(args[0]).name == "desktop-ui" and args[1] == "snapshot" else "123"
+        return subprocess.CompletedProcess(args, 0, stdout=output, stderr="")
+
+    monkeypatch.setattr(tasks, "process", SimpleNamespace(run=native_process))
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native_process))
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    with tasks.phase_timing(harness.probe, "logs", "routing") as record:
+        tasks.type_followup(harness.probe, prompt, task_page=page, record=record)
+    events = [
+        json.loads(line)
+        for line in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text().splitlines()
+    ]
+    elapsed = {event["boundary"]: event["elapsed_seconds"] for event in events}
+    assert elapsed["navigation-ready"] - elapsed["navigation-start"] == 1
+    assert elapsed["composer-ready"] - elapsed["readiness-start"] == 1
+    assert elapsed["composer-focused"] - elapsed["composer-ready"] == 2
+    assert elapsed["input-entered"] - elapsed["input-start"] == (2 if prompt.startswith("/") else 3)
+    assert prompt not in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
