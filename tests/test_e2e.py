@@ -28,6 +28,7 @@ import pytest
 
 from tests.conftest import e2e_state_for
 from tests.e2e_diagnostics import sanitize
+from tests.pi_timeout_diagnostics import run_pi
 from ucode.agents.request_tags import request_tags_header_value
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR, AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.databricks import (
@@ -96,10 +97,12 @@ def _launch_case_tag(request, monkeypatch):
 
 
 def _run_agent(
-    cmd: list[str], env: dict | None = None, timeout: int = 60
+    cmd: list[str], env: dict | None = None, timeout: int = 60, *, pi_case=None
 ) -> subprocess.CompletedProcess:
     # The cross-OS helper resolves npm `.cmd` shims, which CreateProcess can't run by bare name.
     try:
+        if pi_case is not None:
+            return run_pi(cmd, env if env is not None else dict(os.environ), timeout, *pi_case)
         return subprocess_cross_os.run(
             cmd,
             capture_output=True,
@@ -761,6 +764,25 @@ class TestClaudeLaunch:
             )
 
 
+def _configure_gemini_test_thinking(settings_path: Path) -> None:
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    overrides = settings.setdefault("modelConfigs", {}).setdefault("customOverrides", [])
+    for match, level in (
+        ({"overrideScope": "core"}, "LOW"),
+        ({"model": "system.ai.gemini-3-5-flash"}, "MINIMAL"),
+        ({"model": "system.ai.gemini-3-1-flash-lite"}, "MINIMAL"),
+    ):
+        overrides.append(
+            {
+                "match": match,
+                "modelConfig": {
+                    "generateContentConfig": {"thinkingConfig": {"thinkingLevel": level}}
+                },
+            }
+        )
+    settings_path.write_text(json.dumps(settings), encoding="utf-8")
+
+
 class TestGeminiLaunch:
     """Run the real Gemini CLI against every available gemini model."""
 
@@ -817,6 +839,7 @@ class TestGeminiLaunch:
         # against the just-written config, to keep actual CLI smoke coverage
         # without bringing a validation probe back into `ucode configure`.
         env = gemini.build_runtime_env(e2e_workspace, model, e2e_token)
+        _configure_gemini_test_thinking(gemini.GEMINI_SETTINGS_PATH)
         case_id = _launch_case_tag
         # Gemini splits custom headers at commas, so send a single JSON tag.
         tags = json.dumps({"ug_ci_case": case_id})
@@ -1194,7 +1217,7 @@ class TestPiLaunch:
 
         env = pi.build_runtime_env(e2e_token)
         cmd = pi.validate_cmd("pi")
-        result = _run_agent(cmd, env=env, timeout=120)
+        result = _run_agent(cmd, env=env, timeout=120, pi_case=(family, model))
         combined = (result.stdout + result.stderr).strip()
         if result.returncode != 0 or not combined:
             pytest.fail(

@@ -1,3 +1,4 @@
+import html
 import json
 import os
 import re
@@ -8,10 +9,12 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 from controls import NEW_TASK_PAGE, matches_labels
+from diagnostics import ProbeStopped
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
@@ -35,6 +38,99 @@ def session_root():
     return Path.home() / "Library/Application Support/Claude-3p/local-agent-mode-sessions"
 
 
+@contextmanager
+def phase_timing(desktop, phase, capability=None, session_id=None):
+    started = time.monotonic()
+    metadata = None
+
+    def record(boundary, observed_session=None):
+        nonlocal session_id, metadata
+        try:
+            at = datetime.now(UTC).isoformat()
+            elapsed = round(time.monotonic() - started, 3)
+            if metadata is None:
+                run_id = os.environ.get("GITHUB_RUN_ID", "")
+                attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+                job = os.environ.get("GITHUB_JOB", "")
+                commit = os.environ.get("GITHUB_SHA", "")
+                run_id = run_id if re.fullmatch(r"[0-9]{1,20}", run_id) else None
+                attempt = attempt if re.fullmatch(r"[0-9]{1,10}", attempt) else None
+                job = job if job == "cowork-inference-macos" else None
+                commit = commit if re.fullmatch(r"[0-9a-fA-F]{40}", commit) else None
+                server = os.environ.get("GITHUB_SERVER_URL", "")
+                repo = os.environ.get("GITHUB_REPOSITORY", "")
+                run_url = None
+                if (
+                    run_id
+                    and re.fullmatch(r"https://[A-Za-z0-9.-]{1,253}", server)
+                    and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", repo)
+                ):
+                    run_url = f"{server}/{repo}/actions/runs/{run_id}"
+                    if attempt:
+                        run_url += f"/attempts/{attempt}"
+                try:
+                    base = getattr(desktop, "BASE_EVIDENCE", desktop.EVIDENCE)
+                    with (base / "version.txt").open(encoding="utf-8") as version_file:
+                        desktop_version = version_file.read(129).strip()
+                except ProbeStopped:
+                    raise
+                except (OSError, UnicodeError):
+                    desktop_version = ""
+                desktop_version = (
+                    desktop_version
+                    if re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){1,4}", desktop_version)
+                    else None
+                )
+                metadata = {
+                    "phase": phase,
+                    "capability": capability
+                    if capability in {"file", "skill", "mcp", "routing"}
+                    else None,
+                    "child_id": None,
+                    "request_id": None,
+                    "trace_id": None,
+                    "python_version": ".".join(str(part) for part in sys.version_info[:3]),
+                    "desktop_version": desktop_version,
+                    "run_id": run_id,
+                    "run_attempt": attempt,
+                    "job": job,
+                    "commit": commit,
+                    "run_url": run_url,
+                    "job_url": None,
+                }
+            session = Path(observed_session).stem if observed_session else session_id or ""
+            session = (
+                session
+                if re.fullmatch(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", session)
+                else None
+            )
+            if session:
+                session_id = session
+            event = {
+                **metadata,
+                "boundary": boundary,
+                "at": at,
+                "elapsed_seconds": elapsed,
+                "session_id": session,
+            }
+            with (desktop.EVIDENCE / "phase-timing.jsonl").open("a", encoding="utf-8") as output:
+                output.write(json.dumps(event) + "\n")
+        except ProbeStopped:
+            raise
+        except Exception:
+            # Diagnostics must not change a task's outcome.
+            pass
+
+    record("start")
+    try:
+        yield record
+    except BaseException:
+        record("error")
+        raise
+    else:
+        record("finish")
+
+
 def find_plugins(payload):
     if isinstance(payload, list):
         return [plugin for item in payload for plugin in find_plugins(item)]
@@ -50,27 +146,28 @@ def find_plugins(payload):
 
 
 def prepare_task(capability, desktop):
+    prompt = FIXTURE["prompts"]["routing" if capability.startswith("routing-") else capability]
     task = {
         "capability": capability,
         "platform": "macos",
         "startedAfter": datetime.now(UTC).isoformat(),
-        "expected": f"{capability}-proof-{uuid.uuid4().hex[:12]}",
+        "prompt": f"Task {uuid.uuid4().hex[:8]}. {prompt}",
     }
+    if not capability.startswith("routing-"):
+        task["expected"] = f"{capability}-proof-{uuid.uuid4().hex[:12]}"
     if expected_model := os.environ.get("UG_COWORK_VERIFY_MODEL"):
         task["expectedModel"] = expected_model
-    if capability.startswith("routing-"):
-        task["expected"] = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
     if capability in {"file", "routing-on", "routing-off"}:
-        folder = Path.home() / "Documents/CoworkProbe"
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / "input.txt"
-        path.write_text(task["expected"])
-        task.update(
-            folder=str(folder),
-            expectedFile=str(path),
-            prompt=FIXTURE["prompts"]["file"],
-        )
-        if capability.startswith("routing-"):
+        if capability == "file":
+            folder = Path.home() / "Documents/CoworkProbe"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / "input.txt"
+            path.write_text(task["expected"])
+            task.update(
+                folder=str(folder),
+                expectedFile=str(path),
+            )
+        else:
             enabled = capability == "routing-on"
             result = process.run(
                 [
@@ -93,13 +190,6 @@ def prepare_task(capability, desktop):
                 routingEnabled=enabled,
                 routerLogDirectory=str(Path.home() / ".ucode/smart-router/sessions"),
                 candidates=[entry["name"] for entry in profile["inferenceModels"]],
-                prompt=(
-                    "Use the Agent or Task tool to delegate to a general-purpose subagent: "
-                    "use the Read tool to read input.txt at the top level of the selected local folder and return only its value. "
-                    "Do not ask clarifying questions. "
-                    "Do not delegate further. Wait for the child and copy its final text verbatim as your answer. "
-                    "You must actually launch a subagent. Do not read the file in the parent."
-                ),
             )
         return task
     if capability == "mcp":
@@ -159,7 +249,6 @@ def prepare_task(capability, desktop):
             Path(installed[0]["installPath"]) / "skills/probe-summary/references/facts.txt"
         ),
         skill=FIXTURE["skill"],
-        prompt=FIXTURE["prompts"]["skill"],
     )
     return task
 
@@ -209,7 +298,7 @@ end run"""
         raise RuntimeError(f"Native keyboard input failed: {result.stderr.strip()}")
 
 
-def type_followup(desktop, text, *, task_page):
+def open_task_page(desktop, task_page):
     task_label = task_page.removesuffix(" - Claude")
     snapshot = desktop.wait_for((task_page, task_label, NEW_TASK_PAGE, "Show sidebar"))
     on_task = matches_labels(snapshot, task_page, role="AXWebArea")
@@ -225,7 +314,11 @@ def type_followup(desktop, text, *, task_page):
         if len(candidates) != 1:
             raise RuntimeError("Could not uniquely identify the original Cowork task")
         pointer_click(desktop, "AXButton", task_label)
-    desktop.wait_for(task_page, role="AXWebArea")
+    return desktop.wait_for(task_page, role="AXWebArea")
+
+
+def type_followup(desktop, text, *, task_page):
+    open_task_page(desktop, task_page)
     pointer_click(desktop, "AXTextArea", "Write your prompt to Claude", task_page=task_page)
     if text.startswith("/"):
         keyboard(desktop, "text", text)
@@ -349,7 +442,6 @@ def prepare_mcp_task(task, desktop):
     task.update(
         mcpServer=FIXTURE["mcpServer"],
         mcpTool=FIXTURE["mcpTool"],
-        prompt=FIXTURE["prompts"]["mcp"],
     )
     return task
 
@@ -405,7 +497,12 @@ def capture_task_page(desktop, report, *, snapshot=None):
 
 
 def run_task(desktop, task, report, deadline=None):
-    if task["capability"] in {"file", "routing"} and not task.get("followup"):
+    with phase_timing(desktop, "task", task.get("capability"), task.get("sessionId")) as record:
+        return _run_task(desktop, task, report, deadline, record)
+
+
+def _run_task(desktop, task, report, deadline, record):
+    if task["capability"] == "file" and not task.get("followup"):
         select_folder(desktop, task)
         report["folderSelected"] = True
     if task.get("followup"):
@@ -417,6 +514,11 @@ def run_task(desktop, task, report, deadline=None):
         raise RuntimeError("Cowork task deadline expired before submission")
     if task.get("followup"):
         desktop.save("prompt-before-send-ui.json", desktop.ui("snapshot"))
+    vm_restarts = getattr(desktop, "vm_restarts", lambda: 0)
+    restart_count = vm_restarts()
+    if deadline is not None and time.monotonic() >= deadline:
+        raise RuntimeError("Cowork task deadline expired before submission")
+    if task.get("followup"):
         pointer_click(desktop, "AXButton", "Send message")
     else:
         desktop.ui("click", "Start task")
@@ -424,6 +526,7 @@ def run_task(desktop, task, report, deadline=None):
     started = time.monotonic()
     if deadline is None:
         deadline = started + 300
+    record("submitted")
     next_log = started + 30
     condition = {
         "capability": task["capability"],
@@ -432,6 +535,25 @@ def run_task(desktop, task, report, deadline=None):
         "waitingFor": "completed native task with successful tool evidence",
     }
     result = {"status": "pending"}
+    recovered_window = False
+
+    def snapshot_task():
+        nonlocal recovered_window
+        try:
+            return desktop.ui("snapshot")
+        except RuntimeError as exc:
+            task_page = task.get("taskPage") or report.get("taskPage")
+            if (
+                str(exc) not in {"Claude window is unavailable", "Claude process is unavailable"}
+                or result["status"] != "passed"
+                or not task_page
+                or recovered_window
+                or vm_restarts() <= restart_count
+            ):
+                raise
+            recovered_window = True
+            return open_task_page(desktop, task_page)
+
     capture_page = (
         task["capability"] == "routing" and task["routingEnabled"] and not task.get("followup")
     )
@@ -453,12 +575,11 @@ def run_task(desktop, task, report, deadline=None):
             for path in Path(task["routerLogDirectory"]).glob("cowork-*.jsonl"):
                 if path.name not in captured_decisions:
                     captured_decisions.add(path.name)
-                    desktop.save(
-                        f"routing-live-{len(captured_decisions)}-ui.json", desktop.ui("snapshot")
-                    )
+                    desktop.save(f"routing-live-{len(captured_decisions)}-ui.json", snapshot_task())
         if result["status"] == "pending":
             time.sleep(3)
             continue
+        record("observed", result.get("transcript"))
         desktop.save(
             "session.jsonl",
             Path(result["transcript"]).read_text(encoding="utf-8", errors="replace"),
@@ -470,7 +591,7 @@ def run_task(desktop, task, report, deadline=None):
                 except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
                     desktop.save("agent-activity-error.txt", str(exc))
             raise RuntimeError(result["error"])
-        snapshot = desktop.ui("snapshot")
+        snapshot = snapshot_task()
         desktop.save("response-ui.json", snapshot)
         if capture_page:
             capture_task_page(desktop, report, snapshot=snapshot)
@@ -488,11 +609,24 @@ def run_task(desktop, task, report, deadline=None):
 
 
 def run_session_command(desktop, transcript, action, expected, name="command", *, task_page):
+    phase = (
+        action
+        if action in {"off", "on", "logs"}
+        else "logs-detail"
+        if name == "logs-detail"
+        else "other"
+    )
+    with phase_timing(desktop, phase, "routing", Path(transcript).stem) as record:
+        return _run_session_command(desktop, transcript, action, expected, name, task_page, record)
+
+
+def _run_session_command(desktop, transcript, action, expected, name, task_page, record):
     before = session_evidence["read_records"](transcript)
     type_followup(desktop, f"/smart-router {action}", task_page=task_page)
     desktop.save(f"{name}-before-ui.json", desktop.ui("snapshot"))
     pointer_click(desktop, "AXButton", "Send message")
     deadline = time.monotonic() + 60
+    record("submitted")
     command = None
     while time.monotonic() < deadline:
         rows = session_evidence["read_records"](transcript)[len(before) :]
@@ -501,11 +635,13 @@ def run_session_command(desktop, transcript, action, expected, name="command", *
             None,
         )
         if command is not None:
+            record("observed")
             break
         time.sleep(1)
     snapshot = desktop.ui("snapshot")
     desktop.save(f"{name}-ui.json", snapshot)
     output = session_evidence["command_output"](command, action) if command else ""
+    output = html.unescape(output)
     if command is None or any(value not in output for value in expected):
         raise RuntimeError(f"Native /smart-router {action} did not complete locally")
     visibility_deadline = time.monotonic() + 15
@@ -549,14 +685,11 @@ def run_session_toggles(desktop, task, report):
             )
             phase_report["nativeCommandVerified"] = True
             checkpoint = session_evidence["transcript_checkpoint"](transcript)
-            expected = f"Invoice {uuid.uuid4().hex[:8]}: total USD 127.53."
-            Path(task["expectedFile"]).write_text(expected)
             phase = {
                 **task,
                 "followup": True,
                 "taskPage": task_page,
                 "routingEnabled": action == "on",
-                "expected": expected,
                 "prompt": f"Next task {uuid.uuid4().hex[:8]}. {task['prompt']}",
                 "sessionId": transcript.stem,
                 "afterParentUuid": checkpoint,
@@ -599,6 +732,11 @@ def run_session_toggles(desktop, task, report):
 
 
 def capture_sessions(desktop, task):
+    with phase_timing(desktop, "capture", task.get("capability"), task.get("sessionId")):
+        return _capture_sessions(desktop, task)
+
+
+def _capture_sessions(desktop, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
     for index, path in enumerate(session_root().glob("**/*.jsonl")):
         try:

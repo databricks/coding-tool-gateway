@@ -2,6 +2,13 @@
 
 The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. Standalone live suites using `--confcutdir` do not load the root plugin.
 
+Pi launch CI uploads `pi-launch-diagnostics-<runner OS>` on failure or success. Its bounded
+process events include the case tag, run metadata, timestamps, byte counts and whether the
+immediate process was alive at timeout; they contain no output, prompt or credential text.
+A running process does not prove network dispatch, and request/response IDs remain unavailable.
+`test_pi_timeout_diagnostics.py` exercises process and failure-artifact capture locally;
+native Windows timeout behavior still needs CI verification.
+
 Cowork inherits Claude's saved managed Smart Routing default without a separate enable
 command. The component journey in `test_cowork_routing.py` checks real plugin generation,
 child routing, status, policy refresh, agent/workspace isolation and explicit on/off
@@ -29,7 +36,10 @@ re-enabling it on Intel macOS / Desktop 7.37095.0 in
 [run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577),
 with no inference for either logs command.
 That live run used the earlier boxed-text presentation; current Markdown rendering
-has component/native-host coverage and awaits a fresh Desktop UI run.
+has component/native-host coverage and awaits a fresh Desktop UI run. macOS command checks
+decode HTML entities before comparing transcript output with visible model names. Component
+regressions cover context hints, underscores and ampersands in both native transcript formats,
+while still rejecting wrong model output and inference during local commands.
 The after-off reader journey checks that long multiline assignments use the same
 bounded preview in list and detail views. JSON detail coverage across Claude Code,
 Codex and Cowork verifies that history stores only the preview, digest and length,
@@ -46,8 +56,16 @@ Native extension tests exercise local commands, immutable main-turn/child attrib
 resumed children. A real native process with controlled upstream responses checks actual
 Messages request bodies across on/off/on, including first-request attribution. These are
 protocol checks, not live workspace or Desktop UI proof. The macOS routing-on journey also
-exercises local off/on commands in the same Desktop task, with separate hidden-file tasks
-and checkpointed transcript/decision assertions; live results must be checked per run.
+exercises local off/on commands in the same Desktop task, with checkpointed delegated
+inference and transcript/decision assertions; live results must be checked per run.
+
+Prepared macOS and Windows file/skill/MCP/routing prompts carry a fresh task nonce.
+The shared Cowork evidence reader matches the full native user prompt, with transcript mtime
+only filtering candidates; it does not depend on native timestamp formats. Component checks
+reject recently rewritten sessions with the same base prompt but a different nonce and accept
+fresh pending or completed tasks without prompt timestamps. Preparation checks cover distinct
+nonces for every macOS capability; the Windows preparation check exercises its nonce prefix.
+Native retesting is separate from these component checks.
 
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
@@ -75,7 +93,7 @@ The oracle waits up to 30 seconds for native cards to render and saves fresh sna
 Configure component fixtures resolve their MCP executable independently of the caller's PATH.
 The macOS probe requires each selected model in a routed activity label, accepting
 the shortened model name without `system.ai.` and requiring no reason. This is additional to
-strict child-model, hidden-file and disabled-control assertions. Native display
+child-model, completion and disabled-control assertions. Native display
 validation passed on Intel macOS 15.7.9 / Desktop 4.23118.0:
 [run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
 Desktop 7.37095.0 / agent 2.1.331 on Intel macOS 15.7.9 passed model-only labels
@@ -108,18 +126,26 @@ one whose transcript records an API error, does not invalidate a completed route
 Missing outcomes, invalid decisions and completed-child model mismatches still fail.
 Pending-session checks retain child transcripts and history for timeout capture. macOS
 component checks cover partial/BOM transcripts and preservation of the original task error.
-Windows model-label matching and ambiguity cases run in the existing PowerShell preparation check.
-These component tests do not establish native execution.
-Windows Desktop and the macOS hosted-model file leg run one routing-on then routing-off
-journey with hidden-file tasks requiring actual classifier decisions, completed child Read
-calls and model identity. Desktop restarts between phases; each keeps its own evidence.
+The Windows PowerShell preparation check covers model-label ambiguity and verifies that both
+routing modes use the shared prompt without a file or expected value. These component tests do not
+establish native execution. Windows Desktop and the macOS hosted-model file leg run one routing-on
+then routing-off journey with delegated inference, correlated classifier decisions and child model
+identity; no reply value or file Read is required. Desktop restarts between phases; each keeps its
+own evidence.
 The macOS task harness uses installed CLI controls and retains parent/child transcripts
 and decision logs; component checks cover preparation failures and evidence isolation.
 The macOS probe logs wait conditions and elapsed time to CI, retains the last observation
 in `wait-state.json`, and captures recent Desktop logs for routing as well as MCP failures.
 Timeout diagnostics preserve pending session identity and failed same-session toggle phases;
-component checks cover deadline preservation, structured UI redaction, Terminal log forwarding,
-and successful toggles when an optional Desktop log is unreadable.
+window lookup failure artifacts retain a bounded operation, timestamp and AX status without
+control text. Component checks cover capture failures and privacy, deadline preservation,
+structured UI redaction, Terminal log forwarding, and unreadable optional Desktop logs. A native
+empty-window capture passed in [CI](https://github.com/databricks/unity-gateway/actions/runs/47527098577);
+native AX-error capture remains unverified.
+Sidebar component checks cover AX invalid-element after expansion for onboarding and
+new-task navigation, requiring the enabled Hide sidebar button without replaying the
+press. Wrong-role/disabled postconditions and unrelated AX errors remain fatal;
+these controlled AX-boundary tests do not establish a native macOS recovery.
 
 `test_agent_claude.py` and `test_databricks.py` cover Claude gateway cache refresh scope, client-identity header exclusion, a bounded stalled request, invalid UTF-8 recovery, and refresh-specific telemetry. Routed launch tests verify the refreshed catalog is reused. These component checks do not measure a live launch.
 
@@ -214,8 +240,12 @@ checks the smoke probe's working-directory isolation with a real child process.
 `test_claude_launch_diagnostics.py` checks that the Claude smoke probe adds a fresh case tag,
 retains valid inherited tags, and ignores malformed values. `test_gemini_auth_diagnostics.py`
 checks that Gemini auth-recovery attempts send fresh case tags on the direct gateway probe
-and include the same tag in timeout and HTTP-failure reports. These component checks do not
-exercise live agent or gateway inference.
+and include the same tag in timeout and HTTP-failure reports. `TestGeminiLaunch` configures
+LOW thinking by default in its isolated home, with MINIMAL overrides for `system.ai` 3.5 Flash
+and 3.1 Flash-Lite. The gateway rejects MINIMAL for 3.6 Flash, so that model uses LOW. Unknown
+models also use LOW and fail the launch test if they reject it. `test_gemini_minimum_thinking.py`
+checks the settings and preservation of unrelated values. These component checks do not exercise
+live agent or gateway inference.
 
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
 OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and
@@ -483,8 +513,10 @@ default, relay-only token forwarding, explicit expected-model forwarding through
 and rejection of wrong/partial/unfinished responses. Forwarding checks cover present and absent
 model expectations and exclude unrelated secrets. Navigation coverage includes the
 Cowork tab, the task screen under Claude, sidebar auto-opening, and refusal to proceed
-without Scheduled, the prompt field, and Start task together. Failure-path component tests cover
-launch, cleanup, and evidence-write errors, signal-handler restoration, temporary credential
+without Scheduled, the prompt field, and Start task together. A completed task's routing-live
+or response snapshot can recover once after a recorded VM reinstall without replay; pending tasks and
+unrelated UI failures still fail. Failure-path component tests cover launch, cleanup, and
+evidence-write errors, signal-handler restoration, temporary credential
 removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capture errors,
 and graceful timeout termination of a real isolated subprocess. Denied process-group signals
 are tolerated only after bounded inspection finds no live members; live groups, failed

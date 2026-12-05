@@ -245,6 +245,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Could not restrict native web search for the MCP task' }
     }
     $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence -RoutingEnabled (-not $RoutingDisabled) -RoutingParentModel $RoutingParentModel
+    $task.prompt = "Task $([Guid]::NewGuid().ToString('N').Substring(0, 8)). $($task.prompt)"
     $task.startedAfter = $started.ToUniversalTime().ToString('o')
     $task | ConvertTo-Json | Set-Content -LiteralPath $taskPath
     Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' | Out-Null
@@ -286,7 +287,7 @@ try {
     $report.model = $targetModel
     $editor = Wait-Control -Names @('Write your prompt to Claude')
     Save-UI 'new-task'
-    if ($task.capability -in @('file', 'routing')) { Select-Folder }
+    if ($task.capability -eq 'file') { Select-Folder }
     $editor = Wait-Control -Names @('Write your prompt to Claude')
     $valuePattern = $null
     if ($editor.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
@@ -352,6 +353,11 @@ try {
         }
     } catch { $report.captureError = $_.Exception.Message }
     $processes = @(Get-Process -Name Claude -ErrorAction SilentlyContinue)
+    if (-not $report.passed) {
+        $report.desktopProcessCount = $processes.Count
+        $report.desktopProcessState = if ($processes.Count) { 'present' } else { 'not-found' }
+        $report.desktopProcesses = @($processes | Select-Object -First 32 -Property Id, Responding, CPU, WorkingSet64 -ErrorAction SilentlyContinue)
+    }
     $processes | Stop-Process -Force -ErrorAction SilentlyContinue
     foreach ($process in $processes) {
         try { [void]$process.WaitForExit(10000) } catch { }

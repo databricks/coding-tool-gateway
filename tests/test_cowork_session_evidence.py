@@ -99,9 +99,8 @@ def routed_evidence():
 
     haiku = "system.ai.claude-haiku-4-5"
     sonnet = "system.ai.claude-sonnet-4-6"
-    assignment = "Read input.txt and return its value"
+    assignment = "Say hello"
     task = {
-        "expected": "hidden-value",
         "parentModel": haiku,
         "candidates": [haiku, sonnet],
         "routingEnabled": True,
@@ -273,8 +272,8 @@ def test_native_routing_accepts_any_completed_reply_text(routed_evidence, answer
     parent, children, decisions, task = routed_evidence
     parent[-1]["message"]["content"] = answer
     children["child"][-1]["message"]["content"] = answer
-    # Whether the child chose to Read the file is model behavior, not routing evidence.
-    children["child"][0]["message"]["content"] = []
+    # A completed child reply does not require a file or a tool call.
+    children["child"] = [children["child"][-1]]
     assert evaluate_routing(parent, children, decisions, task)["status"] == "passed"
 
 
@@ -350,6 +349,59 @@ def test_native_routing_fails_when_the_parent_reply_is_an_api_error(routed_evide
         "status": "failed",
         "error": "Parent inference call failed: HTTP 503: API Error: 503 request failed",
     }
+
+
+@pytest.mark.parametrize("current_state", [None, "pending", "completed"])
+def test_session_selection_rejects_a_recently_rewritten_task_with_a_different_nonce(
+    routed_evidence, tmp_path, current_state
+):
+    parent, children, decisions, task = routed_evidence
+    base_prompt = "Delegate the file read"
+    task.update(
+        capability="routing",
+        prompt=f"Task 22222222. {base_prompt}",
+        startedAfter=datetime.now(UTC).isoformat(),
+        routingEnabled=False,
+        routerLogDirectory=str(tmp_path / "logs"),
+    )
+    directory = tmp_path / "projects/session"
+    directory.mkdir(parents=True)
+    stale = directory / "previous.jsonl"
+    stale.write_text(
+        "\n".join(
+            map(
+                json.dumps,
+                [
+                    {"message": {"role": "user", "content": f"Task 11111111. {base_prompt}"}},
+                    *parent,
+                ],
+            )
+        )
+    )
+    logs = Path(task["routerLogDirectory"])
+    logs.mkdir()
+    (logs / "cowork-previous.jsonl").write_text(
+        json.dumps({**decisions[0], "type": "decision"}) + "\n"
+    )
+    if current_state:
+        current = directory / "current.jsonl"
+        records = [{"message": {"role": "user", "content": task["prompt"]}}]
+        if current_state == "completed":
+            fresh_parent = copy.deepcopy(parent)
+            fresh_parent[1]["toolUseResult"]["agentType"] = "general-purpose"
+            records.extend(fresh_parent)
+            child = directory / "current/subagents/agent-child.jsonl"
+            child.parent.mkdir(parents=True)
+            child.write_text(
+                "\n".join(json.dumps({**row, "agentId": "child"}) for row in children["child"])
+            )
+        current.write_text("\n".join(map(json.dumps, records)))
+    # A native metadata append can make the previous task the newest candidate.
+    recent = time.time() + 60
+    os.utime(stale, (recent, recent))
+    result = inspect_sessions(tmp_path, task)
+    assert result["status"] == ("passed" if current_state == "completed" else "pending")
+    assert result.get("transcript") == (str(current) if current_state else None)
 
 
 def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp_path):
@@ -542,6 +594,8 @@ def test_native_routing_ignores_synthetic_models_but_requires_real_model_evidenc
         "parent",
         "blank_child_answer",
         "incomplete_child",
+        "failed_child_call",
+        "missing_child_result",
         "no_child",
         "no_decision",
         "assignment",
@@ -558,6 +612,10 @@ def test_native_routing_rejects_false_success(routed_evidence, defect):
         children["child"][-1]["message"]["content"] = ""
     elif defect == "incomplete_child":
         children["child"][-1]["message"].pop("stop_reason")
+    elif defect == "failed_child_call":
+        parent[1]["message"]["content"][0]["is_error"] = True
+    elif defect == "missing_child_result":
+        parent[1]["message"]["content"][0]["type"] = "text"
     elif defect == "no_child":
         children.clear()
     elif defect == "no_decision":
