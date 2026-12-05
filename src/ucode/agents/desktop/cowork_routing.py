@@ -338,6 +338,9 @@ def hook_output(payload: object, config: dict) -> dict:
         return _orchestrator_output(payload, config)
     if not _enabled(config, payload):
         return {}
+    if event == "NativeLifecycle":
+        session_log.append_cowork_lifecycle(payload)
+        return {}
     if event == "NativeDisplay":
         session_log.append_cowork_display(payload)
         return {}

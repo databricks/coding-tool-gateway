@@ -193,7 +193,18 @@ Disabled evidence requires the same completed file task with no routing decision
 UG routing roles in either the call or native receipt. Native recovery can create additional children; no exact call count
 is assumed. Artifacts retain parent/child transcripts and routing history.
 Pending results retain child transcript paths and routing history so timeouts still
-capture useful evidence. macOS activity capture tolerates partial transcript lines
+capture useful evidence. The `cowork_lifecycle` rows in that history record native step
+entry, first streamed chunk, completion/error, and spawn return with bounded session,
+child, tool and turn identifiers (unavailable identifiers are null). Match the child ID
+to the native transcript and the spawn's tool-use ID to its routing decision. Windows
+retains these rows in `routing-on/result.json` under `session.routingHistory`; macOS
+also saves `cowork-<session-id>.jsonl` in the phase's artifact directory. The containing
+workflow run/job/attempt and pinned CLI/Desktop versions identify the CI execution.
+Step entry is not HTTP dispatch, and a first chunk is not proof of an HTTP response:
+these hooks surround the native stream, not the HTTP client. A step entered with no
+first chunk narrows a stall to the native stream before any emitted chunk; transport
+or provider attribution still requires native request/trace evidence. No prompt,
+model output, headers or exception text is included in the lifecycle rows. macOS activity capture tolerates partial transcript lines
 and preserves the original task error if diagnostic collection fails. Windows checks
 model-label ambiguity using the same matching rule as the picker.
 

@@ -182,6 +182,45 @@ def append_route_validation(harness: str, session_id: str, result: dict[str, Any
     )
 
 
+def append_cowork_lifecycle(payload: dict[str, Any]) -> None:
+    path = session_log_path(COWORK_HARNESS, payload.get("session_id"))
+    phase = payload.get("phase")
+    if (
+        path is None
+        or not isinstance(phase, str)
+        or phase
+        not in {
+            "step-entered",
+            "step-first-chunk",
+            "step-completed",
+            "step-error",
+            "spawn-returned",
+        }
+    ):
+        return
+    record = {
+        "v": SCHEMA_VERSION,
+        "type": "cowork_lifecycle",
+        "at": time.time(),
+        "harness": COWORK_HARNESS,
+        "session_id": payload["session_id"],
+        "phase": phase,
+    }
+    for key in ("agent_id", "tool_use_id", "turn_id"):
+        value = payload.get(key)
+        record[key] = (
+            value
+            if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value)
+            else None
+        )
+    step = payload.get("step")
+    record["step"] = step if type(step) is int and 0 <= step <= 1000000 else None
+    try:
+        _append(path, record)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
 def append_cowork_display(payload: dict[str, Any]) -> None:
     path = session_log_path(COWORK_HARNESS, payload.get("session_id"))
     tool = payload.get("tool_use_id")

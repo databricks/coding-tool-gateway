@@ -1,3 +1,10 @@
+Cowork routing lifecycle diagnostics record native step entry, first streamed chunk,
+completion/error, and spawn return in the existing session history. Native-host regressions
+cover pre/post-first-chunk errors and capture failures without logging model output; the
+controlled Messages journey checks the real hook-to-history path. Pending task artifacts
+retain lifecycle history too. These events locate a stalled native step; they do not
+prove HTTP request dispatch or replace a live Desktop run.
+
 # Integration tests
 
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.

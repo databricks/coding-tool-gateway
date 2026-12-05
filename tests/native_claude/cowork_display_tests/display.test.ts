@@ -82,6 +82,7 @@ for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 
     on('process.run', ($, e) => {
       const payload = JSON.parse(e.init.stdin);
       if (payload.hook_event_name === 'NativeControl') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+      if (payload.hook_event_name === 'NativeLifecycle') return {value: {exitCode: 0, stderr: '', stdout: '{}'}};
       if (payload.hook_event_name === 'NativeDisplay') {
         traces.push(payload); return {value: {exitCode: 0, stderr: '', stdout: '{}'}};
       }
@@ -188,3 +189,42 @@ test('off discards a selection still returning from the router process', async (
   await call;
   expect(launched).toEqual([spawn('one')]);
 });
+
+for (const outcome of ['complete', 'error-before-chunk', 'error-after-chunk', 'diagnostic-error']) {
+  test(`lifecycle retains correlated stream progress without content: ${outcome}`, async ($, on) => {
+    const events: any[] = [];
+    const failure = new Error('private provider error');
+    on('session.id', () => ({value: 'session-one'}));
+    on('fs.read', () => ({value: '{"routeCommand":["/runtime/python"]}'}));
+    on('env.get', () => ({value: undefined}));
+    on('process.run', ($, e) => {
+      const payload = JSON.parse(e.init.stdin);
+      if (payload.hook_event_name === 'NativeControl') return {value: {exitCode: 0, stdout: '{"enabled":true}', stderr: ''}};
+      events.push(payload);
+      if (outcome === 'diagnostic-error') throw new Error('capture failed');
+      return {value: {exitCode: 0, stdout: '{}', stderr: ''}};
+    });
+    on('turn.step', async function* ($, e) {
+      if (outcome === 'error-before-chunk') throw failure;
+      yield {kind: 'text', index: 0, text: 'private model output'};
+      if (outcome === 'error-after-chunk') throw failure;
+      return {turnId: e.turnId, index: e.index, answer: 'private answer', toolUses: [], stopReason: 'end_turn', usage: null};
+    });
+    // Initialize the shared routing state before observing a child step.
+    await $.command.run({command: 'smart-router', args: 'on'});
+    const source = $.turn.step({turnId: 'turn-one', index: 2, agentId: 'child-one', model: 'parent-model', messageCount: 1});
+    const chunks: any[] = [];
+    let caught: unknown;
+    try { for await (const chunk of source) chunks.push(chunk); } catch (error) { caught = error; }
+    expect(Boolean(caught)).toBe(outcome.startsWith('error-'));
+    if (caught) expect(`${caught}`).toContain('HooksError');
+    expect(events.map(e => e.phase)).toEqual([
+      'step-entered', ...(outcome === 'error-before-chunk' ? [] : ['step-first-chunk']),
+      outcome.startsWith('error-') ? 'step-error' : 'step-completed',
+    ]);
+    expect(events.every(e => e.agent_id === 'child-one' && e.turn_id === 'turn-one'
+      && e.step === 2 && e.session_id === 'session-one')).toBe(true);
+    expect(JSON.stringify(events)).not.toContain('private');
+    expect(chunks.map(c => c.text)).toEqual(outcome === 'error-before-chunk' ? [] : ['private model output']);
+  });
+}

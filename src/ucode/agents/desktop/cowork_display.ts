@@ -24,6 +24,28 @@ async function hook($: any, payload: Record<string, any>, timeoutMs = 60000) {
     stdin: JSON.stringify({...payload, session_id: await $.session.id()}), timeoutMs,
   });
 }
+async function lifecycle($: any, state: RoutingState, phase: string, event: Record<string, any>) {
+  if (state.enabled !== true) return;
+  try {
+    await hook($, {hook_event_name: 'NativeLifecycle', phase, agent_id: event.agentId,
+      tool_use_id: event.tool_use_id, turn_id: event.turnId, step: event.index}, 3000);
+  } catch {}
+}
+async function* observeStep($: any, state: RoutingState, event: Record<string, any>, source: AsyncGenerator<any, any, any>) {
+  await lifecycle($, state, 'step-entered', event);
+  let first = true;
+  try {
+    while (true) {
+      const item = await source.next();
+      if (item.done) { await lifecycle($, state, 'step-completed', event); return item.value; }
+      if (first) { first = false; await lifecycle($, state, 'step-first-chunk', event); }
+      yield item.value;
+    }
+  } catch (error) {
+    await lifecycle($, state, 'step-error', event);
+    throw error;
+  } finally { await source.return?.(undefined); }
+}
 async function logs($: any, decision?: string) {
   const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
   const result = await $.process.run([...config.logsCommand, '--session', await $.session.id(), '--format', 'markdown',
@@ -113,9 +135,9 @@ export function register(on: On): void {
     guards.set(event.agentId ?? '', guard);
     // Desktop draws only the call's own description, so under server review that field alone changes;
     // Desktop 7.37095.0 / agent 2.1.331 runs the relabelled call.
-    if (guard !== 'rewrite-allowed' && guard !== 'server-review') return yield* next(event);
+    const source = observeStep($, state, event, next(event));
+    if (guard !== 'rewrite-allowed' && guard !== 'server-review') return yield* source;
     const header = guard === 'server-review';
-    const source = next(event);
     const held: any[] = [];
     const calls = new Map<number, {tool: string; id: string; json: string}>();
     const release = async function* () {
@@ -198,6 +220,7 @@ export function register(on: On): void {
     if (decision) {
       applied.add(event.tool_use_id);
       launches.set(event.tool_use_id, result);
+      await lifecycle($, state, 'spawn-returned', {...event, agentId: result.agentId});
     }
     return result;
   });

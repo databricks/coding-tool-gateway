@@ -421,18 +421,26 @@ def test_native_routing_collects_only_its_own_children(routed_evidence, tmp_path
     child = root.parent / "current/subagents/agent-child.jsonl"
     unrelated = root.parent / "previous/subagents/agent-other.jsonl"
     log = tmp_path / "logs/cowork-current.jsonl"
+    lifecycle = {
+        "type": "cowork_lifecycle",
+        "phase": "step-entered",
+        "agent_id": "child",
+        "turn_id": "turn-one",
+        "step": 0,
+    }
+    history = [{**row, "type": "decision"} for row in decisions] + [lifecycle]
     for path, records in [
         (root, parent),
         (child, [{**row, "agentId": "child"} for row in children["child"]]),
         (unrelated, [{"agentId": "other", "message": {"role": "assistant", "model": "unrelated"}}]),
-        (log, [{**row, "type": "decision"} for row in decisions]),
+        (log, history),
     ]:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(json.dumps(row) for row in records) + "\n")
     result = inspect_sessions(tmp_path, task)
     assert result["status"] == ("passed" if finished else "pending")
     assert result["childTranscripts"] == [str(child)]
-    assert result["routingHistory"] == [{**row, "type": "decision"} for row in decisions]
+    assert result["routingHistory"] == history
 
 
 @pytest.mark.parametrize("outcome", ["denied", "failed", "running", "missing"])

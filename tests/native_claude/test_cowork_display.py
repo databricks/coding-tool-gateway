@@ -163,6 +163,21 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                     for line in path.read_text().splitlines()
                     if json.loads(line).get("type") == "decision"
                 ]
+                lifecycle = [
+                    json.loads(line)
+                    for path in (app / "smart-router/sessions").glob("cowork-*.jsonl")
+                    for line in path.read_text().splitlines()
+                    if json.loads(line).get("type") == "cowork_lifecycle"
+                ]
+                if phase != 1:
+                    child_events = [row for row in lifecycle if row["agent_id"]]
+                    assert {row["phase"] for row in child_events} >= {
+                        "spawn-returned",
+                        "step-entered",
+                        "step-first-chunk",
+                        "step-completed",
+                    }
+                    assert all(row["session_id"] for row in child_events)
                 assert len(records) == (2 if phase == 2 else 1)
                 assert records[-1]["selected_model"] == selected
                 assert records[-1]["tool_use_id"] == f"toolu_phase_{2 if phase == 2 else 0}"
