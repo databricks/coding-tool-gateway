@@ -799,32 +799,26 @@ def test_prompt_labels_startup_and_enclosing_configuration(
         ]
         is interactive
     )
-    captured = []
-    monkeypatch.setattr(
-        metrics_recorder, "flush", lambda: captured.extend(metrics_recorder.pending)
-    )
     if handoff:
         metrics.agent_handoff()
     else:
         metrics.finish()
-    startup = [row for row in captured if row[1] == metrics.UG_STARTUP_DURATION_MS]
-    assert len(startup) == 1
-    assert startup[0][3]["interactive_wait"] is interactive
+    [(_, startup_labels)] = observations(metrics_recorder, metrics.UG_STARTUP_DURATION_MS)
+    assert startup_labels["interactive_wait"] is interactive
 
 
 @pytest.mark.parametrize(
-    "terminal,password_needed,expected",
-    [(True, True, True), (True, False, True), (False, True, False)],
+    "terminal,expected",
+    [(True, True), (False, False)],
 )
 def test_privileged_command_marks_possible_password_wait(
-    metrics_recorder, monkeypatch, terminal, password_needed, expected
+    metrics_recorder, monkeypatch, terminal, expected
 ):
     from ucode import managed_files
 
     monkeypatch.setattr(managed_files, "_running_as_root", lambda: False)
     monkeypatch.setattr(managed_files, "_sudo_may_prompt", lambda: terminal)
     monkeypatch.setattr(managed_files, "is_dry_run", lambda: False)
-    monkeypatch.setattr(managed_files, "_sudo_needs_password_cache", password_needed)
     metrics.start_agent("claude")
     with metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, interactive_wait=False):
         managed_files._sudo_command("true")
