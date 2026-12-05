@@ -230,8 +230,9 @@ def test_accessibility_capture_failure_preserves_original_error(harness, monkeyp
             )
         ),
     )
-    with pytest.raises(RuntimeError, match="Claude window is unavailable"):
+    with pytest.raises(RuntimeError) as failure:
         harness.probe.ui("pid")
+    assert str(failure.value) == "Claude window is unavailable (AX error -25204)"
 
 
 def test_accessibility_capture_stays_bounded(harness, monkeypatch):
