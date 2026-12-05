@@ -10,7 +10,7 @@ from pathlib import Path
 
 from controls import (
     NEW_TASK_PAGE,
-    claude_unavailable_ax_status,
+    claude_unavailable_details,
     first_label_with_prefix,
     matches_labels,
     model_option_label,
@@ -73,8 +73,9 @@ def ui(*args, wait_until_enabled=True, timeout=45):
     )
     if result.returncode:
         error = result.stderr.strip()
-        ax_status = claude_unavailable_ax_status(error)
-        if ax_status is not None:
+        unavailable = claude_unavailable_details(error)
+        if unavailable is not None:
+            kind, ax_status = unavailable
             path = EVIDENCE / "accessibility-failures.jsonl"
             try:
                 if not path.exists() or path.stat().st_size < 16_384:
@@ -83,6 +84,7 @@ def ui(*args, wait_until_enabled=True, timeout=45):
                         "operation": args[0]
                         if args[0] in {"pid", "snapshot", "click", "click-last", "type"}
                         else "other",
+                        "kind": kind,
                         "ax_status": ax_status,
                     }
                     with path.open("a", encoding="utf-8") as output:

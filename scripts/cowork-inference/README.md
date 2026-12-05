@@ -206,9 +206,9 @@ and routing checks, `phase-timing.jsonl` records task, local-command and evidenc
 capability's artifact directory; follow-up phases have their own files. Use the elapsed
 values to distinguish UI submission, native completion observation and evidence collection.
 Submission does not prove a network request was dispatched. macOS window and process unavailability
-failures also record the timestamp, UI operation and native AX status in `accessibility-failures.jsonl`
-(status zero means no AX code was provided or the reported code was zero). The bounded artifact
-excludes control labels and text;
+failures also record the timestamp, UI operation, kind (`window` or `process`), and native AX status
+in `accessibility-failures.jsonl` (status zero means no AX code was provided or the reported code
+was zero). The bounded artifact excludes control labels and text;
 a capture failure preserves the original error. Windows checks model-label ambiguity using the
 same matching rule as the picker.
 

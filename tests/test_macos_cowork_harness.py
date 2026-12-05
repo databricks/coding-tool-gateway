@@ -18,26 +18,26 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos"
 redact = runpy.run_path(str(SCRIPTS / "diagnostics.py"))["redact"]
 controls = runpy.run_path(str(SCRIPTS / "controls.py"))
 matches_labels = controls["matches_labels"]
-claude_unavailable_ax_status = controls["claude_unavailable_ax_status"]
+claude_unavailable_details = controls["claude_unavailable_details"]
 
 
 @pytest.mark.parametrize(
-    ("error", "status"),
+    ("error", "details"),
     [
-        ("Claude window is unavailable", 0),
-        ("Claude window is unavailable (AX error -25204)", -25204),
-        ("Claude window is unavailable (AX error 0)", 0),
+        ("Claude window is unavailable", ("window", 0)),
+        ("Claude window is unavailable (AX error -25204)", ("window", -25204)),
+        ("Claude window is unavailable (AX error 0)", ("window", 0)),
         ("Claude window is unavailable (AX error 123456789012)", None),
-        ("Claude process is unavailable", 0),
-        ("Claude process is unavailable (AX error -25204)", -25204),
+        ("Claude process is unavailable", ("process", 0)),
+        ("Claude process is unavailable (AX error -25204)", ("process", -25204)),
         ("Control unavailable: Show sidebar", None),
         ("Accessibility service is unavailable", None),
         ("Claude window is unavailable (AX error -25204) extra", None),
         ("AXPress failed for Show sidebar: -25204", None),
     ],
 )
-def test_claude_unavailable_ax_status(error, status):
-    assert claude_unavailable_ax_status(error) == status
+def test_claude_unavailable_details(error, details):
+    assert claude_unavailable_details(error) == details
 
 
 def test_desktop_evidence_redacts_credentials_and_preserves_diagnostics(monkeypatch):
