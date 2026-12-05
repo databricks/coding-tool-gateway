@@ -1397,13 +1397,15 @@ def test_shared_terminal_reports_both_phase_results(harness, monkeypatch, capsys
 def test_shared_terminal_timeout_keeps_phase_evidence(harness, monkeypatch, capability):
     clock = [0]
     evidence = harness.root / "macos-cowork-evidence"
-    (evidence / "native.log").write_text("baseline\n")
+    baseline = "préface\n".encode()
+    phase = b"phase\n"
+    (evidence / "native.log").write_bytes(baseline)
 
     def open_terminal(args, **kwargs):
         private = Path(args[-1]).parent
         (private / "output.txt").write_text("Cowork inference passed\n")
-        (private / "native.log").write_text("baseline\nphase\n")
-        (private / "native-offset.txt").write_text(str(len("baseline\n")))
+        (private / "native.log").write_bytes(baseline + phase)
+        (private / "native-offset.txt").write_text(str(len(baseline)))
         return subprocess.CompletedProcess(args, 0)
 
     monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=open_terminal))
@@ -1418,7 +1420,7 @@ def test_shared_terminal_timeout_keeps_phase_evidence(harness, monkeypatch, capa
     )
     with pytest.raises(RuntimeError, match="did not finish"):
         harness.terminal.run_terminal(f"inference-{capability}")
-    assert (evidence / "native.log").read_text() == "baseline\n"
+    assert (evidence / "native.log").read_bytes() == baseline
     assert (evidence / capability / "native.log").read_text() == "phase\n"
     assert "did not finish" in (evidence / capability / "terminal.txt").read_text()
 
