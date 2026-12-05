@@ -112,16 +112,6 @@ _DEFAULT_SYSTEM_AI_MODELS: list[dict[str, Any]] = [
         "config": {"context_window": 400000, "display_name": "GPT 5.6 Terra"},
     },
     {
-        "name": "model-services/system.ai.gemini-2-5-pro",
-        "capabilities": ["CAPABILITY_CHAT", "CAPABILITY_TOOL_CALLING", "CAPABILITY_GEMINI"],
-        "config": {"context_window": 1000000, "display_name": "Gemini 2.5 Pro"},
-    },
-    {
-        "name": "model-services/system.ai.gemini-2-5-flash",
-        "capabilities": ["CAPABILITY_CHAT", "CAPABILITY_TOOL_CALLING", "CAPABILITY_GEMINI"],
-        "config": {"context_window": 1000000, "display_name": "Gemini 2.5 Flash"},
-    },
-    {
         "name": "model-services/system.ai.gpt-oss-120b",
         "capabilities": ["CAPABILITY_CHAT", "CAPABILITY_TOOL_CALLING"],
         "config": {"context_window": 128000, "display_name": "GPT OSS 120B"},
@@ -130,6 +120,11 @@ _DEFAULT_SYSTEM_AI_MODELS: list[dict[str, Any]] = [
         "name": "model-services/system.ai.deepseek-v4-pro",
         "capabilities": ["CAPABILITY_CHAT", "CAPABILITY_TOOL_CALLING"],
         "config": {"context_window": 128000, "display_name": "DeepSeek V4 Pro"},
+    },
+    {
+        "name": "model-services/system.ai.gemini-3-8-flash",
+        "capabilities": ["CAPABILITY_CHAT", "CAPABILITY_TOOL_CALLING", "CAPABILITY_GEMINI"],
+        "config": {"context_window": 1000000, "display_name": "Gemini 3.8 Flash"},
     },
     {
         "name": "model-services/system.ai.gemini-3-1-pro",
@@ -279,6 +274,105 @@ _DEFAULT_MPS_SERVICES: dict[str, dict[str, Any]] = {
             "targets": [{"model": "gpt-5.6-sol"}],
         },
     },
+    "main.ucode.dont_delete_ci_company_anthropic_mps": {
+        "name": "model-provider-services/main.ucode.dont_delete_ci_company_anthropic_mps",
+        "config": {
+            "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC",
+            "supported_apis": ["anthropic/v1/messages"],
+            "allow_all_targets": True,
+            "targets": [{"model": "claude-haiku-5-5"}, {"model": "claude-sonnet-5-5"}],
+        },
+    },
+    "main.ucode.ci_e2e_anthropic_nonrelay_mps": {
+        "name": "model-provider-services/main.ucode.ci_e2e_anthropic_nonrelay_mps",
+        "config": {
+            "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC",
+            "supported_apis": ["anthropic/v1/messages"],
+            "allow_all_targets": True,
+            "targets": [{"model": "claude-haiku-5-5"}, {"model": "claude-sonnet-5-5"}],
+        },
+    },
+    "main.ucode.ci_e2e_openai_relay_mps": {
+        "name": "model-provider-services/main.ucode.ci_e2e_openai_relay_mps",
+        "config": {
+            "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_OPENAI",
+            "supported_apis": ["openai/v1/responses"],
+            "allow_all_targets": True,
+            "targets": [{"model": "gpt-5.6-sol"}, {"model": "gpt-5.6-luna"}],
+        },
+    },
+    "main.ucode.ci_bedrock_runtime_svc_cred_filtered_models": {
+        "name": "model-provider-services/main.ucode.ci_bedrock_runtime_svc_cred_filtered_models",
+        "config": {
+            "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC",
+            "supported_apis": ["anthropic/v1/messages"],
+            "allow_all_targets": False,
+            "targets": [
+                {"model": "us.anthropic.claude-haiku-5-5"},
+                {"model": "us.anthropic.claude-sonnet-5-5"},
+            ],
+        },
+    },
+    "main.ucode.ci_bedrock_mantle_svc_cred_claude": {
+        "name": "model-provider-services/main.ucode.ci_bedrock_mantle_svc_cred_claude",
+        "config": {
+            "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC",
+            "supported_apis": ["anthropic/v1/messages"],
+            "allow_all_targets": True,
+            "targets": [
+                {"model": "anthropic.claude-haiku-5-5"},
+                {"model": "anthropic.claude-sonnet-5-5"},
+            ],
+        },
+    },
+    "main.ucode.ci_foundry_claude_mps": {
+        "name": "model-provider-services/main.ucode.ci_foundry_claude_mps",
+        "config": {
+            "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC",
+            "supported_apis": ["anthropic/v1/messages"],
+            "allow_all_targets": True,
+            "targets": [{"model": "claude-haiku-5-5"}, {"model": "claude-sonnet-5-5"}],
+        },
+    },
+    "main.ucode.ci_custom_foundry_claude_mps": {
+        "name": "model-provider-services/main.ucode.ci_custom_foundry_claude_mps",
+        "config": {
+            "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC",
+            "supported_apis": ["anthropic/v1/messages"],
+            "allow_all_targets": True,
+            "targets": [{"model": "claude-haiku-5-5"}, {"model": "claude-sonnet-5-5"}],
+        },
+    },
+    "main.ucode.ci-gemini-mps": {
+        "name": "model-provider-services/main.ucode.ci-gemini-mps",
+        "config": {
+            "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_GEMINI",
+            "supported_apis": ["gemini/v1beta/models"],
+            "allow_all_targets": True,
+            "targets": [{"model": "gemini-3-8-flash"}, {"model": "gemini-3-1-pro"}],
+        },
+    },
+    "ug_e2e.providers.anthropic": {
+        "name": "model-provider-services/ug_e2e.providers.anthropic",
+        "config": {
+            "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC",
+            "supported_apis": ["anthropic/v1/messages"],
+            "allow_all_targets": False,
+            "targets": [{"model": "claude-haiku-5-5"}, {"model": "claude-sonnet-5-5"}],
+        },
+    },
+    "ug_e2e.providers.bedrock": {
+        "name": "model-provider-services/ug_e2e.providers.bedrock",
+        "config": {
+            "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC",
+            "supported_apis": ["anthropic/v1/messages"],
+            "allow_all_targets": False,
+            "targets": [
+                {"model": "us.anthropic.claude-haiku-5-5"},
+                {"model": "us.anthropic.claude-sonnet-5-5"},
+            ],
+        },
+    },
 }
 
 _DEFAULT_MCP_SERVICES: dict[str, dict[str, Any]] = {
@@ -365,8 +459,12 @@ class OfflineCatalog:
             token = auth.split(None, 1)[1].strip()
         elif headers.get("x-databricks-ai-gateway-token"):
             token = headers["x-databricks-ai-gateway-token"].strip()
+        elif headers.get("x-api-key"):
+            token = headers["x-api-key"].strip()
         if not token:
             return False
+        if "invalid" in token.lower():
+            return True
         with self._lock:
             return token in self._revoked_tokens
 
@@ -411,20 +509,35 @@ class OfflineCatalog:
             summary={"rule": "offline_uc_model_service_404"},
         )
 
-    def handle_anthropic_models(self) -> MockResponse:
-        claude_entries = [m for m in _DEFAULT_SYSTEM_AI_MODELS if "claude" in m["name"]]
-        data = [
-            {
-                "id": m["name"].removeprefix("model-services/"),
-                "type": "model",
-                "display_name": m["config"].get(
-                    "display_name", m["name"].removeprefix("model-services/system.ai.")
-                ),
-                "created_at": "2026-01-01T00:00:00Z",
-                "max_input_tokens": m["config"].get("context_window", 200000),
-            }
-            for m in claude_entries
-        ]
+    def handle_anthropic_models(self, headers: dict[str, str] | None = None) -> MockResponse:
+        mps_name = (headers or {}).get("databricks-model-provider-service", "").strip()
+        if mps_name and mps_name in _DEFAULT_MPS_SERVICES:
+            targets = _DEFAULT_MPS_SERVICES[mps_name]["config"].get("targets") or []
+            data = [
+                {
+                    "id": str(t["model"]),
+                    "type": "model",
+                    "display_name": str(t["model"]),
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "max_input_tokens": 200000,
+                }
+                for t in targets
+                if isinstance(t, dict) and t.get("model")
+            ]
+        else:
+            claude_entries = [m for m in _DEFAULT_SYSTEM_AI_MODELS if "claude" in m["name"]]
+            data = [
+                {
+                    "id": m["name"].removeprefix("model-services/"),
+                    "type": "model",
+                    "display_name": m["config"].get(
+                        "display_name", m["name"].removeprefix("model-services/system.ai.")
+                    ),
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "max_input_tokens": m["config"].get("context_window", 200000),
+                }
+                for m in claude_entries
+            ]
         return _json_resp(
             {
                 "data": data,
@@ -435,12 +548,17 @@ class OfflineCatalog:
             summary={"rule": "offline_anthropic_models", "count": len(data)},
         )
 
-    def handle_codex_models(self) -> MockResponse:
-        codex_models = [
-            m["name"].removeprefix("model-services/")
-            for m in _DEFAULT_SYSTEM_AI_MODELS
-            if "gpt-" in m["name"] and "oss" not in m["name"]
-        ]
+    def handle_codex_models(self, headers: dict[str, str] | None = None) -> MockResponse:
+        mps_name = (headers or {}).get("databricks-model-provider-service", "").strip()
+        if mps_name and mps_name in _DEFAULT_MPS_SERVICES:
+            targets = _DEFAULT_MPS_SERVICES[mps_name]["config"].get("targets") or []
+            slugs = [str(t["model"]) for t in targets if isinstance(t, dict) and t.get("model")]
+        else:
+            slugs = [
+                m["name"].removeprefix("model-services/")
+                for m in _DEFAULT_SYSTEM_AI_MODELS
+                if "gpt-" in m["name"] and "oss" not in m["name"]
+            ]
         entries = [
             {
                 "slug": mid,
@@ -455,7 +573,7 @@ class OfflineCatalog:
                 "multi_agent_tools_in_code_mode": True,
                 "use_responses_lite": "sol" in mid or "luna" in mid,
             }
-            for mid in codex_models
+            for mid in slugs
         ]
         return _json_resp(
             {"models": entries},

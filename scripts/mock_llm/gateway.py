@@ -324,12 +324,22 @@ class MockGateway:
         body: bytes,
         upstream_host: str,
     ) -> MockResponse | None:
+        if group not in (
+            "tokens_oidc",
+            "otel_traces",
+            "otel_metrics",
+        ) and self.catalog.is_token_revoked(headers):
+            return _json_resp(
+                {"error_code": "INVALID_PARAMETER_VALUE", "message": "Invalid access token."},
+                status_code=401,
+                summary={"rule": "offline_token_rejected"},
+            )
         if group == "uc_model_services":
             return self.catalog.handle_uc_model_services(method, path)
         if group == "anthropic_models":
-            return self.catalog.handle_anthropic_models()
+            return self.catalog.handle_anthropic_models(headers)
         if group == "codex_models":
-            return self.catalog.handle_codex_models()
+            return self.catalog.handle_codex_models(headers)
         if group == "uc_model_provider_services":
             return self.catalog.handle_uc_model_provider_services(method, path)
         if group == "coding_agent_configs":
@@ -356,6 +366,23 @@ class MockGateway:
                 return self.catalog.handle_tokens_api(method, path, body)
             if "/oidc/v1/token" in low_p:
                 return self.catalog.handle_oidc_token(body)
+            if low_p.rstrip("/") == "/oidc/.well-known/oauth-authorization-server":
+                host = upstream_host or headers.get("host", "localhost")
+                origin = f"https://{host}"
+                return _json_resp(
+                    {
+                        "issuer": f"{origin}/oidc",
+                        "authorization_endpoint": f"{origin}/oidc/v1/authorize",
+                        "token_endpoint": f"{origin}/oidc/v1/token",
+                        "client_id_metadata_document_supported": True,
+                        "token_endpoint_auth_methods_supported": [
+                            "none",
+                            "client_secret_basic",
+                            "client_secret_post",
+                        ],
+                    },
+                    summary={"rule": "offline_oidc_well_known"},
+                )
         if group == "budgets":
             return _json_resp(
                 {"budgets": [], "budget_spend_statuses": []},
