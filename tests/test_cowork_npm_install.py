@@ -1,9 +1,11 @@
+import os
 import queue
 import runpy
 import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,7 +29,7 @@ def test_cowork_npm_install_retries_only_dns_failure(
 ):
     retry = runpy.run_path(str(RETRY_SCRIPT))
     sleeps = []
-    monkeypatch.setattr(retry["time"], "sleep", sleeps.append)
+    monkeypatch.setitem(retry["install"].__globals__, "time", SimpleNamespace(sleep=sleeps.append))
     state = tmp_path / "attempts"
     installer = tmp_path / "installer.py"
     installer.write_text(
@@ -55,6 +57,19 @@ def test_cowork_npm_install_retries_only_dns_failure(
         assert f"attempt 2/{len(retry['DNS_RETRY_DELAYS_SECONDS']) + 1}" in output
     if status == 0:
         assert "installed" in output
+
+
+def test_cowork_npm_install_tolerates_unicode_on_legacy_stdout(tmp_path):
+    installer = tmp_path / "installer.py"
+    installer.write_text("import os\nos.write(1, bytes([0xe4, 0xb8, 0xad, 10]))\n")
+    result = subprocess.run(
+        [sys.executable, str(RETRY_SCRIPT), sys.executable, str(installer)],
+        env={**os.environ, "PYTHONIOENCODING": "cp1252:strict"},
+        capture_output=True,
+        timeout=10,
+    )
+    assert result.returncode == 0
+    assert result.stdout == b"?\n"
 
 
 def test_cowork_npm_install_streams_output_before_exit(tmp_path):

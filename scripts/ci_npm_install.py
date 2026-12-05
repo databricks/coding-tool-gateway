@@ -49,4 +49,5 @@ def install(command):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")
     sys.exit(install(sys.argv[1:]))

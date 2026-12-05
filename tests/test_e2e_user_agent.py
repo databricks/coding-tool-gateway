@@ -270,8 +270,14 @@ def test_opencode_dependency_setup_retries_dns_failure(
     else:
         npm.write_text(f"#!{sys.executable}\n" + script.read_text())
         npm.chmod(0o755)
+    from types import SimpleNamespace
+
     sleeps = []
-    monkeypatch.setattr(time, "sleep", sleeps.append)
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "time",
+        SimpleNamespace(monotonic=time.monotonic, sleep=sleeps.append),
+    )
     if exhaust:
         with pytest.raises(RuntimeError, match=code):
             opencode_dependencies.__wrapped__(factory, "master")
