@@ -258,9 +258,20 @@ checks that Gemini auth-recovery attempts send fresh case tags on the direct gat
 and include the same tag in timeout and HTTP-failure reports. `TestGeminiLaunch` configures
 LOW thinking by default in its isolated home, with MINIMAL overrides for `system.ai` 3.5 Flash
 and 3.1 Flash-Lite. The gateway rejects MINIMAL for 3.6 Flash, so that model uses LOW. Unknown
-models also use LOW and fail the launch test if they reject it. `test_gemini_minimum_thinking.py`
-checks the settings and preservation of unrelated values. These component checks do not exercise
+models also use LOW and fail the launch test if they reject it. These component checks do not exercise
 live agent or gateway inference.
+
+`TestOpencodeLaunch` sets the lowest thinking level on every managed Gemini model before it
+runs the agent: `thinkingLevel` LOW/MINIMAL for Gemini (MINIMAL only where the gateway accepts
+it). The `databricks-anthropic` provider (Claude), the `databricks-oss` provider (the
+OpenAI-compatible Responses provider, used for GPT and open-weight models), and image-only
+Gemini endpoints get no thinking field: captured default requests show OpenCode sends no
+thinking for Claude and OSS models, which is already the lowest level, and some models reject
+budget thinking outright. Both launch suites use the private helpers in `test_e2e.py`
+(`_configure_gemini_minimal_thinking` and `_configure_opencode_minimal_thinking`, sharing
+`_GEMINI_MINIMAL_MODELS`), which cover both OpenCode launch paths. `test_gemini_minimum_thinking.py`
+checks the Gemini CLI settings and preservation of unrelated values; `test_opencode_minimal_thinking.py`
+checks the OpenCode cap offline (low vs minimal, image-only skip, other providers untouched).
 
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
 OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and

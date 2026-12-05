@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 
 from tests import test_e2e
-from tests.test_e2e import _configure_gemini_test_thinking
+from tests.test_e2e import _configure_gemini_minimal_thinking
 from ucode.agents import gemini
 
 
@@ -17,7 +17,7 @@ def test_launch_thinking_defaults_to_low_with_older_model_overrides(tmp_path):
     }
     path.write_text(json.dumps(settings), encoding="utf-8")
 
-    _configure_gemini_test_thinking(path)
+    _configure_gemini_minimal_thinking(path)
 
     actual = json.loads(path.read_text(encoding="utf-8"))
     assert actual["security"] == settings["security"]
@@ -84,7 +84,7 @@ def test_launch_thinking_creates_model_config_when_absent(tmp_path):
     path = tmp_path / "settings.json"
     path.write_text('{"security":{"auth":{"selectedType":"gemini-api-key"}}}', encoding="utf-8")
 
-    _configure_gemini_test_thinking(path)
+    _configure_gemini_minimal_thinking(path)
 
     actual = json.loads(path.read_text(encoding="utf-8"))
     assert actual["security"]["auth"]["selectedType"] == "gemini-api-key"
