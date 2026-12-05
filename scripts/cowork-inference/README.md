@@ -198,8 +198,11 @@ and preserves the original task error if diagnostic collection fails. For macOS 
 and routing checks, `phase-timing.jsonl` records task, local-command and evidence-capture boundaries in that
 capability's artifact directory; follow-up phases have their own files. Use the elapsed
 values to distinguish UI submission, native completion observation and evidence collection.
-Submission does not prove a network request was dispatched. Windows checks model-label
-ambiguity using the same matching rule as the picker.
+Submission does not prove a network request was dispatched. macOS window lookup failures also
+record the timestamp, UI operation and native AX status in `accessibility-failures.jsonl` (status
+zero means the lookup returned no windows). The bounded artifact excludes control labels and text;
+a capture failure preserves the original error. Windows checks model-label ambiguity using the
+same matching rule as the picker.
 
 The macOS driver chooses an exact matching recent-folder path through the visible
 UI when available; otherwise it uses the native picker. Both paths retain the
