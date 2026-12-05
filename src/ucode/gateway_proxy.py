@@ -1126,7 +1126,14 @@ def _start_proxy(
     Returns (server, cache, client); the caller runs the server (e.g. in a
     thread) and calls shutdown()/cache.stop()/client.close() on exit.
     """
-    upstream_base = f"{workspace.rstrip('/')}/{upstream_path.lstrip('/')}"
+    mock_url = os.environ.get("UG_MOCK_LLM_URL", "").strip().rstrip("/")
+    use_mock = (
+        bool(mock_url)
+        and upstream_path.strip("/") != "ai-gateway/otel"
+        and not workspace.startswith(("http://127.0.0.1:", "http://localhost:"))
+    )
+    effective_origin = mock_url if use_mock else workspace.rstrip("/")
+    upstream_base = f"{effective_origin}/{upstream_path.lstrip('/')}"
     cache = TokenCache(
         token_provider,
         force_refresh_near_expiry=force_refresh_near_expiry,
@@ -1135,7 +1142,13 @@ def _start_proxy(
     # One pooled, keep-alive client shared across handler threads: reuses TCP+TLS
     # to the gateway instead of a fresh handshake per request. Don't follow
     # redirects — a proxy relays 3xx verbatim.
-    client = httpx.Client(base_url=upstream_base, timeout=UPSTREAM_TIMEOUT, follow_redirects=False)
+    default_headers = {"X-UG-Mock-Upstream": workspace.rstrip("/")} if use_mock else None
+    client = httpx.Client(
+        base_url=upstream_base,
+        headers=default_headers,
+        timeout=UPSTREAM_TIMEOUT,
+        follow_redirects=False,
+    )
 
     handler = cast(
         type[_ProxyHandler],

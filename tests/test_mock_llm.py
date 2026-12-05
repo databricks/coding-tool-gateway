@@ -360,16 +360,17 @@ def test_loopback_server_intercepts_inference_and_forwards_control_plane(tmp_pat
         upstream.server_close()
 
 
-def test_production_url_builders_stay_unchanged_with_proxy_interception(monkeypatch):
-    """Production ug URL builders remain untouched even when UG_MOCK_LLM_URL is set."""
+def test_ug_mock_llm_url_overrides_inference_builders_only(monkeypatch):
     monkeypatch.setenv("UG_MOCK_LLM_URL", "http://127.0.0.1:41234")
     ws = "https://example.cloud.databricks.com"
-    assert build_tool_base_url("claude", ws) == f"{ws}/ai-gateway/anthropic"
-    assert build_tool_base_url("codex", ws) == f"{ws}/ai-gateway/codex/v1"
-    assert build_tool_base_url("gemini", ws) == f"{ws}/ai-gateway/gemini"
-    assert build_copilot_base_url(ws) == f"{ws}/ai-gateway/mlflow/v1"
-    assert build_opencode_base_urls(ws)["oss"] == f"{ws}/ai-gateway/mlflow/v1"
-    assert build_pi_base_urls(ws)["openai"] == f"{ws}/ai-gateway/codex/v1"
+    assert build_tool_base_url("claude", ws) == "http://127.0.0.1:41234/ai-gateway/anthropic"
+    assert build_tool_base_url("codex", ws) == "http://127.0.0.1:41234/ai-gateway/codex/v1"
+    assert build_tool_base_url("gemini", ws) == "http://127.0.0.1:41234/ai-gateway/gemini"
+    assert build_copilot_base_url(ws) == "http://127.0.0.1:41234/ai-gateway/mlflow/v1"
+    assert build_opencode_base_urls(ws)["oss"] == "http://127.0.0.1:41234/ai-gateway/mlflow/v1"
+    assert build_pi_base_urls(ws)["openai"] == "http://127.0.0.1:41234/ai-gateway/codex/v1"
+    rec = "http://127.0.0.1:55555"
+    assert build_tool_base_url("claude", rec) == "http://127.0.0.1:55555/ai-gateway/anthropic"
 
 
 def test_multi_turn_isolation_bedrock_and_antigravity_path():

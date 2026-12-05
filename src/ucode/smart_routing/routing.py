@@ -587,6 +587,9 @@ def select_route(
         },
         method="POST",
     )
+    from ucode.databricks import route_mock_gateway_request
+
+    request = route_mock_gateway_request(request)
     request_started = time.perf_counter()
     status = None
     try:

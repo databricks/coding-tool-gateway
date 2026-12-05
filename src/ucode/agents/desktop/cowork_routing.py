@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import sys
@@ -99,6 +100,11 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
             }
             and isinstance(value, str)
         },
+        **(
+            {"mock_gateway_url": os.environ["UG_MOCK_LLM_URL"].strip()}
+            if os.environ.get("UG_MOCK_LLM_URL", "").strip()
+            else {}
+        ),
     }
 
 
@@ -441,6 +447,8 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
         config = json.loads(path.read_text(encoding="utf-8"))
         if config.get("version") != 1 or config.get("workspace") != workspace:
             return {}
+        if isinstance(config.get("mock_gateway_url"), str) and config["mock_gateway_url"]:
+            os.environ.setdefault("UG_MOCK_LLM_URL", config["mock_gateway_url"])
         if active_gateway_profile(workspace, config.get("workspace_id")) is None:
             return {}
         return hook_output(payload, config)

@@ -1549,26 +1549,27 @@ def main() -> int:
         extra = args.pytest_args
         report["pytest_args"] = extra
         manifest.write_text(redact(json.dumps(report, indent=2)) + "\n")
-        # Activate transparent HTTPS proxy + offline outbound blocker strictly for the test phase
-        # (after all wheels and pinned agent binaries have finished downloading).
+        # Block all external non-Databricks outbound internet calls via the loopback proxy
+        # strictly during the test phase (after wheels & pinned agent binaries finish installing).
         mock_url = os.environ.get("UG_MOCK_LLM_URL", "").strip()
         if mock_url:
-            ca_bundle = os.environ.get("UG_MOCK_CA_BUNDLE", "").strip()
-            ca_cert = os.environ.get("UG_MOCK_CA_CERT", "").strip()
+            is_offline = os.environ.get("UG_MOCK_OFFLINE", "").strip() == "1"
             runtime_env["HTTP_PROXY"] = mock_url
             runtime_env["HTTPS_PROXY"] = mock_url
             runtime_env["ALL_PROXY"] = mock_url
             runtime_env["http_proxy"] = mock_url
             runtime_env["https_proxy"] = mock_url
-            runtime_env["NO_PROXY"] = "127.0.0.1,localhost,::1"
-            runtime_env["no_proxy"] = "127.0.0.1,localhost,::1"
-            runtime_env["UG_TLS_TRUST_STORE"] = "python"
-            if ca_bundle:
-                runtime_env["SSL_CERT_FILE"] = ca_bundle
-                runtime_env["REQUESTS_CA_BUNDLE"] = ca_bundle
-            if ca_cert:
-                runtime_env["NODE_EXTRA_CA_CERTS"] = ca_cert
-            if os.environ.get("UG_MOCK_OFFLINE", "").strip() == "1":
+            if is_offline:
+                runtime_env["NO_PROXY"] = "127.0.0.1,localhost,::1"
+                runtime_env["no_proxy"] = "127.0.0.1,localhost,::1"
+                runtime_env["UG_TLS_TRUST_STORE"] = "python"
+                ca_bundle = os.environ.get("UG_MOCK_CA_BUNDLE", "").strip()
+                ca_cert = os.environ.get("UG_MOCK_CA_CERT", "").strip()
+                if ca_bundle:
+                    runtime_env["SSL_CERT_FILE"] = ca_bundle
+                    runtime_env["REQUESTS_CA_BUNDLE"] = ca_bundle
+                if ca_cert:
+                    runtime_env["NODE_EXTRA_CA_CERTS"] = ca_cert
                 runtime_env["UG_MOCK_BLOCK_OUTBOUND"] = "1"
                 site_dir = str(ROOT / "scripts/mock_llm/offline_site")
                 existing_pp = runtime_env.get("PYTHONPATH", "")
@@ -1576,6 +1577,11 @@ def main() -> int:
                 if existing_pp:
                     pp_parts.append(existing_pp)
                 runtime_env["PYTHONPATH"] = os.pathsep.join(pp_parts)
+            else:
+                # Plain-HTTP loopback handles Databricks traffic; proxy hard-blocks all external internet hosts.
+                no_proxy = "127.0.0.1,localhost,::1,.cloud.databricks.com,.azuredatabricks.net,.gcp.databricks.com"
+                runtime_env["NO_PROXY"] = no_proxy
+                runtime_env["no_proxy"] = no_proxy
         print("Running integration tests against the installed package.", flush=True)
         test_targets = integration_test_targets(
             suite,
