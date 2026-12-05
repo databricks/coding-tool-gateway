@@ -490,9 +490,9 @@ integration gate. Each macOS model source has three parallel matrix legs: infere
 file read, inference then skill execution, and inference then MCP web search. First-launch
 onboarding and the skill task's account directory stay on the same runner; each leg uploads
 separate evidence and retains its source's blocking time budget. The baseline keeps Desktop
-open until current-launch VM readiness; missing readiness within 300 seconds fails the leg
-also when inference succeeded. The post-response VM wait, including failed waits, is excluded
-from the test-work budget; inference remains measured.
+open until current-launch VM readiness; missing readiness within 300 seconds of starting the
+baseline task fails the leg even when inference succeeded. The post-response VM wait, including
+failed waits, is excluded from the test-work budget; inference remains measured.
 Component checks cover stale and rotated VM logs and budget accounting; the warm-up wait,
 timeout, and failure-to-artifact path are not locally tested. Contract coverage in
 `test_integration_contract.py` checks the capability matrix and inference prerequisite;

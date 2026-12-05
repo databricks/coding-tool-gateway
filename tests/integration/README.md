@@ -369,16 +369,17 @@ plugin skill execution sequentially. After successful inference, its skill case 
 even if the file case fails. The native macOS job runs three parallel legs per model
 source: inference followed by exactly one of file, skill, or MCP web search. Inference
 completes first-launch onboarding and waits for fresh VM readiness on each runner before
-teardown. Missing readiness within 300 seconds fails the leg even if inference succeeded;
-the post-response VM wait, including failed waits, is excluded from the PR test-work budget.
-Inference also creates the account directory needed by the skill task. Each leg keeps signed Desktop verification, isolated evidence,
-PAT revocation, and the existing blocking source budget. Workflow contracts are local
+teardown. Missing readiness within 300 seconds of starting the task fails the leg even if
+inference succeeded; the post-response VM wait, including failed waits, is excluded from the
+PR test-work budget. Inference also creates the account directory needed by the skill task.
+Each leg keeps signed Desktop verification, isolated evidence, PAT revocation, and the existing
+blocking source budget. Workflow contracts are local
 checks, not live macOS validation.
 The file/skill assertions require real native tool results and completed answers;
 UC skill downloads remain uncovered. All capability checks remain blocking. The job
-budget includes task work and timeouts, excluding artifact transfer and the post-response
-VM warm-up wait even when it fails; CLI stderr is logged separately from JSON, and transcript rotation does
-not abort evidence polling.
+budget includes task work, timeouts and in-step evidence collection, excluding artifact upload
+and the post-response VM warm-up wait even when it fails. CLI stderr is logged separately from
+JSON, and transcript rotation does not abort evidence polling.
 
 Provider target component tests filter Claude targets by Messages API metadata across
 Anthropic, Bedrock, Mantle, Foundry, and custom providers, and Codex targets by Responses API
