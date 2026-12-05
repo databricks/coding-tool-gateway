@@ -9,9 +9,10 @@ if ($errors.Count) { throw ($errors | Out-String) }
 
 # Load only pure helpers; never run the uninstaller or modify machine settings in this test
 $helpers = @(
-  'Test-AllowedPrefix', 'Test-ShouldRetainRuntime', 'Test-HasDeploymentMarker',
-  'Test-TrustedWindowsPrincipal', 'Test-HasWriteRights', 'Update-MachinePathValue',
-  'Warn', 'Failed', 'Has-LinkInPath', 'Test-TrustedElevatedBinary', 'Grant-AdminOwnership',
+  'Test-AllowedPrefix', 'Test-ShouldRetainRuntime', 'Test-HasProvisionedMarker',
+  'Test-HasDeploymentMarker', 'Test-TrustedWindowsPrincipal', 'Test-HasWriteRights',
+  'Update-MachinePathValue', 'Warn', 'Failed', 'Has-LinkInPath',
+  'Test-TrustedElevatedBinary', 'Grant-AdminOwnership',
   'Remove-ItemWithAclFallback', 'Remove-TreeSafely', 'Strip-Profile',
   'Remove-DesktopMdmPolicy'
 )
@@ -82,9 +83,13 @@ try {
   $projectDir = Join-Path $dir 'my-project'
   New-Item -ItemType Directory -Path (Join-Path $projectDir 'tools'), (Join-Path $projectDir 'python') | Out-Null
   Assert-False (Test-HasDeploymentMarker $projectDir) 'unmarked prefix rejected'
+  Assert-False (Test-HasProvisionedMarker $projectDir) 'unprovisioned prefix rejected for RemoveMdmTools'
+  New-Item -ItemType Directory -Path (Join-Path $projectDir 'tools\unity-gateway') | Out-Null
+  Assert-True (Test-HasDeploymentMarker $projectDir) 'deployment marker accepted for ug tool cleanup'
+  Assert-False (Test-HasProvisionedMarker $projectDir) 'tools dir alone does not authorize RemoveMdmTools'
   Set-Content -LiteralPath (Join-Path $projectDir 'provisioned.json') -Value '{}'
-  Assert-True (Test-HasDeploymentMarker $projectDir) 'marked prefix accepted'
-  Write-Output 'PASS: Test-HasDeploymentMarker requires a UG deployment marker'
+  Assert-True (Test-HasProvisionedMarker $projectDir) 'provisioned.json authorizes RemoveMdmTools'
+  Write-Output 'PASS: Test-HasDeploymentMarker and Test-HasProvisionedMarker enforce prefix markers'
 
   # UTF-8 without BOM stays UTF-8 without BOM
   $utf8Profile = Join-Path $dir 'profile-utf8.ps1'

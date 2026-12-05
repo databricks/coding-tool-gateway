@@ -246,20 +246,10 @@ main() {
     if [ -e "$check_path" ] || [ -L "$check_path" ]; then has_machine_state=1; break; fi
   done
 
-  local machine_revert_ok=0 machine_fallback=0 user_has_ug user_has_state
+  local machine_revert_ok=0 machine_fallback=0 user_has_state
   if [ "$skip" -eq 1 ]; then
     warn 'Revert skipped; shared agent settings may still reference ug.'
   elif [ "$dry_run" -eq 1 ]; then
-    for ((i=0; i<valid_count; i++)); do
-      if user_has_ug_command "${valid_users[$i]}" "${homes[$i]}"; then
-        user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && ug revert </dev/null'
-        user_revert_ok[$i]=1
-      elif [ ! -e "${homes[$i]}/.ucode" ]; then
-        user_revert_ok[$i]=1
-      else
-        printf '[dry run] ug not found for %s; ~/.ucode and ug runtime would be retained unless --purge-agent-settings is set.\n' "${valid_users[$i]}"
-      fi
-    done
     if [ -n "$root_ug" ]; then
       run /usr/bin/env -i HOME=/var/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin "$root_ug" revert
       machine_revert_ok=1
@@ -270,26 +260,18 @@ main() {
       printf '[dry run] No trusted machine ug found; fallback preserves unrelated shared managed settings and retains recovery state.\n'
       machine_fallback=1
     fi
-  else
     for ((i=0; i<valid_count; i++)); do
-      user_has_state=0
-      for check_path in "${homes[$i]}/.ucode" "${homes[$i]}/.claude/ucode-settings.json" \
-        "${homes[$i]}/.codex/ucode.config.toml" "${homes[$i]}/.copilot/ucode.env" \
-        "${homes[$i]}/.gemini/ucode.env" "${homes[$i]}/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"; do
-        if [ -e "$check_path" ] || [ -L "$check_path" ]; then user_has_state=1; break; fi
-      done
-      if user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && ug revert </dev/null'; then
+      if user_has_ug_command "${valid_users[$i]}" "${homes[$i]}"; then
+        user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && ug revert </dev/null'
         user_revert_ok[$i]=1
-      elif [ "$user_has_state" -eq 0 ]; then
+      elif [ ! -e "${homes[$i]}/.ucode" ]; then
         user_revert_ok[$i]=1
       else
-        if [ "$purge" -eq 1 ]; then
-          warn "ug revert failed or ug is missing for ${valid_users[$i]}; continuing with --purge-agent-settings."
-        else
-          fail "ug revert failed or ug is missing for ${valid_users[$i]}; keeping ~/.ucode recovery state."
-        fi
+        printf '[dry run] ug not found for %s; ~/.ucode and ug runtime would be retained unless --purge-agent-settings is set.\n' "${valid_users[$i]}"
       fi
     done
+  else
+    # Revert machine-wide MDM/published settings first so per-user `ug revert` does not hit root-only files.
     if [ -n "$root_ug" ]; then
       if run /usr/bin/env -i HOME=/var/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin "$root_ug" revert </dev/null; then
         if [ -e /etc/unitygateway/agents-state.json ] && [ "$purge" -eq 0 ]; then
@@ -316,6 +298,25 @@ main() {
         fail 'No trusted machine ug found; using ownership-aware fallback.'
       fi
     fi
+    for ((i=0; i<valid_count; i++)); do
+      user_has_state=0
+      for check_path in "${homes[$i]}/.ucode" "${homes[$i]}/.claude/ucode-settings.json" \
+        "${homes[$i]}/.codex/ucode.config.toml" "${homes[$i]}/.copilot/ucode.env" \
+        "${homes[$i]}/.gemini/ucode.env" "${homes[$i]}/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"; do
+        if [ -e "$check_path" ] || [ -L "$check_path" ]; then user_has_state=1; break; fi
+      done
+      if user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && ug revert </dev/null'; then
+        user_revert_ok[$i]=1
+      elif [ "$user_has_state" -eq 0 ]; then
+        user_revert_ok[$i]=1
+      else
+        if [ "$purge" -eq 1 ]; then
+          warn "ug revert failed or ug is missing for ${valid_users[$i]}; continuing with --purge-agent-settings."
+        else
+          fail "ug revert failed or ug is missing for ${valid_users[$i]}; keeping ~/.ucode recovery state."
+        fi
+      fi
+    done
   fi
 
   local remove_user_ucode retained_user_state=0
@@ -411,7 +412,8 @@ main() {
       retained_machine_state=1
     fi
   fi
-  if [ "$purge" -eq 1 ]; then
+  if [ "$purge" -eq 1 ] && [ "$machine_revert_ok" -eq 0 ]; then
+    # Only delete whole shared machine policy files when machine revert did not restore/remove them.
     remove '/Library/Application Support/ClaudeCode/managed-settings.json' \
       /etc/codex/managed_config.toml /etc/codex/ug-model-catalog.json \
       /etc/codex/requirements.toml /etc/codex/config.toml

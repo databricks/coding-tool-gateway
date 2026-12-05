@@ -80,6 +80,22 @@ function Has-LinkInPath($Path) {
   return $false
 }
 
+$script:UserSidecarFiles = @(
+  '.claude\ucode-settings.json', '.claude.json.ug.lock', '.codex\ucode.config.toml',
+  '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env'
+)
+$script:UserStatePaths = @('.ucode') + $script:UserSidecarFiles
+$script:UserPurgeFiles = @(
+  '.claude\settings.json', '.claude\settings.local.json', '.claude\skills', '.claude.json',
+  'AppData\Local\Claude-3p', '.codex\config.toml', '.copilot\mcp-config.json',
+  '.gemini\config\skills.json', '.gemini\config\mcp_config.json', '.cursor\mcp.json', '.agents\skills'
+)
+
+function Test-HasProvisionedMarker([string]$CandidatePrefix) {
+  if (-not $CandidatePrefix) { return $false }
+  return (Test-Path -LiteralPath (Join-Path $CandidatePrefix 'provisioned.json'))
+}
+
 function Test-HasDeploymentMarker([string]$CandidatePrefix) {
   if (-not $CandidatePrefix -or -not (Test-Path -LiteralPath $CandidatePrefix)) { return $false }
   foreach ($marker in @(
@@ -361,6 +377,9 @@ function Invoke-UserContextCleanup(
   $escapedUg = if ($UgPath) { $UgPath.Replace("'", "''") } else { '' }
   $purgeFlag = if ($Purge) { '$true' } else { '$false' }
   $skipFlag = if ($SkipUserRevert) { '$true' } else { '$false' }
+  $sidecarLiteral = ($script:UserSidecarFiles | ForEach-Object { "'$_'" }) -join ', '
+  $stateLiteral = ($script:UserStatePaths | ForEach-Object { "'$_'" }) -join ', '
+  $purgeLiteral = ($script:UserPurgeFiles | ForEach-Object { "'$_'" }) -join ', '
   $body = @"
 `$ErrorActionPreference = 'Continue'
 function Remove-UserPathSafely([string]`$Target) {
@@ -397,8 +416,7 @@ function Remove-UserPathSafely([string]`$Target) {
 `$purge = $purgeFlag
 `$skip = $skipFlag
 `$userHasState = `$false
-foreach (`$p in @('.ucode', '.claude\ucode-settings.json', '.codex\ucode.config.toml',
-    '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env')) {
+foreach (`$p in @($stateLiteral)) {
   if (Test-Path -LiteralPath (Join-Path `$env:USERPROFILE `$p)) { `$userHasState = `$true; break }
 }
 `$revertOk = `$false
@@ -417,8 +435,7 @@ if (-not `$skip) {
 if (`$revertOk -or `$purge) {
   Remove-UserPathSafely (Join-Path `$env:USERPROFILE '.ucode')
 }
-foreach (`$name in @('.claude\ucode-settings.json', '.claude.json.ug.lock', '.codex\ucode.config.toml',
-    '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env')) {
+foreach (`$name in @($sidecarLiteral)) {
   Remove-UserPathSafely (Join-Path `$env:USERPROFILE `$name)
 }
 `$copilotDir = Join-Path `$env:USERPROFILE '.copilot'
@@ -430,9 +447,7 @@ if (Test-Path -LiteralPath `$copilotDir) {
 if (`$purge) {
   `$code = Get-Command code.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   if (`$code) { & `$code.Source --uninstall-extension databricks.unity-gateway 2>`$null | Out-Null }
-  foreach (`$name in @('.claude\settings.json', '.claude\settings.local.json', '.claude\skills', '.claude.json',
-      'AppData\Local\Claude-3p', '.codex\config.toml', '.copilot\mcp-config.json',
-      '.gemini\config\skills.json', '.gemini\config\mcp_config.json', '.cursor\mcp.json', '.agents\skills')) {
+  foreach (`$name in @($purgeLiteral)) {
     Remove-UserPathSafely (Join-Path `$env:USERPROFILE `$name)
   }
   foreach (`$extDir in @('.vscode\extensions', '.vscode-insiders\extensions')) {
@@ -472,7 +487,7 @@ exit 1
     Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
     $startedAt = (Get-Date).AddSeconds(-2)
     Start-ScheduledTask -TaskName $taskName
-    $deadline = (Get-Date).AddSeconds(180)
+    $deadline = (Get-Date).AddSeconds(310)
     do {
       Start-Sleep -Milliseconds 500
       $state = (Get-ScheduledTask -TaskName $taskName).State
@@ -539,6 +554,7 @@ $warnings = 0
 $failures = 0
 
 $hasPrefixMarker = Test-HasDeploymentMarker $Prefix
+$hasProvisionedMarker = Test-HasProvisionedMarker $Prefix
 
 $profileRecords = @(Get-CimInstance Win32_UserProfile | Where-Object {
   -not $_.Special -and $_.LocalPath -and (Test-Path -LiteralPath $_.LocalPath) -and
@@ -583,7 +599,7 @@ foreach ($checkPath in @($ugProgramData, $claudePlugins, $desktopMdmRoot, $deskt
 $hasElevatedUserState = $false
 foreach ($userProfile in $selected) {
   if ($userProfile.SID -ne $identity.User.Value) { continue }
-  foreach ($name in @('.ucode', '.claude\ucode-settings.json', '.codex\ucode.config.toml', '.copilot\ucode.env', '.gemini\ucode.env')) {
+  foreach ($name in $script:UserStatePaths) {
     if (Test-Path -LiteralPath (Join-Path $userProfile.LocalPath $name)) { $hasElevatedUserState = $true; break }
   }
 }
@@ -663,15 +679,15 @@ foreach ($userProfile in $selected) {
   $isElevatedUser = ($userProfile.SID -eq $identity.User.Value)
   if (-not $isElevatedUser) {
     $otherHasState = $false
-    foreach ($name in @('.ucode', '.claude\ucode-settings.json', '.codex\ucode.config.toml',
-        '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env')) {
+    foreach ($name in $script:UserStatePaths) {
       if (Test-Path -LiteralPath (Join-Path $userHome $name)) { $otherHasState = $true; break }
     }
+    if (-not $otherHasState -and -not $PurgeAgentSettings) { continue }
     if ($identity.User.Value -eq 'S-1-5-18') {
       $logonType = if ($activeInteractiveSids -contains $userProfile.SID) { 'Interactive' } else { 'S4U' }
       Write-Output "Running user-context cleanup ($logonType) for profile $userHome"
       $ok = Invoke-UserContextCleanup -Sid $userProfile.SID -UserHome $userHome -UgPath $ug -LogonType $logonType -Purge:$PurgeAgentSettings -SkipUserRevert:$SkipRevert
-      if (-not $ok -or ($SkipRevert -and -not $PurgeAgentSettings -and (Test-Path -LiteralPath (Join-Path $userHome '.ucode')))) {
+      if ((-not $ok -and $otherHasState) -or ($SkipRevert -and -not $PurgeAgentSettings -and (Test-Path -LiteralPath (Join-Path $userHome '.ucode')))) {
         $retainedUserState = $true
       }
       continue
@@ -691,8 +707,7 @@ foreach ($userProfile in $selected) {
     Warn "Keeping $userHome\.ucode because ug revert did not succeed."
     $retainedUserState = $true
   }
-  foreach ($name in @('.claude\ucode-settings.json', '.claude.json.ug.lock',
-      '.codex\ucode.config.toml', '.copilot\ucode.env', '.copilot\ucode-mcp-config.json', '.gemini\ucode.env')) {
+  foreach ($name in $script:UserSidecarFiles) {
     Remove-Owned (Join-Path $userHome $name) -NoTakeOwnership
   }
   Remove-Pattern (Join-Path $userHome '.copilot') 'ug-providers-*.json' -NoTakeOwnership
@@ -702,9 +717,7 @@ foreach ($userProfile in $selected) {
       if ($DryRun) { Write-Output '[dry run] Uninstall VS Code extension for current user' }
       else { & $code.Source --uninstall-extension databricks.unity-gateway; if ($LASTEXITCODE -ne 0) { Warn 'VS Code extension uninstall failed.' } }
     } elseif ($code) { Warn "Skipping user-writable code CLI at $($code.Source); extension directories are swept directly." }
-    foreach ($name in @('.claude\settings.json', '.claude\settings.local.json', '.claude\skills', '.claude.json',
-        'AppData\Local\Claude-3p', '.codex\config.toml', '.copilot\mcp-config.json',
-        '.gemini\config\skills.json', '.gemini\config\mcp_config.json', '.cursor\mcp.json', '.agents\skills')) {
+    foreach ($name in $script:UserPurgeFiles) {
       Remove-Owned (Join-Path $userHome $name) -NoTakeOwnership
     }
     foreach ($name in @('.vscode\extensions', '.vscode-insiders\extensions')) {
@@ -753,7 +766,8 @@ $sharedManagedFiles = @(
   (Join-Path $env:ProgramData 'OpenAI\Codex\config.toml'),
   (Join-Path $env:ProgramData 'OpenAI\Codex\managed_config.toml')
 )
-if ($PurgeAgentSettings) {
+if ($PurgeAgentSettings -and -not $elevatedRevertOk) {
+  # Only delete whole shared machine policy files when revert did not restore/remove them.
   foreach ($path in $sharedManagedFiles) { Remove-Owned $path }
 } elseif (-not $elevatedRevertOk) {
   foreach ($path in $sharedManagedFiles) {
@@ -797,8 +811,12 @@ if ($retainRuntime) {
       Remove-Pattern $Prefix '.tmp-*'
 
       if ($RemoveMdmTools) {
-        Remove-Owned $Prefix
-        $removeFullPrefix = $true
+        if ($hasProvisionedMarker) {
+          Remove-Owned $Prefix
+          $removeFullPrefix = $true
+        } else {
+          Failed "Refusing -RemoveMdmTools on ${Prefix}: provisioned.json marker not found."
+        }
       } elseif (Test-Path -LiteralPath $Prefix) {
         foreach ($dir in @($bin, $node, $npm)) {
           if ((Test-Path -LiteralPath $dir) -and -not (Has-LinkInPath $dir) -and
