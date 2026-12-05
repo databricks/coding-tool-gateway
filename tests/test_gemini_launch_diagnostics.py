@@ -57,7 +57,7 @@ time.sleep(30)
         == data["native_events"][1]["session_id_sha256"]
     )
     assert data["native_events"][1]["prompt_id_sha256"]
-    assert data["first_response"] is None and data["request_id"] is None
+    assert data["unavailable"] == ["child_pid", "request_id", "trace_id", "first_response"]
     for secret in ("session-secret", "prompt-secret", "raw prompt secret", "raw error secret"):
         assert secret not in text
 

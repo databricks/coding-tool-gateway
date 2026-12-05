@@ -217,10 +217,7 @@ def run_with_diagnostics(run, cmd, env, timeout, case_id, model):
                 "outcome": outcome,
                 "returncode": returncode,
                 "timeout_seconds": timeout,
-                "child_pid": None,
-                "request_id": None,
-                "trace_id": None,
-                "first_response": None,
+                "unavailable": ["child_pid", "request_id", "trace_id", "first_response"],
                 "native_capture": "error"
                 if collector.failed
                 else "received"
