@@ -296,7 +296,9 @@ def wait_for_followup_prompt(*, task_page=None):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
-            if (busy_started is not None or busy_elapsed) and "is unavailable" in last:
+            if (
+                busy_started is not None or busy_elapsed
+            ) and last == "Claude process is unavailable":
                 save("last-ui.json", busy_snapshot)
                 elapsed = busy_elapsed + (
                     time.monotonic() - busy_started if busy_started is not None else 0
