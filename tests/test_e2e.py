@@ -764,33 +764,22 @@ class TestClaudeLaunch:
             )
 
 
-# Unknown model IDs retain their defaults rather than guessing an unsupported level.
-_GEMINI_MINIMUM_THINKING_LEVELS = {
-    "system.ai.gemini-4-carbon": "LOW",
-    "system.ai.gemini-4-argon": "LOW",
-    "system.ai.gemini-4-neon": "LOW",
-    "system.ai.gemini-4-hydrogen": "LOW",
-    "system.ai.gemini-3-8-flash": "LOW",
-    "system.ai.gemini-3-7-flash": "LOW",
-    # The 3.6 endpoint routes to 3.8, which rejects MINIMAL.
-    "system.ai.gemini-3-6-flash": "LOW",
-    "system.ai.gemini-3-5-flash": "MINIMAL",
-    "system.ai.gemini-3-1-flash-lite": "MINIMAL",
-}
-
-
-def _set_gemini_minimum_thinking(settings_path: Path, model: str) -> None:
-    level = _GEMINI_MINIMUM_THINKING_LEVELS.get(model)
-    if level is None:
-        return
+def _configure_gemini_test_thinking(settings_path: Path) -> None:
     settings = json.loads(settings_path.read_text(encoding="utf-8"))
     overrides = settings.setdefault("modelConfigs", {}).setdefault("customOverrides", [])
-    overrides.append(
-        {
-            "match": {"model": model},
-            "modelConfig": {"generateContentConfig": {"thinkingConfig": {"thinkingLevel": level}}},
-        }
-    )
+    for match, level in (
+        ({"overrideScope": "core"}, "LOW"),
+        ({"model": "system.ai.gemini-3-5-flash"}, "MINIMAL"),
+        ({"model": "system.ai.gemini-3-1-flash-lite"}, "MINIMAL"),
+    ):
+        overrides.append(
+            {
+                "match": match,
+                "modelConfig": {
+                    "generateContentConfig": {"thinkingConfig": {"thinkingLevel": level}}
+                },
+            }
+        )
     settings_path.write_text(json.dumps(settings), encoding="utf-8")
 
 
@@ -850,7 +839,7 @@ class TestGeminiLaunch:
         # against the just-written config, to keep actual CLI smoke coverage
         # without bringing a validation probe back into `ucode configure`.
         env = gemini.build_runtime_env(e2e_workspace, model, e2e_token)
-        _set_gemini_minimum_thinking(gemini.GEMINI_SETTINGS_PATH, model)
+        _configure_gemini_test_thinking(gemini.GEMINI_SETTINGS_PATH)
         case_id = _launch_case_tag
         # Gemini splits custom headers at commas, so send a single JSON tag.
         tags = json.dumps({"ug_ci_case": case_id})

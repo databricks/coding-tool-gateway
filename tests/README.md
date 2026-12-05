@@ -222,11 +222,11 @@ checks the smoke probe's working-directory isolation with a real child process.
 retains valid inherited tags, and ignores malformed values. `test_gemini_auth_diagnostics.py`
 checks that Gemini auth-recovery attempts send fresh case tags on the direct gateway probe
 and include the same tag in timeout and HTTP-failure reports. `TestGeminiLaunch` configures
-[minimum thinking levels](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thinking)
-for the known `system.ai` Gemini models in its isolated home; the gateway rejects MINIMAL for
-3.6 Flash, so that model uses LOW. Unknown models retain their native defaults.
-`test_gemini_minimum_thinking.py` checks the model mapping and settings
-preservation. These component checks do not exercise live agent or gateway inference.
+LOW thinking by default in its isolated home, with MINIMAL overrides for `system.ai` 3.5 Flash
+and 3.1 Flash-Lite. The gateway rejects MINIMAL for 3.6 Flash, so that model uses LOW. Unknown
+models also use LOW and fail the launch test if they reject it. `test_gemini_minimum_thinking.py`
+checks the settings and preservation of unrelated values. These component checks do not exercise
+live agent or gateway inference.
 
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
 OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and
