@@ -579,7 +579,8 @@ jobs:
       - name: Install pinned Claude CLI
         if: ${{ steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
         run: |
-          npm install --prefix "$RUNNER_TEMP/cowork-claude-2.1.290" --save-exact --no-audit --fund=false \
+          "$(command -v python)" scripts/cowork-inference/npm-install.py "$(command -v npm)" install \
+            --prefix "$RUNNER_TEMP/cowork-claude-2.1.290" --save-exact --no-audit --fund=false \
             --registry https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=30000 '@anthropic-ai/claude-code@2.1.290'
       - name: Save pinned Claude CLI
         if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
@@ -856,7 +857,10 @@ jobs:
         if: ${{ steps.staging-cli-cache.outputs.cache-hit != 'true' }}
         shell: pwsh
         run: |
-          & npm.cmd install --prefix "$env:RUNNER_TEMP/cowork-claude-$($env:CLAUDE_VERSION)" --save-exact --no-audit --fund=false `
+          $python = (Get-Command python.exe -ErrorAction Stop).Source
+          $npm = (Get-Command npm.cmd -ErrorAction Stop).Source
+          & $python scripts/cowork-inference/npm-install.py $npm install `
+            --prefix "$env:RUNNER_TEMP/cowork-claude-$($env:CLAUDE_VERSION)" --save-exact --no-audit --fund=false `
             --registry "$env:NPM_REGISTRY" --fetch-retries=0 --fetch-timeout=30000 "@anthropic-ai/claude-code@$($env:CLAUDE_VERSION)"
           if ($LASTEXITCODE -ne 0) { throw 'Claude CLI installation failed' }
       - name: Save staging pinned Claude CLI
