@@ -148,6 +148,10 @@ try {
   $emptyUser = Join-Path $dir 'empty-user'
   New-Item -ItemType Directory -Path $emptyUser | Out-Null
   Assert-False (Test-UserProfileHasPurgeTargets $emptyUser) 'empty profile has no purge targets'
+  $copilotOnly = Join-Path $dir 'copilot-provider-only'
+  New-Item -ItemType Directory -Path (Join-Path $copilotOnly '.copilot') | Out-Null
+  Set-Content -LiteralPath (Join-Path $copilotOnly '.copilot\ug-providers-1.json') -Value '{}'
+  Assert-True (Test-UserProfileHasUgState $copilotOnly) 'copilot ug-providers-*.json detected as UG state'
   $DryRun = $true
   $dryTaskRes = Invoke-UserContextCleanup -Sid 'S-1-5-21-0-0-0-1001' -UserHome $sidecarOnly -UgPath '' -LogonType 'S4U'
   Assert-True ($dryTaskRes -is [bool] -and $dryTaskRes) 'Invoke-UserContextCleanup -DryRun returns scalar [bool] $true'
@@ -236,7 +240,14 @@ try {
       try {
         Assert-Equal ($checkRk2.GetValue('inferenceProvider')) 'edited-by-admin'
       } finally { $checkRk2.Dispose() }
-      Write-Output 'PASS: Remove-DesktopMdmPolicy deletes owned values, preserves unrelated values, and blocks on external edits'
+
+      # Missing ownership.json when registry policy still references UG's Python interpreter returns 'Failed' (retaining Python)
+      $checkRk3 = $hkcuBase.OpenSubKey($regSubKey, $true)
+      try {
+        $checkRk3.SetValue('inferenceCredentialHelper', 'C:\Program Files\UnityGateway\python\python.exe', [Microsoft.Win32.RegistryValueKind]::String)
+      } finally { $checkRk3.Dispose() }
+      Assert-Equal (Remove-DesktopMdmPolicy $absentRoot $absentPlugin ([Microsoft.Win32.RegistryHive]::CurrentUser) $regSubKey 'C:\Program Files\UnityGateway') 'Failed'
+      Write-Output 'PASS: Remove-DesktopMdmPolicy deletes owned values, preserves unrelated values, blocks on external edits, and retains Python when unowned policy references it'
     } finally {
       try { $hkcuBase.DeleteSubKeyTree($regSubKey, $false) } catch {}
       $hkcuBase.Dispose()

@@ -302,7 +302,16 @@ main() {
   elif [ "$user_count" -eq 0 ]; then
     user=${SUDO_USER:-}
     if [ -z "$user" ] || [ "$user" = root ]; then user=$(stat -f %Su /dev/console 2>/dev/null || true); fi
-    if [ -n "$user" ] && [ "$user" != root ] && [ "$user" != loginwindow ]; then users+=("$user"); user_count=$((user_count + 1)); fi
+    if [ -n "$user" ] && [ "$user" != root ] && [ "$user" != loginwindow ]; then
+      users+=("$user"); user_count=$((user_count + 1))
+    else
+      # Unattended MDM run with no console user (e.g. loginwindow): fall back to all local users like Windows SYSTEM.
+      all_users=1
+      while IFS= read -r user; do
+        [ -n "$user" ] || continue
+        users+=("$user"); user_count=$((user_count + 1))
+      done < <(list_local_users)
+    fi
   fi
   if [ "$user_count" -eq 0 ]; then warn 'No target users found; use --user or --all-users to clean user profiles.'; fi
 
@@ -376,7 +385,7 @@ main() {
     fi
     for ((i=0; i<valid_count; i++)); do
       if user_has_ug_command "${valid_users[$i]}" "${homes[$i]}"; then
-        user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && ug revert </dev/null'
+        user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && UG_SKIP_OS_SETTINGS=1 ug revert </dev/null'
         user_revert_ok[$i]=1
       elif ! user_has_ug_state "${homes[$i]}"; then
         user_revert_ok[$i]=1
@@ -426,7 +435,8 @@ main() {
       fi
     fi
     for ((i=0; i<valid_count; i++)); do
-      if user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && ug revert </dev/null'; then
+      # Machine revert already ran as root; pass UG_SKIP_OS_SETTINGS=1 so per-user revert never attempts sudo -n.
+      if user_command "${valid_users[$i]}" "${homes[$i]}" /bin/sh -c 'command -v ug >/dev/null && UG_SKIP_OS_SETTINGS=1 ug revert </dev/null'; then
         user_revert_ok[$i]=1
       elif ! user_has_ug_state "${homes[$i]}"; then
         user_revert_ok[$i]=1

@@ -155,7 +155,8 @@ back to ownership-aware direct cleanup:
 - Recovery state (`.ucode`, `/var/root/.ucode`, `agents-state.json`) and the `ug` runtime are
   **retained** when revert did not succeed or Desktop policy could not be removed so `ug revert`
   can be retried without breaking referenced policy helpers, unless `--purge-agent-settings` /
-  `-PurgeAgentSettings` is explicitly passed.
+  `-PurgeAgentSettings` is explicitly passed (on macOS, user-owned `~/.ucode/managed-backups/manifest.json`
+  from bare `ug configure` is still preserved if revert did not succeed, even under purge).
 
 | macOS option | Windows parameter | Effect |
 | --- | --- | --- |

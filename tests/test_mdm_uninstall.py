@@ -687,8 +687,10 @@ main
 def test_sandboxed_unselected_user_with_ucode_retains_runtime(
     sandbox: dict[str, Path],
 ) -> None:
-    """When no console user is logged in (or another user is unselected), a remaining ~/.ucode keeps the ug runtime."""
+    """When only one user is selected via --user, another user's ~/.ucode keeps the ug runtime."""
     root, mocks, test_script = sandbox["root"], sandbox["mocks"], sandbox["script"]
+    alice_home = root / "Users/alice"
+    alice_home.mkdir(parents=True)
     other_home = root / "Users/otheruser"
     (other_home / ".ucode").mkdir(parents=True)
     (other_home / ".ucode/state.json").write_text("{}")
@@ -701,16 +703,27 @@ def test_sandboxed_unselected_user_with_ucode_retains_runtime(
 
     _executable(
         mocks / "id",
-        'if [ "$1" = -u ] && [ "$#" -eq 1 ]; then echo 0; elif [ "$2" = otheruser ]; then echo 504; else exit 1; fi\n',
+        'if [ "$1" = -u ] && [ "$#" -eq 1 ]; then echo 0; elif [ "$2" = alice ]; then echo 502; elif [ "$2" = otheruser ]; then echo 504; else exit 1; fi\n',
     )
-    _executable(mocks / "dscacheutil", f"printf 'name: otheruser\\ndir: {other_home}\\n'\n")
+    _executable(
+        mocks / "dscacheutil",
+        f'if [ "$5" = alice ]; then printf "name: alice\\ndir: {alice_home}\\n"; else printf "name: otheruser\\ndir: {other_home}\\n"; fi\n',
+    )
     _executable(mocks / "stat", "echo root\n")
 
     snippet = f"""
 source {shlex.quote(str(test_script))}
 PATH={shlex.quote(str(mocks))}:$PATH
 trusted_binary() {{ [ "$1" = {shlex.quote(str(ug_target))} ]; }}
-main
+user_command() {{
+  local u=$1 h=$2; shift 2
+  case "$*" in
+    *"ug revert"*) return 0 ;;
+    *"uv tool"*) return 0 ;;
+    *) HOME="$h" "$@" ;;
+  esac
+}}
+main --user alice
 """
     res = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", snippet], capture_output=True, text=True
@@ -896,7 +909,10 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
     win_src = (repo_root / "scripts/mdm/windows-uninstall.ps1").read_text()
 
     from ucode import managed_files
+    from ucode.agents import claude as claude_agent
     from ucode.agents import codex as codex_agent
+    from ucode.agents import copilot as copilot_agent
+    from ucode.agents import gemini as gemini_agent
     from ucode.agents.desktop import mdm_windows
 
     def _posix_path(p: Path) -> str:
@@ -914,6 +930,26 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
     assert codex_agent.CODEX_OTEL_SERVICE_LABEL in macos_src
     assert codex_agent.CODEX_OTEL_SERVICE_LABEL in win_src
     assert codex_agent.MANAGED_MODEL_CATALOG_NAME in macos_src
+
+    # Verify Windows managed paths and shared user sidecar names stay aligned across both scripts.
+    for win_path in (
+        r"ClaudeCode\ucode-plugins",
+        r"Claude\org-plugins\ug",
+        r"UnityGateway\claude-desktop-mdm",
+        r"OpenAI\Codex\requirements.toml",
+        "runtime.py",
+        "otel-headers.cmd",
+        "ownership.json",
+    ):
+        assert win_path in win_src, win_path
+    for sidecar in (
+        claude_agent.CLAUDE_SETTINGS_PATH.name,
+        codex_agent.CODEX_CONFIG_PATH.name,
+        copilot_agent.COPILOT_ENV_PATH.name,
+        copilot_agent.LEGACY_MCP_CONFIG_PATH.name,
+        gemini_agent.GEMINI_ENV_PATH.name,
+    ):
+        assert sidecar in macos_src and sidecar in win_src, sidecar
 
     match = re.search(r"\$policyNames\s*=\s*@\((.*?)\)", win_src, re.DOTALL)
     assert match is not None

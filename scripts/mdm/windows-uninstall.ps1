@@ -86,8 +86,10 @@ function Has-LinkInPath($Path) {
   $part = $Path
   while ($part) {
     if (Test-Path -LiteralPath $part) {
-      $item = Get-Item -LiteralPath $part -Force
-      if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $true }
+      try {
+        $item = Get-Item -LiteralPath $part -Force -ErrorAction Stop
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $true }
+      } catch { return $true }
     }
     $parent = Split-Path -Parent $part
     if ($parent -eq $part) { break }
@@ -117,6 +119,10 @@ function Test-UserProfileHasUgState([string]$ProfilePath) {
   if (-not $ProfilePath -or -not (Test-Path -LiteralPath $ProfilePath)) { return $false }
   foreach ($name in $script:UserStatePaths) {
     if (Test-Path -LiteralPath (Join-Path $ProfilePath $name)) { return $true }
+  }
+  $copilotDir = Join-Path $ProfilePath '.copilot'
+  if ((Test-Path -LiteralPath $copilotDir) -and @(Get-ChildItem -LiteralPath $copilotDir -Filter 'ug-providers-*.json' -Force -ErrorAction SilentlyContinue).Count) {
+    return $true
   }
   return $false
 }
@@ -376,10 +382,34 @@ function Remove-DesktopMdmPolicy(
   $DesktopMdmRoot,
   $OrgPluginPath,
   [Microsoft.Win32.RegistryHive]$RegistryHive = [Microsoft.Win32.RegistryHive]::LocalMachine,
-  [string]$PolicySubKey = 'SOFTWARE\Policies\Claude'
+  [string]$PolicySubKey = 'SOFTWARE\Policies\Claude',
+  [string]$PrefixPath = ''
 ) {
   $ownershipPath = Join-Path $DesktopMdmRoot 'ownership.json'
   if (-not (Test-Path -LiteralPath $ownershipPath)) {
+    # Check if Desktop registry policy still invokes an interpreter/helper inside our prefix even without ownership.json.
+    $refBase = [Microsoft.Win32.RegistryKey]::OpenBaseKey($RegistryHive, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+      $refKey = $refBase.OpenSubKey($PolicySubKey, $false)
+      if ($refKey) {
+        try {
+          foreach ($helperValName in @('inferenceCredentialHelper', 'otlpHeadersHelper')) {
+            $hv = $refKey.GetValue($helperValName, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            if ($hv -is [string] -and $hv) {
+              $refsPrefix = ($hv -match 'UnityGateway\\(python|tools|bin|claude-desktop-mdm)') -or
+                ($PrefixPath -and $hv.IndexOf($PrefixPath, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+              if ($refsPrefix) {
+                Failed "Desktop policy $PolicySubKey\$helperValName references Unity Gateway runtime ($hv) without ownership.json; retaining runtime."
+                return 'Failed'
+              }
+            }
+          }
+        } finally { $refKey.Dispose() }
+      }
+    } catch {
+      Failed "Could not inspect Desktop policy registry at ${PolicySubKey}: $_"
+      return 'Failed'
+    } finally { $refBase.Dispose() }
     # Only treat as a foreign UG Desktop install if actual UG Desktop artifacts exist without ownership.json,
     # not when unrelated admin files sit in claude-desktop-mdm after an earlier clean uninstall.
     $hasUnownedDesktopArtifacts = ($OrgPluginPath -and (Test-Path -LiteralPath $OrgPluginPath)) -or
@@ -542,8 +572,12 @@ if (-not `$skip) {
     if (`$cmd) { `$ug = `$cmd.Source }
   }
   if (`$ug -and (Test-Path -LiteralPath `$ug)) {
-    `$null | & `$ug revert
-    if (`$LASTEXITCODE -eq 0 -or -not `$userHasState) { `$revertOk = `$true }
+    `$prevSkip = `$env:UG_SKIP_OS_SETTINGS
+    try {
+      `$env:UG_SKIP_OS_SETTINGS = '1'
+      `$null | & `$ug revert
+      if (`$LASTEXITCODE -eq 0 -or -not `$userHasState) { `$revertOk = `$true }
+    } finally { `$env:UG_SKIP_OS_SETTINGS = `$prevSkip }
   } elseif (-not `$userHasState) {
     `$revertOk = `$true
   }
@@ -810,9 +844,12 @@ elseif ($DryRun) {
     $fallback = $true
   }
 } else {
+  # Restrict PATH to trusted directories when running ug revert elevated so user-writable CLIs cannot be resolved elevated.
   $previous = $env:UG_SKIP_OS_SETTINGS
+  $previousPath = $env:PATH
   try {
     $env:UG_SKIP_OS_SETTINGS = $null
+    $env:PATH = "$bin;$env:SystemRoot\System32;$env:SystemRoot"
     $null | & $ug revert
     if ($LASTEXITCODE -ne 0) {
       if ($PurgeAgentSettings) { Warn "ug revert failed ($LASTEXITCODE); continuing with -PurgeAgentSettings." }
@@ -835,7 +872,10 @@ elseif ($DryRun) {
     if ($PurgeAgentSettings) { Warn "ug revert failed: $_; continuing with -PurgeAgentSettings." }
     else { Failed "ug revert failed: $_; using ownership-aware fallback." }
     $fallback = $true
-  } finally { $env:UG_SKIP_OS_SETTINGS = $previous }
+  } finally {
+    $env:UG_SKIP_OS_SETTINGS = $previous
+    $env:PATH = $previousPath
+  }
 }
 $elevatedRevertOk = (-not $SkipRevert) -and (-not $fallback)
 
@@ -929,7 +969,7 @@ foreach ($userProfile in $selected) {
 }
 
 # Remove owned Desktop MDM HKLM policy before deleting only known UG helper files and ownership record.
-$desktopStatus = Remove-DesktopMdmPolicy $desktopMdmRoot $desktopOrgPlugin
+$desktopStatus = Remove-DesktopMdmPolicy $desktopMdmRoot $desktopOrgPlugin ([Microsoft.Win32.RegistryHive]::LocalMachine) 'SOFTWARE\Policies\Claude' $Prefix
 $desktopPolicyCleaned = ($desktopStatus -ne 'Failed')
 if ($desktopStatus -eq 'Cleaned') {
   Remove-Owned $desktopOrgPlugin
