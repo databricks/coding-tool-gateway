@@ -3767,3 +3767,106 @@ def test_followup_timing_separates_navigation_readiness_focus_and_input(
     ]:
         assert elapsed[end] - elapsed[start] >= minimum
     assert prompt not in (harness.probe.EVIDENCE / "phase-timing.jsonl").read_text()
+
+
+@pytest.mark.parametrize("action", ["off", "on", "logs", "logs --id abcd1234"])
+@pytest.mark.parametrize("lost_window", ["initial", "visibility-poll"])
+def test_completed_command_recovers_vm_restart_without_resubmitting(
+    harness, tasks, monkeypatch, action, lost_window
+):
+    _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_window)
+
+
+@pytest.mark.parametrize(
+    "defect",
+    ["no-restart", "wrong-output", "inference", "other-error", "second-loss", "wrong-page"],
+)
+def test_command_restart_recovery_preserves_failure_checks(harness, tasks, monkeypatch, defect):
+    _exercise_command_window_restart(harness, tasks, monkeypatch, "logs", "initial", defect)
+
+
+def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_window, defect=None):
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text("")
+    page = "Invoice - Claude"
+    output = "native command complete"
+    completed = [
+        {
+            "type": "system",
+            "subtype": "local_command",
+            "commandRun": {
+                "command": "ug:smart-router",
+                "args": action,
+            },
+            "content": f"<local-command-stdout>{output}</local-command-stdout>",
+        }
+    ]
+    if defect == "inference":
+        completed.append({"message": {"model": "real-model"}})
+    state = {"submitted": False, "restarts": 0, "reads": 0}
+    sends = []
+    recoveries = []
+    visible = json.dumps(
+        [
+            ["AXWebArea", page, "", "", "", "1", "0"],
+            ["AXStaticText", output, "", "", "", "1", "0"],
+        ]
+    )
+
+    def send(*args, **kwargs):
+        sends.append(action)
+        state.update(submitted=True, restarts=0 if defect == "no-restart" else 1)
+
+    def snapshot(*args, **kwargs):
+        if not state["submitted"]:
+            return "[]"
+        state["reads"] += 1
+        if lost_window == "visibility-poll" and state["reads"] == 1:
+            return "[]"
+        raise RuntimeError(
+            "Unrelated AX error" if defect == "other-error" else "Claude window is unavailable"
+        )
+
+    def wait_for(labels, **kwargs):
+        recoveries.append(labels)
+        if defect == "wrong-page":
+            raise RuntimeError("Timed out waiting for original page")
+        return (
+            json.dumps([["AXWebArea", page, "", "", "", "1", "0"]])
+            if defect == "second-loss"
+            else visible
+        )
+
+    # Native input/AX transport is external; receipt validation and recovery stay real.
+    monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "pointer_click", send)
+    monkeypatch.setitem(
+        tasks.session_evidence, "read_records", lambda _: completed if state["submitted"] else []
+    )
+    monkeypatch.setattr(tasks.time, "sleep", lambda _: None)
+    desktop = SimpleNamespace(
+        ui=snapshot,
+        wait_for=wait_for,
+        vm_restarts=lambda: state["restarts"],
+        save=harness.probe.save,
+    )
+    if defect:
+        with pytest.raises(RuntimeError):
+            tasks.run_session_command(
+                desktop,
+                transcript,
+                action,
+                ["wrong" if defect == "wrong-output" else output],
+                task_page=page,
+            )
+    else:
+        tasks.run_session_command(desktop, transcript, action, [output], task_page=page)
+        assert json.loads((harness.probe.EVIDENCE / "command-ui.json").read_text()) == json.loads(
+            visible
+        )
+    assert sends == [action]
+    if defect in {"no-restart", "wrong-output", "inference", "other-error"}:
+        assert not recoveries
+    else:
+        assert recoveries and all(page in labels for labels in recoveries)
+        assert len(recoveries) <= 2
