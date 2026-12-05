@@ -1,14 +1,16 @@
 import json
 import os
+import re
 import runpy
 import signal
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
-from controls import first_label_with_prefix, matches_labels, model_option_label
-from diagnostics import redact
+from controls import NEW_TASK_PAGE, first_label_with_prefix, matches_labels, model_option_label
+from diagnostics import ProbeStopped, redact
 from terminal import PROBE_TIMEOUT_SECONDS
 
 from ucode.os_compatibility import subprocess_cross_os as process
@@ -29,15 +31,29 @@ DESKTOP_PROFILE = Path(
     "Library/Application Support/Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
 )
 MODEL_LABEL_SUFFIXES = ("", " Extended", " Low", " Medium", " High", " Max")
+EXIT_BUSY_TIMEOUT_SECONDS = 90
+# Hosted macOS runners cannot boot Cowork's VM. When its guest connection times out, Desktop
+# reinstalls the workspace and relaunches itself after up to a minute of VM shutdown.
+VM_LOG = Path("Library/Logs/Claude-3p/cowork_vm_node.log")
+VM_RESTART_MARKER = "[VM:start] Auto-reinstalling workspace after startup failure"
+VM_RESTART_GRACE_SECONDS = 120
 PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."
 )
 TEMP = Path(os.environ["RUNNER_TEMP"])
-EVIDENCE = TEMP / "macos-cowork-evidence"
+BASE_EVIDENCE = TEMP / "macos-cowork-evidence"
+EVIDENCE = BASE_EVIDENCE
 
 
 def save(name, text):
-    (EVIDENCE / name).write_text(redact(text))
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        safe_text = redact(text)
+    else:
+        safe_value = redact_json_value(value)
+        safe_text = text if safe_value == value else json.dumps(safe_value)
+    (EVIDENCE / name).write_text(safe_text)
 
 
 def ui(*args, wait_until_enabled=True, timeout=45):
@@ -51,21 +67,117 @@ def ui(*args, wait_until_enabled=True, timeout=45):
         timeout=timeout,
     )
     if result.returncode:
-        raise RuntimeError(result.stderr.strip())
+        error = result.stderr.strip()
+        match = re.fullmatch(r"Claude window is unavailable(?: \(AX error (-?\d{1,11})\))?", error)
+        if match:
+            path = EVIDENCE / "accessibility-failures.jsonl"
+            try:
+                if not path.exists() or path.stat().st_size < 16_384:
+                    event = {
+                        "at": datetime.now(UTC).isoformat(),
+                        "operation": args[0]
+                        if args[0] in {"pid", "snapshot", "click", "click-last", "type"}
+                        else "other",
+                        "ax_status": int(match.group(1)) if match.group(1) else 0,
+                    }
+                    with path.open("a", encoding="utf-8") as output:
+                        output.write(json.dumps(event) + "\n")
+            except ProbeStopped:
+                raise
+            except OSError:
+                pass
+        if args != ("click", "Show sidebar") or error != "AXPress failed for Show sidebar: -25202":
+            raise RuntimeError(error)
+        # Expanding the sidebar can invalidate its AX element before AXPress returns.
+        try:
+            wait_for("Hide sidebar", enabled=True, role="AXButton", timeout=timeout)
+        except ProbeStopped:
+            raise
+        except (OSError, RuntimeError) as exc:
+            raise RuntimeError(error) from exc
     return result.stdout
 
 
-def wait_for(label, timeout=60, require_all=False, enabled=False):
-    deadline = time.monotonic() + timeout
+def redact_json_value(value):
+    if isinstance(value, dict):
+        return {redact(key): redact_json_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact_json_value(item) for item in value]
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except (ValueError, RecursionError):
+            return redact(value)
+        if not isinstance(decoded, (dict, list)):
+            return redact(value)
+        redacted = redact_json_value(decoded)
+        # Keep clean embedded JSON byte-for-byte; only re-encode when redaction changed it.
+        return value if redacted == decoded else json.dumps(redacted)
+    return value
+
+
+def record_wait(condition, started, observation):
+    state = redact_json_value(
+        {
+            "condition": condition,
+            "elapsedSeconds": round(time.monotonic() - started, 1),
+            "lastObservation": observation,
+        }
+    )
+    (EVIDENCE / "wait-state.json").write_text(json.dumps(state, indent=2))
+    print("Cowork wait: " + json.dumps(state)[:1000], flush=True)
+
+
+def vm_restarts():
+    try:
+        return (Path.home() / VM_LOG).read_text(errors="replace").count(VM_RESTART_MARKER)
+    except OSError:
+        return 0
+
+
+# Probe-wide, so a restart that starts between two waits still extends the next one.
+handled_vm_restarts = vm_restarts()
+
+
+def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
+    global handled_vm_restarts
+    started = time.monotonic()
+    deadline = started + timeout
+    next_log = started + 30
+    condition = {
+        "labels": sorted(label) if not isinstance(label, str) else label,
+        "requireAll": require_all,
+        "enabled": enabled,
+    }
+    if role is not None:
+        condition["role"] = role
     last = ""
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             last = ui("snapshot", timeout=min(45, remaining))
-            if matches_labels(last, label, require_all=require_all, enabled=enabled):
+            if matches_labels(last, label, require_all=require_all, enabled=enabled, role=role):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
+        count = vm_restarts()
+        restarted = count > handled_vm_restarts
+        # A rotated log lowers the count; rebase so the next marker still registers.
+        handled_vm_restarts = count
+        if restarted:
+            grace = VM_RESTART_GRACE_SECONDS
+            # One grace period per wait, even if Desktop keeps failing VM startup.
+            extended = min(time.monotonic() + grace, started + timeout + grace)
+            if extended > deadline:
+                deadline = extended
+                print(
+                    "Cowork wait extended: Desktop is relaunching after a VM startup failure",
+                    flush=True,
+                )
+        if time.monotonic() >= next_log:
+            record_wait(condition, started, last)
+            next_log = time.monotonic() + 30
         time.sleep(min(2, max(0, deadline - time.monotonic())))
+    record_wait(condition, started, last)
     save("last-ui.json", last)
     raise RuntimeError(f"Timed out waiting for {label}")
 
@@ -83,6 +195,7 @@ def open_cowork():
     save("navigation-ui.json", navigation)
     if matches_labels(navigation, "Cowork", enabled=True):
         ui("click", "Cowork")
+    wait_for(NEW_TASK_PAGE, role="AXWebArea")
     return wait_for(("Scheduled", "Write your prompt to Claude", "Start task"), require_all=True)
 
 
@@ -113,6 +226,101 @@ def wait_for_model_option(label, timeout=60):
         time.sleep(min(2, max(0, deadline - time.monotonic())))
     save("last-ui.json", snapshot)
     raise RuntimeError(f"Timed out waiting for model option {label}")
+
+
+def wait_for_followup_prompt(*, task_page=None):
+    label = "Write your prompt to Claude"
+    deadline = time.monotonic() + 60
+    busy_started = None
+    busy_elapsed = 0.0
+    busy_snapshot = last = ""
+    next_busy_log = 0.0
+    while True:
+        now = time.monotonic()
+        remaining = (
+            EXIT_BUSY_TIMEOUT_SECONDS - busy_elapsed - (now - busy_started)
+            if busy_started is not None
+            else deadline - now
+        )
+        if remaining <= 0:
+            if busy_started is not None:
+                save("last-ui.json", busy_snapshot)
+                print(
+                    f"Cowork exit-busy state timed out after {EXIT_BUSY_TIMEOUT_SECONDS}s",
+                    flush=True,
+                )
+                raise RuntimeError(
+                    f"Cowork exit-busy state did not clear within {EXIT_BUSY_TIMEOUT_SECONDS} seconds"
+                )
+            break
+        try:
+            last = ui("snapshot", timeout=min(45, remaining))
+            busy = any(
+                len(row) == 7
+                and (
+                    row[0] == "AXBusyIndicator"
+                    or any(
+                        marker in field.casefold()
+                        for field in row[1:5]
+                        for marker in ("cleanly exit", "finishing up")
+                    )
+                )
+                for row in json.loads(last)
+            )
+            now = time.monotonic()
+            if (
+                busy_started is not None
+                and busy_elapsed + now - busy_started >= EXIT_BUSY_TIMEOUT_SECONDS
+            ):
+                continue
+            if busy:
+                if busy_started is None:
+                    busy_started = now
+                    next_busy_log = now
+                busy_snapshot = last
+            elif busy_started is not None:
+                elapsed = now - busy_started
+                busy_elapsed += elapsed
+                deadline += elapsed
+                busy_started = None
+                print(f"Cowork exit-busy state cleared after {busy_elapsed:.1f}s", flush=True)
+            if (
+                busy_started is None
+                and matches_labels(last, label, enabled=True)
+                and (task_page is None or matches_labels(last, task_page, role="AXWebArea"))
+            ):
+                return last
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            last = str(exc)
+            if (
+                busy_started is not None or busy_elapsed
+            ) and last == "Claude process is unavailable":
+                save("last-ui.json", busy_snapshot)
+                elapsed = busy_elapsed + (
+                    time.monotonic() - busy_started if busy_started is not None else 0
+                )
+                print(
+                    f"Cowork exit-busy state failed after {elapsed:.1f}s: Claude process unavailable",
+                    flush=True,
+                )
+                raise RuntimeError(
+                    "Claude process is unavailable after Cowork exit-busy state"
+                ) from exc
+        now = time.monotonic()
+        if busy_started is not None and now >= next_busy_log:
+            print(
+                f"Cowork exit-busy state active for {busy_elapsed + now - busy_started:.1f}s",
+                flush=True,
+            )
+            next_busy_log = now + 30
+        remaining = (
+            EXIT_BUSY_TIMEOUT_SECONDS - busy_elapsed - (now - busy_started)
+            if busy_started is not None
+            else deadline - now
+        )
+        time.sleep(min(2, max(0, remaining)))
+    save("last-ui.json", last)
+    raise RuntimeError(f"Timed out waiting for {label}")
 
 
 def check_model_source(profile):
@@ -224,7 +432,7 @@ def configure():
 
 
 def stop_probe(signum, _frame):
-    raise TimeoutError(f"Cowork probe stopped by {signal.Signals(signum).name}")
+    raise ProbeStopped(f"Cowork probe stopped by {signal.Signals(signum).name}")
 
 
 def main(private, capability="inference"):
@@ -314,6 +522,7 @@ def main(private, capability="inference"):
             if capability == "routing-on":
                 tasks.run_session_toggles(sys.modules[__name__], task, report)
         else:
+            wait_for(NEW_TASK_PAGE, role="AXWebArea")
             ui("type", "Write your prompt to Claude", PROMPT)
             ui("click", "Start task")
             print("Start task requested", flush=True)
@@ -327,6 +536,7 @@ def main(private, capability="inference"):
     except Exception as exc:
         report["error"] = str(exc)
         report["responseAsserted"] = False
+        print("Cowork probe error: " + redact(str(exc)), flush=True)
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)

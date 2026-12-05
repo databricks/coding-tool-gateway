@@ -30,6 +30,12 @@ OPTIONAL_PROBE_ENVIRONMENT = (
     "UG_COWORK_RELAY",
     "UG_COWORK_MCP",
     "CLAUDE_CODE_OAUTH_TOKEN",
+    "GITHUB_RUN_ID",
+    "GITHUB_RUN_ATTEMPT",
+    "GITHUB_JOB",
+    "GITHUB_SHA",
+    "GITHUB_SERVER_URL",
+    "GITHUB_REPOSITORY",
 )
 TERMINAL_TIMEOUT_SECONDS = PROBE_TIMEOUT_SECONDS + PROBE_CLEANUP_SECONDS + 30
 
@@ -202,7 +208,9 @@ def run_terminal(capability="inference"):
         while time.monotonic() < deadline:
             if output.exists():
                 for line in output.read_text(errors="replace").splitlines():
-                    if line in stages and line not in reported:
+                    if (
+                        line in stages or line.startswith(("Cowork wait: ", "Cowork probe error: "))
+                    ) and line not in reported:
                         print(line, flush=True)
                         reported.add(line)
             if status.exists():

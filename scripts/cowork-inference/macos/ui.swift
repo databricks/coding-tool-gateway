@@ -34,7 +34,10 @@ guard let app = NSWorkspace.shared.runningApplications.first(where: {
 
 let application = AXUIElementCreateApplication(app.processIdentifier)
 AXUIElementSetMessagingTimeout(application, 2)
-let windows = attribute(application, "AXWindows") as? [AXUIElement] ?? []
+var windowValue: CFTypeRef?
+let windowStatus = AXUIElementCopyAttributeValue(application, "AXWindows" as CFString, &windowValue)
+guard windowStatus == .success else { fail("Claude window is unavailable (AX error \(windowStatus.rawValue))") }
+let windows = windowValue as? [AXUIElement] ?? []
 guard !windows.isEmpty else { fail("Claude window is unavailable") }
 let controls = windows.flatMap { descendants($0) }
 let arguments = Array(CommandLine.arguments.dropFirst())
