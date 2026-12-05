@@ -165,10 +165,7 @@ def response_model_identity(model):
     if model.startswith("claude-"):
         model = re.sub(r"-\d{8}$", "", model)
     model = re.sub(r"(?<=\d)\.(?=\d)", "-", model)
-    return {
-        "glm-5-3-flash-on-sp-v1": "glm-5-3-flash",
-        "glm-5-3-on-sp-v1": "glm-5-3",
-    }.get(model, model)
+    return re.sub(r"(?:-colo)?-on-[A-Za-z0-9_-]+-v\d+(?::\d+)?$", "", model)
 
 
 def routed_model_identity(model):

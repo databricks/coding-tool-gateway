@@ -10,7 +10,11 @@ receipt for agent `a47014c6f102ecb3f`, selected through the numeric alias for
 `system.ai.glm-5-3`. Its `routing-on/child-0.jsonl` reports `glm-5-3-on-sp-v1`.
 The normalizer recognized only the GLM 5.3 Flash deployment spelling.
 
-Add the observed GLM 5.3 spelling to the shared explicit-task and routed-child
-evidence comparison. Keep the Flash variant distinct and reject unknown deployment
-versions. Component regressions cover both consumers; this is a test-harness
-correction with no change to product model selection or inference.
+Normalize a trailing `-on-<pool>-v<N>` deployment suffix generically in the shared
+explicit-task and routed-alias comparison, including the repository's `-colo` and
+`:<revision>` spellings. This also supports deployments of other models, such as
+Kimi, without per-model entries. Deployment version changes are intentionally
+accepted: earlier tests rejecting an otherwise matching `-v2` suffix pinned
+strictness that is no longer intended. Different base models and variants still
+mismatch. Component regressions cover both consumers; product model selection
+and inference are unchanged.

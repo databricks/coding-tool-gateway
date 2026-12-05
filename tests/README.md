@@ -1422,9 +1422,10 @@ explicit-model native file/skill tasks, including successful tasks that silently
 It recognizes dated Claude response IDs and the provider's dotted numeric versions, such as
 `glm-5.3-flash`, while rejecting different versions and variants. Every real response must
 match, even when another response in the same task matches.
-The known `glm-5-3-on-sp-v1` and `glm-5-3-flash-on-sp-v1` response spellings map to
-GLM 5.3 and GLM 5.3 Flash respectively, in explicit tasks and routed child evidence.
-Component regressions retain cross-variant and unknown-deployment rejection.
+Explicit-task and routed-alias evidence strip trailing `-on-<pool>-v<N>` deployment suffixes,
+including optional `-colo` and `:<revision>` markers, without per-model entries. GLM and Kimi
+component cases accept new deployment versions while retaining cross-family/variant rejection
+and requiring the suffix to be complete and trailing.
 Synthetic recovery records do not count as inference; missing or wrong real model identities
 still fail. MCP task results retain the same verified
 identity ledger. Native runner model lookups encode hosted names through the independent

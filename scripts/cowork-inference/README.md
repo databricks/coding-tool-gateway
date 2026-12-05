@@ -43,9 +43,10 @@ those require child transcripts correlated to the parent's Agent/Task calls.
 All three CI jobs set this value from their selected source. Dated Claude response IDs
 match the same undated version; dotted provider versions normalize without accepting a
 different version or variant. Synthetic recovery records are excluded.
-The known hosted response spellings `glm-5-3-on-sp-v1` and `glm-5-3-flash-on-sp-v1`
-map to GLM 5.3 and GLM 5.3 Flash respectively, for explicit tasks and routed children.
-Cross-variant models and unknown deployment spellings remain mismatches.
+For explicit tasks and routed aliases, trailing `-on-<pool>-v<N>` deployment suffixes
+normalize to the base model, with optional `-colo` and `:<revision>` markers. This covers
+served GLM and Kimi deployments without per-model entries. Deployment versions may vary;
+different base models and variants, such as GPT versus GLM or GLM versus GLM Flash, still fail.
 
 Two additional macOS file-task legs select `system.ai.gpt-6-luna` and
 `system.ai.glm-5-3-flash` through their numeric Desktop IDs. Each runs baseline inference
