@@ -163,6 +163,17 @@ def compose_review(review: str, stats: dict) -> str:
                 return False
         else:
             identifier = label
+            # A support-row description may contain prose slashes such as queue/thread.
+            case = re.search(r"`(test_[A-Za-z0-9_]+)`", label)
+            paths = re.findall(r"(?<![\w./])(?:[\w.-]+/)+[\w.-]+", label)
+            if (
+                case
+                and paths
+                and all(
+                    not re.search(r"(?:^|/)tests?(?:/|$)|\.[A-Za-z0-9]+$", path) for path in paths
+                )
+            ):
+                identifier = case.group(1)
         outside_parameters = re.sub(r"\[[^\]]*\]", "", identifier)
         return bool(outside_parameters.strip()) and "/" not in outside_parameters
 

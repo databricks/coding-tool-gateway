@@ -270,6 +270,29 @@ def test_compose_inserts_stats_and_collapses_tests():
     assert "<summary>Test-by-test assessment</summary>" in result
 
 
+def test_compose_accepts_support_row_with_slash_and_test_reference():
+    review = REVIEW.replace(
+        "### Scope",
+        "| Blocking installer, queue/thread, and cleanup in `test_one` | streaming | unit | keep | supports the case |\n\n### Scope",
+    )
+    assert "queue/thread" in summary.compose_review(review, STATS)
+
+
+def test_compose_rejects_other_test_path_with_test_reference():
+    review = REVIEW.replace(
+        "### Scope",
+        "| tests/other.py with `test_one` | output | unit | keep | wrong file |\n\n### Scope",
+    )
+    with pytest.raises(ValueError, match="unassessed test files"):
+        summary.compose_review(review, STATS)
+
+
+def test_compose_still_requires_each_test_file_when_multiple_changed():
+    stats = {**STATS, "test_files": ["tests/test_a.py", "tests/test_b.py"]}
+    with pytest.raises(ValueError, match="unassessed test files"):
+        summary.compose_review(REVIEW, stats)
+
+
 @pytest.mark.parametrize(
     ("review", "message"),
     [
