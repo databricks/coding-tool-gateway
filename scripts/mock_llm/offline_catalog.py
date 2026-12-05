@@ -126,6 +126,21 @@ _DEFAULT_SYSTEM_AI_MODELS: list[dict[str, Any]] = [
         "capabilities": ["CAPABILITY_CHAT", "CAPABILITY_TOOL_CALLING"],
         "config": {"context_window": 128000, "display_name": "GPT OSS 120B"},
     },
+    {
+        "name": "model-services/system.ai.deepseek-v4-pro",
+        "capabilities": ["CAPABILITY_CHAT", "CAPABILITY_TOOL_CALLING"],
+        "config": {"context_window": 128000, "display_name": "DeepSeek V4 Pro"},
+    },
+    {
+        "name": "model-services/system.ai.gemini-3-1-pro",
+        "capabilities": ["CAPABILITY_CHAT", "CAPABILITY_TOOL_CALLING", "CAPABILITY_GEMINI"],
+        "config": {"context_window": 1000000, "display_name": "Gemini 3.1 Pro"},
+    },
+    {
+        "name": "model-services/system.ai.gemini-3-flash",
+        "capabilities": ["CAPABILITY_CHAT", "CAPABILITY_TOOL_CALLING", "CAPABILITY_GEMINI"],
+        "config": {"context_window": 1000000, "display_name": "Gemini 3 Flash"},
+    },
 ]
 
 _DEFAULT_CUSTOM_MODEL_SERVICES: dict[str, dict[str, Any]] = {
@@ -397,20 +412,18 @@ class OfflineCatalog:
         )
 
     def handle_anthropic_models(self) -> MockResponse:
-        claude_models = [
-            m["name"].removeprefix("model-services/")
-            for m in _DEFAULT_SYSTEM_AI_MODELS
-            if "claude" in m["name"]
-        ]
+        claude_entries = [m for m in _DEFAULT_SYSTEM_AI_MODELS if "claude" in m["name"]]
         data = [
             {
-                "id": mid,
+                "id": m["name"].removeprefix("model-services/"),
                 "type": "model",
-                "display_name": mid.removeprefix("system.ai."),
+                "display_name": m["config"].get(
+                    "display_name", m["name"].removeprefix("model-services/system.ai.")
+                ),
                 "created_at": "2026-01-01T00:00:00Z",
-                "max_input_tokens": 200000 if "haiku" in mid else 1000000,
+                "max_input_tokens": m["config"].get("context_window", 200000),
             }
-            for mid in claude_models
+            for m in claude_entries
         ]
         return _json_resp(
             {
