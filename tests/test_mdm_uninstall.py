@@ -885,8 +885,8 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
     assert _posix_path(managed_files.CLAUDE_DESKTOP_POLICY_PATH) in macos_src
     assert _posix_path(managed_files.CODEX_SYSTEM_CONFIG_PATH) in macos_src
     assert _posix_path(managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH) in macos_src
-    assert _posix_path(managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH) in macos_src
-    assert _posix_path(managed_files.UNITY_GATEWAY_MANAGED_SETTINGS_PATH) in macos_src
+    assert str(managed_files._POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH) in macos_src
+    assert str(managed_files._POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH) in macos_src
     assert codex_agent.CODEX_OTEL_SERVICE_LABEL in macos_src
     assert codex_agent.CODEX_OTEL_SERVICE_LABEL in win_src
     assert codex_agent.MANAGED_MODEL_CATALOG_NAME in macos_src
