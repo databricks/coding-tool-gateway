@@ -263,6 +263,12 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
         (evidence / "configuration.json").write_text(json.dumps({"label": "model"}))
         return "model"
 
+    def print_phase(message, **kwargs):
+        if message == "Cowork inference passed":
+            offset = int((private / "native-offset.txt").read_text())
+            assert offset == (private / "native.log").stat().st_size
+        print(message, **kwargs)
+
     def wait_for(*args, **kwargs):
         if failure == "inference" and args[0] == (
             "Claude responded: 48213",
@@ -304,6 +310,7 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     monkeypatch.setitem(sys.modules, "tasks", tasks)
     monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
     monkeypatch.setattr(harness.probe, "configure", configure)
+    monkeypatch.setattr(harness.probe, "print", print_phase, raising=False)
     monkeypatch.setattr(harness.probe, "wait_for", wait_for)
     monkeypatch.setattr(harness.probe, "ui", lambda *a, **k: "[]")
     monkeypatch.setattr(harness.probe, "open_cowork", lambda: "[]")

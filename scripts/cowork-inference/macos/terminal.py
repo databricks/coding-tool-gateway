@@ -184,7 +184,7 @@ def run_terminal(capability="inference"):
     status = private / "status.txt"
     command = private / "probe.command"
     failure = ""
-    file_started = False
+    capability_started = False
     try:
         environment.write_text(
             json.dumps(
@@ -235,20 +235,20 @@ def run_terminal(capability="inference"):
                 lines = output.read_text(errors="replace").splitlines(keepends=True)
                 lines = [line.rstrip("\r\n") for line in lines if line.endswith("\n")]
                 for line in lines[seen_lines:]:
-                    starts_file = (
+                    starts_capability = (
                         capability in {"inference-file", "inference-mcp"}
                         and line == "Cowork inference passed"
-                        and not file_started
+                        and not capability_started
                     )
-                    if starts_file:
-                        file_started = True
+                    if starts_capability:
+                        capability_started = True
                         deadline = time.monotonic() + TERMINAL_TIMEOUT_SECONDS
                     if (
                         line in stages or line.startswith(("Cowork wait: ", "Cowork probe error: "))
                     ) and line not in reported:
                         print(line, flush=True)
                         reported.add(line)
-                    if starts_file:
+                    if starts_capability:
                         reported.clear()
                 seen_lines = len(lines)
             if status.exists():
@@ -263,13 +263,12 @@ def run_terminal(capability="inference"):
         failure = str(exc)
         raise
     finally:
-        errors = cleanup(
-            private,
-            failure,
-            capability.removeprefix("inference-")
-            if file_started
-            else ("inference" if capability in {"inference-file", "inference-mcp"} else capability),
-        )
+        phase_capability = capability
+        if capability in {"inference-file", "inference-mcp"}:
+            phase_capability = (
+                capability.removeprefix("inference-") if capability_started else "inference"
+            )
+        errors = cleanup(private, failure, phase_capability)
     if errors:
         raise RuntimeError("Terminal probe cleanup failed; see diagnostics")
     return result

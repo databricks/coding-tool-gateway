@@ -491,9 +491,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
     profile_path = Path.home() / DESKTOP_PROFILE
     policy_script = Path(__file__).parents[1] / "desktop-policy.py"
     raw_log = private / "native.log"
-    native_log_offset = raw_log.stat().st_size if app is not None and raw_log.exists() else 0
-    if app is not None:
-        (private / "native-offset.txt").write_text(str(native_log_offset))
+    native_log_offset = int((private / "native-offset.txt").read_text()) if app is not None else 0
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
     signal.alarm(PROBE_TIMEOUT_SECONDS)
     try:
@@ -674,6 +672,8 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                 except OSError as exc:
                     report["sessionCaptureError"] = str(exc)
             save("result.json", json.dumps(report, indent=2))
+            if capability == "inference" and shared_app and report["responseAsserted"]:
+                (private / "native-offset.txt").write_text(str(raw_log.stat().st_size))
             if report["responseAsserted"]:
                 message = (
                     f"Cowork {capability} passed"
