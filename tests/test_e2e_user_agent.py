@@ -18,11 +18,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -234,6 +236,121 @@ def test_opencode_dependency_setup_reports_safe_npm_failure(
     assert "private-npm-value" not in str(repeated.value)
 
 
+@pytest.mark.parametrize(
+    ("code", "failures"), [("ENOTFOUND", 1), ("EAI_AGAIN", 1), ("ENOTFOUND", 3)]
+)
+def test_opencode_dependency_setup_retries_dns_failure(tmp_path, monkeypatch, code, failures):
+    package = tmp_path / "node_modules" / "opencode-ai"
+    (package / "bin").mkdir(parents=True)
+    (package / "package.json").write_text(json.dumps({"name": "opencode-ai", "version": "1.2.3"}))
+    opencode = package / "bin" / "opencode"
+    opencode.touch()
+    counter = tmp_path / "attempts"
+    script = tmp_path / "npm_stub.py"
+    script.write_text(
+        "import pathlib, sys\n"
+        f"path = pathlib.Path({str(counter)!r})\n"
+        "count = int(path.read_text()) + 1 if path.exists() else 1\n"
+        "path.write_text(str(count))\n"
+        f"if count <= {failures}:\n"
+        f"    print('npm error code {code}', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+    )
+    npm = tmp_path / ("npm.cmd" if os.name == "nt" else "npm")
+    if os.name == "nt":
+        npm.write_text(f'@"{sys.executable}" "{script}" %*\r\n')
+    else:
+        npm.write_text(f"#!{sys.executable}\n" + script.read_text())
+        npm.chmod(0o755)
+    original_which = shutil.which
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name, *args, **kwargs: (
+            str(npm)
+            if name == "npm"
+            else str(opencode)
+            if name == "opencode"
+            else original_which(name, *args, **kwargs)
+        ),
+    )
+    base = tmp_path / "worker"
+    base.mkdir()
+
+    class Factory:
+        def getbasetemp(self):
+            return base
+
+    sleeps = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    if failures == 3:
+        with pytest.raises(RuntimeError, match=code):
+            opencode_dependencies.__wrapped__(Factory(), "master")
+        directory = base / "opencode-dependencies"
+        assert code in (directory / "setup-result").read_text()
+        assert counter.read_text() == "3" and sleeps == [2, 4]
+    else:
+        directory = opencode_dependencies.__wrapped__(Factory(), "master")
+        assert counter.read_text() == "2" and sleeps == [2]
+        assert (directory / "setup-result").read_text() == "ok"
+
+
+def test_opencode_dependency_retries_share_the_original_deadline(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    package = tmp_path / "node_modules" / "opencode-ai"
+    (package / "bin").mkdir(parents=True)
+    (package / "package.json").write_text(json.dumps({"name": "opencode-ai", "version": "1.2.3"}))
+    opencode = package / "bin" / "opencode"
+    opencode.touch()
+    npm = tmp_path / "npm"
+    npm.touch()
+    original_which = shutil.which
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name, *args, **kwargs: (
+            str(npm)
+            if name == "npm"
+            else str(opencode)
+            if name == "opencode"
+            else original_which(name, *args, **kwargs)
+        ),
+    )
+    now = [0.0]
+    timeouts = []
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    def fail(command, **kwargs):
+        remaining = kwargs["timeout"]
+        timeouts.append(remaining)
+        now[0] += min(6, remaining)
+        if remaining <= 6:
+            raise subprocess.TimeoutExpired(command, remaining)
+        raise subprocess.CalledProcessError(1, command, stderr=b"npm error code ENOTFOUND\n")
+
+    monkeypatch.setattr(
+        sys.modules[__name__], "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+    )
+    monkeypatch.setattr(subprocess_cross_os, "run", fail)
+    base = tmp_path / "worker"
+    base.mkdir()
+
+    class Factory:
+        def getbasetemp(self):
+            return base
+
+    with pytest.raises(RuntimeError, match="timed out after 20s"):
+        opencode_dependencies.__wrapped__(Factory(), "master")
+    assert timeouts == [20, 12, 2]
+    assert sleeps == [2, 4]
+    assert "timed out after 20s" in (base / "opencode-dependencies/setup-result").read_text()
+
+
 @pytest.fixture(scope="session")
 def opencode_dependencies(tmp_path_factory, worker_id):
     _require_binary("opencode")
@@ -253,25 +370,48 @@ def opencode_dependencies(tmp_path_factory, worker_id):
         try:
             if not marker.exists():
                 marker.write_text("failed")
+                command = [
+                    npm,
+                    "install",
+                    "--prefix",
+                    str(directory),
+                    "--no-audit",
+                    "--no-fund",
+                    "--fetch-retries=0",
+                    f"@opencode-ai/plugin@{version}",
+                ]
+                is_dns_error = runpy.run_path(
+                    str(Path(__file__).parents[1] / "scripts/ci_npm_install.py")
+                )["is_dns_error"]
+                # Keep all retries inside the fixture's original 20-second limit.
+                deadline = time.monotonic() + 20
                 try:
-                    subprocess_cross_os.run(
-                        [
-                            npm,
-                            "install",
-                            "--prefix",
-                            str(directory),
-                            "--no-audit",
-                            "--no-fund",
-                            "--fetch-retries=0",
-                            f"@opencode-ai/plugin@{version}",
-                        ],
-                        check=True,
-                        capture_output=True,
-                        stdin=subprocess.DEVNULL,
-                        timeout=20,
-                    )
-                except subprocess.TimeoutExpired as error:
-                    detail = f"OpenCode dependency setup timed out after {error.timeout}s"
+                    for attempt in range(1, 4):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise subprocess.TimeoutExpired(command, 20)
+                        try:
+                            subprocess_cross_os.run(
+                                command,
+                                check=True,
+                                capture_output=True,
+                                stdin=subprocess.DEVNULL,
+                                timeout=remaining,
+                            )
+                        except subprocess.CalledProcessError as error:
+                            stderr = (error.stderr or b"").decode("utf-8", errors="replace")
+                            delay = 2 * attempt
+                            if (
+                                attempt == 3
+                                or not is_dns_error(stderr)
+                                or time.monotonic() + delay >= deadline
+                            ):
+                                raise
+                            time.sleep(delay)
+                        else:
+                            break
+                except subprocess.TimeoutExpired:
+                    detail = "OpenCode dependency setup timed out after 20s"
                     marker.write_text(detail)
                     raise RuntimeError(detail) from None
                 except subprocess.CalledProcessError as error:

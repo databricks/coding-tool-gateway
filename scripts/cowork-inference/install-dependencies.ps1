@@ -16,7 +16,7 @@ if ($CachedDependencies) {
 } else {
     $npm = (Get-Command npm.cmd -ErrorAction Stop).Source
     $py = (Get-Command python.exe -ErrorAction Stop).Source
-    & $py scripts/cowork-inference/npm-install.py $npm install -g $claudeSpec --no-audit --fund=false `
+    & $py scripts/ci_npm_install.py $npm install -g $claudeSpec --no-audit --fund=false `
         --registry $npmRegistry --fetch-retries=0 --fetch-timeout=30000
     if ($LASTEXITCODE -ne 0) { throw 'Claude CLI installation failed' }
     & $py -m venv $runtime

@@ -1,4 +1,4 @@
-"""Retry pinned Cowork CLI installs after a runner DNS outage."""
+"""Classify npm DNS errors and retry safe CI dependency installs."""
 
 import re
 import subprocess
@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 def _load_popen():
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
     try:
         from ucode.os_compatibility.subprocess_cross_os import popen
     finally:
@@ -19,6 +19,13 @@ def _load_popen():
 popen = _load_popen()
 
 
+def is_dns_error(output):
+    return any(
+        re.fullmatch(r"npm (?:error|ERR!) code (?:ENOTFOUND|EAI_AGAIN)\s*", line)
+        for line in output.splitlines()
+    )
+
+
 def install(command):
     for attempt in range(1, 4):
         dns_error = False
@@ -26,7 +33,7 @@ def install(command):
             assert process.stdout is not None
             for line in process.stdout:
                 print(line, end="", flush=True)
-                if re.fullmatch(r"npm (?:error|ERR!) code (?:ENOTFOUND|EAI_AGAIN)\s*", line):
+                if is_dns_error(line):
                     dns_error = True
             status = process.wait()
         if status == 0:

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-RETRY_SCRIPT = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/npm-install.py"
+RETRY_SCRIPT = Path(__file__).resolve().parents[1] / "scripts/ci_npm_install.py"
 
 
 @pytest.mark.parametrize(
