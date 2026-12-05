@@ -82,7 +82,6 @@ for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 
     on('process.run', ($, e) => {
       const payload = JSON.parse(e.init.stdin);
       if (payload.hook_event_name === 'NativeControl') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
-      if (payload.hook_event_name === 'NativeLifecycle') return {value: {exitCode: 0, stderr: '', stdout: '{}'}};
       if (payload.hook_event_name === 'NativeDisplay') {
         traces.push(payload); return {value: {exitCode: 0, stderr: '', stdout: '{}'}};
       }
@@ -190,7 +189,7 @@ test('off discards a selection still returning from the router process', async (
   expect(launched).toEqual([spawn('one')]);
 });
 
-for (const outcome of ['complete', 'error-before-chunk', 'error-after-chunk', 'diagnostic-error', 'early-return', 'parent', 'off']) {
+for (const outcome of ['complete', 'error-before-chunk', 'error-after-chunk', 'diagnostic-error', 'early-return', 'parent', 'off', 'invalid-id']) {
   test(`lifecycle retains correlated child progress without content: ${outcome}`, async ($, on) => {
     const events: any[] = [];
     const failure = new Error('private provider error');
@@ -214,7 +213,7 @@ for (const outcome of ['complete', 'error-before-chunk', 'error-after-chunk', 'd
       return {turnId: e.turnId, index: e.index, answer: 'private answer', toolUses: [], stopReason: 'end_turn', usage: null};
     });
     await $.command.run({command: 'smart-router', args: 'on'});
-    const source = $.turn.step({turnId: 'turn-one', index: 2, ...(outcome === 'parent' ? {} : {agentId: 'child-one'}), model: 'parent-model', messageCount: 1});
+    const source = $.turn.step({turnId: outcome === 'invalid-id' ? 'private id' : 'turn-one', index: 2, ...(outcome === 'parent' ? {} : {agentId: 'child-one'}), model: 'parent-model', messageCount: 1});
     const chunks: any[] = [];
     let caught: unknown;
     try {
@@ -223,7 +222,7 @@ for (const outcome of ['complete', 'error-before-chunk', 'error-after-chunk', 'd
     } catch (error) { caught = error; }
     expect(Boolean(caught)).toBe(outcome.startsWith('error-'));
     if (caught) expect(`${caught}`).toContain('HooksError');
-    expect(events.map(e => e.phase)).toEqual(['parent', 'off'].includes(outcome) ? [] : [
+    expect(events.map(e => e.phase)).toEqual(['parent', 'off', 'invalid-id'].includes(outcome) ? [] : [
       'step-entered', ...(outcome === 'error-before-chunk' ? [] : ['step-first-chunk']),
       ...(outcome === 'early-return' ? [] : [outcome.startsWith('error-') ? 'step-error' : 'step-completed']), 'step-closed',
     ]);

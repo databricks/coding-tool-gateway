@@ -371,6 +371,7 @@ def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp
     )
     old = {
         "uuid": "checkpoint",
+        "timestamp": "2026-12-04T00:00:00Z",
         "message": {
             "role": "assistant",
             "model": task["parentModel"],
@@ -390,7 +391,23 @@ def test_followup_routing_checks_only_the_checkpointed_turn(routed_evidence, tmp
     logs.mkdir()
     history = logs / f"cowork-{path.stem}.jsonl"
     history.write_text(json.dumps({"type": "decision", **decisions[0]}) + "\n")
-    assert inspect_sessions(root, task)["status"] == "passed"
+    lifecycle = logs / "lifecycle/session-id/event.json"
+    lifecycle.parent.mkdir(parents=True)
+    event = {
+        "session_id": "session-id",
+        "phase": "step-entered",
+        "at": 1796342399,
+        "agent_id": "child",
+        "turn_id": "turn",
+        "tool_use_id": None,
+        "step": 0,
+    }
+    lifecycle.write_text(json.dumps(event))
+    result = inspect_sessions(root, task)
+    assert result["status"] == "passed" and result["lifecycle"] == []
+    event["at"] = 1796342401
+    lifecycle.write_text(json.dumps(event))
+    assert len(inspect_sessions(root, task)["lifecycle"]) == 1
     history.write_text(
         history.read_text() + json.dumps({"type": "decision", **decisions[0]}) + "\n"
     )
@@ -424,7 +441,7 @@ def test_native_routing_collects_only_its_own_children(routed_evidence, tmp_path
     lifecycle = {
         "type": "cowork_lifecycle",
         "session_id": "current",
-        "at": 1,
+        "at": 1600000000,
         "phase": "step-entered",
         "agent_id": "child",
         "tool_use_id": None,
@@ -1393,3 +1410,25 @@ def test_lifecycle_artifacts_exclude_untrusted_content_and_keep_pending_diagnost
     else:
         assert events == []
     assert session_evidence["read_lifecycle"](tmp_path, "../current") == []
+
+
+def test_lifecycle_same_millisecond_has_deterministic_phase_order(tmp_path):
+    phases = ["step-entered", "step-first-chunk", "step-completed", "step-closed"]
+    directory = tmp_path / "lifecycle/current"
+    directory.mkdir(parents=True)
+    for phase in reversed(phases):
+        (directory / f"{phase}.json").write_text(
+            json.dumps(
+                {
+                    "session_id": "current",
+                    "at": 1,
+                    "phase": phase,
+                    "agent_id": "child",
+                    "turn_id": "turn",
+                    "step": 0,
+                }
+            )
+        )
+    assert [
+        event["phase"] for event in session_evidence["read_lifecycle"](tmp_path, "current")
+    ] == phases

@@ -154,11 +154,12 @@ def _append(path: Path, record: dict[str, Any]) -> None:
                 try:
                     if old != path and old.stat().st_mtime < time.time() - RETENTION_SECONDS:
                         old.unlink()
-                        if old.name.startswith("cowork-"):
-                            shutil.rmtree(
-                                LOG_DIR / "lifecycle" / old.stem.removeprefix("cowork-"),
-                                ignore_errors=True,
-                            )
+                except OSError:
+                    pass
+            for old in (LOG_DIR / "lifecycle").glob("*"):
+                try:
+                    if old.is_dir() and old.stat().st_mtime < time.time() - RETENTION_SECONDS:
+                        shutil.rmtree(old, ignore_errors=True)
                 except OSError:
                     pass
         acquire_exclusive_file_lock(log, timeout=0.1)

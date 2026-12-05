@@ -35,7 +35,9 @@ async function lifecycle($: any, state: RoutingState, phase: string, event: Reco
     const record = {v: 1, type: 'cowork_lifecycle', at: Date.now() / 1000, session_id, phase,
       agent_id: id(event.agentId), tool_use_id: id(event.tool_use_id), turn_id: id(event.turnId),
       step: Number.isInteger(event.index) && event.index >= 0 && event.index <= 1000000 ? event.index : null};
-    const name = `${record.agent_id}-${record.turn_id}-${record.step}-${phase}.json`;
+    if (!record.agent_id || (phase === 'spawn-returned' ? !record.tool_use_id : !record.turn_id || record.step === null)) return;
+    const name = phase === 'spawn-returned' ? `${record.agent_id}-${record.tool_use_id}-${phase}.json`
+      : `${record.agent_id}-${record.turn_id}-${record.step}-${phase}.json`;
     await $.fs.write(`${config.lifecycleDirectory}/${session_id}/${name}`, JSON.stringify(record));
   } catch {}
 }
