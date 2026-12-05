@@ -242,6 +242,14 @@ and assertion steps sum monotonic shell-step durations. Integration post-suite v
 assertions are timed separately in `versions.json` and added to pytest work. Checkout, setup, artifact uploads
 and between-step runner stalls are outside the work budget; shell failures still propagate. The budgets remain
 in `.github/ci-time-budgets.json`; contracts validate their recorded calibration.
+`tests.retry_budget` records an `ug_retried=true` JUnit testcase property only after a
+test actually starts another attempt. All pytest roots load it, including isolated suites
+and the publisher action. The checker doubles run and total limits once per job only when
+that marker is present; no retry means the original limits. Both attempts and retry delays
+remain timed. Setup limits and job timeouts are unchanged. Publisher jobs use JUnit only
+as retry evidence (`--retry-junit`), retaining their existing wall clock without adding
+the pytest duration a second time. Regressions replay six recovered CI durations with
+and without retry evidence and exercise real retries under serial pytest and xdist.
 The Security Gate's budget is inline because the gate never checks out PR code.
 Live shard coverage reports checkout and each artifact-download interval in the job summary,
 separately from budgeted test work.

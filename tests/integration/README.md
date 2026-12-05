@@ -2157,12 +2157,17 @@ The **CI** workflow calls **Integration** on ready pull requests and hourly/manu
 starting alongside unit tests and the existing agent e2e shards. Integration has
 no dependency on agent e2e; a failure there does not prevent integration from running.
 The final required `e2e` check waits for both suites and requires both to succeed.
-On pull requests, integration jobs enforce the unchanged run and total limits in
+On pull requests, integration jobs enforce the run and total limits in
 `.github/ci-time-budgets.json` against existing JUnit suite durations plus timed non-pytest
 assertion steps, including post-suite version checks recorded in `versions.json`. Package/agent installation and interpreter bootstrap are outside pytest
 work. Checkout, setup, artifact uploads and between-step runner stalls are outside this clock. Setup time
 and setup-limit overruns remain visible separately; setup overruns produce notices.
 Test-work overruns fail every integration job.
+The isolated pytest suites load `tests.retry_budget` to mark actual retries in JUnit.
+Only a job with that marker receives twice the configured run and total allowance,
+once regardless of retry count; both attempts and retry delays remain timed. Jobs without
+retries retain the configured limits. Existing job timeouts, setup limits, and non-pytest
+budgets (including Cowork desktop tasks) are unchanged.
 A PR changing `uv.lock` or `pyproject.toml` receives a notice instead.
 Live shard coverage reports each artifact-download interval in the job summary to distinguish
 storage delays from other setup work.
