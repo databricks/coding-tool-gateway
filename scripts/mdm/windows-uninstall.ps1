@@ -154,16 +154,7 @@ function Test-TrustedElevatedBinary([string]$Path) {
   return $true
 }
 
-function Grant-AdminOwnership($Path) {
-  $oldAction = $ErrorActionPreference
-  try {
-    $ErrorActionPreference = 'Continue'
-    & icacls.exe $Path /setowner '*S-1-5-32-544' /L 2>$null | Out-Null
-    & icacls.exe $Path /grant '*S-1-5-32-544:F' /L 2>$null | Out-Null
-  } finally { $ErrorActionPreference = $oldAction }
-}
-
-function Remove-ItemWithAclFallback($Path, [switch]$IsDir, [switch]$NoTakeOwnership) {
+function Remove-ItemSafely($Path, [switch]$IsDir) {
   try {
     if ($IsDir) { [IO.Directory]::Delete($Path, $false) }
     else { [IO.File]::Delete($Path) }
@@ -178,69 +169,50 @@ function Remove-ItemWithAclFallback($Path, [switch]$IsDir, [switch]$NoTakeOwners
       return
     }
   } catch {}
-  if ($NoTakeOwnership) {
-    Failed "Could not remove $Path without taking ownership."
-    return
-  }
-  Grant-AdminOwnership $Path
-  try {
-    if ($IsDir) { [IO.Directory]::Delete($Path, $false) }
-    else { [IO.File]::Delete($Path) }
-  } catch { Failed "Could not remove ${Path}: $_" }
+  Failed "Could not remove $Path."
 }
 
-function Remove-TreeSafely($Root, [switch]$NoTakeOwnership) {
+function Remove-TreeSafely($Root) {
   $stack = New-Object 'System.Collections.Generic.Stack[string]'
   $dirs = New-Object 'System.Collections.Generic.Stack[string]'
   $stack.Push($Root)
   while ($stack.Count -gt 0) {
     $current = $stack.Pop()
     try { $attrs = [IO.File]::GetAttributes($current) }
-    catch {
-      if ($NoTakeOwnership) { Failed "Could not inspect ${current}: $_"; continue }
-      Grant-AdminOwnership $current
-      try { $attrs = [IO.File]::GetAttributes($current) }
-      catch { Failed "Could not inspect ${current}: $_"; continue }
-    }
+    catch { Failed "Could not inspect ${current}: $_"; continue }
     $isDir = [bool]($attrs -band [IO.FileAttributes]::Directory)
     if ($attrs -band [IO.FileAttributes]::ReparsePoint) {
-      Remove-ItemWithAclFallback $current -IsDir:$isDir -NoTakeOwnership:$NoTakeOwnership
+      Remove-ItemSafely $current -IsDir:$isDir
       continue
     }
     if (-not $isDir) {
-      Remove-ItemWithAclFallback $current -NoTakeOwnership:$NoTakeOwnership
+      Remove-ItemSafely $current
       continue
     }
     $dirs.Push($current)
     try {
       foreach ($entry in [IO.Directory]::GetFileSystemEntries($current)) { $stack.Push($entry) }
-    } catch {
-      if ($NoTakeOwnership) { Failed "Could not enumerate ${current}: $_"; continue }
-      Grant-AdminOwnership $current
-      try {
-        foreach ($entry in [IO.Directory]::GetFileSystemEntries($current)) { $stack.Push($entry) }
-      } catch { Failed "Could not enumerate ${current}: $_" }
-    }
+    } catch { Failed "Could not enumerate ${current}: $_" }
   }
   while ($dirs.Count -gt 0) {
     $dir = $dirs.Pop()
-    if (Test-Path -LiteralPath $dir) { Remove-ItemWithAclFallback $dir -IsDir -NoTakeOwnership:$NoTakeOwnership }
+    if (Test-Path -LiteralPath $dir) { Remove-ItemSafely $dir -IsDir }
   }
 }
 
-function Remove-Owned($Path, [switch]$NoTakeOwnership) {
+function Remove-Owned($Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return }
   if (Has-LinkInPath $Path) { Failed "Leaving linked path $Path"; return }
   if ($DryRun) { Write-Output "[dry run] Remove $Path"; return }
-  Remove-TreeSafely $Path -NoTakeOwnership:$NoTakeOwnership
+  Remove-TreeSafely $Path
 }
 
-function Remove-Pattern($Directory, $Pattern, [switch]$NoTakeOwnership) {
+function Remove-Pattern($Directory, $Pattern) {
   if (-not (Test-Path -LiteralPath $Directory)) { return }
   if (Has-LinkInPath $Directory) { Failed "Leaving linked directory $Directory"; return }
   try { $items = @(Get-ChildItem -LiteralPath $Directory -Filter $Pattern -Force -ErrorAction Stop) }
   catch { Failed "Could not enumerate ${Directory}: $_"; return }
-  foreach ($item in $items) { Remove-Owned $item.FullName -NoTakeOwnership:$NoTakeOwnership }
+  foreach ($item in $items) { Remove-Owned $item.FullName }
 }
 
 function Remove-EmptyDirectory($Path) {
@@ -431,14 +403,14 @@ if (-not `$skip) {
 }
 if (`$revertOk -or `$purge) {
   Remove-UserPathSafely (Join-Path `$env:USERPROFILE '.ucode')
-}
-foreach (`$name in @($sidecarLiteral)) {
-  Remove-UserPathSafely (Join-Path `$env:USERPROFILE `$name)
-}
-`$copilotDir = Join-Path `$env:USERPROFILE '.copilot'
-if (Test-Path -LiteralPath `$copilotDir) {
-  foreach (`$f in @(Get-ChildItem -LiteralPath `$copilotDir -Filter 'ug-providers-*.json' -Force -ErrorAction SilentlyContinue)) {
-    Remove-UserPathSafely `$f.FullName
+  foreach (`$name in @($sidecarLiteral)) {
+    Remove-UserPathSafely (Join-Path `$env:USERPROFILE `$name)
+  }
+  `$copilotDir = Join-Path `$env:USERPROFILE '.copilot'
+  if (Test-Path -LiteralPath `$copilotDir) {
+    foreach (`$f in @(Get-ChildItem -LiteralPath `$copilotDir -Filter 'ug-providers-*.json' -Force -ErrorAction SilentlyContinue)) {
+      Remove-UserPathSafely `$f.FullName
+    }
   }
 }
 if (`$purge) {
@@ -498,12 +470,12 @@ function Invoke-UserContextCleanup(
     } finally { $ErrorActionPreference = $oldAction }
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`""
     $principal = New-ScheduledTaskPrincipal -UserId $Sid -LogonType $LogonType -RunLevel Limited
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 90)
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 3)
     Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
     $startedAt = (Get-Date).AddSeconds(-2)
     $startDeadline = (Get-Date).AddSeconds(15)
     Start-ScheduledTask -TaskName $taskName
-    $deadline = (Get-Date).AddSeconds(100)
+    $deadline = (Get-Date).AddSeconds(190)
     do {
       Start-Sleep -Milliseconds 500
       $state = (Get-ScheduledTask -TaskName $taskName).State
@@ -726,15 +698,15 @@ foreach ($userProfile in $selected) {
   }
   Write-Output "Cleaning profile $userHome"
   if ($elevatedRevertOk -or $PurgeAgentSettings) {
-    Remove-Owned (Join-Path $userHome '.ucode') -NoTakeOwnership
+    Remove-Owned (Join-Path $userHome '.ucode')
+    foreach ($name in $script:UserSidecarFiles) {
+      Remove-Owned (Join-Path $userHome $name)
+    }
+    Remove-Pattern (Join-Path $userHome '.copilot') 'ug-providers-*.json'
   } elseif (Test-Path -LiteralPath (Join-Path $userHome '.ucode')) {
-    Warn "Keeping $userHome\.ucode because ug revert did not succeed."
+    Warn "Keeping $userHome\.ucode and UG sidecar files because ug revert did not succeed."
     $retainedUserState = $true
   }
-  foreach ($name in $script:UserSidecarFiles) {
-    Remove-Owned (Join-Path $userHome $name) -NoTakeOwnership
-  }
-  Remove-Pattern (Join-Path $userHome '.copilot') 'ug-providers-*.json' -NoTakeOwnership
   if ($PurgeAgentSettings) {
     $code = Get-Command code.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($code -and (Test-TrustedElevatedBinary $code.Source)) {
@@ -742,10 +714,10 @@ foreach ($userProfile in $selected) {
       else { & $code.Source --uninstall-extension databricks.unity-gateway; if ($LASTEXITCODE -ne 0) { Warn 'VS Code extension uninstall failed.' } }
     } elseif ($code) { Warn "Skipping user-writable code CLI at $($code.Source); extension directories are swept directly." }
     foreach ($name in $script:UserPurgeFiles) {
-      Remove-Owned (Join-Path $userHome $name) -NoTakeOwnership
+      Remove-Owned (Join-Path $userHome $name)
     }
     foreach ($name in @('.vscode\extensions', '.vscode-insiders\extensions')) {
-      Remove-Pattern (Join-Path $userHome $name) 'databricks.unity-gateway-*' -NoTakeOwnership
+      Remove-Pattern (Join-Path $userHome $name) 'databricks.unity-gateway-*'
     }
   }
 }
@@ -885,7 +857,11 @@ if ($retainRuntime) {
     }
   }
 
-  if ($removeFullPrefix -or ($hasPrefixMarker -and -not (Test-Path -LiteralPath $Prefix))) {
+  $removedPathDirs = @()
+  if ($hasPrefixMarker -or $hasProvisionedMarker) {
+    $removedPathDirs = @($bin, $node, $npm | Where-Object { $removeFullPrefix -or -not (Test-Path -LiteralPath $_) })
+  }
+  if ($removedPathDirs.Count) {
     try {
       $envKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
         'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', (-not $DryRun))
@@ -894,9 +870,9 @@ if ($retainRuntime) {
           if ($envKey.GetValueNames() -contains 'Path') {
             $machinePath = $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
             $kind = $envKey.GetValueKind('Path')
-            $updated = Update-MachinePathValue $machinePath @($bin, $node, $npm)
+            $updated = Update-MachinePathValue $machinePath $removedPathDirs
             if ($updated -ne $machinePath) {
-              if ($DryRun) { Write-Output "[dry run] Remove $bin, $node and $npm from Machine PATH" }
+              if ($DryRun) { Write-Output "[dry run] Remove $($removedPathDirs -join ', ') from Machine PATH" }
               else { $envKey.SetValue('Path', $updated, $kind) }
             }
           }

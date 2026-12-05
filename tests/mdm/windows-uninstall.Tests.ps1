@@ -12,9 +12,8 @@ $helpers = @(
   'Test-AllowedPrefix', 'Test-ShouldRetainRuntime', 'Test-HasProvisionedMarker',
   'Test-HasDeploymentMarker', 'Test-TrustedWindowsPrincipal', 'Test-HasWriteRights',
   'Update-MachinePathValue', 'Warn', 'Failed', 'Has-LinkInPath',
-  'Test-TrustedElevatedBinary', 'Grant-AdminOwnership',
-  'Remove-ItemWithAclFallback', 'Remove-TreeSafely', 'Strip-Profile',
-  'Remove-DesktopMdmPolicy', 'New-UserCleanupScriptBody'
+  'Test-TrustedElevatedBinary', 'Remove-ItemSafely', 'Remove-TreeSafely',
+  'Strip-Profile', 'Remove-DesktopMdmPolicy', 'New-UserCleanupScriptBody'
 )
 foreach ($node in $ast.FindAll({ param($n)
   $n -is [System.Management.Automation.Language.FunctionDefinitionAst]

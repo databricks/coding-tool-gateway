@@ -357,11 +357,11 @@ main --user alice
         ["bash", "-euo", "pipefail", "-c", snippet], capture_output=True, text=True
     )
     assert res.returncode == 1
-    # Alice's ~/.ucode and the ug symlink + tools runtime are kept so she can retry ug revert.
+    # Alice's ~/.ucode, sidecars, and the ug symlink + tools runtime are kept so she can retry ug revert.
     assert (alice_home / ".ucode/state.json").exists()
     assert ug_bin.is_symlink() and ug_bin.exists()
     assert (root / "usr/local/unity-gateway/tools").exists()
-    assert not (alice_home / ".codex/ucode.config.toml").exists()
+    assert (alice_home / ".codex/ucode.config.toml").exists()
     assert (alice_home / ".codex/config.toml").exists()
     # Machine revert succeeded, so shared admin policy was NOT touched and /var/root/.ucode was cleaned.
     assert (shared_claude / "managed-settings.json").exists()

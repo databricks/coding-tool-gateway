@@ -351,14 +351,13 @@ main() {
       remove_ucode=$1
       purge_all=$2
       if [ "$remove_ucode" = 1 ]; then
-        [ ! -e "$HOME/.ucode" ] && [ ! -L "$HOME/.ucode" ] || rm -rf -- "$HOME/.ucode"
+        for path in "$HOME/.ucode" "$HOME/.claude/ucode-settings.json" "$HOME/.claude.json.ug.lock" \
+          "$HOME/.codex/ucode.config.toml" "$HOME/.copilot/ucode.env" "$HOME/.copilot/ucode-mcp-config.json" \
+          "$HOME/.copilot/ug-providers-"*.json "$HOME/.gemini/ucode.env" \
+          "$HOME/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"; do
+          [ ! -e "$path" ] && [ ! -L "$path" ] || rm -rf -- "$path"
+        done
       fi
-      for path in "$HOME/.claude/ucode-settings.json" "$HOME/.claude.json.ug.lock" \
-        "$HOME/.codex/ucode.config.toml" "$HOME/.copilot/ucode.env" "$HOME/.copilot/ucode-mcp-config.json" \
-        "$HOME/.copilot/ug-providers-"*.json "$HOME/.gemini/ucode.env" \
-        "$HOME/Library/LaunchAgents/com.databricks.ug-codex-otel.plist"; do
-        [ ! -e "$path" ] && [ ! -L "$path" ] || rm -rf -- "$path"
-      done
       if [ "$purge_all" = 1 ]; then
         if command -v code >/dev/null 2>&1; then code --uninstall-extension databricks.unity-gateway || :; fi
         for path in "$HOME/.claude/settings.json" "$HOME/.claude/settings.local.json" "$HOME/.claude/skills" \
