@@ -71,7 +71,9 @@ def ui(*args, wait_until_enabled=True, timeout=45):
         # Expanding the sidebar can invalidate its AX element before AXPress returns.
         try:
             wait_for("Hide sidebar", enabled=True, role="AXButton", timeout=timeout)
-        except RuntimeError as exc:
+        except ProbeStopped:
+            raise
+        except (OSError, RuntimeError) as exc:
             raise RuntimeError(error) from exc
     return result.stdout
 

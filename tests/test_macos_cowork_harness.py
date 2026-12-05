@@ -332,6 +332,29 @@ def test_stale_sidebar_press_requires_enabled_postcondition_without_replay(
     assert now == (3 if label == "Show sidebar" and status == -25202 and expected_error else 0)
 
 
+@pytest.mark.parametrize("stopped", [False, True])
+def test_stale_sidebar_verification_spawn_failure_preserves_error(harness, monkeypatch, stopped):
+    error = "AXPress failed for Show sidebar: -25202"
+    failure = harness.probe.ProbeStopped("probe stopped") if stopped else OSError("cannot spawn")
+    presses = []
+
+    def native_ui(args, **kwargs):
+        if args[1] == "snapshot":
+            raise failure
+        presses.append(args[1:])
+        return subprocess.CompletedProcess(args, 1, stderr=error)
+
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native_ui))
+    with pytest.raises(type(failure) if stopped else RuntimeError) as raised:
+        harness.probe.ui("click", "Show sidebar", wait_until_enabled=False)
+    if stopped:
+        assert raised.value is failure
+    else:
+        assert str(raised.value) == error
+        assert raised.value.__cause__ is failure
+    assert presses == [["click", "Show sidebar"]]
+
+
 def test_new_task_recovers_a_stale_sidebar_press_without_replaying_it(harness, tasks, monkeypatch):
     snapshot = json.dumps([["AXButton", "", "Show sidebar", "", "", "1", "0"]])
     task_snapshot = json.dumps(

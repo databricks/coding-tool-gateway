@@ -1,7 +1,7 @@
 - date: 2026-12-05
 - test: `Cowork desktop tasks · macOS · Anthropic relay MPS · skill`
 - kind: test bug
-- PR: https://github.com/databricks/unity-gateway/pull/2136
+- PR: #2136
 
 Run 47518874706, job 145670579957 failed during prerequisite onboarding at
 12:20:26Z with `AXPress failed for Show sidebar: -25202` after accepting gateway
