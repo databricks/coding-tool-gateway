@@ -99,6 +99,11 @@ try {
   New-Item -ItemType Directory -Path (Join-Path $projectDir 'tools\unity-gateway') | Out-Null
   Assert-False (Test-HasDeploymentMarker $projectDir) 'tools dir alone does not authorize prefix deletion'
   Assert-False (Test-HasProvisionedMarker $projectDir) 'tools dir alone does not authorize RemoveMdmTools'
+  New-Item -ItemType Directory -Path (Join-Path $projectDir 'bin') | Out-Null
+  Set-Content -LiteralPath (Join-Path $projectDir 'bin\ug.exe') -Value 'stub'
+  Assert-True (Test-HasDeploymentMarker $projectDir) 'partial provision (bin\ug.exe + tools\unity-gateway) authorizes runtime cleanup'
+  Assert-False (Test-HasProvisionedMarker $projectDir) 'partial provision without provisioned.json does not authorize RemoveMdmTools'
+  Remove-Item -LiteralPath (Join-Path $projectDir 'bin\ug.exe')
   Set-Content -LiteralPath (Join-Path $projectDir 'provisioned.json') -Value '{}'
   Assert-True (Test-HasDeploymentMarker $projectDir) 'provisioned.json authorizes prefix cleanup'
   Assert-True (Test-HasProvisionedMarker $projectDir) 'provisioned.json authorizes RemoveMdmTools'

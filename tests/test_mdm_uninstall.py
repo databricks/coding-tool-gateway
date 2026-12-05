@@ -339,7 +339,7 @@ def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
     assert sticky_plist.exists()
     assert sticky_plugin.exists()
 
-    # Absent plist with an existing org-plugins/ug and no UG helper binary is treated as foreign (returns 2).
+    # Absent plist with an existing org-plugins/ug lacking UG plugin manifest (even with stale helper) is foreign (returns 2).
     absent_plist = tmp_path / "absent.plist"
     absent_helper = tmp_path / "absent-ug-helper"
     res_unowned_plugin = _run_sourced(
@@ -347,6 +347,14 @@ def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
         f"{shlex.quote(str(absent_helper))} {shlex.quote(str(foreign_plugin))}\n"
     )
     assert res_unowned_plugin.returncode == 2
+    assert foreign_plugin.exists()
+    # Even when UG's helper exists and a generic version.json exists, a custom plugin without UG's plugin.json stays foreign.
+    (foreign_plugin / "version.json").write_text('{"version":"1.0.0"}')
+    res_custom_plugin = _run_sourced(
+        f"remove_owned_desktop_plist {shlex.quote(str(absent_plist))} "
+        f"{shlex.quote(str(expected_helper))} {shlex.quote(str(foreign_plugin))}\n"
+    )
+    assert res_custom_plugin.returncode == 2
     assert foreign_plugin.exists()
 
 

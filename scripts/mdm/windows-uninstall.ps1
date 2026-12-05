@@ -211,7 +211,10 @@ function Test-HasProvisionedMarker([string]$CandidatePrefix) {
 
 function Test-HasDeploymentMarker([string]$CandidatePrefix) {
   if (-not $CandidatePrefix -or -not (Test-Path -LiteralPath $CandidatePrefix)) { return $false }
-  return (Test-Path -LiteralPath (Join-Path $CandidatePrefix 'provisioned.json'))
+  if (Test-Path -LiteralPath (Join-Path $CandidatePrefix 'provisioned.json')) { return $true }
+  # Also recognize a partial/interrupted provisioning where both bin\ug.exe and tools\unity-gateway exist.
+  return ((Test-Path -LiteralPath (Join-Path $CandidatePrefix 'bin\ug.exe')) -and
+          (Test-Path -LiteralPath (Join-Path $CandidatePrefix 'tools\unity-gateway')))
 }
 
 function Test-TrustedWindowsPrincipal([string]$Sid) {
