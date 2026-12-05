@@ -1239,6 +1239,39 @@ def plan_action(ctx: TurnContext) -> Action:
     # ------------------------------------------------------------------
     handback = _extract_async_subagent_handback(all_user)
     if handback is not None:
+        earlier_match = re.search(
+            r"earlier\s+answer\s+['\"]([^'\"]+)['\"]\s+belongs\s+to\s+the\s+completed\s+original\s+task",
+            ctx.all_user_text,
+        )
+        if earlier_match and handback.strip() == earlier_match.group(1).strip():
+            exec_tool = ctx.tool_by_name("exec")
+            if exec_tool is not None and exec_tool.tool_type == "custom":
+                js_wait = (
+                    "function findTool(obj, leaf) {\n"
+                    "  if (!obj || typeof obj !== 'object') return null;\n"
+                    "  if (typeof obj[leaf] === 'function') return obj[leaf].bind(obj);\n"
+                    "  for (const [k, v] of Object.entries(obj)) {\n"
+                    "    if (typeof v === 'function' && (k === leaf || k.endsWith('__' + leaf) || k.endsWith('.' + leaf))) return v.bind(obj);\n"
+                    "    if (v && typeof v === 'object') { const f = findTool(v, leaf); if (f) return f; }\n"
+                    "  }\n"
+                    "  return null;\n"
+                    "}\n"
+                    "const waitFn = findTool(tools, 'wait_agent') || findTool(tools, 'wait');\n"
+                    "const res = waitFn ? await waitFn({timeout_ms: 60000}) : null;\n"
+                    "text(typeof res === 'string' ? res : JSON.stringify(res));"
+                )
+                return Action(
+                    tool_calls=[
+                        PlannedToolCall(
+                            name=exec_tool.name,
+                            arguments={},
+                            namespace=exec_tool.namespace,
+                            tool_type="custom",
+                            custom_input=js_wait,
+                        )
+                    ],
+                    rule="wait_for_followup_after_stale_handback",
+                )
         return Action(text=handback, rule="async_subagent_handback")
 
     # ------------------------------------------------------------------
