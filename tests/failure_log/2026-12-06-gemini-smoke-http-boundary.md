@@ -1,7 +1,7 @@
 - date: 2026-12-06
 - test: `tests/test_e2e.py::TestGeminiAuthRecovery::test_recovers_when_initial_token_empty`
 - kind: pending investigation
-- PR: #0
+- PR: #2166
 
 Run 47617484518, attempt 1, job 145980893870 timed out twice at 30 seconds on
 system.ai.gemini-4-argon after token recovery succeeded. The case tags were
