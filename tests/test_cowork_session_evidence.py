@@ -239,6 +239,39 @@ def test_native_routing_accepts_any_completed_reply_text(routed_evidence, answer
     assert evaluate_routing(parent, children, decisions, task)["status"] == "passed"
 
 
+@pytest.mark.parametrize("routing_enabled", [False, True])
+@pytest.mark.parametrize(
+    "defect",
+    [None, "empty", "mismatch", "missing_receipt", "running", "error", "model", "tool_use"],
+)
+def test_native_child_without_stop_reason_requires_matching_completed_handback(
+    routed_evidence, routing_enabled, defect
+):
+    parent, children, decisions, task = routed_evidence
+    task["routingEnabled"] = routing_enabled
+    receipt = parent[1]["toolUseResult"]
+    receipt["agentType"] = "general-purpose"
+    child = children["child"][-1]["message"]
+    child.update(stop_reason=None, content=[{"type": "text", "text": "Hello there!"}])
+    receipt["content"] = copy.deepcopy(child["content"])
+    if defect == "empty":
+        child["content"] = receipt["content"] = []
+    elif defect == "mismatch":
+        receipt["content"] = [{"type": "text", "text": "Another reply"}]
+    elif defect == "missing_receipt":
+        del receipt["content"]
+    elif defect == "running":
+        receipt["status"] = "running"
+    elif defect == "error":
+        parent[1]["message"]["content"][0]["is_error"] = True
+    elif defect == "model":
+        child["model"] = task["parentModel"]
+    elif defect == "tool_use":
+        child["stop_reason"] = "tool_use"
+    result = evaluate_routing(parent, children, decisions if routing_enabled else [], task)
+    assert result["status"] == ("passed" if defect is None else "failed")
+
+
 def api_error_row(status):
     # The shape Claude Code persists for a failed request: a synthetic assistant message.
     row = {
