@@ -65,7 +65,11 @@ def test_wait(worker, request):
             "-q",
         ],
         cwd=Path(__file__).resolve().parents[1],
-        env={**os.environ, "SYNTHETIC_SECRET": "synthetic-private-environment"},
+        env={
+            **os.environ,
+            "PYTEST_ADDOPTS": "",
+            "SYNTHETIC_SECRET": "synthetic-private-environment",
+        },
         capture_output=True,
         text=True,
         timeout=30,

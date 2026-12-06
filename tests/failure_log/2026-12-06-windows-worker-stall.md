@@ -27,3 +27,9 @@ in Python locks or TLS setup from a response thread waiting on a subprocess pipe
 they cannot
 inspect native stacks or a separate process's internal state. It neither retries
 nor changes test deadlines or assertions. The original cause remains unresolved.
+
+Review also exposed inherited `PYTEST_ADDOPTS` selecting away nested pytest cases.
+The new worker test and three existing e2e-diagnostics subprocess tests now clear
+that variable while preserving their explicit arguments. A controlled parent run
+with an inherited nonmatching selector verifies this isolation; this separate
+test-harness correction is not established as the Windows CI stall's cause.
