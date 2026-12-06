@@ -2977,5 +2977,7 @@ reopen is bounded to once without command replay; invalid output, inference, unr
 and repeated loss still fail. Native macOS verification is outstanding.
 
 Web-search runtime recovery has loopback HTTP coverage for model rejection, discovery,
-retry, persistence, and concurrent refresh suppression. These checks do not establish
-live gateway behavior.
+retry, persistence, and suppression of concurrent refreshes when discovery returns the
+same model, no model, or an error. One logical refresh can make multiple GETs through
+the discovery helper's existing transport retries. These checks do not establish live
+gateway behavior.

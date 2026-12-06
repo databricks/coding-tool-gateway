@@ -644,7 +644,7 @@ def search_server(monkeypatch, tmp_path):
     path.write_text(
         json.dumps(
             {
-                "state_version": 3,
+                "state_version": state.STATE_VERSION,
                 "current_workspace": workspace,
                 "workspaces": {workspace: {"keep": 1}},
             }
