@@ -1,7 +1,7 @@
 - date: 2026-12-06
 - test: `tests/test_mcp_web_search_concurrency.py::test_queued_cancellation_never_enters_http`
 - kind: pending investigation
-- PR: #2168
+- PR: #2169
 
 [Windows unit shard 63](https://github.com/databricks/unity-gateway/actions/runs/47642127483/job/146058810867)
 reported seven failures and three teardown errors: web-search worker gates never
