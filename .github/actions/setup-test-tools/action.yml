@@ -39,6 +39,7 @@ runs:
       id: uv-diagnostics
       shell: bash
       run: printf 'path=%s/uv-network-diagnostics.cjs\n' "$GITHUB_ACTION_PATH" >> "$GITHUB_OUTPUT"
+    # On upgrades, recheck the manifest path observed by uv-network-diagnostics.cjs.
     - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
       if: ${{ inputs.uv == 'true' }}
       env:
