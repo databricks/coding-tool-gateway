@@ -77,9 +77,14 @@ def test_wait(worker, request):
     if outcome == "passed":
         assert records == []
         return
-    assert len(records) == (2 if outcome == "rerun" else 1)
-    assert all(record == records[0] for record in records)
+    assert len(records) == 1
     assert records[0]["phase"] == "call"
+    assert records[0]["attempt"] == 1
+    if outcome == "rerun":
+        assert [
+            len(case.findall("./properties/property[@name='worker_thread_snapshot']"))
+            for case in root.iter("testcase")
+        ] == [1, 0]
     assert any(
         frame["function"] == "waiting_for_release" and frame["file"] == "test_wait.py"
         for thread in records[0]["threads"]

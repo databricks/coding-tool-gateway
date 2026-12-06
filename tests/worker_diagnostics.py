@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+_SNAPSHOTS = pytest.StashKey[list[tuple[str, str]]]()
+
 
 def _identifier(value):
     return value if isinstance(value, str) and re.fullmatch(r"[\w.<>-]{1,100}", value) else None
@@ -46,18 +48,23 @@ def snapshot():
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
+    if call.when == "setup":
+        item.stash[_SNAPSHOTS] = []
     result = yield
     report = result.get_result()
-    if not report.failed:
-        return
-    try:
-        details = {"phase": report.when, "duration": report.duration, **snapshot()}
-        encoded = json.dumps(details)
-    except Exception:
-        # Missing diagnostics must never replace the original failure.
-        encoded = '{"capture":"unavailable"}'
-    entry = ("worker_thread_snapshot", encoded)
-    # JUnit finalizes a case with teardown's properties, including earlier failed phases.
-    item.user_properties.append(entry)
-    report.user_properties = list(item.user_properties)
-    report.sections.append(("Python thread locations (no locals or source text)", encoded))
+    if report.failed:
+        try:
+            details = {
+                "phase": report.when,
+                "attempt": getattr(item, "execution_count", 1),
+                "duration": report.duration,
+                **snapshot(),
+            }
+            encoded = json.dumps(details)
+        except Exception:
+            # Missing diagnostics must never replace the original failure.
+            encoded = '{"capture":"unavailable"}'
+        item.stash[_SNAPSHOTS].append(("worker_thread_snapshot", encoded))
+        report.sections.append(("Python thread locations (no locals or source text)", encoded))
+    # JUnit finalizes with teardown's properties; retain only this attempt's failures.
+    report.user_properties.extend(item.stash[_SNAPSHOTS])
