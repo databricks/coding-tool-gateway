@@ -2733,7 +2733,7 @@ def test_integration_ci_gate_requires_every_job(failed_job, job_result):
     results[failed_job]["result"] = job_result
     result = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(script.group(1))],
-        env={"RESULTS": json.dumps(results)},
+        env={"RESULTS": json.dumps(results), "ONBOARDING_PROBE_ONLY": "false"},
         capture_output=True,
         text=True,
         timeout=10,
@@ -2744,6 +2744,27 @@ def test_integration_ci_gate_requires_every_job(failed_job, job_result):
     else:
         assert result.returncode != 0
         assert f"Integration jobs did not pass: {failed_job}" in result.stderr
+
+
+def test_onboarding_probe_rollup_reports_only_the_selected_job():
+    workflow = Path(__file__).parent.parent / ".github/workflows/integration.yml"
+    gate = workflow.read_text().split("\n  cujs:\n", 1)[1]
+    script = re.search(r"          python3 - <<'PY'\n(.*?)          PY", gate, re.DOTALL)
+    assert script is not None
+    results = {
+        "cowork-inference-macos": {"result": "success"},
+        "cowork-inference-windows": {"result": "skipped"},
+        "full": {"result": "skipped"},
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script.group(1))],
+        env={"RESULTS": json.dumps(results), "ONBOARDING_PROBE_ONLY": "true"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "All integration jobs passed: cowork-inference-macos\n"
 
 
 def test_integration_suite_uses_only_public_process_boundaries():
@@ -2966,22 +2987,23 @@ def test_cowork_ci_permissions_and_required_gate(job_name):
 def test_cowork_ci_covers_each_claude_model_source(job_name):
     job = _integration_jobs()[job_name]
     assert "      fail-fast: false\n" in job
-    hosted = (
-        "            provider: ''\n            model: system.ai.claude-haiku-4-5\n"
-        "            relay: false\n"
-    )
-    relay = (
-        "            provider: main.ucode.ci_e2e_anthropic_relay_mps\n"
-        "            model: claude-haiku-4-5-20251001\n            relay: true\n"
-    )
-    legacy_anthropic = (
-        "            provider: main.ucode.ci_e2e_anthropic_nonrelay_mps\n"
-        "            model: claude-haiku-4-5-20251001\n            relay: false\n"
-    )
-    assert hosted in job
-    assert relay in job
     # Windows runs the non-relay service in the staging anthropic-mps lane instead.
-    assert (legacy_anthropic in job) is job_name.endswith("macos")
+    if job_name.endswith("macos"):
+        hosted = '"id":"databricks","name":"Databricks Hosted","provider":"","model":"system.ai.claude-haiku-4-5","relay":false'
+        relay = '"id":"anthropic-relay","name":"Anthropic relay MPS","provider":"main.ucode.ci_e2e_anthropic_relay_mps","model":"claude-haiku-4-5-20251001","relay":true'
+        legacy_anthropic = '"id":"anthropic","name":"Anthropic MPS","provider":"main.ucode.ci_e2e_anthropic_nonrelay_mps","model":"claude-haiku-4-5-20251001","relay":false'
+        assert hosted in job
+        assert relay in job
+        assert legacy_anthropic in job
+    else:
+        hosted = "            provider: ''\n            model: system.ai.claude-haiku-4-5\n            relay: false\n"
+        relay = (
+            "            provider: main.ucode.ci_e2e_anthropic_relay_mps\n"
+            "            model: claude-haiku-4-5-20251001\n            relay: true\n"
+        )
+        assert hosted in job
+        assert relay in job
+        assert "provider: main.ucode.ci_e2e_anthropic_nonrelay_mps" not in job
     for variable in ("PROVIDER", "MODEL", "RELAY"):
         assert f"      UG_COWORK_{variable}: ${{{{ matrix.source.{variable.lower()} }}}}\n" in job
     # Only the relay source receives the subscription token.
@@ -2998,7 +3020,12 @@ def test_cowork_ci_covers_each_claude_model_source(job_name):
 @pytest.mark.parametrize("job_name", ["cowork-inference-windows", "cowork-inference-macos"])
 def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     job = _integration_jobs()[job_name]
-    configure = job.index("      - name: Configure ")
+    configure_name = (
+        "Prepare and assert initial Cowork behavior"
+        if job_name.endswith("macos")
+        else "Configure Desktop with existing CI credentials"
+    )
+    configure = job.index(f"      - name: {configure_name}")
     assert job.index("databricks-cli-version: 1.17.0") < configure
     step = job.split("      - name: Assert Cowork MCP web search\n", 1)[1].split(
         "      - name: ", 1
@@ -3011,9 +3038,9 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     ) in step
     # `ug mcp add` and the connector proxy authenticate against the e2e workspace.
     if job_name.endswith("macos"):
-        inference = job.split("      - name: Configure and assert Cowork inference", 1)[1].split(
-            "      - name: ", 1
-        )[0]
+        inference = job.split("      - name: Prepare and assert initial Cowork behavior", 1)[
+            1
+        ].split("      - name: ", 1)[0]
         assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in inference
         assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in inference
         assert "--capability 'inference-${{ matrix.check }}'" in job
@@ -4393,14 +4420,17 @@ def test_manual_integration_dispatch_keeps_every_lane_input():
 
 def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     job = _integration_jobs()["cowork-inference-macos"]
-    assert "        check: [file, skill, mcp]\n" in job
+    assert "matrix: >-\n" in job
+    assert "inputs.onboarding_probe_only &&" in job
+    assert '"check":["file","skill","mcp"]' in job
+    assert '"include":[{"check":"routing-on","source":{"id":"databricks"' in job
     # One leg per check dimension, named after both matrix axes per the
     # #1906 plain-name convention.
     assert (
         "name: Cowork desktop tasks · macOS · ${{ matrix.source.name }} · ${{ matrix.check }}\n"
         in job
     )
-    inference = job.index("      - name: Configure and assert Cowork inference")
+    inference = job.index("      - name: Prepare and assert initial Cowork behavior")
     assert (
         "timeout-minutes: ${{ (matrix.check == 'file' || matrix.check == 'mcp') && 38 || 19 }}"
         in job
@@ -4431,11 +4461,12 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     assert "steps.cowork-inference.outcome == 'success'" in routing
     assert "matrix.check == 'routing-on' || matrix.check == 'routing-off'" in routing
     assert "cowork-smart-routing on" in routing
+    assert "!inputs.onboarding_probe_only" in routing
     assert "--capability '${{ matrix.check }}'" in routing
+    assert "--capability routing-account-bootstrap" in job
+    assert "ONBOARDING_PROBE_ONLY: ${{ inputs.onboarding_probe_only }}" in job
     for mode in ("on", "off"):
-        assert (
-            f"- check: routing-{mode}\n            source:\n              id: databricks\n" in job
-        )
+        assert f'"check":"routing-{mode}"' in job
     restore = job.split("      - name: Restore Cowork MCP policy\n", 1)[1].split(
         "      - name: ", 1
     )[0]
@@ -4448,6 +4479,55 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     )
 
 
+def test_onboarding_probe_input_runs_only_hosted_cowork_after_security_gate():
+    ci = _workflow("ci.yml").split("\n  integration:\n", 1)[1].split("\n  required-tests:", 1)[0]
+    assert "needs: [security-gate, quarantine-list]" in ci
+    assert "onboarding_probe_only:" in ci
+    assert "head.repo.full_name == github.repository" in ci
+    assert "head.ref == 'lilly-luo/cowork-onboarding-account-experiment'" in ci
+
+    jobs = _integration_jobs()
+    for name, body in jobs.items():
+        if name not in {"cowork-inference-macos", "cujs"}:
+            assert "!inputs.onboarding_probe_only" in _job_key(body, "if")
+
+    macos = jobs["cowork-inference-macos"]
+    matrix_literals = re.search(
+        r"(?ms)^      matrix: >-\s+\$\{\{ fromJSON\(\s*inputs\.onboarding_probe_only\s*&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\s*\)\s*\}\}",
+        macos,
+    )
+    assert matrix_literals is not None
+    probe_matrix, normal_matrix = map(json.loads, matrix_literals.groups())
+    assert probe_matrix["include"] == [
+        {
+            "check": "routing-on",
+            "source": {
+                "id": "databricks",
+                "name": "Databricks Hosted",
+                "provider": "",
+                "model": "system.ai.claude-haiku-4-5",
+                "relay": False,
+            },
+        }
+    ]
+    assert len(normal_matrix["check"]) == 3
+    assert len(normal_matrix["source"]) == 3
+    assert len(normal_matrix["include"]) == 4
+    assert '"check":"routing-on","source":{"id":"databricks"' in macos
+    initial = macos.split("      - name: Prepare and assert initial Cowork behavior", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "ONBOARDING_PROBE_ONLY: ${{ inputs.onboarding_probe_only }}" in initial
+    assert "--capability routing-account-bootstrap" in initial
+    assert "exit $?" in initial
+    assert "matrix.source.name" in macos
+
+    gate = jobs["cujs"]
+    assert "cowork-inference-macos" in gate
+    assert 'expected = ["cowork-inference-macos"]' in gate
+    assert 'results[job]["result"] != "success"' in gate
+
+
 def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     job = _integration_jobs()["cowork-inference-macos"]
     cli_restore = job.index("      - name: Restore pinned Claude CLI\n")
@@ -4457,7 +4537,7 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     runtime_install = job.index("      - name: Install desktop runtime dependencies\n")
     runtime_save = job.index("      - name: Save desktop runtime dependencies\n")
     checkout_install = job.index("      - name: Install UG checkout\n")
-    inference = job.index("      - name: Configure and assert Cowork inference")
+    inference = job.index("      - name: Prepare and assert initial Cowork behavior")
     assert cli_restore < cli_install < cli_save < inference
     assert runtime_restore < runtime_install < runtime_save < checkout_install < inference
     for name in ("Restore pinned Claude CLI", "Restore desktop runtime dependencies"):

@@ -185,10 +185,15 @@ inference task, disable routing, and complete another delegated task. Windows us
 `test-task.ps1 -Capability routing`, followed by `-RoutingDisabled`; macOS runs
 `routing-on` and `routing-off` in separate matrix legs. Both select
 Sonnet 4.6 as the parent through the native model picker and toggle routing through
-installed `ug cowork-smart-routing` commands. Each macOS leg first opens Desktop to
-create its native account, then configures routing and reopens Desktop. The off leg
-enables then disables routing before its second launch; the on leg additionally checks
-off/on toggles within the same task. Their evidence is separate.
+installed `ug cowork-smart-routing` commands. The macOS off leg first opens Desktop to
+create its native account, then enables and disables routing before its second launch.
+Regular routing-on integration runs retain their existing inference and routing task
+assertions. A temporary `onboarding_probe_only` workflow input narrows the experiment
+branch to the Hosted routing-on leg: it opens Desktop, accepts normal onboarding, opens
+Cowork, and records whether exactly one native account settings file exists before any
+task. It captures only bounded, allowlisted VM markers at each phase and after cleanup.
+This diagnostic submits no task and makes no claim that a passing account check fixed
+guest startup.
 
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,

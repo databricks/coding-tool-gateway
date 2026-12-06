@@ -536,8 +536,13 @@ installed UG through its CLI, and asserts a completed exact-answer task through 
 Accessibility for each model source: Databricks Hosted, the Anthropic MPS, and the
 Anthropic relay MPS (see `scripts/cowork-inference/README.md`). Both jobs block the
 integration gate. Each macOS model source has three parallel matrix legs: inference then
-file read, inference then skill execution, and inference then MCP web search. First-launch
-onboarding and the skill task's account directory stay on the same runner; each leg uploads
+file read, inference then skill execution, and inference then MCP web search. A temporary
+`onboarding_probe_only` input used by the experiment branch restricts integration to the
+Hosted routing-on leg plus its roll-up gate. That leg opens Cowork without submitting a task
+and records whether onboarding plus Cowork navigation created exactly one native account
+settings file, along with bounded VM markers. It does not assert routing or guest readiness.
+Regular integration runs retain the full matrix and existing routing journey. The skill
+task's account directory stays on the same runner; each leg uploads
 separate evidence and retains its source's blocking time budget. Contract coverage in
 `test_integration_contract.py` checks the capability matrix and inference prerequisite;
 these local contracts do not establish a live macOS pass. Apple Silicon, Code-tab, MCP
@@ -557,6 +562,11 @@ removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capt
 and graceful timeout termination of a real isolated subprocess. Denied process-group signals
 are tolerated only after bounded inspection finds no live members; live groups, failed
 inspection and malformed output still fail cleanup without changing the probe result.
+Routing-on account-bootstrap component cases verify phase-by-phase account counts without
+submitting a task and check that allowlisted VM markers exclude pre-checkpoint log data.
+They also verify that missing VM timeline evidence is reported separately from the account
+outcome and that capture, log, cleanup, or post-account exceptions prevent an experiment pass.
+These component checks do not establish native account creation or guest readiness.
 Component tests also cover
 transient OAuth and PAT-revocation retries, bounded bearer-command deadlines, and
 fail-closed authentication errors. `test_integration_runner.py` covers the CI OAuth

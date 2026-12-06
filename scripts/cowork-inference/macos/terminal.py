@@ -151,6 +151,7 @@ def main():
             "skill",
             "mcp",
             "routing-on",
+            "routing-account-bootstrap",
             "routing-off",
         ),
         default="inference",
@@ -228,6 +229,7 @@ def run_terminal(capability="inference"):
             "Cowork inference passed",
             "Cowork file passed",
             "Cowork mcp passed",
+            "Cowork onboarding account experiment passed",
             "Cowork probe failed; see evidence",
         }
         while time.monotonic() < deadline:

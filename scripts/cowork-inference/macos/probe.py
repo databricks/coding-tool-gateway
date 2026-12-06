@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import json
 import os
 import runpy
@@ -23,7 +25,6 @@ from ucode.os_compatibility import subprocess_cross_os as process
 desktop_model_id = runpy.run_path(
     str(Path(__file__).parents[3] / "tests/integration/utils/model_discovery.py")
 )["claude_desktop_model_id"]
-
 MODEL = os.environ.get("UG_COWORK_MODEL") or "system.ai.claude-haiku-4-5"
 PROVIDER = os.environ.get("UG_COWORK_PROVIDER", "")
 RELAY = os.environ.get("UG_COWORK_RELAY") == "true"
@@ -42,6 +43,9 @@ EXIT_BUSY_TIMEOUT_SECONDS = 90
 VM_LOG = Path("Library/Logs/Claude-3p/cowork_vm_node.log")
 VM_RESTART_MARKER = "[VM:start] Auto-reinstalling workspace after startup failure"
 VM_RESTART_GRACE_SECONDS = 120
+VM_LOG_MAX_BYTES = 4 * 1024 * 1024
+VM_LOG_EVENT_LIMIT = 64
+ROUTING_ACCOUNT_BOOTSTRAP = "routing-account-bootstrap"
 PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."
 )
@@ -140,6 +144,128 @@ def vm_restarts():
         return (Path.home() / VM_LOG).read_text(errors="replace").count(VM_RESTART_MARKER)
     except OSError:
         return 0
+
+
+def account_settings_count(tasks):
+    return sum(1 for _ in tasks.session_root().glob("*/*/cowork_account_settings.json"))
+
+
+def vm_log_checkpoint(log):
+    try:
+        with log.open("rb") as source:
+            data = source.read(VM_LOG_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return {"status": "missing_at_checkpoint", "offset": 0, "prefixHash": ""}
+    except OSError:
+        return {"status": "unreadable_at_checkpoint", "offset": 0, "prefixHash": ""}
+    if len(data) > VM_LOG_MAX_BYTES:
+        return {"status": "too_large_at_checkpoint", "offset": 0, "prefixHash": ""}
+    return {
+        "status": "checkpointed",
+        "offset": len(data),
+        "prefixHash": base64.b64encode(hashlib.sha256(data).digest()).decode(),
+    }
+
+
+def vm_event_summary(log, checkpoint):
+    if checkpoint is None:
+        return {
+            "status": "not_checkpointed",
+            "events": [],
+            "note": "No launch checkpoint exists; VM startup timing is unknown.",
+        }
+    if checkpoint["status"] not in {"checkpointed", "missing_at_checkpoint"}:
+        return {
+            "status": checkpoint["status"],
+            "events": [],
+            "note": "The VM log could not be checkpointed within the bounded read.",
+        }
+    try:
+        with log.open("rb") as source:
+            data = source.read(VM_LOG_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return {
+            "status": "missing",
+            "events": [],
+            "note": "No VM log was available; startup may not have begun or the log may be unavailable.",
+        }
+    except OSError:
+        return {"status": "unreadable", "events": [], "note": "The VM log could not be read."}
+    if len(data) > VM_LOG_MAX_BYTES:
+        return {"status": "too_large", "events": [], "note": "The VM log exceeded the read limit."}
+    offset = checkpoint["offset"]
+    if checkpoint["status"] == "checkpointed" and (
+        offset > len(data)
+        or base64.b64encode(hashlib.sha256(data[:offset]).digest()).decode()
+        != checkpoint["prefixHash"]
+    ):
+        return {
+            "status": "rotated",
+            "events": [],
+            "note": "The log prefix changed; this timeline cannot be attributed to the probe.",
+        }
+    suffix = data[offset:]
+    markers = (
+        ("[VM:start] Beginning startup", "vm_start_beginning"),
+        ("[VM:steps] download_and_sdk_prepare started", "download_and_sdk_prepare_started"),
+        ("[VM:steps] download_and_sdk_prepare completed", "download_and_sdk_prepare_completed"),
+        ("[downloadVM] Dropping stale rootfs.img cache (no origin)", "rootfs_stale_cache_dropped"),
+        (
+            "[warm] No warm file found for rootfs.img at current version",
+            "rootfs_warm_cache_missing",
+        ),
+        ("[cache] No cached compressed file for rootfs.img", "rootfs_compressed_cache_missing"),
+        ("rootfs.img not found, downloading...", "rootfs_download_started"),
+        ("[cache] Decompressing rootfs.img", "rootfs_decompress_started"),
+        ("rootfs.img checksum validated", "rootfs_checksum_validated"),
+        ("rootfs.img decompression from cache completed", "rootfs_decompress_completed"),
+        ("[VM:steps] load_swift_api started", "load_swift_api_started"),
+        ("[VM:steps] load_swift_api completed", "load_swift_api_completed"),
+        ("[VM:steps] stop_existing_vm started", "stop_existing_vm_started"),
+        ("[VM:steps] stop_existing_vm completed", "stop_existing_vm_completed"),
+        ("[VM:steps] create_vm_config started", "create_vm_config_started"),
+        ("[VM:steps] create_vm_config completed", "create_vm_config_completed"),
+        ("[VM:steps] create_network started", "create_network_started"),
+        ("[VM:steps] create_network completed", "create_network_completed"),
+        ("[VM:steps] vm_boot started", "vm_boot_started"),
+        ("[VM:steps] vm_boot completed", "vm_boot_completed"),
+        ("[VM:steps] guest_vsock_connect started", "guest_vsock_connect_started"),
+        ("Still waiting for guest connection...", "guest_connection_wait"),
+        ("Connection timeout after 60s", "guest_vsock_timeout"),
+        ("[VM:start] Startup complete", "startup_complete"),
+        ("[VM:start] Startup failed", "startup_failed"),
+        (VM_RESTART_MARKER, "auto_reinstall"),
+        ("[startVM] VM already connected", "already_connected"),
+        ("[VM:shutdown] App quit, stopping VM", "shutdown_started"),
+    )
+    events = []
+    for line in suffix.decode("utf-8", errors="replace").splitlines():
+        try:
+            datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+        message = line[20:]
+        event = None
+        for marker, name in markers:
+            if marker in message:
+                event = name
+                break
+        if event is None and "hvc0" in message and "attach" in message.lower():
+            event = "hvc0_attached"
+        elif event is None and "hvc1" in message and "attach" in message.lower():
+            event = "hvc1_attached"
+        if event:
+            events.append({"at": line[:19], "event": event})
+    truncated = len(events) > VM_LOG_EVENT_LIMIT
+    if truncated:
+        half = VM_LOG_EVENT_LIMIT // 2
+        events = [*events[:half], *events[-half:]]
+    result = {"status": "available", "events": events, "truncated": truncated}
+    if not events:
+        result["note"] = (
+            "No allowlisted VM marker was observed; this does not prove startup did not begin."
+        )
+    return result
 
 
 # Probe-wide, so a restart that starts between two waits still extends the next one.
@@ -485,6 +611,15 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
         "relay": RELAY,
         "responseAsserted": False,
     }
+    is_account_bootstrap = capability == ROUTING_ACCOUNT_BOOTSTRAP
+    if is_account_bootstrap:
+        report.update(
+            experiment="onboarding-account-existence",
+            experimentPassed=False,
+            accountConditionPassed=False,
+            taskSubmitted=False,
+            accountProbePhases={"beforeConfiguration": {"accountSettingsCount": None}},
+        )
     app = shared_app[0] if shared_app else None
     task = None
     policy_backup = TEMP / "cowork-desktop-policy.backup"
@@ -492,12 +627,38 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
     policy_script = Path(__file__).parents[1] / "desktop-policy.py"
     raw_log = private / "native.log"
     native_log_offset = int((private / "native-offset.txt").read_text()) if app is not None else 0
+    vm_log = Path.home() / VM_LOG
+    vm_checkpoint = None
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
     signal.alarm(PROBE_TIMEOUT_SECONDS)
     try:
-        if capability == "inference":
+        if capability == "inference" or is_account_bootstrap:
+            if is_account_bootstrap:
+                import tasks
+
+                initial_account_count = account_settings_count(tasks)
+                report["accountProbePhases"]["beforeConfiguration"]["accountSettingsCount"] = (
+                    initial_account_count
+                )
+                if initial_account_count:
+                    report["accountOutcome"] = "account_present_before_experiment"
+                    raise RuntimeError(
+                        "Cowork account settings already exist before onboarding; experiment is inconclusive"
+                    )
+                vm_checkpoint = vm_log_checkpoint(vm_log)
             model_label = configure()
             print("UG gateway profile configured", flush=True)
+            if is_account_bootstrap:
+                configured_account_count = account_settings_count(tasks)
+                report["accountProbePhases"]["afterConfigurationBeforeLaunch"] = {
+                    "accountSettingsCount": configured_account_count,
+                    "vmEvents": vm_event_summary(vm_log, vm_checkpoint),
+                }
+                if configured_account_count:
+                    report["accountOutcome"] = "account_present_before_desktop_launch"
+                    raise RuntimeError(
+                        "Cowork account settings exist before the Desktop onboarding flow; experiment is inconclusive"
+                    )
             if mcp_state is not None:
                 import tasks
 
@@ -555,7 +716,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                     stdout=log,
                     stderr=log,
                 )
-        if capability == "inference":
+        if capability == "inference" or is_account_bootstrap:
             snapshot = wait_for(("Get started", "Continue"), timeout=60)
             save("initial-ui.json", snapshot)
             if matches_labels(snapshot, "Get started"):
@@ -563,7 +724,34 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
             wait_for("Continue")
             ui("click", "Continue")
             print("Gateway onboarding accepted", flush=True)
+            if is_account_bootstrap:
+                account_count = account_settings_count(tasks)
+                report["accountProbePhases"]["afterOnboarding"] = {
+                    "accountSettingsCount": account_count,
+                    "vmEvents": vm_event_summary(vm_log, vm_checkpoint),
+                }
             snapshot = open_cowork()
+            report["coworkActivated"] = True
+            if is_account_bootstrap:
+                account_count = account_settings_count(tasks)
+                report["accountProbePhases"]["afterOnboardingAndCoworkNavigation"] = {
+                    "accountSettingsCount": account_count,
+                    "vmEvents": vm_event_summary(vm_log, vm_checkpoint),
+                }
+                report["accountSettingsCount"] = account_count
+                report["accountOutcome"] = {
+                    0: "not_created_before_task",
+                    1: "created_before_task",
+                }.get(account_count, "ambiguous_account_count")
+                if account_count == 0:
+                    raise RuntimeError(
+                        "Cowork account settings were not created before the first task"
+                    )
+                if account_count != 1:
+                    raise RuntimeError(
+                        "Cowork account settings are ambiguous before the first task"
+                    )
+                report["accountConditionPassed"] = True
         else:
             if capability == "mcp":
                 deadline = time.monotonic() + 300
@@ -572,15 +760,16 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
         report["coworkActivated"] = True
         print("Cowork task screen ready", flush=True)
         save("cowork-ui.json", snapshot)
-        report["initialModel"] = select_model(snapshot, model_label)
-        print("Cowork model selected", flush=True)
+        if not is_account_bootstrap:
+            report["initialModel"] = select_model(snapshot, model_label)
+            print("Cowork model selected", flush=True)
         if task:
             tasks.run_task(
                 sys.modules[__name__], task, report, deadline if capability == "mcp" else None
             )
             if capability == "routing-on":
                 tasks.run_session_toggles(sys.modules[__name__], task, report)
-        else:
+        elif not is_account_bootstrap:
             wait_for(NEW_TASK_PAGE, role="AXWebArea")
             ui("type", "Write your prompt to Claude", PROMPT)
             ui("click", "Start task")
@@ -606,9 +795,13 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                 except Exception as exc:
                     report["captureError"] = str(exc)
                 try:
-                    process.run(
+                    screenshot = process.run(
                         ["/usr/sbin/screencapture", "-x", str(EVIDENCE / "desktop.png")], timeout=15
                     )
+                    if is_account_bootstrap and screenshot.returncode != 0:
+                        report["screenshotError"] = (
+                            f"screencapture exited with status {screenshot.returncode}"
+                        )
                 except Exception as exc:
                     report["screenshotError"] = str(exc)
                 if (
@@ -625,6 +818,8 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                     except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                         report["cleanupError"] = str(exc)
                         report["responseAsserted"] = False
+                        if is_account_bootstrap:
+                            report["experimentPassed"] = False
                     if shared_app:
                         shared_app.clear()
             try:
@@ -635,6 +830,8 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                     )
                     if not shared_app:
                         raw_log.unlink()
+                elif is_account_bootstrap:
+                    report["logError"] = "Native Desktop log was not captured."
             except OSError as exc:
                 report["logError"] = str(exc)
                 report["responseAsserted"] = False
@@ -665,6 +862,65 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                 except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                     report["policyRestoreError"] = str(exc)
                     report["responseAsserted"] = False
+            if is_account_bootstrap:
+                report["vmEventsAfterCleanup"] = vm_event_summary(vm_log, vm_checkpoint)
+                timeline = [
+                    phase.get("vmEvents", {}).get("status")
+                    for phase in report["accountProbePhases"].values()
+                    if "vmEvents" in phase
+                ]
+                timeline.append(report["vmEventsAfterCleanup"]["status"])
+                report["vmTimelineStatus"] = (
+                    "available"
+                    if timeline and all(item == "available" for item in timeline)
+                    else "incomplete"
+                )
+                vm_summaries = [
+                    phase["vmEvents"]
+                    for phase in report["accountProbePhases"].values()
+                    if "vmEvents" in phase
+                ] + [report["vmEventsAfterCleanup"]]
+                vm_markers_observed = any(summary["events"] for summary in vm_summaries)
+                required_evidence_errors = (
+                    "error",
+                    "captureError",
+                    "screenshotError",
+                    "logError",
+                    "cleanupError",
+                    "policyRestoreError",
+                )
+                report["vmHypothesisEvidence"] = {
+                    "status": (
+                        "incomplete"
+                        if report["vmTimelineStatus"] != "available"
+                        else "available"
+                        if vm_markers_observed
+                        else "no_markers_observed"
+                    ),
+                    "markersObserved": vm_markers_observed,
+                    "phaseStatuses": {
+                        **{
+                            name: phase["vmEvents"]["status"]
+                            for name, phase in report["accountProbePhases"].items()
+                            if "vmEvents" in phase
+                        },
+                        "afterCleanup": report["vmEventsAfterCleanup"]["status"],
+                    },
+                    "note": (
+                        "The account outcome is independent of this timeline. Capture was "
+                        "incomplete. Missing VM logs may mean startup may not "
+                        "have begun or the log may be unavailable; rotated or unreadable logs also "
+                        "leave the startup hypothesis unresolved."
+                        if report["vmTimelineStatus"] != "available"
+                        else "Allowlisted VM startup markers were observed."
+                        if vm_markers_observed
+                        else "The VM log was readable at each checkpoint but contained no allowlisted "
+                        "marker; this does not establish that startup did not begin."
+                    ),
+                }
+                report["experimentPassed"] = report["accountConditionPassed"] and not any(
+                    report.get(key) for key in required_evidence_errors
+                )
             if task:
                 report["passed"] = report["responseAsserted"]
                 try:
@@ -674,7 +930,9 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
             save("result.json", json.dumps(report, indent=2))
             if capability == "inference" and shared_app and report["responseAsserted"]:
                 (private / "native-offset.txt").write_text(str(raw_log.stat().st_size))
-            if report["responseAsserted"]:
+            if is_account_bootstrap and report.get("experimentPassed"):
+                message = "Cowork onboarding account experiment passed"
+            elif report["responseAsserted"]:
                 message = (
                     f"Cowork {capability} passed"
                     if shared_app is not None
@@ -687,6 +945,8 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
             EVIDENCE = baseline_evidence
             for sig, handler in handlers.items():
                 signal.signal(sig, handler)
+    if is_account_bootstrap:
+        return 0 if report.get("experimentPassed") else 1
     return 0 if report["responseAsserted"] else 1
 
 
