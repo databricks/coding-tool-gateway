@@ -5474,8 +5474,6 @@ def _launch_tool(
         if not self_managed_launch and not skip_preflight:
             _reconcile_managed_mcp_on_launch(state, managed, tool)
         if tool == AGENT_CLAUDE:
-            if captured_catalog:
-                state["_claude_launch_catalog"] = captured_catalog[-1]
             if provider:
                 state["_claude_launch_provider"] = provider
         elif codex_auth is not None:
@@ -5507,8 +5505,16 @@ def _launch_tool(
             launch_model=managed_model if tool == "copilot" else session_model,
         )
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
-        with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
-            launch_agent(tool, state, ctx.args, options=launch_options)
+        if tool == AGENT_CLAUDE and captured_catalog:
+            state["_claude_launch_catalog"] = captured_catalog[-1]
+        try:
+            with _smart_routing_v2_flag(
+                True if managed_smart_routing_applies else None, agent=tool
+            ):
+                launch_agent(tool, state, ctx.args, options=launch_options)
+        finally:
+            if tool == AGENT_CLAUDE:
+                state.pop("_claude_launch_catalog", None)
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))

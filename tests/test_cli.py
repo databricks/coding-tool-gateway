@@ -13256,6 +13256,26 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
         assert len(calls["catalog_calls"]) == 1
 
 
+@pytest.mark.parametrize("handoff", ["return", "error", "exit"])
+def test_claude_launch_cleans_transient_catalog_after_handoff(handoff):
+    with _launch_policy_patches(None) as calls:
+
+        def launch(_tool, state, _args, *, options):
+            assert isinstance(state.get("_claude_launch_catalog"), db_mod.AnthropicCatalogCapture)
+            if handoff == "error":
+                raise RuntimeError("launch failed")
+            if handoff == "exit":
+                raise SystemExit(7)
+
+        calls["launch"].side_effect = launch
+        result = runner.invoke(app, ["claude"])
+
+    assert result.exit_code == {"return": 0, "error": 1, "exit": 7}[handoff]
+    assert "_claude_launch_catalog" not in calls["state"]
+    real_save_state(calls["state"])
+    assert state_mod.load_state()["workspace"] == calls["state"]["workspace"]
+
+
 class TestSpeculativePickerCatalogJoin:
     """The speculation's join drops the result unless the launch identity and the catalog
     scope it started with still match; None sends that caller to the serial fetch."""

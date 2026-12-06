@@ -1949,10 +1949,10 @@ prerequisite; the live check must pass on each run.
 Loopback component coverage in `../test_claude_gateway_catalog_reuse.py` checks one Claude
 models request when the picker catalog matches the cache refresh, full model dictionaries,
 and live-fetch fallback with changed headers, credentials and workspace selectors on the wire,
-plus pagination. A relay
-component regression checks port reassignment and state persistence without saving transient
-catalog credentials. These checks use isolated settings and stubbed authentication and agent
-handoff; they do not establish a live gateway or native agent pass.
+plus pagination. Component regressions check relay port reassignment and later state persistence
+after normal and failed handoffs without saving transient catalog credentials. These checks use
+isolated settings and stubbed authentication and agent handoff; they do not establish a live gateway
+or native agent pass.
 
 Current main enables discovery automatically; it has no `UG_ENABLE_MODEL_DISCOVERY`
 switch or configure-time `--model-location`. Cases 7/9 cover configured/fresh

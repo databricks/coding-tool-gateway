@@ -1789,8 +1789,10 @@ or workspace selector on the wire, pagination after a truncated first page, and 
 speculation.
 The picker request uses Claude's generated coding-agent-mode header when discovery is enabled;
 any other header mismatch still triggers a live refresh. The tests check HTTP and refresh metric
-counts and `cache_hit` labels for reuse and fallback. These are component tests with stubbed
-authentication and agent handoff, not live startup latency or inference measurements.
+counts and `cache_hit` labels for reuse and fallback. CLI lifecycle cases verify the transient
+catalog is removed before later state writes when handoff returns or exits with an error. These are
+component tests with stubbed authentication and agent handoff, not live startup latency or
+inference measurements.
 The gateway fetch uses its own Claude catalog refresh duration metric. `test_databricks.py` also
 verifies that Windows CLI install and upgrade use WinGet and report an actionable error when WinGet is unavailable. Windows
 PATH refresh regressions prime a cached missing CLI, then verify that existing WinGet aliases
