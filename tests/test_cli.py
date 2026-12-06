@@ -10248,10 +10248,15 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert len(gateway.requests) == 2
         assert state["web_search_model"] == "system.ai.gpt-5"
 
-    def test_full_discovery_persists_web_search_model_for_next_warm_launch(self, gateways):
+    @pytest.mark.parametrize(
+        "initial_model", [None, "databricks-gpt-5"], ids=["absent-cache", "stale-cache"]
+    )
+    def test_full_discovery_persists_web_search_model_for_next_warm_launch(
+        self, gateways, initial_model
+    ):
         """A full configure caches the web-search model, so the next warm launch sends no request."""
         gateway = gateways()
-        real_save_state(self._saved(workspace=gateway.url, web_search_model=None))
+        real_save_state(self._saved(workspace=gateway.url, web_search_model=initial_model))
 
         configured = self._configure(gateway.url, allow_cached_gateway_verification=True)
 
@@ -10264,14 +10269,6 @@ class TestConfigureSharedStateCachedGatewayVerification:
 
         assert gateway.requests == []
         assert warm["web_search_model"] == "system.ai.gpt-5"
-
-    def test_full_discovery_refreshes_the_saved_web_search_model(self, gateways):
-        gateway = gateways()
-        real_save_state(self._saved(workspace=gateway.url, web_search_model="databricks-gpt-5"))
-
-        state = self._configure(gateway.url, allow_cached_gateway_verification=True)
-
-        assert state["web_search_model"] == "system.ai.gpt-5"
 
     @pytest.fixture
     def foundation_models(self, monkeypatch):
@@ -10297,7 +10294,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
                 None,
             ),
             (
-                [(500, "unavailable")] * 4,
+                [(200, {"model_services": [{"name": "model-services/system.ai.claude-opus-4-8"}]})],
                 (None, "HTTP 500 Internal Server Error"),
                 "system.ai.gpt-5",
             ),
@@ -10307,7 +10304,11 @@ class TestConfigureSharedStateCachedGatewayVerification:
                 "system.ai.gpt-5",
             ),
         ],
-        ids=["listed-without-gpt-models", "listing-failed", "uc-failed-fallback-listed-empty"],
+        ids=[
+            "listed-without-gpt-models",
+            "legacy-listing-failed",
+            "uc-failed-fallback-listed-empty",
+        ],
     )
     def test_web_search_model_follows_the_listing_outcome(
         self,
@@ -10319,7 +10320,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
         expected_web_search_model,
     ):
         """A listing that succeeded without GPT models clears a saved pick; a failed UC
-        listing keeps it, even when the legacy fallback then succeeds empty."""
+        or legacy listing keeps it, even when the other listing then succeeds empty."""
         gateway = gateways()
         gateway.queued["listing"] = list(listing)
         foundation_models["reply"] = foundation_reply

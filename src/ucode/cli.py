@@ -946,6 +946,7 @@ def configure_shared_state(
     opencode_models: dict[str, list[str]] = {}
     web_search_model: str | None = None
     web_search_listed = False
+    codex_fallback_listed = True
     if skip_model_discovery:
         # The agent uses its provider, but web search needs a hosted model. Prefer UC IDs
         # so gateway-only models do not inherit legacy serving-endpoint names.
@@ -953,8 +954,7 @@ def configure_shared_state(
             with spinner("Fetching available models..."):
                 assert model_services_discovery is not None
                 _, ws_models, _, _, ms_reason = model_services_discovery.result()
-                # An empty result is trusted to mean no model exists only when the UC
-                # listing succeeded and any legacy fallback listing succeeded too.
+                # Trust an empty result only when both the UC and legacy listings succeeded.
                 web_search_listed = ms_reason is None
                 if not ws_models:
                     ws_models, _, fallback_listed = discover_codex_models_with_status(
@@ -981,7 +981,6 @@ def configure_shared_state(
                     gemini_models, gemini_reason = discover_gemini_models(workspace, token)
             if want_codex:
                 codex_models, codex_reason = ms_codex, ms_reason
-                codex_fallback_listed = True
                 if not codex_models:
                     codex_models, codex_reason, codex_fallback_listed = (
                         discover_codex_models_with_status(workspace, token)
@@ -1018,11 +1017,8 @@ def configure_shared_state(
             state["gemini_models"] = gemini_models
         if want_codex:
             state["codex_models"] = codex_models
-        if want_claude and want_codex and (codex_models or ms_reason is None):
-            # Discovery owns the cached web-search model: refresh it so a following
-            # warm launch is a cache hit and a removed model does not linger. An empty
-            # result clears the saved pick only when the UC listing succeeded and any
-            # legacy fallback listing succeeded too.
+        if want_claude and want_codex:
+            # Refresh the saved search model; clear it only when every listing succeeded.
             web_search_model = claude_agent.select_web_search_model(codex_models)
             if web_search_model:
                 state["web_search_model"] = web_search_model

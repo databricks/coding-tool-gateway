@@ -1636,8 +1636,10 @@ ownership for later external handoff or standalone refresh. These are component
 checks, not a live Isaac or gateway journey.
 
 `test_claude_search_discovery.py` covers fresh Claude-only and provider-mode setup through model
-discovery, saved state, and search registration, with both UC and legacy model
-catalogs. A failed listing keeps a saved search model in the registered MCP entry. `TestConfigureSharedStateSkipDiscovery` in `test_cli.py` checks provider mode
+discovery, saved state, and search registration, with both UC and legacy model catalogs. A failed
+UC or legacy listing keeps a saved search model in the registered MCP entry, and a successful
+empty UC catalog retains it unless the legacy fallback listing also succeeds without a GPT model.
+`TestConfigureSharedStateSkipDiscovery` in `test_cli.py` checks provider mode
 prefers UC model-service IDs, replaces a saved legacy search model, and falls back to
 serving endpoints when UC returns no GPT models or fails, preserving existing agent models.
 The discovery matrix verifies UC Luna, UC Mini, then the discovered default across both setup
