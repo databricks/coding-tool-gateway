@@ -187,8 +187,8 @@ def anthropic_catalog_matches(
     capture: AnthropicCatalogCapture, workspace: str, token: str, headers: dict[str, str]
 ) -> bool:
     """Check that a complete captured page matches the refresh request."""
-    url = f"{workspace_origin(workspace)}{ANTHROPIC_MODELS_PATH}?limit=1000"
-    request = _http_get_request(url, token, headers={"Accept": "application/json", **headers})
+    url = _anthropic_models_url(workspace)
+    request = _http_get_request(url, token, headers=_json_request_headers(headers))
     return capture.models is not None and capture.request == _anthropic_request_identity(request)
 
 
@@ -749,6 +749,10 @@ def _http_get_bytes(
     raise AssertionError("unreachable")
 
 
+def _json_request_headers(headers: dict[str, str] | None) -> dict[str, str]:
+    return {"Accept": "application/json", **(headers or {})}
+
+
 def _http_get_json(
     url: str,
     token: str,
@@ -766,7 +770,7 @@ def _http_get_json(
         token,
         timeout=timeout,
         max_retries=max_retries,
-        headers={"Accept": "application/json", **(headers or {})},
+        headers=_json_request_headers(headers),
     )
     if body is None:
         return None, reason
@@ -4706,6 +4710,10 @@ def list_all_mcp_services(
     return sorted(names), None
 
 
+def _anthropic_models_url(workspace: str, params: dict[str, str] | None = None) -> str:
+    return f"{workspace_origin(workspace)}{ANTHROPIC_MODELS_PATH}?{urlencode(params or {'limit': '1000'})}"
+
+
 def _get_anthropic_models_json(
     workspace: str,
     token: str,
@@ -4725,7 +4733,7 @@ def _get_anthropic_models_json(
         headers = {**(headers or {}), MODEL_PROVIDER_SERVICE_HEADER: provider}
     elif parent_schema is not None:
         headers = {**(headers or {}), MODEL_SERVICE_PARENT_SCHEMA_HEADER: parent_schema}
-    url = f"{workspace_origin(workspace)}{ANTHROPIC_MODELS_PATH}?{urlencode(params or {'limit': '1000'})}"
+    url = _anthropic_models_url(workspace, params)
     return _http_get_json(
         url,
         token,

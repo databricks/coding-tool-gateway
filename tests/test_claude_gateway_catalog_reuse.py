@@ -95,13 +95,9 @@ def _write_headers(*headers):
     )
 
 
-def _launch_with_capture(state, scope, *, speculate=True):
+def _launch_with_capture(state, scope):
     captures = []
-    speculation = (
-        cli._SpeculativePickerCatalog.start(state, state.get("profile"), **scope)
-        if speculate
-        else None
-    )
+    speculation = cli._SpeculativePickerCatalog.start(state, state.get("profile"), **scope)
     cli._picker_catalog(speculation, state, state.get("profile"), scope, captures)
     if captures:
         state["_claude_launch_catalog"] = captures[-1]

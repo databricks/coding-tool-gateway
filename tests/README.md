@@ -1790,7 +1790,9 @@ speculation.
 The picker request uses Claude's generated coding-agent-mode header when discovery is enabled;
 any other header mismatch still triggers a live refresh. The tests check HTTP and refresh metric
 counts and `cache_hit` labels for reuse and fallback. CLI lifecycle cases verify the transient
-catalog is removed before later state writes when handoff returns or exits with an error. These are
+catalog is removed before later state writes when handoff returns or exits with an error.
+`test_claude_smart_routing_v2.py::TestV2Launch::test_relayed_setup_fallback_reuses_listener_and_releases_port`
+checks real relay port reassignment and state persistence without the transient catalog. These are
 component tests with stubbed authentication and agent handoff, not live startup latency or
 inference measurements.
 The gateway fetch uses its own Claude catalog refresh duration metric. `test_databricks.py` also
