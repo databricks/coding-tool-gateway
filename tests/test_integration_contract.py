@@ -4465,7 +4465,7 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         else:
             assert f"--capability {capability}\n" in step
         assert "timeout-minutes: 19" in step
-    assert job.count("scripts/cowork-inference/macos/terminal.py\n") == 1
+    assert job.count("scripts/cowork-inference/macos/terminal.py\n") == 2
     routing = job.split("      - name: Assert Cowork global Smart Routing\n", 1)[1].split(
         "      - name: ", 1
     )[0]
@@ -4475,7 +4475,14 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     assert "if: ${{ !cancelled() && !inputs.onboarding_probe_only" not in routing
     assert "if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success'" in routing
     assert "--capability '${{ matrix.check }}'" in routing
-    assert "ONBOARDING_BASELINE_IN_ROUTING: ${{ inputs.onboarding_probe_only }}" in routing
+    assert (
+        "ONBOARDING_BASELINE_IN_ROUTING: ${{ inputs.onboarding_probe_only && env.UG_COWORK_VM_REPRODUCTION == 'onboarding' }}"
+        in routing
+    )
+    assert re.search(
+        r"UG_COWORK_VM_REPRODUCTION: \$\{\{ inputs\.onboarding_probe_only && '(interrupted|onboarding)' \|\| '' \}\}",
+        job,
+    )
     assert "--capability routing-account-bootstrap" in job
     assert "ONBOARDING_PROBE_ONLY: ${{ inputs.onboarding_probe_only }}" in job
     for mode in ("on", "off"):

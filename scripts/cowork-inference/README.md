@@ -361,3 +361,21 @@ model labels, and rejection of partial, incorrect, or unfinished responses. Comp
 tests cover launch, cleanup, and evidence-write failures, plus graceful termination of
 a real isolated subprocess.
 These checks do not replace running the native macOS job.
+
+### Temporary VM failure reproduction (#2164)
+
+The experiment branch currently selects `UG_COWORK_VM_REPRODUCTION=interrupted`.
+It runs the original baseline task and requires current-launch VM preparation to
+have started but not completed before the normal Desktop shutdown. The configured
+second launch completes the routing task, waits for guest connection to start,
+runs the existing session toggles, and requires a completed guest connection before
+cleanup. `onboarding` selects the comparison flow: account-only onboarding, then
+baseline inference and routing in the configured app. Each run uses a fresh runner;
+run the two variants serially by changing only this branch's mode selector.
+
+Each observation is saved in `vm-reproduction.json` and the result report, including
+current-launch allowlisted VM events and app exit status. Missing/rotated logs,
+missed preparation interruption, app exit, VM failure, or no connection within the
+bounded observation fail the experiment. Existing probe and CI deadlines remain.
+No VM fault is injected: reproducing the timing does not guarantee the intermittent
+guest stall, and passing before a guest connection cannot satisfy this experiment.
