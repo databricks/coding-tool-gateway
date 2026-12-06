@@ -74,12 +74,12 @@
     20
    ],
    "tests/test_ci_live_contract.py": [
-    7.86,
-    156
+    5.75,
+    160
    ],
    "tests/test_ci_time_budgets.py": [
-    12.28,
-    49
+    26.0,
+    96
    ],
    "tests/test_claude_answer_delivery.py": [
     1.56,
@@ -186,8 +186,8 @@
     27
    ],
    "tests/test_codex_savings.py": [
-    8.0,
-    105
+    7.28,
+    108
    ],
    "tests/test_codex_smart_routing_v2.py": [
     1.29,
@@ -246,8 +246,8 @@
     79
    ],
    "tests/test_cowork_session_evidence.py": [
-    0.78,
-    178
+    1.31,
+    203
    ],
    "tests/test_cowork_skills.py": [
     1.0,
@@ -314,8 +314,8 @@
     33
    ],
    "tests/test_e2e_cuj_helpers.py": [
-    92.01,
-    428
+    92.2,
+    430
    ],
    "tests/test_e2e_diagnostics.py": [
     2.67,
@@ -326,8 +326,8 @@
     6
    ],
    "tests/test_e2e_user_agent.py": [
-    10.48,
-    21
+    10.46,
+    25
    ],
    "tests/test_entry_points.py": [
     0.86,
@@ -362,12 +362,12 @@
     7
    ],
    "tests/test_integration_contract.py": [
-    85.81,
-    489
+    79.99,
+    493
    ],
    "tests/test_integration_evidence.py": [
-    1.45,
-    281
+    1.27,
+    287
    ],
    "tests/test_integration_managed.py": [
     0.05,
@@ -382,8 +382,8 @@
     40
    ],
    "tests/test_integration_runner.py": [
-    1.66,
-    65
+    1.67,
+    66
    ],
    "tests/test_integration_storage_diagnostics.py": [
     0.07,
@@ -426,8 +426,8 @@
     16
    ],
    "tests/test_macos_cowork_harness.py": [
-    10.67,
-    306
+    11.15,
+    373
    ],
    "tests/test_macos_provision.py": [
     1.08,
@@ -474,8 +474,8 @@
     3
    ],
    "tests/test_mcp_proxy.py": [
-    1.02,
-    136
+    1.03,
+    141
    ],
    "tests/test_mcp_proxy_cli.py": [
     0.65,
@@ -602,8 +602,8 @@
     9
    ],
    "tests/test_smart_router.py": [
-    4.72,
-    27
+    5.83,
+    30
    ],
    "tests/test_smart_router_feedback.py": [
     3.31,
@@ -712,6 +712,30 @@
    "tests/test_workspace_selection.py": [
     6.31,
     73
+   ],
+   "tests/test_ci_http_retry.py": [
+    0.03,
+    6
+   ],
+   "tests/test_cowork_desktop_pat.py": [
+    0.04,
+    4
+   ],
+   "tests/test_cowork_update_policy.py": [
+    0.04,
+    8
+   ],
+   "tests/test_gemini_minimum_thinking.py": [
+    0.05,
+    3
+   ],
+   "tests/test_opencode_minimal_thinking.py": [
+    0.01,
+    2
+   ],
+   "tests/test_pi_timeout_diagnostics.py": [
+    0.77,
+    9
    ]
   },
   "slow": {
@@ -873,12 +897,12 @@
     20
    ],
    "tests/test_ci_live_contract.py": [
-    0.4,
-    156
+    0.29,
+    160
    ],
    "tests/test_ci_time_budgets.py": [
-    17.27,
-    49
+    34.2,
+    96
    ],
    "tests/test_claude_answer_delivery.py": [
     3.0,
@@ -985,8 +1009,8 @@
     27
    ],
    "tests/test_codex_savings.py": [
-    14.01,
-    105
+    11.31,
+    108
    ],
    "tests/test_codex_smart_routing_v2.py": [
     6.62,
@@ -1045,8 +1069,8 @@
     79
    ],
    "tests/test_cowork_session_evidence.py": [
-    3.18,
-    178
+    3.23,
+    203
    ],
    "tests/test_cowork_skills.py": [
     3.08,
@@ -1113,8 +1137,8 @@
     33
    ],
    "tests/test_e2e_cuj_helpers.py": [
-    10.66,
-    428
+    8.57,
+    430
    ],
    "tests/test_e2e_diagnostics.py": [
     4.49,
@@ -1125,8 +1149,8 @@
     6
    ],
    "tests/test_e2e_user_agent.py": [
-    13.72,
-    21
+    12.8,
+    25
    ],
    "tests/test_entry_points.py": [
     2.52,
@@ -1161,12 +1185,12 @@
     7
    ],
    "tests/test_integration_contract.py": [
-    107.38,
-    489
+    118.26,
+    493
    ],
    "tests/test_integration_evidence.py": [
-    8.81,
-    281
+    7.48,
+    287
    ],
    "tests/test_integration_managed.py": [
     0.61,
@@ -1181,8 +1205,8 @@
     40
    ],
    "tests/test_integration_runner.py": [
-    2.27,
-    65
+    1.46,
+    66
    ],
    "tests/test_integration_storage_diagnostics.py": [
     0.24,
@@ -1225,8 +1249,8 @@
     16
    ],
    "tests/test_macos_cowork_harness.py": [
-    14.75,
-    306
+    14.96,
+    373
    ],
    "tests/test_macos_provision.py": [
     0.0,
@@ -1273,8 +1297,8 @@
     3
    ],
    "tests/test_mcp_proxy.py": [
-    1.84,
-    136
+    1.48,
+    141
    ],
    "tests/test_mcp_proxy_cli.py": [
     1.63,
@@ -1401,8 +1425,8 @@
     9
    ],
    "tests/test_smart_router.py": [
-    6.74,
-    27
+    5.21,
+    30
    ],
    "tests/test_smart_router_feedback.py": [
     6.64,
@@ -1511,6 +1535,30 @@
    "tests/test_workspace_selection.py": [
     10.02,
     73
+   ],
+   "tests/test_ci_http_retry.py": [
+    0.81,
+    6
+   ],
+   "tests/test_cowork_desktop_pat.py": [
+    0.18,
+    4
+   ],
+   "tests/test_cowork_update_policy.py": [
+    0.08,
+    8
+   ],
+   "tests/test_gemini_minimum_thinking.py": [
+    0.05,
+    3
+   ],
+   "tests/test_opencode_minimal_thinking.py": [
+    0.02,
+    2
+   ],
+   "tests/test_pi_timeout_diagnostics.py": [
+    0.88,
+    9
    ]
   },
   "slow": {
