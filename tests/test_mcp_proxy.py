@@ -2233,7 +2233,7 @@ def test_modern_http_headers_replace_all_casings_without_mutating_metadata(
     assert headers[0] == ("MCP-Protocol-Version", "stale")
 
 
-def test_bridge_modern_metadata_preserves_foreign_headers_without_mutating_input():
+def test_bridge_forwards_modern_wire_metadata_unchanged():
     from mcp.shared.message import ClientMessageMetadata
 
     async def scenario():
@@ -2258,15 +2258,9 @@ def test_bridge_modern_metadata_preserves_foreign_headers_without_mutating_input
                 forwarded = await receive.receive()
             group.cancel_scope.cancel()
         assert forwarded.message == payload
+        assert forwarded.metadata is metadata
         if hasattr(metadata, "headers"):
             assert metadata.headers == original
-            assert forwarded.metadata.headers == {
-                "X-Test": "preserved",
-                "mcp-protocol-version": "2026-07-28",
-                "mcp-method": "server/discover",
-            }
-        else:
-            assert forwarded.metadata is metadata
 
     anyio.run(scenario)
 

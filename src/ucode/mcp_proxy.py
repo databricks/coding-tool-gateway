@@ -734,23 +734,12 @@ class _McpBridge:
                             f"client MCP transport failed: {detail}"
                         ) from message
                     payload = message.message
-                    wire_headers = _modern_request_headers(payload.model_dump(by_alias=True))
                     if isinstance(payload, JSONRPCRequest) and payload.method == "initialize":
                         self.protocol_version = None
-                    headers = wire_headers or (
-                        {"mcp-protocol-version": self.protocol_version}
-                        if self.protocol_version
-                        else {}
-                    )
-                    if headers and hasattr(ClientMessageMetadata, "headers"):
+                    elif self.protocol_version and hasattr(ClientMessageMetadata, "headers"):
                         # MCP 2.x delegates negotiated HTTP headers to its session layer.
                         metadata = message.metadata or ClientMessageMetadata()
                         if isinstance(metadata, ClientMessageMetadata):
-                            replaced_headers = (
-                                {"mcp-protocol-version", "mcp-method", "mcp-name"}
-                                if wire_headers
-                                else {"mcp-protocol-version"}
-                            )
                             message = replace(
                                 message,
                                 metadata=replace(
@@ -759,9 +748,9 @@ class _McpBridge:
                                         **{
                                             key: value
                                             for key, value in (metadata.headers or {}).items()
-                                            if key.casefold() not in replaced_headers
+                                            if key.casefold() != "mcp-protocol-version"
                                         },
-                                        **headers,
+                                        "mcp-protocol-version": self.protocol_version,
                                     },
                                 ),
                             )
