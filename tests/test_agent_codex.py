@@ -1550,32 +1550,29 @@ class TestCodexLaunch:
         )
         return launches[0]
 
-    def test_bedrock_runtime_swaps_builtin_web_search_for_mcp(self, tmp_path, monkeypatch):
-        args = self._launch_with_provider_type(tmp_path, monkeypatch, "amazon_bedrock")
+    @pytest.mark.parametrize(
+        "state",
+        [
+            pytest.param({}, id="workspace-profile"),
+            # A `--client-id` configure leaves the machine's credentials only in the
+            # custom-OAuth profile, so the web-search MCP proxy must be registered with it.
+            pytest.param(custom_oauth_launch_state(WS), id="custom-oauth-profile"),
+        ],
+    )
+    def test_bedrock_runtime_swaps_builtin_web_search_for_mcp(self, tmp_path, monkeypatch, state):
+        if state:
+            monkeypatch.setattr(codex, "_launch_token", lambda *args, **kwargs: "tok")
+        args = self._launch_with_provider_type(tmp_path, monkeypatch, "amazon_bedrock", state=state)
 
         assert 'web_search="disabled"' in args
         entry = next(a for a in args if a.startswith("mcp_servers.system-ai-web_search="))
         assert "/ai-gateway/mcp-services/system.ai.web_search" in entry
         assert "mcp-proxy" in entry
+        if state:
+            assert f'"--profile", "{CUSTOM_OAUTH_PROFILE}"' in entry
+        else:
+            assert '"--profile"' not in entry
         assert not any(a == "mcp_servers={}" or a.startswith("mcp_servers=") for a in args)
-
-    def test_bedrock_web_search_proxy_uses_the_launch_profile(self, monkeypatch):
-        # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
-        # profile, so the web-search MCP proxy must be registered with it, never the default one.
-        monkeypatch.setattr(
-            codex,
-            "get_model_provider_service",
-            lambda provider, workspace, token: ({"provider_type": "amazon_bedrock"}, None),
-        )
-        monkeypatch.setattr(codex, "_web_search_mcp_configured", lambda state, url: False)
-
-        overlay = codex._bedrock_runtime_web_search_overlay(
-            custom_oauth_launch_state(WS), WS, "tok", "main.default.bedrock"
-        )
-
-        entry = overlay[codex.MANAGED_MCP_CONFIG_KEY][codex.WEB_SEARCH_MCP_NAME]
-        argv = [entry["command"], *entry["args"]]
-        assert argv[argv.index("--profile") + 1] == CUSTOM_OAUTH_PROFILE
 
     @pytest.mark.parametrize(
         "provider_type", ["bedrock_mantle", "openai", "azure_openai", "microsoft_foundry"]

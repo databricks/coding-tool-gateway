@@ -15,6 +15,8 @@ import ucode.databricks as db_mod
 import ucode.managed_config as mc_mod
 import ucode.managed_files as mf_mod
 from tests.conftest import (
+    CUSTOM_OAUTH_PROFILE,
+    custom_oauth_launch_state,
     install_fake_databricks_cli,
     install_reauth_recovery_cli,
     loopback_json_server,
@@ -1073,21 +1075,10 @@ class TestRefreshManagedConfig:
 class TestPolicyReadAuthentication:
     """Policy reads use the saved launch profile and reauthenticate only when permitted."""
 
-    CUSTOM_PROFILE = "ug-oauth-ws.example.com-isaac"
-
     def _custom_oauth_state(self, workspace: str = WORKSPACE, **overrides) -> dict:
-        state = {
-            "workspace": workspace,
-            "profile": "expired-default",
-            "custom_oauth": {
-                "client_id": "isaac",
-                "redirect_url": "http://localhost:8020",
-                "scopes": ["offline_access", "all-apis"],
-                "profile": self.CUSTOM_PROFILE,
-            },
-        }
-        state.update(overrides)
-        return state
+        # The workspace's own profile stays the credential-less default a warm launch
+        # would otherwise fall back to.
+        return custom_oauth_launch_state(workspace, profile="expired-default", **overrides)
 
     @staticmethod
     def _http_get(monkeypatch, payload=None) -> list[tuple[str, str]]:
@@ -1118,11 +1109,11 @@ class TestPolicyReadAuthentication:
     ):
         if custom_profile:
             # The default profile is expired; only the custom OAuth profile can authenticate.
-            expected_profile, token = self.CUSTOM_PROFILE, "custom-token"
+            expected_profile, token = CUSTOM_OAUTH_PROFILE, "custom-token"
             token_script = (
                 "if sys.argv[1:3] == ['auth', 'token']:\n"
                 "    profile = sys.argv[sys.argv.index('--profile') + 1]\n"
-                f"    if profile == {self.CUSTOM_PROFILE!r}:\n"
+                f"    if profile == {CUSTOM_OAUTH_PROFILE!r}:\n"
                 '        print(json.dumps({"access_token": "custom-token"}))\n'
                 "        sys.exit(0)\n" + self._credential_failure()
             )
@@ -1259,7 +1250,7 @@ class TestPolicyReadAuthentication:
         self._http_get(monkeypatch)
 
         refresh_managed_config(self._custom_oauth_state())
-        token = db_mod.get_databricks_token(WORKSPACE, self.CUSTOM_PROFILE)
+        token = db_mod.get_databricks_token(WORKSPACE, CUSTOM_OAUTH_PROFILE)
 
         assert token == "custom-token"
         observations = metric_observations(metrics_recorder, "databricks_token_fetch_duration_ms")
@@ -1282,7 +1273,7 @@ class TestPolicyReadAuthentication:
             refresh_managed_config(self._custom_oauth_state(), fail_on_incompatible_spec=True)
 
         assert signed_in.exists()
-        assert f"auth login --host {WORKSPACE} --profile {self.CUSTOM_PROFILE} --no-browser" in (
+        assert f"auth login --host {WORKSPACE} --profile {CUSTOM_OAUTH_PROFILE} --no-browser" in (
             log.read_text().splitlines()
         )
 

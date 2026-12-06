@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import pi
 from ucode.telemetry import client_platform
 
@@ -383,6 +384,20 @@ class TestWriteToolConfig:
 
         assert "dapi-secret" not in config_file.read_text()
 
+    def test_fetches_the_token_with_the_launch_profile(self, tmp_path, monkeypatch):
+        # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
+        # profile, so the write must fetch with it, never the default one.
+        pi_mod, config_file, _, _ = self._setup(tmp_path, monkeypatch)
+        state = self._state(**custom_oauth_launch_state(WS))
+
+        with (
+            patch("ucode.agents.pi.get_databricks_token", return_value="tok") as fetch,
+            patch("ucode.agents.pi.save_state"),
+        ):
+            pi_mod.write_tool_config(state, "claude-sonnet")
+
+        fetch.assert_called_once_with(WS, CUSTOM_OAUTH_PROFILE)
+
     def test_every_provider_gets_the_auth_command(self, tmp_path, monkeypatch):
         pi_mod, config_file, _, _ = self._setup(tmp_path, monkeypatch)
         state = self._state(codex_models=["gpt-5"], gemini_models=["gemini-2"])
@@ -500,6 +515,15 @@ class TestBuildPiApiKey:
         api_key = pi.build_pi_api_key({"workspace": WS})
 
         assert api_key == f"!/tools/ug auth-token --host {WS}"
+
+    def test_runs_the_token_command_with_the_launch_profile(self, monkeypatch):
+        # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
+        # profile, so the command must name it, never the default one.
+        monkeypatch.setattr("ucode.databricks.shutil.which", lambda command: f"/tools/{command}")
+        api_key = pi.build_pi_api_key(custom_oauth_launch_state(WS))
+
+        argv = shlex.split(api_key[1:])
+        assert argv[argv.index("--profile") + 1] == CUSTOM_OAUTH_PROFILE
 
     @pytest.mark.parametrize(
         "ug_exe",

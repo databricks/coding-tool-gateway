@@ -443,7 +443,7 @@ def reconcile_managed_skills(managed: dict) -> tuple[list[str], list[str]]:
     roots = skill_dir_roots(None)
     base = str(Path.home())
     with spinner("Loading workspace skills..."):
-        token = get_databricks_token(workspace, state.get("profile")) if selector else ""
+        token = get_databricks_token(workspace, state_cli_profile(state)) if selector else ""
         refs, desired = _resolve_managed_skills(workspace, token, selector)
     refs = _reject_bundle_name_collisions(refs)
 

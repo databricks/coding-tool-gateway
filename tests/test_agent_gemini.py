@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import gemini
 from ucode.telemetry import client_platform
 
@@ -247,6 +248,29 @@ class TestWriteToolConfig:
         assert settings["theme"] == "dark"
         assert settings["otherKey"] == 123
         assert "security" not in settings
+
+    def test_fetches_the_token_with_the_launch_profile(self, tmp_path, monkeypatch):
+        # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
+        # profile, so the write must fetch with it, never the default one.
+        import ucode.config_io as config_io_mod
+
+        env_path = tmp_path / "ucode.env"
+        monkeypatch.setattr(gemini, "GEMINI_ENV_PATH", env_path)
+        monkeypatch.setattr(gemini, "GEMINI_BACKUP_PATH", tmp_path / "backup")
+        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
+        monkeypatch.setattr("ucode.agents.gemini.save_state", lambda s: None)
+        profiles = []
+
+        def token(ws, profile=None, **kwargs):
+            profiles.append(profile)
+            return "fake-token"
+
+        monkeypatch.setattr("ucode.agents.gemini.get_databricks_token", token)
+
+        gemini.write_tool_config(custom_oauth_launch_state(WS), "some-model")
+
+        assert profiles == [CUSTOM_OAUTH_PROFILE]
+        assert 'GEMINI_API_KEY="fake-token"' in env_path.read_text()
 
 
 class TestWriteUserMcpServers:

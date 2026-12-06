@@ -3931,7 +3931,29 @@ class TestClaudeLaunch:
             ),
         ],
     )
-    def test_relayed_launch_uses_refresh_proxy(self, monkeypatch, options, tool_args, model_args):
+    @pytest.mark.parametrize(
+        "state",
+        [
+            pytest.param(
+                {
+                    "workspace": WS,
+                    "profile": "test",
+                    "claude_relayed": True,
+                    "relayed_proxy_port": 12345,
+                },
+                id="workspace-profile",
+            ),
+            # A `--client-id` configure leaves the machine's credentials only in the
+            # custom-OAuth profile, so the proxy's token provider must use it.
+            pytest.param(
+                custom_oauth_launch_state(WS, claude_relayed=True, relayed_proxy_port=12345),
+                id="custom-oauth-profile",
+            ),
+        ],
+    )
+    def test_relayed_launch_uses_refresh_proxy(
+        self, monkeypatch, state, options, tool_args, model_args
+    ):
         calls: list[tuple] = []
 
         class Server:
@@ -3977,23 +3999,15 @@ class TestClaudeLaunch:
         monkeypatch.setattr(claude.subprocess, "Popen", Process)
 
         with pytest.raises(SystemExit) as exc:
-            claude.launch(
-                {
-                    "workspace": WS,
-                    "profile": "test",
-                    "claude_relayed": True,
-                    "relayed_proxy_port": 12345,
-                },
-                tool_args,
-                options=options,
-            )
+            claude.launch(state, tool_args, options=options)
 
         assert exc.value.code == 0
+        expected_profile = CUSTOM_OAUTH_PROFILE if state.get("custom_oauth") else state["profile"]
         assert calls[0] == (
             "proxy",
             WS,
             12345,
-            f"tok:{WS}:test:False",
+            f"tok:{WS}:{expected_profile}:False",
         )
         argv = next(call[1] for call in calls if call[0] == "popen")
         model_flags = [arg for arg in argv if arg == "--model"]
@@ -4001,38 +4015,6 @@ class TestClaudeLaunch:
         if model_args:
             assert argv[argv.index("--model") : argv.index("--model") + 2] == model_args
         assert calls[-4:] == [("stop",), ("shutdown",), ("server_close",), ("close",)]
-
-    def test_relayed_proxy_mints_tokens_with_the_launch_profile(self, tmp_path, monkeypatch):
-        # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
-        # profile, so the relay proxy's token provider must use it, never the default one.
-        log = install_profile_token_cli(monkeypatch, tmp_path, CUSTOM_OAUTH_PROFILE)
-        providers = []
-
-        class Server:
-            server_address = ("127.0.0.1", 12345)
-
-            def serve_forever(self):
-                pass
-
-            def shutdown(self):
-                pass
-
-            def server_close(self):
-                pass
-
-        def start_relay_proxy(workspace, token_provider, port, *, routes_to_subscription_relay):
-            providers.append(token_provider)
-            return Server(), SimpleNamespace(stop=lambda: None), SimpleNamespace(close=lambda: None)
-
-        monkeypatch.setattr(claude, "_ensure_subscription_login", lambda: None)
-        monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start_relay_proxy)
-
-        with claude._relayed_proxy({**custom_oauth_launch_state(WS), "relayed_proxy_port": 12345}):
-            assert providers[0](False) == "custom-token"
-
-        assert log.read_text().splitlines() == [
-            f"auth token --host {WS} --profile {CUSTOM_OAUTH_PROFILE} --output json"
-        ]
 
     def test_smart_routing_on_windows_uses_native_binary(self, monkeypatch, tmp_path):
         npm_dir = tmp_path / "npm prefix with spaces"

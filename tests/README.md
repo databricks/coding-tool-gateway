@@ -2503,13 +2503,15 @@ sign-in and the re-authenticated bearer on the wire, and `test_agents_commands.p
 for the agents commands.
 Startup-path profile cases share `tests/conftest.py`'s profile-bound fake CLI (`auth token`
 serves only the custom-OAuth profile; every other one fails like the credential-less default):
-the relay lookup, the relayed proxy's token provider, the Claude launch's exported
-`OAUTH_TOKEN`, the budget recommendation, the skills refresh, and the provider-service
-resolutions each assert the `--profile` on the token fetch's argv, the Codex web-search overlay
-asserts it on the registered proxy argv, and a warm `ug claude` launch replays a cached policy
-with a verified gateway record so every in-process `auth token` invocation in its log carries the
-launch profile. These are component checks of the subprocess and HTTP boundaries; they
-do not establish live sign-in or gateway latency.
+the relay lookup, the Claude launch's exported `OAUTH_TOKEN`, the budget recommendation, the
+skills refresh, and the provider-service resolutions each assert the `--profile` on the token
+fetch's argv, the Codex web-search overlay asserts it on the registered proxy argv, the relayed
+launch's proxy token provider and the Gemini, Pi, OpenCode, and Kilo config writes assert the
+launch profile reaches their token provider or fetch, the Pi and OpenCode/Kilo auth-helper
+commands assert it on the rendered `auth-token` argv, and a warm `ug claude` launch replays a
+cached policy with a verified gateway record so every in-process `auth token` invocation in its
+log carries the launch profile. These are component checks of the subprocess and HTTP
+boundaries; they do not establish live sign-in or gateway latency.
 Pending-change regressions cover one warning across rechecks, distinct-change warnings,
 retrieval/key-order stability, removal, and clearing after remote/MDM/configure reconciliation.
 Workspace-lock regressions in `test_managed_config.py` and `test_cli.py` refuse foreign workspaces
