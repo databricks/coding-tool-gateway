@@ -163,7 +163,7 @@ def record_revoke_timeout(state, worker, attempt):
         state.with_name(state.name + ".diagnostics.json").write_text(
             json.dumps(diagnostic), encoding="utf-8"
         )
-    except OSError:
+    except Exception:
         pass  # Diagnostic collection must not replace the revocation failure.
 
 

@@ -60,6 +60,11 @@ def deny_frames(event, args):
         raise RuntimeError("private-audit-detail")
 sys.addaudithook(deny_frames)
 record(Path(sys.argv[2]), threading.current_thread(), 1)
+def deny_write(event, args):
+    if event == "open" and str(args[0]).endswith(".diagnostics.json"):
+        raise RuntimeError("private-write-detail")
+sys.addaudithook(deny_write)
+record(Path(sys.argv[2]), threading.current_thread(), 2)
 """,
             str(PAT_SCRIPT),
             str(state),
@@ -76,6 +81,7 @@ record(Path(sys.argv[2]), threading.current_thread(), 1)
     assert data["github_run_id"] is None and data["github_run_attempt"] is None
     assert "private-run-id" not in raw and "9" * 30 not in raw
     assert "private-audit-detail" not in raw + result.stdout + result.stderr
+    assert "private-write-detail" not in raw + result.stdout + result.stderr
 
 
 def test_real_revoke_deadline_preserves_state_and_retains_private_safe_evidence(tmp_path):
