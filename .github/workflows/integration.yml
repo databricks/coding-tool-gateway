@@ -499,7 +499,6 @@ jobs:
       UG_COWORK_RELAY: ${{ matrix.source.relay }}
       # configure selects this lane's MCP service (task-fixture.json mcpService).
       UG_COWORK_MCP: true
-      UG_COWORK_VM_REPRODUCTION: ${{ inputs.onboarding_probe_only && 'ready-before-stop' || '' }}
     steps:
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -507,6 +506,12 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - name: Require cached Python for comparison
+        if: ${{ inputs.onboarding_probe_only }}
+        run: |
+          compgen -G "$RUNNER_TOOL_CACHE/Python/3.12.*/x64.complete" >/dev/null || {
+            echo '::error::Python 3.12 tool cache is missing'; exit 1;
+          }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         id: python
         with:
@@ -525,6 +530,14 @@ jobs:
       - name: Discard partial Node
         if: ${{ steps.cowork-node-cache.outputs.cache-hit != 'true' && steps.cowork-node-cache.outputs.cache-matched-key != '' }}
         run: rm -rf "$RUNNER_TOOL_CACHE/node/22.19.0"
+      - name: Require cached Node for comparison
+        if: ${{ inputs.onboarding_probe_only }}
+        env:
+          NODE_CACHE_HIT: ${{ steps.cowork-node-cache.outputs.cache-hit }}
+        run: |
+          test "$NODE_CACHE_HIT" = true && test -f "$RUNNER_TOOL_CACHE/node/22.19.0/x64.complete" && test -x "$RUNNER_TOOL_CACHE/node/22.19.0/x64/bin/node" || {
+            echo '::error::Pinned Node cache is missing or incomplete'; exit 1;
+          }
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
         with:
           node: 'true'
@@ -547,11 +560,18 @@ jobs:
         if: ${{ steps.cowork-app-cache.outputs.cache-hit != 'true' && steps.cowork-app-cache.outputs.cache-matched-key != '' }}
         run: rm -rf /Applications/Claude.app
       - name: Cache the pinned Claude app
+        id: cowork-archive-cache
         if: ${{ steps.cowork-app-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/Claude.zip
           key: claude-desktop-macos-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}
+      - name: Require cached Desktop for comparison
+        if: ${{ inputs.onboarding_probe_only && steps.cowork-app-cache.outputs.cache-hit != 'true' && steps.cowork-archive-cache.outputs.cache-hit != 'true' }}
+        run: echo '::error::Pinned Claude Desktop app and archive caches are missing' && exit 1
+      - name: Verify cached Desktop archive exists
+        if: ${{ inputs.onboarding_probe_only && steps.cowork-app-cache.outputs.cache-hit != 'true' }}
+        run: test -f "$RUNNER_TEMP/Claude.zip" || { echo '::error::Cached Desktop archive is absent'; exit 1; }
       - name: Install and verify Claude Desktop
         env:
           COWORK_VERIFIED_APP_CACHE_HIT: ${{ steps.cowork-app-cache.outputs.cache-hit }}
@@ -571,11 +591,14 @@ jobs:
           path: ${{ runner.temp }}/cowork-claude-2.1.290
           key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.290
       - name: Install pinned Claude CLI
-        if: ${{ steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.onboarding_probe_only && steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
         run: |
           "$(command -v python)" scripts/ci_npm_install.py "$(command -v npm)" install \
             --prefix "$RUNNER_TEMP/cowork-claude-2.1.290" --save-exact --no-audit --fund=false \
             --registry https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=30000 '@anthropic-ai/claude-code@2.1.290'
+      - name: Require cached Claude CLI for comparison
+        if: ${{ inputs.onboarding_probe_only && steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
+        run: echo '::error::Pinned Claude CLI cache is missing' && exit 1
       - name: Save pinned Claude CLI
         if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -603,7 +626,7 @@ jobs:
         if: ${{ steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-legacy-cache.outputs.cache-matched-key != '' }}
         run: rm -rf "$RUNNER_TEMP/macos-desktop-runtime"
       - name: Initialize desktop runtime
-        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.onboarding_probe_only && steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
         env:
           LEGACY_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-legacy-cache.outputs.cache-hit }}
         run: |
@@ -612,7 +635,7 @@ jobs:
           fi
           PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip install --disable-pip-version-check uv==0.13.5 --index-url https://pypi.org/simple
       - name: Install desktop runtime dependencies
-        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.onboarding_probe_only && steps.cowork-runtime-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true' }}
         run: |
           "$RUNNER_TEMP/macos-desktop-runtime/bin/uv" export --frozen --no-dev --no-emit-project --no-hashes -o "$RUNNER_TEMP/cowork-requirements.txt"
           PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip install \
@@ -623,8 +646,70 @@ jobs:
         with:
           path: ${{ runner.temp }}/macos-desktop-runtime
           key: cowork-runtime-v2-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+      - name: Require cached runtime for comparison
+        if: ${{ inputs.onboarding_probe_only && steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
+        run: echo '::error::Pinned desktop runtime cache is missing' && exit 1
       - name: Install UG checkout
+        if: ${{ !inputs.onboarding_probe_only }}
         run: bash scripts/cowork-inference/macos/install-dependencies.sh
+      - name: Install UG checkout offline
+        if: ${{ inputs.onboarding_probe_only }}
+        run: |
+          runtime="$RUNNER_TEMP/macos-desktop-runtime"
+          "$RUNNER_TEMP/cowork-claude-2.1.290/node_modules/.bin/claude" --version
+          echo "$RUNNER_TEMP/cowork-claude-2.1.290/node_modules/.bin" >> "$GITHUB_PATH"
+          "$runtime/bin/python" -c 'import hatchling, uv_dynamic_versioning' || {
+            echo '::error::Cached runtime lacks the project build backends'; exit 1;
+          }
+          "$runtime/bin/python" -m pip install --no-index --no-deps --no-build-isolation .
+          "$runtime/bin/python" -m pip check
+          echo "UG_COWORK_PYTHON=$runtime/bin/python" >> "$GITHUB_ENV"
+          echo "$runtime/bin" >> "$GITHUB_PATH"
+      - name: Select comparison arm
+        id: comparison
+        if: ${{ inputs.onboarding_probe_only }}
+        run: |
+          case "$GITHUB_RUN_ATTEMPT" in
+            1|3) echo 'ref=434e589751a2ccbb23663600aaf37bd8daa24420' >> "$GITHUB_OUTPUT"
+                 echo 'UG_COWORK_VM_REPRODUCTION=interrupted' >> "$GITHUB_ENV" ;;
+            2|4) echo 'ref=54a98e8552b1f6b254c145766d4156d5e0983508' >> "$GITHUB_OUTPUT"
+                 echo 'UG_COWORK_ROUTING_BOOTSTRAP=true' >> "$GITHUB_ENV"
+                 echo 'UG_COWORK_VM_REPRODUCTION=ready-before-stop' >> "$GITHUB_ENV" ;;
+            *) echo '::error::Comparison is limited to two pairs'; exit 1 ;;
+          esac
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        if: ${{ inputs.onboarding_probe_only }}
+        with:
+          ref: ${{ steps.comparison.outputs.ref }}
+          path: .comparison-source
+          persist-credentials: false
+      - name: Use exact comparison harness
+        id: comparison-source
+        if: ${{ inputs.onboarding_probe_only }}
+        env:
+          COMPARISON_REF: ${{ steps.comparison.outputs.ref }}
+        run: |
+          test "$(git -C .comparison-source rev-parse HEAD)" = "$COMPARISON_REF"
+          mkdir -p "$RUNNER_TEMP/macos-cowork-evidence"
+          paths=(src scripts/cowork-inference tests/integration/utils pyproject.toml uv.lock)
+          git ls-files "${paths[@]}" | sed '/^scripts\/cowork-inference\/validate-comparison.py$/d' | LC_ALL=C sort > "$RUNNER_TEMP/comparison-files"
+          git -C .comparison-source ls-files "${paths[@]}" | LC_ALL=C sort > "$RUNNER_TEMP/comparison-source-files"
+          cmp "$RUNNER_TEMP/comparison-files" "$RUNNER_TEMP/comparison-source-files"
+          while IFS= read -r path; do
+            case "$path" in
+              scripts/cowork-inference/README.md|scripts/cowork-inference/macos/probe.py|scripts/cowork-inference/macos/terminal.py) continue ;;
+            esac
+            cmp "$path" ".comparison-source/$path" || { echo "::error::Runtime source differs: $path"; exit 1; }
+          done < "$RUNNER_TEMP/comparison-files"
+          echo 'Runtime source files verified against selected commit' >> "$RUNNER_TEMP/macos-cowork-evidence/comparison.txt"
+          for name in probe.py terminal.py; do
+            source=".comparison-source/scripts/cowork-inference/macos/$name"
+            target="scripts/cowork-inference/macos/$name"
+            cp "$source" "$target"
+            cmp "$source" "$target"
+            git -C .comparison-source hash-object "scripts/cowork-inference/macos/$name" >> "$RUNNER_TEMP/macos-cowork-evidence/comparison.txt"
+          done
+          printf 'source=%s\nattempt=%s\n' "$COMPARISON_REF" "$GITHUB_RUN_ATTEMPT" >> "$RUNNER_TEMP/macos-cowork-evidence/comparison.txt"
       - *budget-setup-done
       - name: Prepare and assert initial Cowork behavior through macOS Accessibility
         id: cowork-inference
@@ -702,6 +787,24 @@ jobs:
             "$(dirname "$UG_COWORK_PYTHON")/ug" cowork-smart-routing on
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability "$COWORK_CHECK"
+      - name: Capture comparison VM timeline
+        if: ${{ always() && inputs.onboarding_probe_only && steps.comparison-source.outcome == 'success' }}
+        run: |
+          "$UG_COWORK_PYTHON" - <<'PYCODE'
+          import json, os, runpy, sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts/cowork-inference/macos')
+          probe = runpy.run_path('scripts/cowork-inference/macos/probe.py')
+          checkpoint = {'status': 'missing_at_checkpoint', 'offset': 0, 'prefixHash': ''}
+          summary = probe['vm_event_summary'](Path.home() / probe['VM_LOG'], checkpoint)
+          path = Path(os.environ['RUNNER_TEMP']) / 'macos-cowork-evidence' / 'comparison-vm-timeline.json'
+          path.write_text(json.dumps(summary, indent=2))
+          if summary['status'] != 'available' or summary.get('truncated'):
+              raise SystemExit('Comparison VM timeline is unavailable or truncated')
+          PYCODE
+          if [ "$GITHUB_RUN_ATTEMPT" = 2 ] || [ "$GITHUB_RUN_ATTEMPT" = 4 ]; then
+            "$UG_COWORK_PYTHON" scripts/cowork-inference/validate-comparison.py "$RUNNER_TEMP/macos-cowork-evidence"
+          fi
       - name: Stop desktop processes
         id: cowork-stop
         if: always()

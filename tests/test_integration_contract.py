@@ -2654,7 +2654,11 @@ def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
 
     assert checkouts and caches
     for block in checkouts:
-        assert "ref: ${{ inputs.ref || github.sha }}" in block, block
+        if "ref: ${{ steps.comparison.outputs.ref }}" in block:
+            assert "if: ${{ inputs.onboarding_probe_only }}" in block
+            assert "path: .comparison-source" in block
+        else:
+            assert "ref: ${{ inputs.ref || github.sha }}" in block, block
         assert "persist-credentials: false" in block, block
     for block in caches:
         # `enable-cache: false` touches no cache at all, so it is fork-safe too;
@@ -4482,10 +4486,10 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         "ONBOARDING_BASELINE_IN_ROUTING: ${{ inputs.onboarding_probe_only && env.UG_COWORK_VM_REPRODUCTION == 'onboarding' }}"
         in routing
     )
-    assert re.search(
-        r"UG_COWORK_VM_REPRODUCTION: \$\{\{ inputs\.onboarding_probe_only && '(interrupted|onboarding|ready-before-stop)' \|\| '' \}\}",
-        job,
-    )
+    assert "1|3) echo 'ref=434e589751a2ccbb23663600aaf37bd8daa24420'" in job
+    assert "2|4) echo 'ref=54a98e8552b1f6b254c145766d4156d5e0983508'" in job
+    assert "UG_COWORK_VM_REPRODUCTION=interrupted" in job
+    assert "UG_COWORK_ROUTING_BOOTSTRAP=true" in job
     assert "--capability routing-account-bootstrap" in job
     assert "ONBOARDING_PROBE_ONLY: ${{ inputs.onboarding_probe_only }}" in job
     for mode in ("on", "off"):
@@ -4549,6 +4553,28 @@ def test_onboarding_probe_input_runs_only_hosted_cowork_after_security_gate():
     assert "cowork-inference-macos" in gate
     assert 'expected = ["cowork-inference-macos"]' in gate
     assert 'results[job]["result"] != "success"' in gate
+
+
+def test_cowork_comparison_uses_exact_sources_and_offline_dependencies():
+    job = _integration_jobs()["cowork-inference-macos"]
+    selector = job.split("      - name: Select comparison arm\n", 1)[1].split(
+        "      - uses: actions/checkout@", 1
+    )[0]
+    assert "1|3)" in selector and "434e589751a2ccbb23663600aaf37bd8daa24420" in selector
+    assert "2|4)" in selector and "54a98e8552b1f6b254c145766d4156d5e0983508" in selector
+    assert "Comparison is limited to two pairs" in selector
+    assert 'cmp "$source" "$target"' in job
+    assert "git -C .comparison-source rev-parse HEAD" in job
+    for label in ("Python", "Node", "Desktop", "Claude CLI", "runtime"):
+        assert f"Require cached {label} for comparison" in job
+    assert "--no-index --no-deps --no-build-isolation" in job
+    for label in (
+        "Install pinned Claude CLI",
+        "Initialize desktop runtime",
+        "Install desktop runtime dependencies",
+    ):
+        step = job.split(f"      - name: {label}\n", 1)[1].split("      - name: ", 1)[0]
+        assert "!inputs.onboarding_probe_only" in step
 
 
 def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
