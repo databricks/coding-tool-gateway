@@ -147,6 +147,10 @@ def vm_restarts():
         return 0
 
 
+def vm_log_prefix_hash(data):
+    return base64.b64encode(hashlib.sha256(data).digest()).decode()
+
+
 def vm_log_checkpoint(log):
     try:
         with log.open("rb") as source:
@@ -160,7 +164,7 @@ def vm_log_checkpoint(log):
     return {
         "status": "checkpointed",
         "offset": len(data),
-        "prefixHash": base64.b64encode(hashlib.sha256(data).digest()).decode(),
+        "prefixHash": vm_log_prefix_hash(data),
     }
 
 
@@ -192,9 +196,7 @@ def vm_event_summary(log, checkpoint):
         return {"status": "too_large", "events": [], "note": "The VM log exceeded the read limit."}
     offset = checkpoint["offset"]
     if checkpoint["status"] == "checkpointed" and (
-        offset > len(data)
-        or base64.b64encode(hashlib.sha256(data[:offset]).digest()).decode()
-        != checkpoint["prefixHash"]
+        offset > len(data) or vm_log_prefix_hash(data[:offset]) != checkpoint["prefixHash"]
     ):
         return {
             "status": "rotated",
