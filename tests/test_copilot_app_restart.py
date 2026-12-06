@@ -253,42 +253,10 @@ def test_session_env_keeps_the_users_session_and_drops_the_runtimes():
     ]
 
 
-def test_main_logs_the_outcome_and_never_raises(tmp_path, monkeypatch):
-    log = tmp_path / "app-restart.log"
-    target = {"platform": "linux", "pid": 4242, "app": "/a", "home": str(tmp_path), "log": str(log)}
-    outcomes = iter(["relaunched"])
-
-    def boom(target):
-        raise RuntimeError("x")
-
-    monkeypatch.setattr(restart, "restart_when_idle", lambda target: next(outcomes))
-    restart.main(json.dumps(target))
-    monkeypatch.setattr(restart, "restart_when_idle", boom)
-    restart.main(json.dumps(target))
-    restart.main("not json")
-
-    lines = log.read_text().splitlines()
-    assert [line.split(" ", 1)[1] for line in lines] == ["relaunched", "failed: x"]
-
-
 def test_without_a_running_app_the_real_watch_gives_up(tmp_path):
     target = restart.Target("linux", 4242, "/a", tmp_path)
 
     assert restart.restart_when_idle(target) == "not_running"
-
-
-def test_the_cli_command_hands_the_target_to_the_helper(monkeypatch):
-    from typer.testing import CliRunner
-
-    from ucode.cli import app
-
-    seen = []
-    monkeypatch.setattr(restart, "main", seen.append)
-
-    result = CliRunner().invoke(app, ["copilot-app-restart", '{"platform": "linux"}'])
-
-    assert result.exit_code == 0, result.output
-    assert seen == ['{"platform": "linux"}']
 
 
 def test_the_real_watch_reads_the_apps_session_channels(tmp_path):

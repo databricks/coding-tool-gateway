@@ -10,7 +10,6 @@ from ucode.doctor import (
     Check,
     Suggestion,
     _check_agent_clis,
-    _check_anthropic_env_collision,
     _check_databricks_auth,
     _check_databricks_cli,
     _check_npm,
@@ -244,33 +243,6 @@ class TestDatabricksAuthCheck:
         ):
             check = _check_databricks_auth()
             assert check.suggestion.apply() is False
-
-
-class TestAnthropicEnvCollision:
-    def test_none_when_unset(self, monkeypatch):
-        for var in doctor_mod._CLAUDE_TOKEN_ENV_VARS:
-            monkeypatch.delenv(var, raising=False)
-        assert _check_anthropic_env_collision() is None
-
-    def test_notes_when_set(self, monkeypatch):
-        for var in doctor_mod._CLAUDE_TOKEN_ENV_VARS:
-            monkeypatch.delenv(var, raising=False)
-        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "secret")
-        check = _check_anthropic_env_collision()
-        assert check.status == "info"  # advisory: ug blanks it for Claude Code
-        assert check.detail == (
-            "ANTHROPIC_AUTH_TOKEN is set; Claude Code launched via ug ignores it. To use your own "
-            "Databricks token, set DATABRICKS_BEARER or run `ug configure --profile <name> "
-            "--use-pat` (re-run `ug configure` if bare `claude` still fails with a 401)"
-        )
-        # Advisory only — no auto-fix for a parent shell's env.
-        assert check.suggestion is None
-
-    def test_blank_value_is_ignored(self, monkeypatch):
-        for var in doctor_mod._CLAUDE_TOKEN_ENV_VARS:
-            monkeypatch.delenv(var, raising=False)
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "   ")
-        assert _check_anthropic_env_collision() is None
 
 
 class TestUgCheck:

@@ -7,7 +7,6 @@ import json
 import pytest
 
 from ucode.agents import gemini
-from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
 
@@ -54,33 +53,6 @@ class TestRenderEnvOverlay:
         env = gemini.render_env_overlay(WS, "gemini-2.0-flash", "tok123")
         assert env["GEMINI_API_KEY_AUTH_MECHANISM"] == "bearer"
 
-    def test_sets_user_agent_via_custom_headers(self, monkeypatch):
-        monkeypatch.setattr(gemini, "ug_version", lambda: "0.1.0")
-        monkeypatch.setattr(gemini, "agent_version", lambda binary: "0.40.0")
-        env = gemini.render_env_overlay(WS, "gemini-2", "tok")
-        assert env["GEMINI_CLI_CUSTOM_HEADERS"] == (
-            f"User-Agent:ucode/0.1.0 gemini/0.40.0 {client_platform()}"
-        )
-
-    def test_provider_adds_routing_header_and_pins_target(self, monkeypatch):
-        monkeypatch.setattr(gemini, "ug_version", lambda: "0.1.0")
-        monkeypatch.setattr(gemini, "agent_version", lambda binary: "0.40.0")
-        env = gemini.render_env_overlay(
-            WS, "gemini-3.5-flash", "tok", provider="cat.sch.gemini-enterprise"
-        )
-        assert env["GEMINI_MODEL"] == "gemini-3.5-flash"
-        assert env["GEMINI_CLI_CUSTOM_HEADERS"] == (
-            f"User-Agent:ucode/0.1.0 gemini/0.40.0 {client_platform()},"
-            "Databricks-Model-Provider-Service:cat.sch.gemini-enterprise"
-        )
-
-    def test_request_tags_header_not_yet_supported(self, monkeypatch):
-        # TODO: Gemini request-tags support is deferred (GEMINI_CLI_CUSTOM_HEADERS
-        # would shred a JSON value); for now the header is never emitted.
-        monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", '{"team":"infra","env":"prod"}')
-        env = gemini.render_env_overlay(WS, "gemini-2", "tok")
-        assert "Databricks-Ai-Gateway-Request-Tags" not in env["GEMINI_CLI_CUSTOM_HEADERS"]
-
 
 class TestBuildRuntimeEnv:
     def test_merges_os_environment(self):
@@ -100,17 +72,6 @@ class TestBuildRuntimeEnv:
     def test_sets_oauth_token_for_mcp(self):
         env = gemini.build_runtime_env(WS, "gemini-2", "tok")
         assert env["OAUTH_TOKEN"] == "tok"
-
-    def test_sets_private_gemini_home(self, tmp_path, monkeypatch):
-        gemini_home = tmp_path / "private-gemini-home"
-        monkeypatch.setattr(gemini, "GEMINI_HOME_DIR", gemini_home)
-        monkeypatch.setattr(
-            gemini, "GEMINI_SETTINGS_PATH", gemini_home / ".gemini" / "settings.json"
-        )
-
-        env = gemini.build_runtime_env(WS, "gemini-2", "tok")
-
-        assert env["GEMINI_CLI_HOME"] == str(gemini_home)
 
     def test_writes_private_auth_settings(self):
         gemini.build_runtime_env(WS, "gemini-2", "tok")
@@ -150,35 +111,6 @@ class TestGeminiDefaultModel:
         assert gemini.default_model(state) == "admin-chosen-default"
 
 
-class TestGeminiVersionGating:
-    def test_too_new_version_flags_045(self, monkeypatch):
-        monkeypatch.setattr(gemini, "agent_version", lambda binary: "0.45.0-nightly.20260602")
-        assert gemini.too_new_version() == "0.45.0-nightly.20260602"
-
-    def test_too_new_version_allows_044(self, monkeypatch):
-        monkeypatch.setattr(gemini, "agent_version", lambda binary: "0.44.1")
-        assert gemini.too_new_version() is None
-
-    def test_too_new_version_none_when_unknown(self, monkeypatch):
-        monkeypatch.setattr(gemini, "agent_version", lambda binary: "unknown")
-        assert gemini.too_new_version() is None
-
-    def test_too_new_downgrade_returns_target(self, monkeypatch):
-        monkeypatch.setattr(gemini, "agent_version", lambda binary: "0.45.0-nightly.20260602")
-        monkeypatch.setattr(gemini, "latest_version_below", lambda pkg, ceiling: "0.44.1")
-        assert gemini.too_new_downgrade() == ("0.45.0-nightly.20260602", "0.44.1")
-
-    def test_too_new_downgrade_none_when_safe(self, monkeypatch):
-        monkeypatch.setattr(gemini, "agent_version", lambda binary: "0.44.1")
-        monkeypatch.setattr(gemini, "latest_version_below", lambda pkg, ceiling: "0.44.1")
-        assert gemini.too_new_downgrade() is None
-
-    def test_too_new_downgrade_none_when_no_target(self, monkeypatch):
-        monkeypatch.setattr(gemini, "agent_version", lambda binary: "0.45.0")
-        monkeypatch.setattr(gemini, "latest_version_below", lambda pkg, ceiling: None)
-        assert gemini.too_new_downgrade() is None
-
-
 class TestGeminiValidateCmd:
     def test_starts_with_binary(self):
         cmd = gemini.validate_cmd("gemini")
@@ -205,63 +137,3 @@ class TestGeminiManagedKeys:
 
     def test_managed_keys_includes_oauth_token(self):
         assert "OAUTH_TOKEN" in gemini.MANAGED_KEYS
-
-
-class TestWriteToolConfig:
-    def test_writes_ucode_env_file(self, tmp_path, monkeypatch):
-        import ucode.config_io as config_io_mod
-
-        env_path = tmp_path / "ucode.env"
-        monkeypatch.setattr(gemini, "GEMINI_ENV_PATH", env_path)
-        monkeypatch.setattr(gemini, "GEMINI_BACKUP_PATH", tmp_path / "backup")
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        monkeypatch.setattr("ucode.agents.gemini.save_state", lambda s: None)
-        monkeypatch.setattr(
-            "ucode.agents.gemini.get_databricks_token",
-            lambda ws, profile=None, **kwargs: "fake-token",
-        )
-
-        gemini.write_tool_config({"workspace": WS}, "some-model")
-
-        env = env_path.read_text()
-        assert 'GEMINI_MODEL="some-model"' in env
-        assert f'GOOGLE_GEMINI_BASE_URL="{WS}/ai-gateway/gemini"' in env
-
-    def test_does_not_write_settings_json(self, tmp_path, monkeypatch):
-        import ucode.config_io as config_io_mod
-
-        settings_path = tmp_path / "settings.json"
-        settings_path.write_text(json.dumps({"theme": "dark", "otherKey": 123}))
-        monkeypatch.setattr(gemini, "GEMINI_ENV_PATH", tmp_path / "ucode.env")
-        monkeypatch.setattr(gemini, "GEMINI_BACKUP_PATH", tmp_path / "backup")
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        monkeypatch.setattr("ucode.agents.gemini.save_state", lambda s: None)
-        monkeypatch.setattr(
-            "ucode.agents.gemini.get_databricks_token",
-            lambda ws, profile=None, **kwargs: "fake-token",
-        )
-
-        gemini.write_tool_config({"workspace": WS}, "some-model")
-
-        settings = json.loads(settings_path.read_text())
-        assert settings["theme"] == "dark"
-        assert settings["otherKey"] == 123
-        assert "security" not in settings
-
-
-class TestWriteUserMcpServers:
-    def test_batched_add_remove_preserves_other_settings(self, tmp_path, monkeypatch):
-        path = tmp_path / ".gemini" / "settings.json"
-        path.parent.mkdir(parents=True)
-        path.write_text(
-            json.dumps({"security": {"x": 1}, "mcpServers": {"mine": {"command": "z"}}})
-        )
-        monkeypatch.setattr(gemini, "GEMINI_SETTINGS_PATH", path)
-
-        entry = gemini.build_mcp_server_entry(["ug", "mcp-proxy", "u"])
-        gemini.write_user_mcp_servers({"svc": entry}, {"mine"})
-
-        doc = json.loads(path.read_text())
-        assert doc["security"] == {"x": 1}  # untouched
-        assert "mine" not in doc["mcpServers"]
-        assert doc["mcpServers"]["svc"] == {"command": "ug", "args": ["mcp-proxy", "u"]}

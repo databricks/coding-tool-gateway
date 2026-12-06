@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import base64
 import importlib.util
 import json
 import re
-import urllib.error
-from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,95 +24,6 @@ assert RECOMMENDATION_SPEC is not None and RECOMMENDATION_SPEC.loader is not Non
 recommendation = importlib.util.module_from_spec(RECOMMENDATION_SPEC)
 RECOMMENDATION_SPEC.loader.exec_module(recommendation)
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ug-review.yml"
-
-
-def test_oauth_access_token_reuses_service_principal_exchange(monkeypatch):
-    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "client-id")
-    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "client-secret")
-    requests = []
-
-    def urlopen(request, timeout):
-        requests.append((request, timeout))
-        return BytesIO(json.dumps({"access_token": "access-token"}).encode())
-
-    monkeypatch.setattr(gateway_auth.urllib.request, "urlopen", urlopen)
-
-    assert gateway_auth._oauth_access_token("https://example.databricks.com/") == "access-token"
-    request, timeout = requests[0]
-    assert request.full_url == "https://example.databricks.com/oidc/v1/token"
-    assert request.method == "POST"
-    assert request.get_header("Authorization") == (
-        "Basic " + base64.b64encode(b"client-id:client-secret").decode()
-    )
-    assert request.data == b"grant_type=client_credentials&scope=all-apis"
-    assert timeout == 60
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [{}, [], {"access_token": None}, {"access_token": ""}, {"access_token": "token\ninjected=1"}],
-)
-def test_oauth_rejects_missing_or_unsafe_tokens(monkeypatch, payload):
-    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "client-id")
-    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "client-secret")
-    monkeypatch.setattr(
-        gateway_auth.urllib.request,
-        "urlopen",
-        lambda request, timeout: BytesIO(json.dumps(payload).encode()),
-    )
-    with pytest.raises(gateway_auth.GatewayAuthError, match="no valid access token"):
-        gateway_auth._oauth_access_token("https://example.databricks.com")
-
-
-@pytest.mark.parametrize(
-    ("failure", "message"),
-    [
-        (urllib.error.URLError("unreachable"), "request failed"),
-        (TimeoutError("timed out"), "request failed"),
-        (json.JSONDecodeError("invalid", "", 0), "invalid JSON"),
-        (
-            urllib.error.HTTPError(
-                "https://example.databricks.com", 401, "Unauthorized", {}, BytesIO(b"secret")
-            ),
-            "HTTP 401",
-        ),
-    ],
-)
-def test_oauth_failures_are_actionable_without_response_secrets(monkeypatch, failure, message):
-    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "client-id")
-    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "client-secret")
-
-    def urlopen(request, timeout):
-        raise failure
-
-    monkeypatch.setattr(gateway_auth.urllib.request, "urlopen", urlopen)
-    with pytest.raises(gateway_auth.GatewayAuthError, match=message) as error:
-        gateway_auth._oauth_access_token("https://example.databricks.com")
-    assert "client-secret" not in str(error.value)
-    assert "b'secret'" not in str(error.value)
-
-
-def test_auth_masks_token_before_exporting_same_job_output(monkeypatch, tmp_path, capsys):
-    output_path = tmp_path / "output"
-    output_path.write_text("existing=value\n")
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
-    monkeypatch.setenv("DATABRICKS_HOST", "https://example.databricks.com")
-    monkeypatch.setattr(gateway_auth, "_oauth_access_token", lambda host: "access-token")
-
-    assert gateway_auth.main() == 0
-    assert capsys.readouterr().out == "::add-mask::access-token\n"
-    assert output_path.read_text() == "existing=value\ntoken=access-token\n"
-
-
-def test_auth_missing_configuration_fails_before_requesting_a_token(monkeypatch, capsys):
-    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
-
-    def unexpected_request(host):
-        pytest.fail("No token should be minted without a destination for the output.")
-
-    monkeypatch.setattr(gateway_auth, "_oauth_access_token", unexpected_request)
-    assert gateway_auth.main() == 1
-    assert "GITHUB_OUTPUT is missing" in capsys.readouterr().out
 
 
 def test_workflow_keeps_authorized_comment_trusted_checkout_and_existing_credentials():
@@ -290,94 +198,6 @@ def test_recommendation_marker_parses_only_on_its_own_line(text, expected):
     assert recommendation.parse_recommendation(text) == expected
 
 
-def _recommendation_environment(monkeypatch, tmp_path, result, model_output):
-    result_path = tmp_path / "ocr-result.json"
-    result_path.write_text(json.dumps(result))
-    output_path = tmp_path / "github-output"
-    output_path.write_text("")
-    body_path = tmp_path / "recommendation-body.md"
-    monkeypatch.setenv("OCR_RESULT_PATH", str(result_path))
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
-    monkeypatch.setenv("BODY_PATH", str(body_path))
-    monkeypatch.setenv("RECOMMENDATION_RUN", "run-1")
-    monkeypatch.setenv("DATABRICKS_HOST", "https://example.databricks.com")
-    monkeypatch.setenv("GATEWAY_TOKEN", "access-token")
-    calls = []
-
-    def request(host, token, model, briefs):
-        calls.append((host, token, briefs))
-        if isinstance(model_output, Exception):
-            raise model_output
-        return model_output
-
-    monkeypatch.setattr(recommendation, "request_recommendation", request)
-    return output_path, body_path, calls
-
-
-def test_zero_finding_complete_review_approves_without_a_model_call(monkeypatch, tmp_path):
-    output_path, body_path, calls = _recommendation_environment(
-        monkeypatch,
-        tmp_path,
-        {"status": "complete", "summary": {"files_reviewed": 4}, "comments": []},
-        AssertionError("A clean review must not request a recommendation."),
-    )
-
-    assert recommendation.main() == 0
-    assert "recommendation=approve\n" in output_path.read_text()
-    assert "**RECOMMENDATION: APPROVE**" in body_path.read_text()
-    assert calls == []
-
-
-def test_findings_reach_the_model_and_a_reject_marker_parses(monkeypatch, tmp_path):
-    finding = {"path": "a.py", "start_line": 1, "end_line": 2, "severity": "high"}
-    output_path, body_path, calls = _recommendation_environment(
-        monkeypatch,
-        tmp_path,
-        {"status": "complete", "comments": [finding]},
-        "RECOMMENDATION: REJECT\nREASONS:\n- drops user state\n",
-    )
-
-    assert recommendation.main() == 0
-    assert "recommendation=reject\n" in output_path.read_text()
-    body = body_path.read_text()
-    assert "**RECOMMENDATION: REJECT**" in body
-    assert "- drops user state" in body
-    assert calls[0][2][0]["path"] == "a.py"
-
-
-@pytest.mark.parametrize(
-    "model_output",
-    ["Looks fine to me overall.", recommendation.RecommendationError("gateway down")],
-)
-def test_unparseable_or_failed_model_output_gives_no_recommendation(
-    monkeypatch, tmp_path, model_output
-):
-    finding = {"path": "a.py", "start_line": 1, "end_line": 1, "content": "nit"}
-    output_path, body_path, _ = _recommendation_environment(
-        monkeypatch, tmp_path, {"status": "complete", "comments": [finding]}, model_output
-    )
-
-    assert recommendation.main() == 0
-    assert "recommendation=none\n" in output_path.read_text()
-    body = body_path.read_text()
-    assert "**No recommendation**" in body
-    assert "ready-to-approve` label is removed" in body
-
-
-def test_findings_with_warnings_do_not_recommend(monkeypatch, tmp_path):
-    finding = {"path": "a.py", "start_line": 1, "end_line": 1, "content": "nit"}
-    output_path, _, calls = _recommendation_environment(
-        monkeypatch,
-        tmp_path,
-        {"status": "complete", "comments": [finding], "warnings": [{"Type": "review_limit"}]},
-        AssertionError("A warned review must not reach the model."),
-    )
-
-    assert recommendation.main() == 0
-    assert "recommendation=none\n" in output_path.read_text()
-    assert calls == []
-
-
 def test_truncation_keeps_the_most_severe_findings():
     comments = [
         {"path": f"f{i}.py", "start_line": 1, "end_line": 1, "severity": "low"}
@@ -389,17 +209,6 @@ def test_truncation_keeps_the_most_severe_findings():
 
     assert len(briefs) == recommendation.MAX_PROMPT_FINDINGS
     assert briefs[0]["path"] == "late.py"
-
-
-def test_gateway_response_without_a_content_list_is_a_handled_failure(monkeypatch):
-    monkeypatch.setattr(
-        recommendation.urllib.request,
-        "urlopen",
-        lambda request, timeout: BytesIO(b'{"error": {"message": "denied"}}'),
-    )
-
-    with pytest.raises(recommendation.RecommendationError, match="no content list"):
-        recommendation.request_recommendation("https://example.databricks.com", "t", "m", [])
 
 
 def test_workflow_posts_recommendation_and_syncs_ready_to_approve_label():

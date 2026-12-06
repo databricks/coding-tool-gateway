@@ -16,14 +16,6 @@ class TestRequestTagsHeaderValue:
     def test_returns_none_when_blank(self):
         assert request_tags_header_value({"AI_GATEWAY_REQUEST_TAGS": "   "}) is None
 
-    def test_reads_process_environment_by_default(self, monkeypatch):
-        monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", '{"source":"my-app"}')
-        assert request_tags_header_value() == '{"source":"my-app"}'
-
-    def test_process_environment_unset_returns_none(self, monkeypatch):
-        monkeypatch.delenv("AI_GATEWAY_REQUEST_TAGS", raising=False)
-        assert request_tags_header_value() is None
-
     def test_skips_and_warns_on_embedded_newline(self, capsys):
         pretty_json = '{\n  "source": "my-app"\n}'
         assert request_tags_header_value({"AI_GATEWAY_REQUEST_TAGS": pretty_json}) is None

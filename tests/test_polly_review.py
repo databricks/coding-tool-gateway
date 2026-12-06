@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-import json
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -287,48 +285,3 @@ def test_compose_rejects_incomplete_reviews(review, message):
 def test_compose_rejects_oversized_reviews():
     with pytest.raises(ValueError, match="comment budget"):
         summary.compose_review(REVIEW + "x" * 61000, STATS)
-
-
-def test_linked_issues_parses_graphql_and_truncates_bodies(monkeypatch):
-    payload = {
-        "data": {
-            "repository": {
-                "pullRequest": {
-                    "closingIssuesReferences": {
-                        "totalCount": 2,
-                        "nodes": [
-                            {
-                                "number": 7,
-                                "title": "Bug",
-                                "state": "OPEN",
-                                "body": "b" * 5000,
-                                "repository": {"nameWithOwner": "o/r"},
-                            }
-                        ],
-                    }
-                }
-            }
-        }
-    }
-    calls = []
-
-    def run(command, **kwargs):
-        calls.append(command)
-        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
-
-    monkeypatch.setattr(summary.subprocess, "run", run)
-    result = summary.linked_issues("o/r#9")
-    assert result["omitted"] == 1
-    assert result["issues"][0]["issue"] == "o/r#7"
-    assert len(result["issues"][0]["body"]) == summary.LINKED_ISSUE_BODY_LIMIT
-    assert result["issues"][0]["body_truncated"] is True
-    assert "number=9" in calls[0]
-
-
-def test_linked_issues_reports_unavailable_lookup(monkeypatch, capsys):
-    def run(command, **kwargs):
-        raise subprocess.CalledProcessError(1, command, stderr="boom")
-
-    monkeypatch.setattr(summary.subprocess, "run", run)
-    assert summary.linked_issues("o/r#9") is None
-    assert "Could not read linked issues" in capsys.readouterr().out

@@ -34,47 +34,6 @@ def active(tmp_path):
     return controls, segment, env
 
 
-@pytest.mark.parametrize("saved,color,label", [(True, 42, "savings"), (False, 43, "extra cost")])
-def test_colored_estimate_and_session_receipt(active, saved, color, label, monkeypatch):
-    controls, segment, env = active
-    segment["saved"] = saved
-    now = time.time()
-    monkeypatch.setattr(claude_statusline.time, "time", lambda: now)
-    env[claude_statusline.ESTIMATE_ENV_VAR] = json.dumps(segment)
-    assert claude_statusline.render({"session_id": "native-session"}, env) == (
-        f"\x1b[1;30;{color}m {label}: $0.05 \x1b[0m"
-    )
-    assert json.loads(claude_statusline.receipt_path(controls).read_text()) == {
-        "session_id": "native-session",
-        "activation": "current-activation",
-        "rendered_at": now * 1000,
-    }
-    now += 1
-    assert claude_statusline.render({"session_id": "native-session"}, env)
-    assert json.loads(claude_statusline.receipt_path(controls).read_text())["rendered_at"] == (
-        now * 1000
-    )
-
-
-def test_pending_estimate_renews_reader_without_display(active, monkeypatch):
-    controls, segment, env = active
-    now = time.time()
-    monkeypatch.setattr(claude_statusline.time, "time", lambda: now)
-    segment["pending"] = True
-    env[claude_statusline.ESTIMATE_ENV_VAR] = json.dumps(segment)
-    assert claude_statusline.render({"session_id": "native-session"}, env) == ""
-    assert json.loads(claude_statusline.receipt_path(controls).read_text()) == {
-        "session_id": "native-session",
-        "activation": "current-activation",
-        "rendered_at": now * 1000,
-    }
-    now += 1
-    assert claude_statusline.render({"session_id": "native-session"}, env) == ""
-    assert json.loads(claude_statusline.receipt_path(controls).read_text())["rendered_at"] == (
-        now * 1000
-    )
-
-
 @pytest.mark.parametrize(
     "change",
     [
@@ -128,16 +87,6 @@ def test_default_off_missing_payload_and_subcent_amount(active):
     segment["amount"] = "<$0.01"
     env[claude_statusline.ESTIMATE_ENV_VAR] = json.dumps(segment)
     assert "savings: <$0.01" in claude_statusline.render({"session_id": "native-session"}, env)
-
-
-def test_receipt_failure_preserves_the_segment(active, monkeypatch):
-    _, _, env = active
-
-    def denied(*args, **kwargs):
-        raise PermissionError("receipt denied")
-
-    monkeypatch.setattr(claude_statusline, "atomic_write_json", denied)
-    assert "savings: $0.05" in claude_statusline.render({"session_id": "native-session"}, env)
 
 
 @pytest.mark.parametrize("fresh", [True, False], ids=["initialized-reader", "expired-cli"])

@@ -28,12 +28,10 @@ def test_bearer_fixture_restores_inherited_environment(inherited):
             "assert result == 0; "
             "assert os.environ.get('DATABRICKS_BEARER') == before, 'fixture leaked bearer state'",
             str(
-                tests_dir / "test_databricks.py::TestApplyPatEnvironment::test_existing_bearer_wins"
-            ),
-            str(
                 tests_dir
-                / "test_databricks.py::TestApplyPatEnvironment::test_exports_bearer_for_use_pat_state"
+                / "test_cli.py::TestAuthTokenCommand::test_host_and_profile_override_state"
             ),
+            str(tests_dir / "test_cli.py::TestAuthTokenCommand::test_force_refresh_is_forwarded"),
         ],
         cwd=tests_dir.parent,
         env=env,

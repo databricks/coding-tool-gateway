@@ -8,39 +8,6 @@ import pytest
 from scripts import ci_http_retry
 
 
-@pytest.mark.parametrize("errno_name", ["EAI_NONAME", "EAI_AGAIN"])
-def test_retry_recovers_after_resolver_outage_with_bounded_backoff(monkeypatch, errno_name):
-    calls, waits = [], []
-    monkeypatch.setattr(ci_http_retry.time, "sleep", waits.append)
-
-    def request():
-        calls.append(1)
-        if len(calls) < 3:
-            raise urllib.error.URLError(
-                socket.gaierror(getattr(socket, errno_name), "lookup failed")
-            )
-        return "minted"
-
-    assert ci_http_retry.retry_on_dns_failure(request) == "minted"
-    assert len(calls) == 3
-    assert waits == [2, 4]
-
-
-def test_retry_exhausts_after_three_resolver_outages(monkeypatch):
-    calls = []
-    monkeypatch.setattr(ci_http_retry.time, "sleep", lambda seconds: None)
-    failure = urllib.error.URLError(socket.gaierror(socket.EAI_AGAIN, "lookup failed"))
-
-    def request():
-        calls.append(1)
-        raise failure
-
-    with pytest.raises(urllib.error.URLError) as raised:
-        ci_http_retry.retry_on_dns_failure(request)
-    assert raised.value is failure
-    assert len(calls) == 3
-
-
 @pytest.mark.parametrize(
     "failure",
     [

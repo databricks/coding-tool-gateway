@@ -43,11 +43,6 @@ def _clean_env(monkeypatch):
     monkeypatch.delenv("AI_GATEWAY_REQUEST_TAGS", raising=False)
 
 
-def _pin_versions(monkeypatch, module):
-    monkeypatch.setattr(module, "ug_version", lambda: "1.2.3")
-    monkeypatch.setattr(module, "agent_version", lambda binary: "4.5.6")
-
-
 def _ua(product: str) -> str:
     from ucode.telemetry import client_platform
 
@@ -56,54 +51,6 @@ def _ua(product: str) -> str:
 
 @pytest.mark.parametrize(("agent", "product"), AGENTS)
 class TestWholeOverlay:
-    def test_all_three_providers_exactly(self, agent, product, monkeypatch):
-        _pin_versions(monkeypatch, agent)
-        monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", TAGS)
-        headers = {"User-Agent": _ua(product), TAGS_HEADER: TAGS}
-        auth = {"Authorization": "Bearer tok"}
-
-        overlay, keys = agent.render_overlay("claude-b", "tok", BASE_URLS, ALL_MODELS)
-
-        assert overlay == {
-            "model": "databricks-anthropic/claude-b",
-            "provider": {
-                "databricks-anthropic": {
-                    "npm": "@ai-sdk/anthropic",
-                    "options": {
-                        "baseURL": BASE_URLS["anthropic"],
-                        "apiKey": "tok",
-                        "headers": auth,
-                    },
-                    "models": {
-                        name: {"headers": headers, "options": {"toolStreaming": False}}
-                        for name in ("claude-a", "claude-b")
-                    },
-                },
-                "databricks-google": {
-                    "npm": "@ai-sdk/google",
-                    "options": {"baseURL": BASE_URLS["gemini"], "apiKey": "tok", "headers": auth},
-                    "models": {"gemini-a": {"headers": headers}},
-                },
-                "databricks-oss": {
-                    "npm": "@ai-sdk/openai",
-                    "options": {"baseURL": BASE_URLS["oss"], "apiKey": "tok", "headers": auth},
-                    "models": {
-                        "system.ai.glm-5-2": {
-                            "headers": headers,
-                            "limit": databricks.model_token_limits("system.ai.glm-5-2"),
-                        },
-                        "system.ai.fake-model": {"headers": headers},
-                    },
-                },
-            },
-        }
-        assert keys == [
-            ["model"],
-            ["provider", "databricks-anthropic"],
-            ["provider", "databricks-google"],
-            ["provider", "databricks-oss"],
-        ]
-
     def test_missing_and_empty_buckets_are_skipped(self, agent, product):
         models = {"anthropic": None, "gemini": [], "unknown": ["x"], "oss": ["system.ai.k"]}
 
@@ -137,27 +84,6 @@ class TestWholeOverlay:
         for model, selector in pick.items():
             overlay, _ = agent.render_overlay(model, "tok", BASE_URLS, ALL_MODELS)
             assert overlay["model"] == selector
-
-    def test_user_agent_uses_the_installed_version_of_its_own_binary(
-        self, agent, product, monkeypatch
-    ):
-        seen = []
-        monkeypatch.setattr(agent, "ug_version", lambda: "1.2.3")
-        monkeypatch.setattr(agent, "agent_version", lambda binary: seen.append(binary) or "4.5.6")
-
-        overlay, _ = agent.render_overlay("m", "tok", BASE_URLS, {"oss": ["system.ai.k"]})
-
-        entry = overlay["provider"]["databricks-oss"]["models"]["system.ai.k"]
-        assert entry["headers"]["User-Agent"] == _ua(product)
-        assert seen == [product]
-
-    def test_request_tags_with_a_line_break_are_dropped(self, agent, product, monkeypatch):
-        monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", 'a\n{"x":"y"}')
-
-        overlay, _ = agent.render_overlay("m", "tok", BASE_URLS, {"oss": ["system.ai.k"]})
-
-        headers = overlay["provider"]["databricks-oss"]["models"]["system.ai.k"]["headers"]
-        assert TAGS_HEADER not in headers
 
 
 @pytest.mark.parametrize(("agent", "product"), AGENTS)

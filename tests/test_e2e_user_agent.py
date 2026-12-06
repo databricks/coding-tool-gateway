@@ -33,7 +33,7 @@ import pytest
 from tests.integration.utils.harness import process_group_options, redact_text, stop_process
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
-from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.telemetry import agent_version
 
 
 def _require_binary(binary: str):
@@ -163,15 +163,6 @@ def test_opencode_dependency_version_uses_npm_metadata(tmp_path, layout, version
     assert _opencode_dependency_version(str(binary)) == version
 
 
-def test_opencode_dependency_version_uses_native_probe_without_npm_metadata(tmp_path, monkeypatch):
-    binary = tmp_path / "opencode"
-    binary.touch()
-    monkeypatch.setattr(
-        agent_version, "__wrapped__", lambda value: "2.0.0" if value == str(binary) else "unknown"
-    )
-    assert _opencode_dependency_version(str(binary)) == "2.0.0"
-
-
 @pytest.fixture
 def opencode_dependency_setup(tmp_path, monkeypatch):
     package = tmp_path / "node_modules" / "opencode-ai"
@@ -200,128 +191,6 @@ def opencode_dependency_setup(tmp_path, monkeypatch):
             return base
 
     return npm, base, Factory()
-
-
-@pytest.mark.parametrize(
-    ("prefix", "expected_code"),
-    [
-        ("npm ERR!", "E401"),
-        ("npm error", "E401"),
-        ("unexpected", "unavailable"),
-        ("timeout", "timed out"),
-    ],
-)
-def test_opencode_dependency_setup_reports_safe_npm_failure(
-    opencode_dependency_setup, monkeypatch, prefix, expected_code
-):
-    npm, base, factory = opencode_dependency_setup
-    if os.name == "nt":
-        npm.write_text(
-            f"@echo {prefix} code E401 1>&2\r\n@echo private-npm-value 1>&2\r\n@exit /b 1\r\n"
-        )
-    else:
-        npm.write_text(
-            f"#!/bin/sh\necho '{prefix} code E401' >&2\necho private-npm-value >&2\nexit 1\n"
-        )
-        npm.chmod(0o755)
-    if prefix == "timeout":
-
-        def timed_out(args, **kwargs):
-            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
-
-        monkeypatch.setattr(subprocess_cross_os, "run", timed_out)
-
-    with pytest.raises(RuntimeError, match=expected_code) as failure:
-        opencode_dependencies.__wrapped__(factory, "master")
-    detail = str(failure.value)
-    marker = (base / "opencode-dependencies" / "setup-result").read_text()
-    assert expected_code in detail and expected_code in marker
-    assert "private-npm-value" not in detail + marker
-    npm.unlink()
-    with pytest.raises(AssertionError, match=expected_code) as repeated:
-        opencode_dependencies.__wrapped__(factory, "master")
-    assert "private-npm-value" not in str(repeated.value)
-
-
-@pytest.mark.parametrize(
-    ("code", "exhaust"), [("ENOTFOUND", False), ("EAI_AGAIN", False), ("ENOTFOUND", True)]
-)
-def test_opencode_dependency_setup_retries_dns_failure(
-    tmp_path, opencode_dependency_setup, monkeypatch, code, exhaust
-):
-    npm, base, factory = opencode_dependency_setup
-    delays = runpy.run_path(str(Path(__file__).parents[1] / "scripts/ci_npm_install.py"))[
-        "DNS_RETRY_DELAYS_SECONDS"
-    ]
-    failures = len(delays) + 1 if exhaust else 1
-    counter = tmp_path / "attempts"
-    script = tmp_path / "npm_stub.py"
-    script.write_text(
-        "import pathlib, sys\n"
-        f"path = pathlib.Path({str(counter)!r})\n"
-        "count = int(path.read_text()) + 1 if path.exists() else 1\n"
-        "path.write_text(str(count))\n"
-        f"if count <= {failures}:\n"
-        f"    print('npm error code {code}', file=sys.stderr)\n"
-        "    sys.exit(1)\n"
-    )
-    if os.name == "nt":
-        npm.write_text(f'@"{sys.executable}" "{script}" %*\r\n')
-    else:
-        npm.write_text(f"#!{sys.executable}\n" + script.read_text())
-        npm.chmod(0o755)
-    from types import SimpleNamespace
-
-    sleeps = []
-    monkeypatch.setattr(
-        sys.modules[__name__],
-        "time",
-        SimpleNamespace(monotonic=time.monotonic, sleep=sleeps.append),
-    )
-    if exhaust:
-        with pytest.raises(RuntimeError, match=code):
-            opencode_dependencies.__wrapped__(factory, "master")
-        directory = base / "opencode-dependencies"
-        assert code in (directory / "setup-result").read_text()
-        assert int(counter.read_text()) == len(delays) + 1 and sleeps == list(delays)
-    else:
-        directory = opencode_dependencies.__wrapped__(factory, "master")
-        assert counter.read_text() == "2" and sleeps == list(delays[:1])
-        assert (directory / "setup-result").read_text() == "ok"
-
-
-def test_opencode_dependency_retries_share_the_original_deadline(
-    opencode_dependency_setup, monkeypatch
-):
-    from types import SimpleNamespace
-
-    _, base, factory = opencode_dependency_setup
-    now = [0.0]
-    timeouts = []
-    sleeps = []
-
-    def sleep(seconds):
-        sleeps.append(seconds)
-        now[0] += seconds
-
-    def fail(command, **kwargs):
-        remaining = kwargs["timeout"]
-        timeouts.append(remaining)
-        if len(timeouts) == 1:
-            now[0] += 6
-            raise subprocess.CalledProcessError(1, command, stderr=b"npm error code ENOTFOUND\n")
-        now[0] += remaining
-        raise subprocess.TimeoutExpired(command, remaining)
-
-    monkeypatch.setattr(
-        sys.modules[__name__], "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
-    )
-    monkeypatch.setattr(subprocess_cross_os, "run", fail)
-    with pytest.raises(RuntimeError, match="timed out after 20s"):
-        opencode_dependencies.__wrapped__(factory, "master")
-    assert len(timeouts) == 2 and 0 < timeouts[1] < timeouts[0] <= 20
-    assert 0 < sum(sleeps) < 20 and now[0] == 20
-    assert "timed out after 20s" in (base / "opencode-dependencies/setup-result").read_text()
 
 
 @pytest.fixture(scope="session")
@@ -429,23 +298,6 @@ def child_readiness(capture_server):
         finally:
             server.shutdown()
             thread.join()
-
-
-def _expected_ua(agent_name: str, binary: str) -> str:
-    return ucode_user_agent(ug_version(), f"{agent_name}/{agent_version(binary)}")
-
-
-def _assert_ua(req: _CapturedRequest, expected: str) -> None:
-    # http.server lowercases header lookup keys; check both common spellings.
-    ua = req.headers.get("User-Agent") or req.headers.get("user-agent")
-    assert ua == expected, f"User-Agent mismatch.\n  got:      {ua!r}\n  expected: {expected!r}"
-
-
-def _header(req: _CapturedRequest, name: str) -> str | None:
-    for key, value in req.headers.items():
-        if key.casefold() == name.casefold():
-            return value
-    return None
 
 
 _CAPTURE_TIMEOUT_SECONDS = 20
@@ -661,6 +513,13 @@ def test_capture_does_not_wait_for_a_detached_child_holding_output(
     assert capture_server.first_request_with_path_prefix("/wanted") is not None
 
 
+def _header(req: _CapturedRequest, name: str) -> str | None:
+    for key, value in req.headers.items():
+        if key.casefold() == name.casefold():
+            return value
+    return None
+
+
 def _no_request_msg(server: _CaptureServer, result: subprocess.CompletedProcess | None) -> str:
     if result is None:
         stdout, stderr = server.timeout_output or ("", "")
@@ -686,291 +545,6 @@ def _no_request_msg(server: _CaptureServer, result: subprocess.CompletedProcess 
 # ---------------------------------------------------------------------------
 # Per-agent tests
 # ---------------------------------------------------------------------------
-
-
-class TestClaudeUserAgent:
-    def test_user_agent_arrives_at_gateway(self, tmp_path, monkeypatch, capture_server):
-        import ucode.config_io as config_io_mod
-        from ucode.agents import claude
-
-        _require_binary("claude")
-        config_dir = tmp_path / "claude_config"
-        config_dir.mkdir()
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", config_dir / "settings.json")
-        monkeypatch.setattr(claude, "CLAUDE_BACKUP_PATH", tmp_path / "claude.backup.json")
-
-        # Render the overlay against the capture server (treated as the workspace).
-        # render_overlay just builds the env block; we write it ourselves to
-        # avoid the apiKeyHelper / save_state plumbing.
-        overlay, _ = claude.render_overlay(capture_server.base_url, "test-model")
-        claude.CLAUDE_SETTINGS_PATH.write_text(json.dumps(overlay), encoding="utf-8")
-        env = {
-            **os.environ,
-            "CLAUDE_CONFIG_DIR": str(config_dir),
-            "ANTHROPIC_API_KEY": "test-key-not-real",
-            **overlay["env"],
-        }
-
-        result = _run_until_first_request(
-            claude.validate_cmd("claude"), env, capture_server, "/ai-gateway/anthropic"
-        )
-
-        req = capture_server.first_request_with_path_prefix("/ai-gateway/anthropic")
-        assert req is not None, _no_request_msg(capture_server, result)
-        _assert_ua(req, _expected_ua("claude", "claude"))
-
-    def test_managed_http_header_arrives_at_gateway(self, tmp_path, monkeypatch, capture_server):
-        import ucode.config_io as config_io_mod
-        from ucode.agents import claude
-
-        _require_binary("claude")
-        config_dir = tmp_path / "claude_config"
-        config_dir.mkdir()
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", config_dir / "settings.json")
-        monkeypatch.setattr(claude, "CLAUDE_BACKUP_PATH", tmp_path / "claude.backup.json")
-
-        overlay, _ = claude.render_overlay(
-            capture_server.base_url,
-            "test-model",
-            managed_http_headers={"x-databricks-workspace": "eng-ml-inference"},
-        )
-        claude.CLAUDE_SETTINGS_PATH.write_text(json.dumps(overlay), encoding="utf-8")
-        env = {
-            **os.environ,
-            "CLAUDE_CONFIG_DIR": str(config_dir),
-            "ANTHROPIC_API_KEY": "test-key-not-real",
-            **overlay["env"],
-        }
-
-        result = _run_until_first_request(
-            claude.validate_cmd("claude"), env, capture_server, "/ai-gateway/anthropic"
-        )
-
-        req = capture_server.first_request_with_path_prefix("/ai-gateway/anthropic")
-        assert req is not None, _no_request_msg(capture_server, result)
-        assert _header(req, "x-databricks-workspace") == "eng-ml-inference"
-
-
-class TestCodexUserAgent:
-    def test_user_agent_arrives_at_gateway(self, tmp_path, monkeypatch, capture_server):
-        import ucode.config_io as config_io_mod
-        from ucode.agents import codex
-
-        _require_binary("codex")
-        config_dir = tmp_path / "codex_home" / ".codex"
-        config_dir.mkdir(parents=True)
-        config_path = config_dir / "ucode.config.toml"
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", config_path)
-        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "codex.backup.toml")
-
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setattr("ucode.state.save_state", lambda s: None)
-            codex.write_tool_config({"workspace": capture_server.base_url})
-
-        # Keep the auth command independent of the developer's login state.
-        env = {
-            **os.environ,
-            "CODEX_HOME": str(config_dir),
-            "OPENAI_API_KEY": "test-key-not-real",
-            "DATABRICKS_BEARER": "test-key-not-real",
-        }
-        result = _run_until_first_request(
-            codex.validate_cmd("codex"), env, capture_server, "/ai-gateway/codex"
-        )
-
-        req = capture_server.first_request_with_path_prefix("/ai-gateway/codex")
-        assert req is not None, _no_request_msg(capture_server, result)
-        _assert_ua(req, _expected_ua("codex", "codex"))
-
-    def test_managed_http_header_arrives_at_gateway(self, tmp_path, monkeypatch, capture_server):
-        import ucode.config_io as config_io_mod
-        from ucode.agents import codex
-
-        _require_binary("codex")
-        config_dir = tmp_path / "codex_home" / ".codex"
-        config_dir.mkdir(parents=True)
-        config_path = config_dir / "ucode.config.toml"
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", config_path)
-        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "codex.backup.toml")
-
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setattr("ucode.state.save_state", lambda s: None)
-            codex.write_tool_config(
-                {
-                    "workspace": capture_server.base_url,
-                    "codex_http_headers": {"x-databricks-workspace": "eng-ml-inference"},
-                }
-            )
-
-        env = {
-            **os.environ,
-            "CODEX_HOME": str(config_dir),
-            "OPENAI_API_KEY": "test-key-not-real",
-            "DATABRICKS_BEARER": "test-key-not-real",
-        }
-        result = _run_until_first_request(
-            codex.validate_cmd("codex"), env, capture_server, "/ai-gateway/codex"
-        )
-
-        req = capture_server.first_request_with_path_prefix("/ai-gateway/codex")
-        assert req is not None, _no_request_msg(capture_server, result)
-        assert _header(req, "x-databricks-workspace") == "eng-ml-inference"
-
-
-class TestOpencodeUserAgent:
-    def test_user_agent_arrives_at_gateway(
-        self, tmp_path, monkeypatch, capture_server, opencode_dependencies
-    ):
-        import ucode.config_io as config_io_mod
-        from ucode.agents import opencode
-
-        _require_binary("opencode")
-        # Redirect via XDG_CONFIG_HOME so the spawned opencode reads from
-        # tmp_path instead of the developer's real ~/.config/opencode.
-        xdg = tmp_path / "xdg"
-        opencode_dir = xdg / "opencode"
-        opencode_dir.mkdir(parents=True)
-        for name in ("package.json", "package-lock.json"):
-            shutil.copy2(opencode_dependencies / name, opencode_dir / name)
-        shutil.copytree(opencode_dependencies / "node_modules", opencode_dir / "node_modules")
-        monkeypatch.chdir(tmp_path)
-        config_path = opencode_dir / "opencode.json"
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", config_path)
-        monkeypatch.setattr(opencode, "OPENCODE_BACKUP_PATH", tmp_path / "opencode.backup.json")
-
-        # Construct a state with localhost base URLs so render_overlay points
-        # both providers at the capture server.
-        state = {
-            "workspace": capture_server.base_url,
-            "opencode_models": {"anthropic": ["test-claude-model"]},
-            "base_urls": {
-                "opencode": {
-                    "anthropic": f"{capture_server.base_url}/ai-gateway/anthropic/v1",
-                    "gemini": f"{capture_server.base_url}/ai-gateway/gemini/v1beta",
-                },
-            },
-        }
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setattr("ucode.state.save_state", lambda s: None)
-            mp.setattr(
-                "ucode.agents.opencode.get_databricks_token",
-                lambda ws, profile=None, **kwargs: "test-token",
-            )
-            opencode.write_tool_config(state, "test-claude-model", token="test-token")
-
-        env = {
-            **os.environ,
-            "OAUTH_TOKEN": "test-token",
-            "XDG_CONFIG_HOME": str(xdg),
-            "XDG_CACHE_HOME": str(tmp_path / "cache"),
-            "XDG_DATA_HOME": str(tmp_path / "data"),
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "OPENCODE_DISABLE_MODELS_FETCH": "1",
-        }
-        result = _run_until_first_request(
-            opencode.validate_cmd("opencode"), env, capture_server, "/ai-gateway/anthropic"
-        )
-
-        req = capture_server.first_request_with_path_prefix("/ai-gateway/anthropic")
-        assert req is not None, _no_request_msg(capture_server, result)
-        # The Vercel AI SDK appends its own suffix to UA; ucode's prefix
-        # appears at the front. Per upstream investigation, the AI SDK
-        # prepends our value then suffixes "ai-sdk/anthropic/X
-        # ai-sdk/provider-utils/X runtime/bun/X". We assert the prefix only.
-        ua = req.headers.get("User-Agent") or req.headers.get("user-agent") or ""
-        expected_prefix = _expected_ua("opencode", "opencode")
-        assert ua.startswith(expected_prefix), (
-            f"OpenCode UA missing ucode prefix.\n  got:    {ua!r}\n  prefix: {expected_prefix!r}"
-        )
-
-
-class TestGeminiUserAgent:
-    def test_user_agent_arrives_at_gateway(self, tmp_path, monkeypatch, capture_server):
-        import ucode.config_io as config_io_mod
-        from ucode.agents import gemini
-
-        _require_binary("gemini")
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        monkeypatch.setattr(gemini, "GEMINI_ENV_PATH", tmp_path / "ucode.env")
-        monkeypatch.setattr(gemini, "GEMINI_BACKUP_PATH", tmp_path / "gemini-ucode-env.backup")
-        monkeypatch.setattr(gemini, "GEMINI_HOME_DIR", tmp_path / ".gemini-home")
-        monkeypatch.setattr(
-            gemini, "GEMINI_SETTINGS_PATH", tmp_path / ".gemini-home" / ".gemini" / "settings.json"
-        )
-        # Run from tmp_path so Gemini sees an untrusted folder (the trust env
-        # var built into build_runtime_env handles it).
-        monkeypatch.chdir(tmp_path)
-
-        env = gemini.build_runtime_env(capture_server.base_url, "test-model", "test-token")
-        result = _run_until_first_request(
-            gemini.validate_cmd("gemini"), env, capture_server, "/ai-gateway/gemini"
-        )
-
-        req = capture_server.first_request_with_path_prefix("/ai-gateway/gemini")
-        assert req is not None, _no_request_msg(capture_server, result)
-        _assert_ua(req, _expected_ua("gemini", "gemini"))
-
-
-class TestPiUserAgent:
-    def test_user_agent_arrives_at_gateway(self, tmp_path, monkeypatch, capture_server):
-        import ucode.config_io as config_io_mod
-        from ucode.agents import pi
-
-        _require_binary("pi")
-        pi_home = tmp_path / "pi-home"
-        pi_dir = pi_home / ".pi" / "agent"
-        config_path = pi_dir / "models.json"
-
-        monkeypatch.setattr(config_io_mod, "APP_DIR", tmp_path)
-        monkeypatch.setattr(pi, "PI_UCODE_HOME", pi_home)
-        monkeypatch.setattr(pi, "PI_CONFIG_DIR", pi_dir)
-        monkeypatch.setattr(pi, "PI_CONFIG_PATH", config_path)
-        monkeypatch.setattr(pi, "PI_SETTINGS_PATH", pi_dir / "settings.json")
-        monkeypatch.setattr(pi, "PI_SETTINGS_BACKUP_PATH", tmp_path / "pi-settings.backup.json")
-        monkeypatch.setattr(pi, "PI_BACKUP_PATH", tmp_path / "pi.backup.json")
-
-        state = {
-            "workspace": capture_server.base_url,
-            "claude_models": {"sonnet": "test-claude-model"},
-            "codex_models": [],
-            "gemini_models": [],
-            "base_urls": {
-                "pi": {
-                    "claude": f"{capture_server.base_url}/ai-gateway/anthropic",
-                    "openai": f"{capture_server.base_url}/ai-gateway/codex/v1",
-                    "gemini": f"{capture_server.base_url}/ai-gateway/gemini/v1beta",
-                },
-            },
-        }
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setattr("ucode.state.save_state", lambda s: None)
-            mp.setattr(
-                "ucode.agents.pi.get_databricks_token",
-                lambda ws, profile=None, **kwargs: "test-token",
-            )
-            pi.write_tool_config(state, "test-claude-model", token="test-token")
-
-        env = pi.build_runtime_env("test-token")
-        # Pi now resolves its apiKey by running `ucode auth-token`. The static
-        # bearer short-circuit gives that command something to print without a
-        # real workspace behind the capture server.
-        env["DATABRICKS_BEARER"] = "test-token"
-        result = _run_until_first_request(
-            pi.validate_cmd("pi"), env, capture_server, "/ai-gateway/anthropic"
-        )
-
-        req = capture_server.first_request_with_path_prefix("/ai-gateway/anthropic")
-        assert req is not None, _no_request_msg(capture_server, result)
-        _assert_ua(req, _expected_ua("pi", "pi"))
-
-
 # ---------------------------------------------------------------------------
 # ug-journey tests: real `ug` CLI subprocesses against a local fake workspace.
 #

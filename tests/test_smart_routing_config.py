@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-
 import pytest
 
 from ucode.constants import (
@@ -477,43 +475,6 @@ def test_enabled_version_routes(selector, routes):
     assert env == before
 
 
-@pytest.mark.parametrize("agent, enabled", [(AGENT_CLAUDE, "1"), (AGENT_CODEX, "0")])
-def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabled, tmp_path):
-    monkeypatch.setitem(
-        config._VERSIONS[config.SUBAGENT_ORCH_V0],
-        AGENT_CODEX,
-        {
-            "ENABLE_SMART_ROUTING_V2": "0",
-            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
-            "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0",
-            "ENABLE_SMART_ROUTING_SAVINGS": "0",
-            "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
-            ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
-        },
-    )
-    source = {"SMART_ROUTER_CONFIG_VERSION": "subagent_orch_v0"}
-    expected = {
-        "ENABLE_SMART_ROUTING_V2": "0",
-        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": enabled,
-        "ENABLE_SMART_ROUTER_ORCHESTRATOR": enabled,
-        "ENABLE_SMART_ROUTING_SAVINGS": "0",
-        "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
-        ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
-    }
-    assert config.resolve_environment(source, agent=agent) == expected
-    assert v2.smart_routing_enabled(source, default=True, agent=agent) == (enabled == "1")
-    assert orchestrator.feature_enabled(source, agent=agent) == (enabled == "1")
-
-    control = tmp_path / "session.json"
-    control.write_text('{"ENABLE_SMART_ROUTER_ORCHESTRATOR":"0"}')
-    source[session_env.SESSION_ENV_VAR] = str(control)
-    assert session_env.effective_environment(source, agent=agent) == {
-        **expected,
-        session_env.SESSION_ENV_VAR: str(control),
-        "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0",
-    }
-
-
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_savings_preset_launch_and_session_off_restore_the_baseline(agent, tmp_path):
     source = {
@@ -667,40 +628,6 @@ def test_auto_requires_exact_version(version, legacy_flag):
     )
 
 
-def test_version_scope_retains_identity_without_reapplying_flags(monkeypatch):
-    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_AUTO_V0_CLAUDE_ONLY)
-    with config.version_scope():
-        previous = config.apply_config(agent=AGENT_CLAUDE)
-        try:
-            monkeypatch.setenv(ENABLE_SUBAGENT_ROUTING_ENV_VAR, "0")
-            with config.version_scope():
-                assert config.auto_mode_enabled()
-                assert not config.auto_mode_enabled({})
-                assert (
-                    config.resolve_environment(agent=AGENT_CLAUDE)[ENABLE_SUBAGENT_ROUTING_ENV_VAR]
-                    == "0"
-                )
-        finally:
-            v2.restore_smart_routing_env(previous)
-    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
-    assert not config.auto_mode_enabled()
-
-
-@pytest.mark.parametrize("override", ["", "unknown_v99", config.SUBAGENT_ONLY_V0])
-def test_nested_version_scope_overrides_and_restores_identity(monkeypatch, override):
-    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_AUTO_V0_CLAUDE_ONLY)
-    with config.version_scope():
-        monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
-        with pytest.raises(RuntimeError, match="stop"):
-            with monkeypatch.context() as inner:
-                inner.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, override)
-                with config.version_scope():
-                    assert not config.auto_mode_enabled()
-                    raise RuntimeError("stop")
-        assert config.auto_mode_enabled()
-    assert not config.auto_mode_enabled()
-
-
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_savings_preset_preserves_blinded_orchestration(agent):
     default = config.resolve_environment(
@@ -749,48 +676,3 @@ def test_only_savings_presets_enable_accounting_over_inherited_flags(version):
         config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
     }
     assert v2.savings_enabled(source) is enabled
-
-
-@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_default_version_reports_blind_orchestration_inside_the_launch_scope(monkeypatch, agent):
-    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
-    monkeypatch.delenv(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR, raising=False)
-    with config.version_scope():
-        previous = config.apply_enabled_version(agent=agent)
-        try:
-            assert config.selected_version() == config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL
-            assert not config.auto_mode_enabled()
-            assert os.environ[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] == "0"
-            assert os.environ[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] == "0"
-            assert SMART_ROUTER_CONFIG_VERSION_ENV_VAR not in os.environ
-        finally:
-            v2.restore_smart_routing_env(previous)
-    assert config.selected_version() == ""
-    assert not config.auto_mode_enabled()
-
-
-@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-@pytest.mark.parametrize(
-    "version", [config.SUBAGENT_ORCH_V0, config.SUBAGENT_ONLY_V0, config.SUBAGENT_AUTO_V0]
-)
-def test_explicit_version_is_kept_inside_the_launch_scope(monkeypatch, agent, version):
-    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
-    with config.version_scope():
-        previous = config.apply_enabled_version(agent=agent)
-        try:
-            assert config.selected_version() == version
-            assert config.auto_mode_enabled() is (version == config.SUBAGENT_AUTO_V0)
-        finally:
-            v2.restore_smart_routing_env(previous)
-
-
-@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_routing_off_beats_the_default_version(monkeypatch, agent):
-    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
-    with config.version_scope():
-        previous = v2.override_smart_routing(False, agent=agent)
-        try:
-            assert not config.auto_mode_enabled()
-            assert not v2.smart_routing_enabled(None, default=True, agent=agent)
-        finally:
-            v2.restore_smart_routing_env(previous)

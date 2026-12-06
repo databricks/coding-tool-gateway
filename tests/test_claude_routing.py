@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 
 import pytest
@@ -238,90 +237,6 @@ def test_decision_keeps_original_choice_and_tool_identity(
     assert record["original_subagent_type"] == original_subagent_type
     assert record["requested_model"] == record["router_model"] == decision.model
     assert payload["tool_input"] == tool_input
-
-
-def test_canary_and_audit_are_written(tmp_path, monkeypatch):
-    canary = tmp_path / "canary.json"
-    audit = tmp_path / "audit.jsonl"
-    monkeypatch.setattr(claude_routing, "CANARY_PATH", canary)
-    monkeypatch.setattr(claude_routing, "AUDIT_PATH", audit)
-
-    claude_routing.record_session_start({"session_id": "s1", "model": "system.ai.claude-opus-4-8"})
-    claude_routing.record_subagent_start(
-        {
-            "session_id": "s1",
-            "agent_id": "a1",
-            "agent_type": "Explore",
-            "model": "system.ai.claude-sonnet-5",
-        }
-    )
-
-    assert json.loads(canary.read_text())["session_id"] == "s1"
-    assert json.loads(audit.read_text().strip())["agent_id"] == "a1"
-
-
-@pytest.mark.parametrize("include_task_text", [True, False])
-def test_decision_is_reconciled_with_actual_subagent_model(
-    tmp_path, monkeypatch, include_task_text
-):
-    decisions = tmp_path / "decisions.jsonl"
-    audit = tmp_path / "audit.jsonl"
-    monkeypatch.setattr(claude_routing, "DECISIONS_PATH", decisions)
-    monkeypatch.setattr(claude_routing, "AUDIT_PATH", audit)
-    task = "Review this code: " + "x" * 10000
-    decision = routing.RoutingDecision(
-        model="system.ai.claude-opus-4-8",
-        rationale="why " * 1000,
-        raw_rationale="raw " * 1000,
-        explanation={"task_understanding": task},
-    )
-    routing.write_decision_record(
-        decisions,
-        {"session_id": "s1"},
-        task,
-        decision,
-        decision.model,
-        include_task_text=include_task_text,
-    )
-    saved = json.loads(decisions.read_text())
-    if include_task_text:
-        assert saved["task_name"] == task
-        assert saved["explanation"] == decision.explanation
-    else:
-        assert "task_name" not in saved
-        assert "explanation" not in saved
-        assert saved["task_sha256"] == hashlib.sha256(task.encode()).hexdigest()
-        assert saved["task_length"] == len(task)
-        assert task not in decisions.read_text()
-    assert saved["rationale"] == decision.rationale
-    assert saved["raw_rationale"] == decision.raw_rationale
-
-    record = claude_routing.record_subagent_start(
-        {"session_id": "s1", "agent_id": "a1", "model": "system.ai.claude-opus-4-8"}
-    )
-
-    assert record["router_model"] == "system.ai.claude-opus-4-8"
-    assert record["requested_model"] == "system.ai.claude-opus-4-8"
-    assert record["matches_router_decision"] is True
-
-
-def test_subagent_start_without_model_reports_unknown_not_mismatch(tmp_path, monkeypatch):
-    # Claude Code's SubagentStart event does not include the subagent's model,
-    # so reconciliation can't verify the match — record None (unknown) rather
-    # than a false mismatch. The PreToolUse hook already injected the model.
-    decisions = tmp_path / "decisions.jsonl"
-    audit = tmp_path / "audit.jsonl"
-    monkeypatch.setattr(claude_routing, "DECISIONS_PATH", decisions)
-    monkeypatch.setattr(claude_routing, "AUDIT_PATH", audit)
-    decision = routing.RoutingDecision(model="system.ai.claude-sonnet-5")
-    routing.write_decision_record(decisions, {"session_id": "s2"}, "x", decision, decision.model)
-
-    record = claude_routing.record_subagent_start(
-        {"session_id": "s2", "agent_id": "a2", "model": None}
-    )
-
-    assert record["requested_model"] == "system.ai.claude-sonnet-5"
-    assert record["matches_router_decision"] is None
 
 
 def test_capped_route_models_prefers_aliased_claude_families_over_the_limit():

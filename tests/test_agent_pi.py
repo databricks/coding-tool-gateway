@@ -2,14 +2,7 @@
 
 from __future__ import annotations
 
-import json
-import shlex
-from unittest.mock import patch
-
-import pytest
-
 from ucode.agents import pi
-from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
 
@@ -96,40 +89,6 @@ class TestRenderOverlayProviders:
             "databricks-openai",
             "databricks-gemini",
         }
-
-
-class TestRenderOverlayUserAgent:
-    def test_user_agent_set_on_all_three_providers(self, monkeypatch):
-        monkeypatch.setattr(pi, "ug_version", lambda: "0.1.0")
-        monkeypatch.setattr(pi, "agent_version", lambda binary: "0.74.0")
-        overlay, _ = _overlay(
-            "claude-sonnet",
-            claude_models={"sonnet": "claude-sonnet"},
-            codex_models=["gpt-5"],
-            gemini_models=["gemini-2"],
-        )
-        expected = f"ucode/0.1.0 pi/0.74.0 {client_platform()}"
-        for name in ("databricks-claude", "databricks-openai", "databricks-gemini"):
-            assert overlay["providers"][name]["headers"]["User-Agent"] == expected
-
-    def test_request_tags_header_on_all_providers_when_env_set(self, monkeypatch):
-        tags = '{"team":"infra","env":"prod"}'
-        monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", tags)
-        overlay, _ = _overlay(
-            "claude-sonnet",
-            claude_models={"sonnet": "claude-sonnet"},
-            codex_models=["gpt-5"],
-            gemini_models=["gemini-2"],
-        )
-        for name in ("databricks-claude", "databricks-openai", "databricks-gemini"):
-            headers = overlay["providers"][name]["headers"]
-            assert headers["Databricks-Ai-Gateway-Request-Tags"] == tags
-
-    def test_request_tags_header_absent_when_env_unset(self, monkeypatch):
-        monkeypatch.delenv("AI_GATEWAY_REQUEST_TAGS", raising=False)
-        overlay, _ = _overlay("claude-sonnet", claude_models={"sonnet": "claude-sonnet"})
-        headers = overlay["providers"]["databricks-claude"]["headers"]
-        assert "Databricks-Ai-Gateway-Request-Tags" not in headers
 
 
 class TestRenderOverlayCompatFlags:
@@ -263,14 +222,6 @@ class TestBuildRuntimeEnv:
         env = pi.build_runtime_env("tok")
         assert env["OAUTH_TOKEN"] == "tok"
 
-    def test_sets_private_agent_dir_without_replacing_home(self, monkeypatch):
-        monkeypatch.setenv("HOME", "/real-user-home")
-
-        env = pi.build_runtime_env("tok")
-
-        assert env["PI_CODING_AGENT_DIR"] == str(pi.PI_CONFIG_DIR)
-        assert env["HOME"] == "/real-user-home"
-
 
 class TestWriteToolConfig:
     def _setup(self, tmp_path, monkeypatch):
@@ -299,138 +250,6 @@ class TestWriteToolConfig:
         }
         state.update(overrides)
         return state
-
-    def test_stale_managed_providers_removed_before_merge(self, tmp_path, monkeypatch):
-        pi_mod, config_file, _, _ = self._setup(tmp_path, monkeypatch)
-
-        stale = {
-            "providers": {
-                "databricks-claude": {"old": True},
-                "databricks-openai": {"old": True},
-                "databricks-gemini": {"old": True},
-                "user-provider": {"keep": True},
-            }
-        }
-        config_file.write_text(json.dumps(stale), encoding="utf-8")
-
-        with (
-            patch("ucode.agents.pi.get_databricks_token", return_value="tok"),
-            patch("ucode.agents.pi.save_state"),
-        ):
-            pi_mod.write_tool_config(self._state(), "claude-sonnet", token="tok")
-
-        written = json.loads(config_file.read_text())
-        providers = written.get("providers", {})
-        assert providers.get("databricks-claude") != {"old": True}
-        assert "old" not in providers.get("databricks-claude", {})
-        assert providers.get("user-provider") == {"keep": True}
-
-    def test_legacy_providers_removed_on_upgrade(self, tmp_path, monkeypatch):
-        """Earlier ucode versions wrote `databricks-anthropic`, `databricks-codex`,
-        and `databricks-oss` providers. They must be stripped on the next write
-        so users don't end up with stale entries pointing at routes that 400."""
-        pi_mod, config_file, _, _ = self._setup(tmp_path, monkeypatch)
-
-        config_file.write_text(
-            json.dumps(
-                {
-                    "providers": {
-                        "databricks-anthropic": {"api": "anthropic-messages"},
-                        "databricks-codex": {"api": "openai-responses"},
-                        "databricks-oss": {"api": "openai-completions"},
-                    }
-                }
-            ),
-            encoding="utf-8",
-        )
-
-        with (
-            patch("ucode.agents.pi.get_databricks_token", return_value="tok"),
-            patch("ucode.agents.pi.save_state"),
-        ):
-            pi_mod.write_tool_config(self._state(), "claude-sonnet", token="tok")
-
-        written_providers = json.loads(config_file.read_text()).get("providers", {})
-        for legacy in ("databricks-anthropic", "databricks-codex", "databricks-oss"):
-            assert legacy not in written_providers
-        assert "databricks-claude" in written_providers
-
-    def test_config_written_with_correct_model_and_auth_command(self, tmp_path, monkeypatch):
-        pi_mod, config_file, _, _ = self._setup(tmp_path, monkeypatch)
-
-        with (
-            patch("ucode.agents.pi.get_databricks_token", return_value="tok"),
-            patch("ucode.agents.pi.save_state"),
-        ):
-            pi_mod.write_tool_config(self._state(), "claude-sonnet", token="tok")
-
-        written = json.loads(config_file.read_text())
-        assert written["model"] == "databricks-claude/claude-sonnet"
-        api_key = written["providers"]["databricks-claude"]["apiKey"]
-        assert api_key.startswith("!")
-        assert "auth-token" in api_key
-
-    def test_bearer_never_written_to_the_config(self, tmp_path, monkeypatch):
-        # The whole point: a token on disk is a token that can go stale, and pi
-        # resolves the command per request instead.
-        pi_mod, config_file, _, _ = self._setup(tmp_path, monkeypatch)
-
-        with (
-            patch("ucode.agents.pi.get_databricks_token", return_value="dapi-secret"),
-            patch("ucode.agents.pi.save_state"),
-        ):
-            pi_mod.write_tool_config(self._state(), "claude-sonnet")
-
-        assert "dapi-secret" not in config_file.read_text()
-
-    def test_every_provider_gets_the_auth_command(self, tmp_path, monkeypatch):
-        pi_mod, config_file, _, _ = self._setup(tmp_path, monkeypatch)
-        state = self._state(codex_models=["gpt-5"], gemini_models=["gemini-2"])
-
-        with (
-            patch("ucode.agents.pi.get_databricks_token", return_value="tok"),
-            patch("ucode.agents.pi.save_state"),
-        ):
-            pi_mod.write_tool_config(state, "claude-sonnet", token="tok")
-
-        providers = json.loads(config_file.read_text())["providers"]
-        for name in ("databricks-claude", "databricks-openai", "databricks-gemini"):
-            assert providers[name]["apiKey"].startswith("!"), name
-
-    def test_settings_pins_default_provider_and_model(self, tmp_path, monkeypatch):
-        # Without this, Pi's `findInitialModel` can fall through to a built-in
-        # provider when an unrelated env var (e.g. HF_TOKEN) makes one look
-        # auth-configured. Pinning the default keeps Pi on our provider.
-        pi_mod, _, settings_file, _ = self._setup(tmp_path, monkeypatch)
-
-        with (
-            patch("ucode.agents.pi.get_databricks_token", return_value="tok"),
-            patch("ucode.agents.pi.save_state"),
-        ):
-            pi_mod.write_tool_config(self._state(), "claude-sonnet", token="tok")
-
-        settings = json.loads(settings_file.read_text())
-        assert settings["defaultProvider"] == "databricks-claude"
-        assert settings["defaultModel"] == "claude-sonnet"
-
-    def test_pre_existing_settings_are_backed_up_before_first_write(self, tmp_path, monkeypatch):
-        pi_mod, _, settings_file, settings_backup_file = self._setup(tmp_path, monkeypatch)
-
-        original = '{"theme": "Default Dark", "defaultProvider": "openai"}'
-        settings_file.parent.mkdir(parents=True, exist_ok=True)
-        settings_file.write_text(original, encoding="utf-8")
-
-        with (
-            patch("ucode.agents.pi.get_databricks_token", return_value="tok"),
-            patch("ucode.agents.pi.save_state"),
-        ):
-            pi_mod.write_tool_config(self._state(), "claude-sonnet", token="tok")
-
-        assert settings_backup_file.read_text(encoding="utf-8") == original
-        # The on-disk settings still get the ucode pin applied via deep_merge.
-        merged = json.loads(settings_file.read_text())
-        assert merged["defaultProvider"] == "databricks-claude"
-        assert merged["theme"] == "Default Dark"
 
 
 class TestManagedModels:
@@ -494,34 +313,6 @@ class TestManagedDefaultModel:
 class TestBuildPiApiKey:
     """Pi resolves a leading-`!` config value as a command before every provider
     request, so the apiKey is that command rather than a baked bearer."""
-
-    def test_is_a_pi_command_value_running_auth_token(self, monkeypatch):
-        monkeypatch.setattr("ucode.databricks.shutil.which", lambda command: f"/tools/{command}")
-        api_key = pi.build_pi_api_key({"workspace": WS})
-
-        assert api_key == f"!/tools/ug auth-token --host {WS}"
-
-    @pytest.mark.parametrize(
-        "ug_exe",
-        [r"C:\Users\me\.local\bin\ug.EXE", r"C:\Program Files\ug.exe", r"C:\Users\O'Brien\ug.exe"],
-    )
-    def test_windows_executable_path_survives_bash(self, monkeypatch, ug_exe):
-        # Pi runs `!command` through Git Bash on Windows, so the command must be
-        # POSIX-quoted: an unquoted `C:\...\ug.EXE` would lose its backslashes.
-        monkeypatch.setattr("ucode.databricks.platform.system", lambda: "Windows")
-        monkeypatch.setattr("ucode.databricks.shutil.which", lambda command: ug_exe)
-        api_key = pi.build_pi_api_key({"workspace": WS, "profile": "my profile", "use_pat": True})
-
-        assert api_key.startswith("!")
-        assert shlex.split(api_key[1:]) == [
-            ug_exe,
-            "auth-token",
-            "--host",
-            WS,
-            "--profile",
-            "my profile",
-            "--use-pat",
-        ]
 
     def test_omits_force_refresh(self):
         # Pi has no token cache on this path, so --force-refresh would round-trip

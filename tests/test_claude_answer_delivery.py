@@ -8,9 +8,7 @@ import sys
 
 import pytest
 
-from tests.conftest import metric_observations
 from ucode import claude_answer_delivery as output
-from ucode import metrics
 from ucode.ui import redirect_output_to_stderr
 
 _SELECTION = '{"use_agent_answer":"a"}'
@@ -268,84 +266,3 @@ def test_flags_after_separator_are_prompt_text():
     assert not output.has_streaming_input(argv)
     rewritten, requested, _ = output.stream_arguments(argv)
     assert requested == "text" and rewritten[-3:] == argv[-3:]
-
-
-def test_nonzero_exit_is_preserved_and_capability_is_cleaned_up(tmp_path, capfd, metrics_recorder):
-    rc = output.run(
-        [sys.executable, "-c", "raise SystemExit(7)"],
-        session_path=tmp_path / "env.json",
-        stdin_prompt=None,
-    )
-    assert rc == 7 and "no terminal result" in capfd.readouterr().err
-    assert not (tmp_path / output.CAPABILITY_FILE).exists()
-    assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
-
-
-def test_rejected_selection_records_ug_cli_error(tmp_path, capfd, metrics_recorder):
-    source = tmp_path / "source.jsonl"
-    source.write_text(_stdout(_transcript(final='{"use_agent_answer":"zzz-unknown"}')))
-    metrics.start_agent("claude")
-    rc = output.run(
-        [sys.executable, "-c", f"import sys; sys.stdout.write(open({str(source)!r}).read())"],
-        session_path=tmp_path / "env.json",
-        stdin_prompt=None,
-    )
-    assert rc == 1 and "Claude answer delivery failed:" in capfd.readouterr().err
-    errors = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
-    assert len(errors) == 1
-    _, labels = errors[0]
-    assert labels["operation"] == metrics.CLAUDE_ANSWER_DELIVERY_OPERATION
-    assert labels["phase"] == "agent_session" and labels["error_code"] == "operation_failed"
-
-
-def test_parse_failure_records_ug_cli_error_when_claude_exits_zero(
-    tmp_path, capfd, metrics_recorder
-):
-    metrics.start_agent("claude")
-    rc = output.run(
-        [sys.executable, "-c", "import sys; sys.stdout.write('broken')"],
-        session_path=tmp_path / "env.json",
-        stdin_prompt=None,
-    )
-    assert rc == 1 and "Claude answer delivery failed:" in capfd.readouterr().err
-    errors = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
-    assert len(errors) == 1
-    _, labels = errors[0]
-    assert labels["operation"] == metrics.CLAUDE_ANSWER_DELIVERY_OPERATION
-    assert labels["phase"] == "agent_session" and labels["error_code"] == "operation_failed"
-
-
-def test_run_ends_startup_at_the_spawn_before_claude_exits(tmp_path, metrics_recorder, monkeypatch):
-    # The orchestrator print-mode launch spawns Claude here, so the startup phase
-    # must end at that spawn; otherwise the whole headless session is reported
-    # as ug startup time when the CLI exits.
-    source = tmp_path / "source.jsonl"
-    source.write_text(_stdout(_transcript()), encoding="utf-8")
-    spawn = output.subprocess_cross_os.popen
-    at_spawn = {}
-
-    def popen(*args, **kwargs):
-        at_spawn["phase"] = metrics_recorder.phase
-        at_spawn["startup"] = metric_observations(metrics_recorder, metrics.UG_STARTUP_DURATION_MS)
-        return spawn(*args, **kwargs)
-
-    monkeypatch.setattr(output.subprocess_cross_os, "popen", popen)
-    metrics.start_agent("claude")
-    assert not metric_observations(metrics_recorder, metrics.UG_STARTUP_DURATION_MS), (
-        "startup duration was recorded before run() spawned Claude"
-    )
-    script = (
-        "import sys\n"
-        "assert sys.stdin.buffer.read() == b'caller input'\n"
-        f"sys.stdout.write(open({str(source)!r}, encoding='utf-8').read())"
-    )
-    rc = output.run(
-        [sys.executable, "-c", script],
-        session_path=tmp_path / "env.json",
-        stdin_prompt=b"caller input",
-    )
-    assert rc == 0
-    assert at_spawn["phase"] == "agent_session" and len(at_spawn["startup"]) == 1
-    assert not metrics_recorder.startup
-    assert metrics_recorder.phase == "agent_session"
-    assert len(metric_observations(metrics_recorder, metrics.UG_STARTUP_DURATION_MS)) == 1

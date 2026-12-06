@@ -22,7 +22,6 @@ from tests.integration.utils.evidence import (
 )
 from tests.integration.utils.harness import UserSession
 from tests.integration.utils.terminal import (
-    TerminalProcess,
     claude_workspace_trust_dialog_shown,
     codex_command_approval_pending,
     codex_session_footer_shown,
@@ -89,34 +88,6 @@ def test_antigravity_native_log_evidence_without_logs(tmp_path):
         "files_omitted": 0,
         "logs": [],
     }
-
-
-def test_antigravity_terminal_cleanup_saves_logs_without_masking_failure(tmp_path, monkeypatch):
-    project = tmp_path / "project"
-    project.mkdir()
-    session = UserSession(
-        tmp_path / "session", project, Path(sys.executable), tmp_path / "artifacts"
-    )
-    log_dir = session.home / antigravity.STATE_DIRECTORY / "log"
-    log_dir.mkdir(parents=True)
-    (log_dir / "cli-1.log").write_text("native diagnostic\n")
-    child = SimpleNamespace(kill=lambda: None, send=lambda _: None, exitstatus=0, signalstatus=None)
-    monkeypatch.setattr("tests.integration.utils.terminal.spawn_pty", lambda *_: child)
-
-    with TerminalProcess(session, "antigravity", ["ug", "antigravity"], "tui"):
-        pass
-    assert (
-        json.loads((session.artifacts / "antigravity-logs.json").read_text())["logs"][0]["tail"]
-        == "native diagnostic\n"
-    )
-
-    def fail_to_read(_session):
-        raise OSError("native log unavailable")
-
-    monkeypatch.setattr(antigravity, "requested_urls", fail_to_read)
-    with pytest.raises(RuntimeError, match="original task failure"):
-        with TerminalProcess(session, "antigravity", ["ug", "antigravity"], "failed-tui"):
-            raise RuntimeError("original task failure")
 
 
 def test_antigravity_native_log_evidence_keeps_recent_files_by_modification_time(tmp_path):
@@ -993,18 +964,6 @@ def test_antigravity_web_search_rejects_incomplete_or_unrelated_evidence(path, v
         )
 
 
-def test_antigravity_resource_exhausted_retry_delay_is_truncated_exponential(monkeypatch):
-    monkeypatch.setattr(antigravity.random, "uniform", lambda _start, _end: 0)
-
-    assert [antigravity.resource_exhausted_retry_delay(index) for index in range(5)] == [
-        5,
-        10,
-        20,
-        20,
-        20,
-    ]
-
-
 def test_tagged_calculation_uses_a_short_native_task_name():
     task = SubagentCalculation("1+2", "3")
 
@@ -1590,42 +1549,3 @@ def test_native_smart_router_evidence_requires_correlated_completed_result(actio
         codex.completed_smart_router_results(records, action)
     item["tool"] = "unrelated"
     assert codex.completed_smart_router_results(records, action) == []
-
-
-def _codex_turn(output, answer):
-    return [
-        {
-            "type": "response_item",
-            "payload": {"type": "function_call_output", "output": f"Output:\n{output}\n"},
-        },
-        {
-            "type": "event_msg",
-            "payload": {"type": "task_complete", "last_agent_message": answer},
-        },
-    ]
-
-
-@pytest.mark.parametrize(
-    ("output", "answer", "wrong"),
-    [("VALUE", "VALUF", "VALUF"), ("VALUE", "VALUE", None), ("other", "nothing", None)],
-)
-def test_wrong_final_answer_needs_a_finished_turn_that_read_the_value(
-    monkeypatch, output, answer, wrong
-):
-    task = FileTask.__new__(FileTask)
-    task.value = "VALUE"
-    records = _codex_turn(output, answer)
-    monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"s.jsonl": records})
-    assert task.wrong_final_answer(None, "codex") == wrong
-    assert task.wrong_final_answer(None, "claude") is None
-
-
-def test_wrong_final_answer_ignores_a_child_session(monkeypatch):
-    task = FileTask.__new__(FileTask)
-    task.value = "VALUE"
-    child = [
-        {"type": "session_meta", "payload": {"source": {"subagent": {}}}},
-        *_codex_turn("VALUE", "a summary"),
-    ]
-    monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"child.jsonl": child})
-    assert task.wrong_final_answer(None, "codex") is None

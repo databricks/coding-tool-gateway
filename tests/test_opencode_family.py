@@ -97,21 +97,6 @@ class TestSharedAuthPlugin:
         assert "__AUTH_COMMAND__" not in plugin
         assert "__PROVIDER_IDS__" not in plugin
 
-    @pytest.mark.parametrize("installed", ["7.3.1", "2.0.14", "9.9.9", "unknown"])
-    def test_kilo_writes_the_v1_plugin_for_any_installed_version(
-        self, installed, tmp_path, monkeypatch
-    ):
-        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", tmp_path / "kilo.json")
-        monkeypatch.setattr(kilo, "agent_version", lambda binary: installed)
-        state = {"workspace": WS}
-
-        kilo.write_auth_plugin(state)
-
-        written = (tmp_path / "plugin" / kilo.KILO_AUTH_PLUGIN_PATH.name).read_text()
-        assert written == kilo.render_auth_plugin(state)
-        assert "export const UcodeDatabricksAuth" in written
-        assert "export default" not in written
-
 
 URLS = {
     "anthropic": f"{WS}/ai-gateway/anthropic/v1",

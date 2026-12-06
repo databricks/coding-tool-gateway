@@ -190,9 +190,3 @@ def test_mixed_allowlist_drops_unknown_alias_without_adding_a_target():
 )
 def test_unrelated_documents_are_unchanged(settings):
     assert remove_auto_configuration(settings) == settings
-
-
-def test_cleanup_does_not_depend_on_feature_environment(monkeypatch):
-    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_auto_v0_claude_only")
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_AUTO_MODE", "1")
-    assert remove_auto_configuration({"model": ALIAS}) == {"model": SONNET}

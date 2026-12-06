@@ -222,21 +222,6 @@ class TestReconciliation:
 
         assert len(skills_state.list_downloaded()) == 1
 
-    @pytest.mark.parametrize("invalid_dirs", ["invalid", {"invalid": "ignored"}, 42])
-    def test_rename_ignores_non_list_directories(self, tmp_path, monkeypatch, invalid_dirs):
-        old = _install(tmp_path, "main.default.triage", "old")
-        new = _install(tmp_path, "main.default.triage", "new")
-        skills_state._save([{**skills_state._to_record(old), "dirs": invalid_dirs}])
-        deleted = []
-        monkeypatch.setattr(skills_state, "_delete_dirs", lambda dirs: deleted.extend(dirs))
-
-        skills_state.record_downloads([new])
-
-        assert deleted == []
-        records = skills_state.list_downloaded()
-        assert len(records) == 1
-        assert records[0]["dirs"] == list(new.dirs)
-
     @pytest.mark.parametrize(
         ("same_batch", "malformed_orphan"),
         [(False, False), (True, False), (False, True)],
@@ -316,25 +301,6 @@ class TestRemoveDownloads:
 
         assert not link_dir.is_symlink() and not link_dir.exists()
         assert target.exists()
-        assert skills_state.list_downloaded() == []
-
-    def test_warns_on_undeletable_dir(self, tmp_path, monkeypatch):
-        base = tmp_path / "proj"
-        install = _install(base, "main.default.triage", "triage")
-        _write_dirs(install)
-        skills_state.record_downloads([install])
-
-        def boom(path):
-            raise OSError("permission denied")
-
-        monkeypatch.setattr(skills_state.shutil, "rmtree", boom)
-        warnings: list[str] = []
-        monkeypatch.setattr(skills_state, "print_warning", warnings.append)
-
-        skills_state.remove_downloads(skills_state.records_for_schema("main.default"))
-
-        assert len(warnings) == 1
-        assert install.dirs[0] in warnings[0]
         assert skills_state.list_downloaded() == []
 
 

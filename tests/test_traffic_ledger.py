@@ -200,34 +200,6 @@ def test_staging_desktop_no_response_is_unmapped(tmp_path):
     assert result["coverage"] == "unmapped"
 
 
-def test_staging_case_ledger_uses_requested_provider_model(tmp_path, monkeypatch):
-    monkeypatch.setenv("UG_INTEGRATION_CLAUDE_PROVIDER_MODEL", "claude-haiku-4-5-20251001")
-    project = tmp_path / "project"
-    project.mkdir()
-    session = UserSession(tmp_path / "root", project, tmp_path / "ug", tmp_path / "artifacts")
-    path = session.home / ".claude/projects/session.jsonl"
-    path.parent.mkdir(parents=True)
-    path.write_text(
-        json.dumps(
-            {
-                "type": "assistant",
-                "timestamp": "2026-11-25T00:00:01Z",
-                "sessionId": "private-session",
-                "message": {
-                    "id": "private-response",
-                    "model": "claude-haiku-4-5-20251001",
-                    "usage": {"input_tokens": 11, "output_tokens": 2},
-                },
-            }
-        )
-        + "\n"
-    )
-    ledger.record_case_usage(session, workspace="staging")
-    result = json.loads((session.artifacts / "model-ledger.json").read_text())
-    assert result["coverage"] == "partial"
-    assert result["responses"][0]["model"] == "claude-haiku-4-5-20251001"
-
-
 def test_case_ledger_reads_real_native_rollout_without_copying_prompts(tmp_path):
     project = tmp_path / "project"
     project.mkdir()

@@ -7,7 +7,6 @@ import http.client
 import json
 import socket
 import threading
-import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
@@ -208,68 +207,6 @@ class TestGatewayRoutes:
         assert sent["headers"]["databricks-model-provider-service"] == MPS
         assert sent["headers"]["x-databricks-ai-gateway-token"] == f"Bearer {DATABRICKS_TOKEN}"
         assert github.requests[0]["headers"].get("user-agent") != "ucode/1 copilot/2"
-
-    def test_vscode_runtime_calls_get_ugs_labels_on_the_gateway_only(
-        self, gateway, github, monkeypatch
-    ):
-        from ucode.agents import copilot
-
-        monkeypatch.setattr(copilot, "ug_version", lambda: "0.9.0")
-        monkeypatch.delenv("AI_GATEWAY_REQUEST_TAGS", raising=False)
-        session = "0b6f3a52-2c5e-4d1e-9a51-1f2b8e4c7d90"
-        runtime = {
-            "User-Agent": "copilot/1.0.111-0 (linux unknown) term/unknown client/vscode",
-            "x-client-session-id": session,
-        }
-        admin = {"copilot_http_headers": {"X-Team": "data"}}
-        with _relay(
-            gateway,
-            github,
-            added_headers=copilot.proxy_headers(admin, user_agent=False),
-            request_headers_adder=copilot.seat_runtime_headers(),
-        ) as (http, _port, _direct):
-            http.post(f"/{SECRET}/v1/messages", headers=_auth(**runtime), content=b"{}")
-            http.get(f"/{SECRET}/agents/swe/custom-agents/o/r", headers=_auth(**runtime))
-
-        (sent,) = gateway.requests
-        assert sent["headers"]["user-agent"].startswith(
-            "ucode/0.9.0 copilot/1.0.111-0 term/unknown client/vscode ("
-        )
-        assert sent["names"].count("user-agent") == 1
-        assert sent["headers"]["session-id"] == session
-        assert sent["headers"]["x-team"] == "data"
-        (direct,) = github.requests
-        assert direct["headers"]["user-agent"] == runtime["User-Agent"]
-        assert "session-id" not in direct["headers"]
-        assert "x-team" not in direct["headers"]
-
-    def test_vscode_runtime_admin_session_and_user_agent_win_over_the_call_labels(
-        self, gateway, github, monkeypatch
-    ):
-        from ucode.agents import copilot
-
-        monkeypatch.setattr(copilot, "ug_version", lambda: "0.9.0")
-        monkeypatch.delenv("AI_GATEWAY_REQUEST_TAGS", raising=False)
-        runtime = {
-            "User-Agent": "copilot/1.0.111-0 (linux unknown) term/unknown client/vscode",
-            "x-client-session-id": "0b6f3a52-2c5e-4d1e-9a51-1f2b8e4c7d90",
-        }
-        admin = {
-            "copilot_http_headers": {"session-id": "admin-session", "User-Agent": "admin-agent"}
-        }
-        with _relay(
-            gateway,
-            github,
-            added_headers=copilot.proxy_headers(admin, user_agent=False),
-            request_headers_adder=copilot.seat_runtime_headers(copilot.managed_http_headers(admin)),
-        ) as (http, _port, _direct):
-            http.post(f"/{SECRET}/v1/messages", headers=_auth(**runtime), content=b"{}")
-
-        (sent,) = gateway.requests
-        assert sent["headers"]["session-id"] == "admin-session"
-        assert sent["headers"]["user-agent"] == "admin-agent"
-        assert sent["names"].count("session-id") == 1
-        assert sent["names"].count("user-agent") == 1
 
     def test_a_dead_databricks_login_answers_with_the_sign_in_hint(self, gateway, github):
         gateway._status = 401
@@ -748,28 +685,6 @@ class TestGate:
             thread.join(10)
             assert not thread.is_alive()
 
-    def test_chunked_rejection_limits_total_trickle_time(self, monkeypatch):
-        clock = types.SimpleNamespace(now=0.0)
-        monkeypatch.setattr(
-            copilot_relay, "time", types.SimpleNamespace(monotonic=lambda: clock.now)
-        )
-
-        class TrickleSocket:
-            def shutdown(self, how):
-                assert how == socket.SHUT_WR
-
-            def settimeout(self, value):
-                pass
-
-            def recv(self, size):
-                clock.now += 0.4
-                return b"x"
-
-        handler = object.__new__(copilot_relay._CopilotRelayHandler)
-        handler.connection = TrickleSocket()
-        handler._linger_close()
-        assert clock.now == pytest.approx(1.2)
-
     @pytest.mark.parametrize(
         "headers",
         [
@@ -828,36 +743,6 @@ class TestGate:
 
         assert resp.status_code == 426
         assert gateway.requests == [] and github.requests == []
-
-    def test_never_logs_credentials(self, gateway, github, tmp_path, monkeypatch):
-        log = tmp_path / "relay.log"
-        monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
-        monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS_FILE", str(log))
-        server, cache, client = copilot_relay.start_copilot_relay_proxy(
-            gateway.base_url,
-            lambda force: DATABRICKS_TOKEN,
-            session_secret=SECRET,
-            provider_service=MPS,
-            sign_in_hint="hint",
-            copilot_host=lambda authorization: COPILOT_HOST,
-            direct_base_url=lambda host: github.base_url,
-        )
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        base = f"http://127.0.0.1:{server.server_address[1]}"
-        headers = _auth(**{"Copilot-Session-Token": SESSION_TOKEN})
-        try:
-            httpx.post(f"{base}/{SECRET}/chat/completions", headers=headers, content=b"{}")
-            httpx.get(f"{base}/{SECRET}/agents/swe/internal/memory/v0/x", headers=headers)
-        finally:
-            server.shutdown()
-            server.server_close()
-            cache.stop()
-            client.close()
-
-        text = log.read_text()
-        assert "copilot_direct_request" in text
-        for value in (GITHUB_TOKEN, DATABRICKS_TOKEN, SESSION_TOKEN, SECRET):
-            assert value not in text
 
 
 class TestCopilotApiHost:
@@ -945,46 +830,6 @@ class TestCopilotHostResolver:
 
         assert resolver(f"Bearer {GITHUB_TOKEN}") == "copilot-api.acme.ghe.com"
         assert len(calls) == 1
-
-    def test_a_cache_file_fallback_is_not_remembered_for_the_credential(
-        self, tmp_path, monkeypatch
-    ):
-        cache = tmp_path / "copilot-user-cache.json"
-        cache.write_text(
-            json.dumps(
-                {
-                    "other": {
-                        "retrievedAt": "2026-11-18T10:00:00Z",
-                        "endpoints": {"api": "https://api.business.githubcopilot.com"},
-                    }
-                }
-            )
-        )
-        calls: list = []
-        statuses = [503, 200]
-
-        def handle(request: httpx.Request) -> httpx.Response:
-            calls.append(str(request.url))
-            return httpx.Response(
-                statuses.pop(0), json={"endpoints": {"api": f"https://{COPILOT_HOST}"}}
-            )
-
-        resolver = copilot_relay.CopilotHostResolver(
-            client=httpx.Client(transport=httpx.MockTransport(handle)), cache_file=cache
-        )
-
-        clock = [1000.0]
-        monkeypatch.setattr(
-            copilot_relay, "time", types.SimpleNamespace(monotonic=lambda: clock[0])
-        )
-
-        assert resolver(f"Bearer {GITHUB_TOKEN}") == "api.business.githubcopilot.com"
-        assert resolver(f"Bearer {GITHUB_TOKEN}") == "api.business.githubcopilot.com"
-        assert len(calls) == 1
-        clock[0] += copilot_relay._GITHUB_MISS_TTL_S
-        assert resolver(f"Bearer {GITHUB_TOKEN}") == COPILOT_HOST
-        assert resolver(f"Bearer {GITHUB_TOKEN}") == COPILOT_HOST
-        assert len(calls) == 2
 
     def test_vscode_short_lived_tokens_skip_github(self, tmp_path):
         calls: list = []

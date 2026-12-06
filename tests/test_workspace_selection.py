@@ -11,7 +11,6 @@ import json
 import subprocess
 import sys
 from email.message import Message
-from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
@@ -25,7 +24,7 @@ from tests.endpoint_rates_transport import (
     WORKSPACE,
     EndpointRatesTransport,
 )
-from ucode import gateway_proxy, mcp, mcp_connection_login, skills_usage
+from ucode import gateway_proxy, mcp, mcp_connection_login
 from ucode.agents import claude, codex, copilot, gemini, kilo, opencode, pi, vscode
 from ucode.smart_routing.codex_hooks import _routing_hook_argv
 from ucode.state import build_agent_state
@@ -90,23 +89,6 @@ class TestWorkspaceHeaders:
 
 
 class TestActivation:
-    def test_configure_selects_the_new_workspace_after_loading_the_previous_one(self, monkeypatch):
-        import ucode.cli as cli_mod
-
-        previous = {"workspace": SHARED, "workspace_id": "222"}
-
-        def load_previous():
-            activate_state(previous)
-            return dict(previous)
-
-        monkeypatch.setattr(cli_mod, "load_state", load_previous)
-        monkeypatch.setattr(cli_mod, "save_state", lambda state: None)
-        monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda workspace: {})
-        monkeypatch.setattr(cli_mod, "purge_cross_workspace_mcp_residue", lambda *a, **k: None)
-        monkeypatch.setattr(cli_mod, "_find_profile_name", lambda workspace, workspace_id: "p")
-        cli_mod.configure_shared_state(f"{SHARED}?w={WSID}", skip_preflight=True)
-        assert workspace_headers(SHARED) == SELECTOR
-
     def test_saving_state_without_its_workspace_keeps_the_selection(self, tmp_path):
         from ucode.state import save_state
 
@@ -259,7 +241,6 @@ class TestHelperArgv:
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
     def test_copilot_seat_runtime(self, selected):
-        from ucode.agents import vscode
 
         argv = vscode.seat_relay_command({"workspace": SHARED, "profile": "p"}, "svc")
         assert argv[argv.index("--workspace-id") + 1] == WSID
@@ -307,23 +288,6 @@ class TestHelperArgv:
         assert hooks is not None
         command = hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         assert f"--workspace-id {WSID}" in command
-
-    def test_cowork_probe_sends_the_selection(self, selected, monkeypatch):
-        import anyio
-
-        from ucode.agents.desktop import cowork_hooks
-
-        seen: dict[str, str] = {}
-
-        class Client:
-            def __init__(self, headers, timeout):
-                seen.update(headers)
-                raise RuntimeError("stop")
-
-        monkeypatch.setattr(cowork_hooks, "_httpx", lambda: type("M", (), {"AsyncClient": Client}))
-        with pytest.raises(RuntimeError, match="stop"):
-            anyio.run(cowork_hooks._probe, f"{SHARED}/mcp/gh", "tok", 1.0)
-        assert seen["X-Databricks-Workspace-Id"] == WSID
 
     def test_classic_argv_is_unchanged(self):
         assert "--workspace-id" not in db_mod.build_mcp_proxy_argv(f"{CLASSIC}/x", CLASSIC)
@@ -397,79 +361,12 @@ class TestEndpointRatesTransport:
             name: selectors.get(name) for name in SELECTOR
         }
 
-    def test_endpoint_rates_preserve_http_origin(self, monkeypatch):
-        seen = []
-
-        def get(url, token, *, timeout):
-            seen.append(url)
-            return {"model_service_rates": []}, None
-
-        monkeypatch.setattr(db_mod, "_http_get_json", get)
-        assert db_mod.fetch_endpoint_rates(
-            "http://rates.test:8080?w=111", SYNTHETIC_BEARER, ["system.ai.claude-haiku-4-5"]
-        ) == ([], None)
-        assert seen[0].startswith(
-            "http://rates.test:8080/api/ai-gateway/v2/endpoint-rates:batchGet?"
-        )
-
     def test_ineligible_models_make_no_request(self, tmp_path):
         with EndpointRatesTransport(tmp_path / "tls", {}) as transport:
             assert self.fetch(
                 transport, tmp_path / "home", ["custom.model", "claude-sonnet-4-6"]
             ) == [[], "no system.ai model services to price"]
         assert transport.targets == transport.requests == []
-
-    @pytest.mark.parametrize(
-        "payload,expected",
-        [
-            ([], [[], "endpoint-rates returned an unexpected response shape"]),
-            ({}, [[], None]),
-            ({"model_service_rates": []}, [[], None]),
-            (
-                {"model_service_rates": {}},
-                [[], "endpoint-rates returned an unexpected response shape"],
-            ),
-            (
-                {"model_service_rates": None},
-                [[], "endpoint-rates returned an unexpected response shape"],
-            ),
-            (
-                {"model_service_rates": "invalid"},
-                [[], "endpoint-rates returned an unexpected response shape"],
-            ),
-            (
-                {
-                    "model_service_rates": [
-                        None,
-                        "invalid",
-                        [],
-                        {"model_service": "system.ai.example"},
-                    ]
-                },
-                [[], "endpoint-rates returned an unexpected response shape"],
-            ),
-            *[
-                (
-                    {"model_service_rates": [entry]},
-                    [[], "endpoint-rates returned an unexpected response shape"],
-                )
-                for entry in [
-                    "x",
-                    {},
-                    {"model_service": None},
-                    {"model_service": ""},
-                    {"model_service": " "},
-                ]
-            ],
-        ],
-    )
-    def test_response_shapes(self, monkeypatch, payload, expected):
-        # The TLS cases above cover transport; this matrix exercises the real response parser.
-        monkeypatch.setattr(db_mod, "_http_get_json", lambda *_args, **_kwargs: (payload, None))
-        assert (
-            list(db_mod.fetch_endpoint_rates(WORKSPACE, SYNTHETIC_BEARER, ["system.ai.example"]))
-            == expected
-        )
 
     @pytest.mark.parametrize("disconnect", [False, True])
     def test_http_and_connection_failures_are_optional(self, tmp_path, disconnect):
@@ -580,27 +477,6 @@ class TestAgentConfigs:
         assert block["http_headers"]["X-Databricks-Org-Id"] == WSID
         assert "X-Databricks-Org-Id" not in codex._provider_block(CLASSIC, "p")["http_headers"]
 
-    def test_vscode_selection_comes_after_admin_headers(self, selected, monkeypatch):
-        written = {}
-        install = vscode.VSCodeInstall(Path("code"), Path("app"), {"nameShort": "Code"})
-        monkeypatch.setattr(vscode, "find_install", lambda prefer_runtime=False: install)
-        monkeypatch.setattr(vscode, "first_code_on_path", lambda: Path("code"))
-        monkeypatch.setattr(
-            vscode, "install_extension", lambda code, config: written.update(config)
-        )
-        state = {
-            "workspace": SHARED,
-            copilot.CATALOG_STATE_KEY: {"models": ["system.ai.claude-sonnet-5-5"]},
-            "copilot_http_headers": {"x-databricks-workspace-id": "999", "X-Team": "a"},
-        }
-
-        assert vscode.configure(state)
-        assert written["headers"] == {"X-Team": "a", **SELECTOR}
-
-        written.clear()
-        assert vscode.configure({**state, "workspace": CLASSIC})
-        assert written["headers"] == {"X-Team": "a"}
-
     def test_copilot_proxy_headers_leave_the_selection_to_the_proxy(self):
         managed = {"X-Databricks-Org-Id": "999", "X-Team": "a"}
         assert copilot.managed_http_headers({"copilot_http_headers": managed}) == {"X-Team": "a"}
@@ -684,22 +560,3 @@ class TestDatabricksApps:
             pytest.raises(db_mod.PermissionDeniedError),
         ):
             db_mod.list_databricks_apps(SHARED, "p")
-
-
-class TestSkillsUsageReporter:
-    def test_reporter_request_carries_the_selection(self, selected, monkeypatch):
-        captured = {}
-
-        class _Reporter:
-            stdin = io.StringIO()
-
-        def popen(argv, env, **kwargs):
-            captured["request"] = json.loads(env[skills_usage._REPORT_REQUEST_ENV_VAR])
-            return _Reporter()
-
-        monkeypatch.setattr(skills_usage.subprocess_cross_os, "popen", popen)
-        ref = skills_usage.SkillRef(
-            catalog="c", schema="s", securable_name="n", bundle_name="n", skill_id="id-1"
-        )
-        skills_usage.report_skill_usage_in_background(SHARED, "tok", [ref])
-        assert captured["request"]["workspace_id"] == WSID

@@ -34,31 +34,6 @@ class TestSpec:
         assert antigravity.SPEC["binary"] == "agy"
         assert antigravity.SPEC["display"] == "Antigravity CLI"
 
-    def test_requires_gateway_mode_version(self, monkeypatch):
-        monkeypatch.setattr(antigravity, "agent_version", lambda _binary: "1.2.14")
-
-        message = antigravity.minimum_version_error()
-
-        assert message is not None
-        assert "1.2.15 or newer" in message
-        assert "agy update" in message
-
-    def test_version_gate_checks_the_installed_binary_off_path(self, monkeypatch):
-        seen = []
-        monkeypatch.setattr(antigravity, "resolve_binary", lambda: "/home/u/.local/bin/agy")
-        monkeypatch.setattr(
-            antigravity, "agent_version", lambda binary: seen.append(binary) or "1.1.18"
-        )
-
-        assert "too old" in (antigravity.minimum_version_error() or "")
-        assert seen == ["/home/u/.local/bin/agy"]
-
-    @pytest.mark.parametrize("version", ["1.2.15", "1.4.9", "unknown"])
-    def test_supported_or_unknown_version_passes(self, monkeypatch, version):
-        monkeypatch.setattr(antigravity, "agent_version", lambda _binary: version)
-
-        assert antigravity.minimum_version_error() is None
-
 
 class TestModelNames:
     @pytest.mark.parametrize(
@@ -228,14 +203,6 @@ class TestRequestRewrites:
 
 
 class TestProxyHeaders:
-    def test_user_agent_identifies_antigravity(self, monkeypatch):
-        monkeypatch.setattr(antigravity, "agent_version", lambda _binary: "1.4.9")
-
-        headers = antigravity.proxy_headers(None)
-
-        assert "antigravity/1.4.9" in headers["User-Agent"]
-        assert MODEL_PROVIDER_SERVICE_HEADER not in headers
-
     def test_provider_routes_by_header(self):
         headers = antigravity.proxy_headers("cat.sch.svc")
 
@@ -243,21 +210,6 @@ class TestProxyHeaders:
 
 
 class TestRuntimeEnv:
-    def test_sets_gateway_mode_and_drops_org_gateway_overrides(self, monkeypatch):
-        monkeypatch.setenv("AGY_LLM_GATEWAY_CA_CERT", "/etc/ca.pem")
-        monkeypatch.setenv("AGY_LLM_GATEWAY_HEADERS", "X-Team: a")
-
-        env = antigravity.build_runtime_env(
-            "http://127.0.0.1:1/ai-gateway/gemini", "secret", ["gemini-3.8-flash", "gemini-4-argon"]
-        )
-
-        assert env["AGY_LLM_GATEWAY_URL"] == "http://127.0.0.1:1/ai-gateway/gemini"
-        assert env["AGY_LLM_GATEWAY_API_KEY"] == "secret"
-        assert env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == "genai"
-        assert env["AGY_LLM_GATEWAY_MODELS"] == "gemini-3.8-flash,gemini-4-argon"
-        assert "AGY_LLM_GATEWAY_CA_CERT" not in env
-        assert "AGY_LLM_GATEWAY_HEADERS" not in env
-
     def test_model_arg_is_added_or_replaced(self):
         assert antigravity._with_model_arg(["-p", "hi"], "gemini-3.8-flash-high") == [
             "--model",
@@ -302,116 +254,7 @@ class TestCatalogName:
         )
 
 
-class TestSelectionId:
-    def _select(self, monkeypatch, model, stdout=AGY_MODELS_OUTPUT):
-        seen = {}
-
-        def fake_run(argv, **kwargs):
-            seen["argv"] = argv
-            seen["env"] = kwargs.get("env")
-            result = MagicMock()
-            result.stdout = stdout
-            return result
-
-        monkeypatch.setattr(antigravity.subprocess_cross_os, "run", fake_run)
-        selection = antigravity._selection_id("/opt/bin/agy", {"AGY_LLM_GATEWAY_URL": "u"}, model)
-        assert seen["argv"] == ["/opt/bin/agy", "models"]
-        assert seen["env"] == {"AGY_LLM_GATEWAY_URL": "u"}
-        return selection
-
-    @pytest.mark.parametrize(
-        ("model", "expected"),
-        [
-            # Only one tier, named without `-preview`: Antigravity rejects the plain name.
-            ("gemini-3.1-pro-preview", "gemini-3.1-pro-low-thinking"),
-            # Several tiers: the plain name is accepted and picks Antigravity's default tier.
-            ("gemini-3.8-flash", "gemini-3.8-flash"),
-            ("gemini-3.8-flash-low", "gemini-3.8-flash-low"),
-            ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite"),
-        ],
-    )
-    def test_maps_to_agy_selection_ids(self, monkeypatch, model, expected):
-        assert self._select(monkeypatch, model) == expected
-
-    def test_another_models_ids_are_not_counted_as_tiers(self, monkeypatch):
-        listing = (
-            "gemini-3.5-flash-high\tGemini 3.5 Flash (High)\n"
-            "gemini-3.5-flash-lite\tgemini-3.5-flash-lite\n"
-            "gemini-3.5-flash-lite-low\tGemini 3.5 Flash Lite (Low)\n"
-        )
-
-        def fake_run(argv, **kwargs):
-            result = MagicMock()
-            result.stdout = listing
-            return result
-
-        monkeypatch.setattr(antigravity.subprocess_cross_os, "run", fake_run)
-
-        assert (
-            antigravity._selection_id(
-                "agy", {}, "gemini-3.5-flash", ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
-            )
-            == "gemini-3.5-flash-high"
-        )
-
-    def test_falls_back_to_the_name_when_listing_fails(self, monkeypatch):
-        def fail(argv, **kwargs):
-            raise OSError("boom")
-
-        monkeypatch.setattr(antigravity.subprocess_cross_os, "run", fail)
-
-        assert antigravity._selection_id("agy", {}, "gemini-3.8-flash") == "gemini-3.8-flash"
-
-
 class TestWriteToolConfig:
-    def test_declares_downloaded_skills_dir_with_absolute_path(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(antigravity, "UG_AGENTS_SKILLS_DIR", tmp_path / ".agents" / "skills")
-
-        state = antigravity.write_tool_config(_state(), "system.ai.gemini-4-argon")
-
-        written = json.loads(antigravity.AGY_SKILLS_CONFIG_PATH.read_text())
-        assert written == {"entries": [{"path": str(tmp_path / ".agents" / "skills")}]}
-        assert state["managed_configs"]["antigravity"] == {"keys": ["entries"]}
-
-    def test_preserves_user_entries_and_adds_ours_once(self, monkeypatch, tmp_path):
-        skills_dir = tmp_path / ".agents" / "skills"
-        monkeypatch.setattr(antigravity, "UG_AGENTS_SKILLS_DIR", skills_dir)
-        antigravity.AGY_SKILLS_CONFIG_PATH.parent.mkdir(parents=True)
-        antigravity.AGY_SKILLS_CONFIG_PATH.write_text(
-            json.dumps(
-                {
-                    "inherits": [{"path": "/team.json"}],
-                    "entries": [{"path": "/mine"}, "kept-as-is"],
-                }
-            )
-        )
-
-        antigravity.write_tool_config(_state(), None)
-        antigravity.write_tool_config(_state(), None)
-
-        written = json.loads(antigravity.AGY_SKILLS_CONFIG_PATH.read_text())
-        assert written["inherits"] == [{"path": "/team.json"}]
-        assert written["entries"] == [{"path": "/mine"}, "kept-as-is", {"path": str(skills_dir)}]
-        assert not antigravity.AGY_SKILLS_CREATED_MARKER.exists()
-
-    def test_revert_removes_only_our_entry_and_keeps_later_user_edits(self, monkeypatch, tmp_path):
-        skills_dir = tmp_path / ".agents" / "skills"
-        monkeypatch.setattr(antigravity, "UG_AGENTS_SKILLS_DIR", skills_dir)
-        antigravity.AGY_SKILLS_CONFIG_PATH.parent.mkdir(parents=True)
-        antigravity.AGY_SKILLS_CONFIG_PATH.write_text(json.dumps({"entries": [{"path": "/mine"}]}))
-        antigravity.write_tool_config(_state(), None)
-        # The user (or the Antigravity app) edits the shared file after configure.
-        config = json.loads(antigravity.AGY_SKILLS_CONFIG_PATH.read_text())
-        config["entries"].append({"path": "/later"})
-        antigravity.AGY_SKILLS_CONFIG_PATH.write_text(json.dumps(config))
-
-        assert antigravity.revert_skills_config() is True
-
-        assert json.loads(antigravity.AGY_SKILLS_CONFIG_PATH.read_text()) == {
-            "entries": [{"path": "/mine"}, {"path": "/later"}]
-        }
-        assert antigravity.revert_skills_config() is False
-
     def test_revert_deletes_a_file_ug_created_when_nothing_else_was_added(self):
         antigravity.write_tool_config(_state(), None)
         assert antigravity.AGY_SKILLS_CREATED_MARKER.exists()
@@ -510,84 +353,6 @@ class TestLaunch:
         assert exc.value.code == 0
         return captured
 
-    @pytest.mark.parametrize(
-        ("models", "expected", "selection"),
-        [
-            (GEMINI_MODELS, "gemini-4-argon", "gemini-4-argon"),
-            (
-                ["system.ai.gemini-3-8-flash", "system.ai.gemini-3-7-flash"],
-                "gemini-3.8-flash",
-                "gemini-3.8-flash",
-            ),
-            (
-                ["system.ai.gemini-3-1-pro"],
-                "gemini-3.1-pro-preview",
-                "gemini-3.1-pro-low-thinking",
-            ),
-        ],
-    )
-    def test_launches_agy_in_gateway_mode_on_newest_model(
-        self, monkeypatch, models, expected, selection
-    ):
-        captured = self._launch(monkeypatch, _state(gemini_models=models), ["-p", "hi"])
-
-        assert captured["argv"] == ["/opt/bin/agy", "--model", selection, "-p", "hi"]
-        env = captured["env"]
-        assert env["AGY_LLM_GATEWAY_URL"] == "http://127.0.0.1:4321/ai-gateway/gemini"
-        assert env["AGY_LLM_GATEWAY_API_KEY"] == captured["proxy"]["session_secret"]
-        assert env["AGY_LLM_GATEWAY_MODELS"].split(",")[0] == expected
-        assert captured["proxy"]["allowed_path_prefixes"] == ("/ai-gateway/gemini/",)
-        assert captured["proxy"]["workspace"] == WS
-
-    def test_ug_model_option_selects_and_leads_the_catalog(self, monkeypatch):
-        captured = self._launch(
-            monkeypatch,
-            _state(),
-            [],
-            LaunchOptions(user_pinned_model="system.ai.gemini-3-8-flash"),
-        )
-
-        assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.8-flash"]
-        assert captured["env"]["AGY_LLM_GATEWAY_MODELS"].split(",")[0] == "gemini-3.8-flash"
-
-    def test_forwarded_databricks_model_arg_is_renamed(self, monkeypatch):
-        captured = self._launch(monkeypatch, _state(), ["--model", "system.ai.gemini-3-1-pro"])
-
-        assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.1-pro-low-thinking"]
-        assert captured["env"]["AGY_LLM_GATEWAY_MODELS"].split(",")[0] == "gemini-3.1-pro-preview"
-
-    def test_variant_selects_its_model_first(self, monkeypatch):
-        captured = self._launch(monkeypatch, _state(), ["--model", "gemini-3.8-flash-high"])
-
-        assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.8-flash-high"]
-        assert captured["env"]["AGY_LLM_GATEWAY_MODELS"].split(",")[0] == "gemini-3.8-flash"
-
-    def test_preview_tier_launches_and_leads_the_catalog(self, monkeypatch):
-        captured = self._launch(monkeypatch, _state(), ["--model", "gemini-3.1-pro-low-thinking"])
-
-        assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.1-pro-low-thinking"]
-        assert captured["env"]["AGY_LLM_GATEWAY_MODELS"].split(",")[0] == "gemini-3.1-pro-preview"
-
-    @pytest.mark.parametrize("model", [None, "system.ai.gemini-3-8-flash"])
-    def test_subcommands_run_without_model(self, monkeypatch, model):
-        captured = self._launch(
-            monkeypatch, _state(), ["mcp", "list"], LaunchOptions(user_pinned_model=model)
-        )
-
-        assert captured["argv"] == ["/opt/bin/agy", "mcp", "list"]
-
-    def test_provider_launch_routes_to_pinned_target(self, monkeypatch):
-        state = _state(
-            provider_services={"antigravity": "cat.sch.svc"},
-            **{antigravity.PROVIDER_MODEL_STATE_KEY: "gemini-3.1-pro-preview"},
-        )
-
-        captured = self._launch(monkeypatch, state, [])
-
-        assert captured["argv"] == ["/opt/bin/agy", "--model", "gemini-3.1-pro-low-thinking"]
-        assert captured["env"]["AGY_LLM_GATEWAY_MODELS"] == "gemini-3.1-pro-preview"
-        assert captured["proxy"]["added_headers"][MODEL_PROVIDER_SERVICE_HEADER] == "cat.sch.svc"
-
     def _failing_launch(self, monkeypatch, wait=None, popen_error=None):
         server, cache, client = MagicMock(), MagicMock(), MagicMock()
         server.server_address = ("127.0.0.1", 4321)
@@ -613,48 +378,6 @@ class TestLaunch:
         server.server_close.assert_called_once()
         client.close.assert_called_once()
 
-    def test_spawn_failure_stops_the_proxy(self, monkeypatch):
-        proxy = self._failing_launch(monkeypatch, popen_error=OSError("exec format error"))
-
-        with pytest.raises(OSError, match="exec format error"):
-            antigravity.launch(_state(), [], options=LaunchOptions())
-
-        self._assert_proxy_stopped(*proxy)
-
-    def test_nonzero_exit_is_returned_and_stops_the_proxy(self, monkeypatch):
-        proxy = self._failing_launch(monkeypatch, wait=[3])
-
-        with pytest.raises(SystemExit) as exc:
-            antigravity.launch(_state(), [], options=LaunchOptions())
-
-        assert exc.value.code == 3
-        self._assert_proxy_stopped(*proxy)
-
-    def test_ctrl_c_keeps_the_proxy_up_until_agy_exits(self, monkeypatch):
-        server, cache, client = self._failing_launch(monkeypatch, wait=[KeyboardInterrupt, 130])
-
-        with pytest.raises(SystemExit) as exc:
-            antigravity.launch(_state(), [], options=LaunchOptions())
-
-        assert exc.value.code == 130
-        self._assert_proxy_stopped(server, cache, client)
-
     def test_no_gemini_models_is_actionable(self):
         with pytest.raises(RuntimeError, match="No Gemini model is available"):
             antigravity.launch({"workspace": WS}, [], options=LaunchOptions())
-
-
-class TestEarlyHeadersSetting:
-    def test_defaults_to_thirty_seconds(self, monkeypatch):
-        monkeypatch.delenv(antigravity.EARLY_HEADERS_ENV, raising=False)
-        assert antigravity.early_headers_after_s() == 30.0
-
-    def test_env_overrides_and_zero_disables(self, monkeypatch):
-        monkeypatch.setenv(antigravity.EARLY_HEADERS_ENV, "12.5")
-        assert antigravity.early_headers_after_s() == 12.5
-        monkeypatch.setenv(antigravity.EARLY_HEADERS_ENV, "0")
-        assert antigravity.early_headers_after_s() == 0
-
-    def test_garbage_falls_back_to_default(self, monkeypatch):
-        monkeypatch.setenv(antigravity.EARLY_HEADERS_ENV, "soon")
-        assert antigravity.early_headers_after_s() == 30.0

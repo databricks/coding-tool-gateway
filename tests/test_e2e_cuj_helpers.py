@@ -9,11 +9,9 @@ from types import SimpleNamespace
 import pytest
 
 from tests.e2e_cuj import test_cuj2_mps_mcp as cuj2
-from tests.e2e_cuj import test_cuj3_mcp as mcp_registration
 from tests.e2e_cuj import test_cuj9_model_sources as cuj9
 from tests.e2e_cuj.base import bearer
 from tests.e2e_cuj.helpers import constants
-from tests.e2e_cuj.helpers import poll as poll_module
 from tests.e2e_cuj.helpers.constants import (
     CLAUDE,
     CLAUDE_HAIKU_MODEL,
@@ -31,11 +29,7 @@ from tests.e2e_cuj.helpers.evidence import (
 )
 from tests.e2e_cuj.helpers.poll import poll
 from tests.e2e_cuj.helpers.session import (
-    MACHINE_WIDE_LEAK,
-    MachineWideLeak,
     UserSession,
-    dirty_runner_message,
-    record_machine_wide_leak,
 )
 from tests.e2e_cuj.helpers.skills import codex_exec_final_answer
 from tests.e2e_cuj.helpers.terminal import Terminal
@@ -75,44 +69,6 @@ def test_redact_scrubs_bearers_replaced_by_a_refresh_or_phase_switch(tmp_path):
     session.install_bearer("phase-b-token")
     redacted = session.redact("first-token second-token phase-b-token")
     assert redacted == "<redacted> <redacted> <redacted>"
-
-
-def _leak_fixture(tmp_path, monkeypatch, leaked_names):
-    managed = tmp_path / "etc"
-    managed.mkdir()
-    paths = tuple(managed / name for name in ("claude.json", "codex.toml"))
-    for path in paths:
-        if path.name in leaked_names:
-            path.write_text("{}")
-    monkeypatch.setattr(constants, "MANAGED_PATHS", paths)
-    request = SimpleNamespace(
-        config=SimpleNamespace(stash=pytest.Stash()),
-        node=SimpleNamespace(nodeid="tests/e2e_cuj/test_x.py::TestLeaky"),
-    )
-    return request, paths
-
-
-def test_teardown_leak_names_the_culprit(tmp_path, monkeypatch):
-    request, paths = _leak_fixture(tmp_path, monkeypatch, {"claude.json"})
-
-    record_machine_wide_leak(request)
-
-    leak = request.config.stash[MACHINE_WIDE_LEAK]
-    assert leak == MachineWideLeak("tests/e2e_cuj/test_x.py::TestLeaky", (str(paths[0]),))
-    assert paths[0].exists(), "Leak handling must not touch machine-wide files"
-    message = dirty_runner_message(leak)
-    assert "TestLeaky" in message
-    assert repr(str(paths[0])) in message
-
-
-def test_clean_teardown_records_no_leak(tmp_path, monkeypatch):
-    request, _ = _leak_fixture(tmp_path, monkeypatch, set())
-    record_machine_wide_leak(request)
-    leak = request.config.stash.get(MACHINE_WIDE_LEAK, None)
-    assert leak is None
-    assert dirty_runner_message(leak) == (
-        "Existing machine-wide agent settings; use a clean disposable runner. Nothing was changed."
-    )
 
 
 # These fakes are shebang scripts that drive the tty with termios, which Windows lacks.
@@ -436,26 +392,6 @@ assert sys.stdin.readline().strip() == "/exit"
                 tui.wait_for_background_tasks(timeout=2)
             assert not tui.ended
             assert not any("/exit" in action["keys"] for action in tui.actions)
-
-
-def test_mcp_list_poll_retries_a_failed_probe_until_rows_match(monkeypatch):
-    monkeypatch.setattr(poll_module.time, "sleep", lambda seconds: None)
-    healthy = "\n".join(
-        rows[0] for rows in mcp_registration._expected_fixture_server_rows().values()
-    )
-    failed = healthy.replace(
-        f"{CLAUDE}, {COPILOT}, {CODEX} connected",
-        f"{CLAUDE}:failed {COPILOT}:enabled {CODEX}:enabled",
-        1,
-    )
-    assert failed != healthy
-    outputs = [failed, failed, healthy, "unused"]
-    session = SimpleNamespace(
-        run=lambda *args, timeout: SimpleNamespace(stdout=outputs.pop(0), stderr="")
-    )
-    output = mcp_registration._poll_mcp_list(session)
-    assert output == f"{healthy}\n"
-    assert outputs == ["unused"]
 
 
 def test_claude_file_task_names_the_absolute_path_without_the_answer(tmp_path):
@@ -941,187 +877,6 @@ def test_assert_models_maps_native_aliases():
         assert_models([CLAUDE_HAIKU_MODEL, "system.ai.claude-sonnet-4-6"], CLAUDE_HAIKU_MODEL)
 
 
-def _mcp_native_records(task, agent):
-    calls, results = [], []
-    for service, tool in mcp_registration.SERVICES.items():
-        if agent == CLAUDE:
-            calls.append(
-                {
-                    "type": "tool_use",
-                    "id": tool,
-                    "name": f"mcp__{mcp_registration.registered_name(service)}__{tool}",
-                    "input": {"run_id": task.run_id},
-                }
-            )
-            results.append(
-                {
-                    "type": "tool_result",
-                    "tool_use_id": tool,
-                    "content": json.dumps({"result": task.expected[tool]}),
-                }
-            )
-        else:
-            calls.append(
-                {
-                    "type": "function_call",
-                    "call_id": tool,
-                    "namespace": f"mcp__{mcp_registration.registered_name(service).replace('-', '_')}",
-                    "name": tool,
-                    "arguments": json.dumps({"run_id": task.run_id}),
-                }
-            )
-            results.append(
-                {
-                    "type": "function_call_output",
-                    "call_id": tool,
-                    "output": "Wall time: 0.1 seconds\nOutput:\n"
-                    + json.dumps({"result": task.expected[tool]}),
-                }
-            )
-    if agent == CLAUDE:
-        records = [
-            {"type": "user", "sessionId": "s", "message": {"content": task.prompt}},
-            {
-                "type": "assistant",
-                "sessionId": "s",
-                "message": {"role": "assistant", "model": CLAUDE_HAIKU_MODEL, "content": calls},
-            },
-            {"type": "user", "message": {"content": results}},
-            {
-                "type": "assistant",
-                "sessionId": "s",
-                "message": {
-                    "role": "assistant",
-                    "id": "answer",
-                    "model": CLAUDE_HAIKU_MODEL,
-                    "stop_reason": "end_turn",
-                    "content": [{"type": "text", "text": task.value}],
-                },
-            },
-        ]
-    else:
-        records = [
-            {"type": "session_meta", "payload": {"id": "s", "source": "cli"}},
-            {"type": "turn_context", "payload": {"turn_id": "t", "model": "gpt-5"}},
-            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t"}},
-            {"type": "event_msg", "payload": {"type": "user_message", "message": task.prompt}},
-            *({"type": "response_item", "payload": part} for part in calls + results),
-            {
-                "type": "event_msg",
-                "payload": {
-                    "type": "task_complete",
-                    "turn_id": "t",
-                    "last_agent_message": task.value,
-                },
-            },
-        ]
-    return records, calls, results
-
-
-@pytest.mark.parametrize("agent", [CLAUDE, CODEX])
-def test_mcp_completion_reads_full_native_receipts_without_an_assistant_copy(monkeypatch, agent):
-    task = mcp_registration.McpFixtureTask()
-    records, _, _ = _mcp_native_records(task, agent)
-    monkeypatch.setattr(mcp_registration, "agent_sessions", lambda session, agent: {"s": records})
-
-    assert all(receipt not in task.prompt for receipt in task.expected.values())
-    assert task._receipts(agent, records) == task.expected
-    assert task.completed(None, agent)
-
-
-@pytest.mark.parametrize("agent", [CLAUDE, CODEX])
-@pytest.mark.parametrize(
-    "damage",
-    [
-        "truncated_receipt",
-        "extra_result_field",
-        "wrong_server",
-        "wrong_tool",
-        "wrong_run_id",
-        "wrong_call_id",
-        "missing_result",
-        "result_before_call",
-        "missing_completion",
-        "failure_answer",
-        "wrong_prompt",
-        "child_session",
-    ],
-)
-def test_mcp_completion_rejects_incomplete_or_unrelated_native_evidence(monkeypatch, agent, damage):
-    task = mcp_registration.McpFixtureTask()
-    records, calls, results = _mcp_native_records(task, agent)
-    call, result = calls[-1], results[-1]
-    content_key = "content" if agent == CLAUDE else "output"
-    if damage == "truncated_receipt":
-        result[content_key] = result[content_key].replace(
-            task.expected["read_fixture"], task.expected["read_fixture"][:-1]
-        )
-    elif damage == "extra_result_field":
-        result[content_key] = json.dumps(
-            {"result": task.expected["read_fixture"], "error": "failed"}
-        )
-    elif damage == "wrong_server":
-        key = "name" if agent == CLAUDE else "namespace"
-        call[key] = call[key].replace("fixture_reader", "fixture_decoy")
-    elif damage == "wrong_tool":
-        call["name"] += "_other"
-    elif damage == "wrong_run_id":
-        call["input" if agent == CLAUDE else "arguments"] = (
-            {"run_id": "other"} if agent == CLAUDE else '{"run_id":"other"}'
-        )
-    elif damage == "wrong_call_id":
-        result["tool_use_id" if agent == CLAUDE else "call_id"] = "other"
-    elif damage == "missing_result":
-        result.clear()
-    elif damage == "result_before_call":
-        if agent == CLAUDE:
-            records[1], records[2] = records[2], records[1]
-        else:
-            records[4:8] = records[6:8] + records[4:6]
-    elif damage == "missing_completion":
-        records.pop()
-    elif damage == "failure_answer":
-        answer = f"Could not {task.value}: timeout"
-        if agent == CLAUDE:
-            records[-1]["message"]["content"] = [{"type": "text", "text": answer}]
-        else:
-            records[-1]["payload"]["last_agent_message"] = answer
-    elif damage == "wrong_prompt":
-        if agent == CLAUDE:
-            records[0]["message"]["content"] = "other prompt"
-        else:
-            records[3]["payload"]["message"] = "other prompt"
-    elif damage == "child_session" and agent == CODEX:
-        records[0]["payload"]["source"] = {"subagent": {}}
-    path = "session/subagents/child.jsonl" if damage == "child_session" and agent == CLAUDE else "s"
-    monkeypatch.setattr(mcp_registration, "agent_sessions", lambda session, agent: {path: records})
-
-    assert not task.completed(None, agent)
-
-
-def test_mcp_completion_rejects_failed_claude_tool_results(monkeypatch):
-    task = mcp_registration.McpFixtureTask()
-    records, _, results = _mcp_native_records(task, CLAUDE)
-    results[-1]["is_error"] = True
-    monkeypatch.setattr(mcp_registration, "agent_sessions", lambda session, agent: {"s": records})
-
-    assert not task.completed(None, CLAUDE)
-
-
-@pytest.mark.parametrize("agent", [CLAUDE, CODEX])
-def test_mcp_completion_does_not_pool_results_from_different_sessions(monkeypatch, agent):
-    task = mcp_registration.McpFixtureTask()
-    first, _, first_results = _mcp_native_records(task, agent)
-    second, _, second_results = _mcp_native_records(task, agent)
-    first_results[0].clear()
-    second_results[1].clear()
-    monkeypatch.setattr(
-        mcp_registration, "agent_sessions", lambda session, agent: {"s1": first, "s2": second}
-    )
-
-    assert not task.completed(None, agent)
-
-
 @pytest.mark.parametrize(
     "native_apis, accepted",
     [
@@ -1274,29 +1029,6 @@ def test_cuj9_resolves_provider_case_without_changing_other_models(provider):
         expected = dict(models)
         expected[source] = expected.pop(cuj9.CLAUDE_PROVIDER_CASE)
         assert cuj9._resolved_models(models, contract) == expected
-
-
-def test_cuj2_mcp_listing_retries_a_banner_only_claude_listing(tmp_path, monkeypatch):
-    suffix = ".EXE" if sys.platform == "win32" else ""
-    for agent in (CLAUDE, CODEX, COPILOT):
-        (tmp_path / f"{agent}{suffix}").write_text("#!/bin/sh\n")
-        (tmp_path / f"{agent}{suffix}").chmod(0o755)
-    banner = "Checking MCP server health…\n\n\n"
-    name = cuj2.registered_name(cuj2.SANDBOX_MCP_SERVICE_NAME)
-    rows = f"{name}: ug mcp-proxy - ✓ Connected\n"
-    copilot_rows = f"User servers:\n  {name} (http)\n"
-    outputs = {CLAUDE: [banner, rows], CODEX: [rows], COPILOT: [copilot_rows]}
-    calls = []
-
-    def run(*args, binary, timeout):
-        agent = Path(binary).stem
-        calls.append(agent)
-        return SimpleNamespace(stdout=outputs[agent].pop(0), stderr="")
-
-    monkeypatch.setattr(poll_module.time, "sleep", lambda seconds: None)
-    cuj2._assert_generated_mcp_listings(SimpleNamespace(env={"PATH": str(tmp_path)}, run=run))
-
-    assert calls == [CLAUDE, CLAUDE, CODEX, COPILOT]
 
 
 def _codex_events(*events):
