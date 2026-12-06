@@ -559,7 +559,11 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
         seq = self.server.next_seq()
 
         override = next(
-            (v.strip() for k, v in req_headers if k.lower() == "x-ug-mock-upstream" and v.strip()),
+            (
+                v.strip()
+                for k, v in req_headers
+                if k.lower() in ("x-ug-upstream", "x-ug-mock-upstream") and v.strip()
+            ),
             "",
         )
         if self._tunneled_host:

@@ -25,6 +25,7 @@ from ucode.agents.desktop.claude_config import (
 )
 from ucode.agents.desktop.claude_state import STATE_FILENAME
 from ucode.config_io import APP_DIR
+from ucode.gateway_endpoint import matches_gateway_base_url
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.system_cross_os import windows_system32_dir
 from ucode.workspace import selector_headers, workspace_headers
@@ -265,22 +266,12 @@ def _workspace_selectors(profile: Mapping[str, object]) -> dict[str, object]:
 
 def _profile_matches_workspace(profile: dict, workspace: str, headers: dict) -> bool:
     expected_selectors = {name.casefold(): value for name, value in headers.items()}
-    base_url = profile.get("inferenceGatewayBaseUrl")
-    allowed_urls = {f"{workspace.rstrip('/')}/ai-gateway/anthropic"}
-    mock_url = os.environ.get("UG_MOCK_LLM_URL", "").strip().rstrip("/")
-    if mock_url:
-        allowed_urls.add(f"{mock_url}/ai-gateway/anthropic")
-    matches_url = base_url in allowed_urls or (
-        isinstance(base_url, str)
-        and base_url.startswith("http://127.0.0.1:")
-        and base_url.endswith("/ai-gateway/anthropic")
-        and (
-            bool(mock_url)
-            or os.environ.get("UG_MOCK_LLM_MODE") == "mock"
-            or os.environ.get("GITHUB_ACTIONS") == "true"
+    return (
+        matches_gateway_base_url(
+            profile.get("inferenceGatewayBaseUrl"), workspace, "/ai-gateway/anthropic"
         )
+        and _workspace_selectors(profile) == expected_selectors
     )
-    return matches_url and _workspace_selectors(profile) == expected_selectors
 
 
 def active_gateway_profile(workspace: str, workspace_id: str | None) -> dict | None:
