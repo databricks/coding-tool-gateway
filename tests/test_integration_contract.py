@@ -4484,7 +4484,7 @@ def test_onboarding_probe_input_runs_only_hosted_cowork_after_security_gate():
     assert "needs: [security-gate, quarantine-list]" in ci
     assert "onboarding_probe_only:" in ci
     assert "head.repo.full_name == github.repository" in ci
-    assert "head.ref == 'lilly-luo/cowork-onboarding-account-experiment'" in ci
+    assert "head.ref == 'lilly-luo_data/lilly-luo/cowork-onboarding-account-experiment'" in ci
 
     jobs = _integration_jobs()
     for name, body in jobs.items():
