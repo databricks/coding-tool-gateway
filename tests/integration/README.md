@@ -1069,7 +1069,7 @@ does not yet have a live integration journey.
 
 Fresh Claude-only and provider-mode search discovery and registration are covered by component
 tests in `../test_claude_search_discovery.py`, including legacy catalog fallback,
-an explicit model override, and no available GPT model. `../test_cli.py` checks provider mode
+a saved search model refreshed by configure, and no available GPT model. `../test_cli.py` checks provider mode
 replaces saved legacy search names with UC model-service IDs and preserves agent models,
 including fallback when UC discovery is empty or unavailable. Live search remains
 outside this integration suite. The component discovery matrix covers preferring UC GPT-6 Luna,

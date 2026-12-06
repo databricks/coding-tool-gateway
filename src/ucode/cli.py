@@ -997,6 +997,9 @@ def configure_shared_state(
         # claude's web_search MCP keeps working through the normal gateway.
         if web_search_model:
             state["web_search_model"] = web_search_model
+        elif needs_web_search_model:
+            # This refresh found no search model, so the saved pick no longer exists.
+            state.pop("web_search_model", None)
     else:
         if want_claude:
             state["claude_models"] = claude_models
@@ -1004,6 +1007,14 @@ def configure_shared_state(
             state["gemini_models"] = gemini_models
         if want_codex:
             state["codex_models"] = codex_models
+        if want_claude and want_codex:
+            # Discovery owns the cached web-search model: refresh it so a following
+            # warm launch is a cache hit and a removed model does not linger.
+            web_search_model = claude_agent.select_web_search_model(codex_models)
+            if web_search_model:
+                state["web_search_model"] = web_search_model
+            else:
+                state.pop("web_search_model", None)
         if want_oss:
             state["oss_models"] = oss_models
         if want_copilot and copilot_models is not None:

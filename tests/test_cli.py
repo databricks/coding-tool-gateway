@@ -10244,6 +10244,50 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert len(gateway.requests) == 2
         assert state["web_search_model"] == "system.ai.gpt-5"
 
+    def test_full_discovery_persists_web_search_model_for_next_warm_launch(self, gateways):
+        """A full configure caches the web-search model, so the next warm launch sends no request."""
+        gateway = gateways()
+        real_save_state(self._saved(workspace=gateway.url, web_search_model=None))
+
+        configured = self._configure(gateway.url, allow_cached_gateway_verification=True)
+
+        assert configured["web_search_model"] == "system.ai.gpt-5"
+        gateway.requests.clear()
+
+        warm = self._configure(
+            gateway.url, skip_model_discovery=True, allow_cached_gateway_verification=True
+        )
+
+        assert gateway.requests == []
+        assert warm["web_search_model"] == "system.ai.gpt-5"
+
+    def test_full_discovery_refreshes_the_saved_web_search_model(self, gateways):
+        gateway = gateways()
+        real_save_state(self._saved(workspace=gateway.url, web_search_model="databricks-gpt-5"))
+
+        state = self._configure(gateway.url, allow_cached_gateway_verification=True)
+
+        assert state["web_search_model"] == "system.ai.gpt-5"
+
+    @pytest.mark.parametrize("skip_model_discovery", [False, True])
+    def test_discovery_without_gpt_models_clears_the_saved_web_search_model(
+        self, gateways, skip_model_discovery
+    ):
+        """Both full discovery and a skip-discovery cache miss clear a saved pick that no longer exists."""
+        gateway = gateways()
+        gateway.queued["listing"] = [
+            (200, {"model_services": [{"name": "model-services/system.ai.claude-opus-4-8"}]})
+        ]
+        real_save_state(self._saved(workspace=gateway.url))
+
+        state = self._configure(
+            gateway.url,
+            skip_model_discovery=skip_model_discovery,
+            allow_cached_gateway_verification=True,
+        )
+
+        assert "web_search_model" not in state
+
     @pytest.mark.parametrize(
         "probe_pages",
         [[(200, {})], [(200, {"next_page_token": "more"}), (500, "second page unavailable")]],
