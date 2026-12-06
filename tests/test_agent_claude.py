@@ -3932,7 +3932,7 @@ class TestClaudeLaunch:
         ],
     )
     @pytest.mark.parametrize(
-        "state",
+        ("state", "expected_profile"),
         [
             pytest.param(
                 {
@@ -3941,18 +3941,20 @@ class TestClaudeLaunch:
                     "claude_relayed": True,
                     "relayed_proxy_port": 12345,
                 },
+                "test",
                 id="workspace-profile",
             ),
             # A `--client-id` configure leaves the machine's credentials only in the
             # custom-OAuth profile, so the proxy's token provider must use it.
             pytest.param(
                 custom_oauth_launch_state(WS, claude_relayed=True, relayed_proxy_port=12345),
+                CUSTOM_OAUTH_PROFILE,
                 id="custom-oauth-profile",
             ),
         ],
     )
     def test_relayed_launch_uses_refresh_proxy(
-        self, monkeypatch, state, options, tool_args, model_args
+        self, monkeypatch, state, expected_profile, options, tool_args, model_args
     ):
         calls: list[tuple] = []
 
@@ -4002,7 +4004,6 @@ class TestClaudeLaunch:
             claude.launch(state, tool_args, options=options)
 
         assert exc.value.code == 0
-        expected_profile = CUSTOM_OAUTH_PROFILE if state.get("custom_oauth") else state["profile"]
         assert calls[0] == (
             "proxy",
             WS,

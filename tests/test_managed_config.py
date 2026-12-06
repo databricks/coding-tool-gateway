@@ -17,7 +17,7 @@ import ucode.managed_files as mf_mod
 from tests.conftest import (
     CUSTOM_OAUTH_PROFILE,
     custom_oauth_launch_state,
-    install_fake_databricks_cli,
+    install_profile_token_cli,
     install_reauth_recovery_cli,
     loopback_json_server,
     metric_observations,
@@ -1092,13 +1092,6 @@ class TestPolicyReadAuthentication:
         monkeypatch.setattr(db_mod, "_http_get_json", get)
         return calls
 
-    def _credential_failure(self) -> str:
-        return (
-            "if sys.argv[1:3] == ['auth', 'token']:\n"
-            "    print('error: cache: no cached credentials', file=sys.stderr)\n"
-            "    sys.exit(1)\n"
-        )
-
     @pytest.mark.parametrize(
         ("user_cache", "custom_profile"),
         [(False, True), (True, True), (False, False), (True, False)],
@@ -1109,26 +1102,14 @@ class TestPolicyReadAuthentication:
     ):
         if custom_profile:
             # The default profile is expired; only the custom OAuth profile can authenticate.
-            expected_profile, token = CUSTOM_OAUTH_PROFILE, "custom-token"
-            token_script = (
-                "if sys.argv[1:3] == ['auth', 'token']:\n"
-                "    profile = sys.argv[sys.argv.index('--profile') + 1]\n"
-                f"    if profile == {CUSTOM_OAUTH_PROFILE!r}:\n"
-                '        print(json.dumps({"access_token": "custom-token"}))\n'
-                "        sys.exit(0)\n" + self._credential_failure()
-            )
+            expected_profile = CUSTOM_OAUTH_PROFILE
         else:
-            expected_profile, token = "developer", "workspace-token"
-            token_script = (
-                "if sys.argv[1:3] == ['auth', 'token']:\n"
-                '    print(json.dumps({"access_token": "workspace-token"}))\n'
-                "    sys.exit(0)\n"
-            )
+            expected_profile = "developer"
         with loopback_json_server(monkeypatch, {"coding_agent_configs": [RAW_MANIFEST]}) as (
             workspace,
             requests,
         ):
-            log = install_fake_databricks_cli(monkeypatch, tmp_path, token_script)
+            log = install_profile_token_cli(monkeypatch, tmp_path, expected_profile)
             state = (
                 self._custom_oauth_state(workspace)
                 if custom_profile
@@ -1152,28 +1133,32 @@ class TestPolicyReadAuthentication:
         assert [line for line in lines if "auth token" in line] == [
             f"auth token --host {workspace} --profile {expected_profile} --output json"
         ]
-        assert [authorization for _, authorization in requests] == [f"Bearer {token}"]
+        assert [authorization for _, authorization in requests] == ["Bearer custom-token"]
         # A best-effort read never re-authenticates, and no hard error is reported.
         assert not any(line.startswith("auth login") for line in lines)
         assert metric_observations(metrics_recorder, "ug_cli_error") == []
 
     @pytest.mark.parametrize(
-        ("read_kwargs", "expect_sign_in", "expect_manifest"),
+        ("read_kwargs", "machine_path"),
         [
-            ({}, False, False),
-            ({"allow_reauth": True}, True, True),
-            ({"force_refresh": True}, True, True),
-            ({"fail_on_incompatible_spec": True}, True, True),
+            pytest.param({}, False, id="agent-launch-read"),
+            # A cold machine-path launch: no profile on this machine can authenticate, so the
+            # read degrades to "no policy" and `configure_shared_state` authenticates after it.
+            pytest.param({}, True, id="agent-launch-read-machine"),
+            pytest.param({"allow_reauth": True}, False, id="bare-ug"),
+            pytest.param({"force_refresh": True}, False, id="explicit-configure"),
+            pytest.param({"fail_on_incompatible_spec": True}, False, id="spec-check"),
         ],
-        ids=["agent-launch-read", "bare-ug", "explicit-configure", "spec-check"],
     )
     def test_unsaved_read_reauthenticates_only_when_permitted(
-        self, tmp_path, monkeypatch, metrics_recorder, read_kwargs, expect_sign_in, expect_manifest
+        self, tmp_path, monkeypatch, metrics_recorder, read_kwargs, machine_path
     ):
         # An unsaved read with an expired session: `ug <agent>` launches must not re-auth,
         # while bare `ug`, explicit configure, and the spec check may recover with a sign-in.
-        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
-        _, signed_in = install_reauth_recovery_cli(monkeypatch, tmp_path)
+        expect_sign_in = bool(read_kwargs)
+        if not machine_path:
+            monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        log, signed_in = install_reauth_recovery_cli(monkeypatch, tmp_path)
         http_calls = self._http_get(monkeypatch)
         if not read_kwargs:
             monkeypatch.setattr(
@@ -1184,14 +1169,19 @@ class TestPolicyReadAuthentication:
 
         assert signed_in.exists() is expect_sign_in
         assert result == (
-            (normalize_managed_config(RAW_MANIFEST), False) if expect_manifest else (None, False)
+            (normalize_managed_config(RAW_MANIFEST), False) if expect_sign_in else (None, False)
         )
         assert [token for _, token in http_calls] == (
             ["reauthorized-token"] if expect_sign_in else []
         )
         if not read_kwargs:
+            assert log.read_text().splitlines() == [
+                f"auth token --host {WORKSPACE} --profile {CUSTOM_OAUTH_PROFILE} --output json"
+            ]
             # The failed read leaves nothing recorded and reports only a recovered error.
             assert not mc_mod.USER_MANAGED_CONFIG_PATH.exists()
+            if machine_path:
+                assert not mc_mod.REFRESH_TS_PATH.exists()
             [(labels, _value)] = [
                 (labels, value)
                 for value, labels in metric_observations(metrics_recorder, "ug_cli_error")
@@ -1207,46 +1197,12 @@ class TestPolicyReadAuthentication:
             stored = json.loads(mc_mod.USER_MANAGED_CONFIG_PATH.read_text(encoding="utf-8"))
             assert stored["outcome"] == "published"
 
-    def test_cold_unauthenticated_launch_never_reauths_or_blocks(self, tmp_path, monkeypatch):
-        login_called = tmp_path / "login-called"
-        log = install_fake_databricks_cli(
-            monkeypatch,
-            tmp_path,
-            "if sys.argv[1:3] == ['auth', 'login'] and '--help' in sys.argv:\n"
-            "    print('      --no-browser   Do not open a browser')\n"
-            "    sys.exit(0)\n"
-            "if sys.argv[1:3] == ['auth', 'login']:\n"
-            f"    Path({str(login_called)!r}).touch()\n"
-            "    sys.exit(0)\n" + self._credential_failure(),
-        )
-        http_calls = self._http_get(monkeypatch)
-        monkeypatch.setattr(
-            mc_mod, "print_warning", lambda msg: pytest.fail(f"should not warn: {msg}")
-        )
-
-        # No profile on this machine can authenticate, so the read degrades to "no policy"
-        # for this launch; `configure_shared_state` handles authentication normally after it.
-        assert refresh_managed_config({"workspace": WORKSPACE, "profile": "cold"}) == (None, False)
-
-        assert log.read_text().splitlines() == [
-            f"auth token --host {WORKSPACE} --profile cold --output json"
-        ]
-        assert not login_called.exists()
-        assert http_calls == []
-        assert not mc_mod.REFRESH_TS_PATH.exists()
-
     def test_policy_read_fetch_is_timed_once_even_when_reused(
         self, tmp_path, monkeypatch, metrics_recorder
     ):
         # The launch's later timed fetch reuses the memoized token: it must report only its
         # own cache hit, not the policy read's fetch duration a second time.
-        install_fake_databricks_cli(
-            monkeypatch,
-            tmp_path,
-            "if sys.argv[1:3] == ['auth', 'token']:\n"
-            '    print(json.dumps({"access_token": "custom-token"}))\n'
-            "    sys.exit(0)\n",
-        )
+        install_profile_token_cli(monkeypatch, tmp_path, CUSTOM_OAUTH_PROFILE)
         self._http_get(monkeypatch)
 
         refresh_managed_config(self._custom_oauth_state())

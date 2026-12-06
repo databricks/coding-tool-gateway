@@ -1089,7 +1089,8 @@ def refresh_managed_config(
     A launch reads the control plane only when nothing is saved for the workspace yet; it never
     refreshes on a timer, so an admin's edit reaches a machine with the next ``ug configure``.
     ``force_refresh`` (explicit configuration) always reads fresh, and ``allow_reauth`` (bare
-    ``ug``) lets an unsaved read re-authenticate. The installed policy changes only when the
+    ``ug`` and ``ug agents add/remove/list``) lets an unsaved read re-authenticate. The installed
+    policy changes only when the
     workspace or configuration changes; unchanged reads update only refresh metadata.
     Only explicit configuration writes the machine policy. Launches are read-only regardless of
     privilege, terminal attachment, or cached sudo access.

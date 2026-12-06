@@ -1602,7 +1602,7 @@ class TestSubcommandRouting:
         # session signs in through `auth login --no-browser` and the read carries the fresh
         # token over the wire.
         monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
-        _, signed_in = install_reauth_recovery_cli(monkeypatch, tmp_path)
+        log, signed_in = install_reauth_recovery_cli(monkeypatch, tmp_path)
         with loopback_json_server(
             monkeypatch, {"coding_agent_configs": [CLAUDE_ONLY_CODING_AGENT_CONFIG]}
         ) as (workspace, requests):
@@ -1610,16 +1610,7 @@ class TestSubcommandRouting:
             monkeypatch.setattr(
                 cli_mod,
                 "_launch_workspace_state",
-                lambda _workspace: {
-                    "workspace": workspace,
-                    "profile": "expired-default",
-                    "custom_oauth": {
-                        "client_id": "isaac",
-                        "redirect_url": "http://localhost:8020",
-                        "scopes": ["offline_access", "all-apis"],
-                        "profile": "ug-oauth-isaac",
-                    },
-                },
+                lambda _workspace: custom_oauth_launch_state(workspace, profile="expired-default"),
             )
             with patch("ucode.cli._launch_tool") as launch:
                 result = runner.invoke(app, [])
@@ -1627,6 +1618,9 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         launch.assert_called_once()
         assert signed_in.exists()
+        assert f"auth login --host {workspace} --profile {CUSTOM_OAUTH_PROFILE} --no-browser" in (
+            log.read_text().splitlines()
+        )
         assert [authorization for _, authorization in requests] == ["Bearer reauthorized-token"]
 
     def test_warm_custom_oauth_launch_makes_no_default_profile_fetch(self, tmp_path, monkeypatch):

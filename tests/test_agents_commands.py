@@ -10,6 +10,8 @@ from typer.testing import CliRunner
 import ucode.cli as cli_mod
 from tests.conftest import (
     CLAUDE_ONLY_CODING_AGENT_CONFIG,
+    CUSTOM_OAUTH_PROFILE,
+    custom_oauth_launch_state,
     install_reauth_recovery_cli,
     loopback_json_server,
 )
@@ -333,20 +335,11 @@ class TestAgentsPolicyReadReauthenticates:
         self, tmp_path, monkeypatch, argv, self_managed
     ):
         monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
-        _, signed_in = install_reauth_recovery_cli(monkeypatch, tmp_path)
+        log, signed_in = install_reauth_recovery_cli(monkeypatch, tmp_path)
         with loopback_json_server(
             monkeypatch, {"coding_agent_configs": [CLAUDE_ONLY_CODING_AGENT_CONFIG]}
         ) as (workspace, requests):
-            state = {
-                **BASE_STATE,
-                "workspace": workspace,
-                "custom_oauth": {
-                    "client_id": "isaac",
-                    "redirect_url": "http://localhost:8020",
-                    "scopes": ["offline_access", "all-apis"],
-                    "profile": "ug-oauth-isaac",
-                },
-            }
+            state = {**BASE_STATE, **custom_oauth_launch_state(workspace)}
             if self_managed:
                 state[SELF_MANAGED_AGENTS_KEY] = ["opencode"]
             with (
@@ -358,6 +351,9 @@ class TestAgentsPolicyReadReauthenticates:
 
         assert result.exit_code == 0, result.output
         assert signed_in.exists()
+        assert f"auth login --host {workspace} --profile {CUSTOM_OAUTH_PROFILE} --no-browser" in (
+            log.read_text().splitlines()
+        )
         assert [authorization for _, authorization in requests] == ["Bearer reauthorized-token"]
 
 

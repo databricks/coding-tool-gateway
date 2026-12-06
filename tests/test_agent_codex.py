@@ -1551,16 +1551,20 @@ class TestCodexLaunch:
         return launches[0]
 
     @pytest.mark.parametrize(
-        "state",
+        ("state", "expected_profile"),
         [
-            pytest.param({}, id="workspace-profile"),
+            pytest.param({}, None, id="workspace-profile"),
             # A `--client-id` configure leaves the machine's credentials only in the
             # custom-OAuth profile, so the web-search MCP proxy must be registered with it.
-            pytest.param(custom_oauth_launch_state(WS), id="custom-oauth-profile"),
+            pytest.param(
+                custom_oauth_launch_state(WS), CUSTOM_OAUTH_PROFILE, id="custom-oauth-profile"
+            ),
         ],
     )
-    def test_bedrock_runtime_swaps_builtin_web_search_for_mcp(self, tmp_path, monkeypatch, state):
-        if state:
+    def test_bedrock_runtime_swaps_builtin_web_search_for_mcp(
+        self, tmp_path, monkeypatch, state, expected_profile
+    ):
+        if expected_profile:
             monkeypatch.setattr(codex, "_launch_token", lambda *args, **kwargs: "tok")
         args = self._launch_with_provider_type(tmp_path, monkeypatch, "amazon_bedrock", state=state)
 
@@ -1568,8 +1572,8 @@ class TestCodexLaunch:
         entry = next(a for a in args if a.startswith("mcp_servers.system-ai-web_search="))
         assert "/ai-gateway/mcp-services/system.ai.web_search" in entry
         assert "mcp-proxy" in entry
-        if state:
-            assert f'"--profile", "{CUSTOM_OAUTH_PROFILE}"' in entry
+        if expected_profile:
+            assert f'"--profile", "{expected_profile}"' in entry
         else:
             assert '"--profile"' not in entry
         assert not any(a == "mcp_servers={}" or a.startswith("mcp_servers=") for a in args)
