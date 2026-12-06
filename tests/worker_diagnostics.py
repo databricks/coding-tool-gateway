@@ -65,6 +65,5 @@ def pytest_runtest_makereport(item, call):
             # Missing diagnostics must never replace the original failure.
             encoded = '{"capture":"unavailable"}'
         item.stash[_SNAPSHOTS].append(("worker_thread_snapshot", encoded))
-        report.sections.append(("Python thread locations (no locals or source text)", encoded))
     # JUnit finalizes with teardown's properties; retain only this attempt's failures.
     report.user_properties.extend(item.stash[_SNAPSHOTS])

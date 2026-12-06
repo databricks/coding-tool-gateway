@@ -68,6 +68,7 @@ def test_wait(worker, request):
         timeout=30,
     )
     assert result.returncode == (1 if outcome == "failed" else 0), result.stdout + result.stderr
+    assert "capture_thread" not in result.stdout + result.stderr
     root = ET.parse(artifact).getroot()
     records = [
         json.loads(p.attrib["value"])

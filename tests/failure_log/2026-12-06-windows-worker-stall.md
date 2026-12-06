@@ -22,7 +22,8 @@ per thread, with basename/function/line, PID, time, Python/platform and test pha
 It reads no locals, source lines, thread names, environment values or full paths.
 The existing `unit-shard-<OS>-<shard>` JUnit artifact carries the
 `worker_thread_snapshot` property, including first-attempt failures that later pass.
-The report also prints the snapshot. This distinguishes threads waiting in Python
-locks or TLS setup from a response thread waiting on a subprocess pipe; it cannot
+Snapshots are available only in the artifact. They distinguish threads waiting
+in Python locks or TLS setup from a response thread waiting on a subprocess pipe;
+they cannot
 inspect native stacks or a separate process's internal state. It neither retries
 nor changes test deadlines or assertions. The original cause remains unresolved.
