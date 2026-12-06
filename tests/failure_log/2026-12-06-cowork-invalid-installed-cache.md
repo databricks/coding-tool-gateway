@@ -1,7 +1,7 @@
 - date: 2026-12-06
 - test: `Integration / Cowork desktop tasks · macOS · Anthropic MPS · skill`
 - kind: test bug
-- PR: pending
+- PR: #2165
 
 Run 47617484518, attempt 1, job 145980894305 restored an exact installed-app
 cache hit but codesign rejected Electron Framework.framework's x86_64 signature.
