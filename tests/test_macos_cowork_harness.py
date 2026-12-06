@@ -1711,6 +1711,28 @@ def test_vm_startup_gate_uses_only_current_launch_events(harness):
     assert report["vmStartupPhases"]["startup-after-routing-task"] == gate
 
 
+@pytest.mark.parametrize("failure", [False, True])
+def test_vm_startup_gate_checks_events_omitted_from_long_timeline(harness, failure):
+    log = harness.root / "cowork_vm_node.log"
+    checkpoint = harness.probe.vm_log_checkpoint(log)
+    prefix = "2026-12-06 01:02:03 [info] "
+    wait = prefix + "Still waiting for guest connection...\n"
+    middle = "[VM:start] Startup failed" if failure else "[VM:start] Startup complete"
+    log.write_text(wait * 40 + prefix + middle + "\n" + wait * 40)
+    app = SimpleNamespace(poll=lambda: None)
+    if failure:
+        with pytest.raises(RuntimeError, match="startup failed"):
+            harness.probe.wait_for_vm_startup(log, checkpoint, app, {}, "routing", timeout=0)
+    else:
+        harness.probe.wait_for_vm_startup(log, checkpoint, app, {}, "routing", timeout=0)
+    with log.open("a") as output:
+        output.write(prefix + "[VM:shutdown] App quit, stopping VM\n")
+    summary = harness.probe.vm_event_summary(log, checkpoint)
+    assert summary["truncated"]
+    error = harness.probe.vm_startup_cleanup_error(summary)
+    assert error == ("VM startup failed before Desktop shutdown" if failure else None)
+
+
 @pytest.mark.parametrize(
     ("condition", "markers", "expected_error"),
     [

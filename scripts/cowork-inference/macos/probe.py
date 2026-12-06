@@ -252,11 +252,17 @@ def vm_event_summary(log, checkpoint):
             event = "hvc1_attached"
         if event:
             events.append({"at": line[:19], "event": event})
+    event_types = list(dict.fromkeys(event["event"] for event in events))
     truncated = len(events) > VM_LOG_EVENT_LIMIT
     if truncated:
         half = VM_LOG_EVENT_LIMIT // 2
         events = [*events[:half], *events[-half:]]
-    result = {"status": "available", "events": events, "truncated": truncated}
+    result = {
+        "status": "available",
+        "events": events,
+        "eventTypes": event_types,
+        "truncated": truncated,
+    }
     if not events:
         result["note"] = (
             "No allowlisted VM marker was observed; this does not prove startup did not begin."
@@ -279,7 +285,7 @@ def wait_for_vm_startup(log, checkpoint, app, report, phase, timeout=VM_STARTUP_
             timeline=summary,
             appExitCode=app.poll(),
         )
-        events = {event["event"] for event in summary["events"]}
+        events = set(summary.get("eventTypes", []))
         observation["startupState"] = (
             "ready"
             if "startup_complete" in events
@@ -292,7 +298,7 @@ def wait_for_vm_startup(log, checkpoint, app, report, phase, timeout=VM_STARTUP_
             raise RuntimeError(f"VM startup failed during {phase}; see vm-startup.json")
         if observation["appExitCode"] is not None:
             raise RuntimeError(f"Desktop exited before {phase}")
-        if summary["status"] not in {"available", "missing"} or summary.get("truncated"):
+        if summary["status"] not in {"available", "missing"}:
             raise RuntimeError(
                 f"VM startup evidence is incomplete during {phase}; see vm-startup.json"
             )
@@ -306,9 +312,9 @@ def wait_for_vm_startup(log, checkpoint, app, report, phase, timeout=VM_STARTUP_
 
 
 def vm_startup_cleanup_error(summary):
-    if summary["status"] != "available" or summary.get("truncated"):
+    if summary["status"] != "available":
         return "Full VM startup timeline was incomplete through Desktop shutdown"
-    events = [event["event"] for event in summary["events"]]
+    events = summary["eventTypes"]
     failures = {"guest_vsock_timeout", "startup_failed", "auto_reinstall"}
     if failures & set(events):
         return "VM startup failed before Desktop shutdown"
