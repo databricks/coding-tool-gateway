@@ -12,7 +12,7 @@ import pytest
 
 
 @pytest.mark.parametrize("outcome", ["success", "truncated", "unrelated"])
-def test_manifest_network_evidence_keeps_transport_errors_without_content(outcome):
+def test_manifest_network_evidence_keeps_transport_errors_without_content(tmp_path, outcome):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(200)
@@ -25,9 +25,12 @@ def test_manifest_network_evidence_keeps_transport_errors_without_content(outcom
         def log_message(self, *args):
             pass
 
-    observer = (
+    source = (
         Path(__file__).parents[1] / ".github/actions/setup-test-tools/uv-network-diagnostics.cjs"
     )
+    observer = tmp_path / "directory\\with spaces" / "observer.cjs"
+    observer.parent.mkdir(parents=True)
+    shutil.copyfile(source, observer)
     node = shutil.which("node")
     assert node is not None, "Node is required for the setup-uv action diagnostics test"
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -44,7 +47,7 @@ def test_manifest_network_evidence_keeps_transport_errors_without_content(outcom
                 ".catch(() => process.exitCode = 7)",
                 f"http://127.0.0.1:{server.server_port}{path}",
             ],
-            env={**os.environ, "NODE_OPTIONS": f'--require="{observer}"'},
+            env={**os.environ, "NODE_OPTIONS": f"--require={json.dumps(str(observer))}"},
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -83,6 +86,6 @@ def test_manifest_network_evidence_keeps_transport_errors_without_content(outcom
 def test_uv_transport_observer_is_loaded_from_the_trusted_composite_action():
     action = (Path(__file__).parents[1] / ".github/actions/setup-test-tools/action.yml").read_text()
     uv = action.split("    - uses: astral-sh/setup-uv@", 1)[1].split("    - name:", 1)[0]
-    assert '--require="${{ github.action_path }}/uv-network-diagnostics.cjs"' in uv
+    assert "toJSON(format('{0}/uv-network-diagnostics.cjs', github.action_path))" in uv
     assert "${{ env.NODE_OPTIONS }}" in uv
     assert "continue-on-error" not in uv
