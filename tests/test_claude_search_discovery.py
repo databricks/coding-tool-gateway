@@ -11,7 +11,11 @@ import pytest
 from ucode import cli
 from ucode import state as state_module
 from ucode.agents import claude
-from ucode.databricks import GatewayProbe
+from ucode.databricks import (
+    GatewayProbe,
+    ModelDiscoveryResult,
+    ModelServicesDiscoveryResult,
+)
 from ucode.mcp_web_search import PROVIDER_ENV
 from ucode.os_compatibility import subprocess_cross_os
 
@@ -46,8 +50,10 @@ def search_setup(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(
         cli,
-        "discover_model_services",
-        lambda *_: ({"opus": CLAUDE_MODEL}, [SEARCH_MODEL], [], [], None),
+        "discover_model_services_with_status",
+        lambda *_: ModelServicesDiscoveryResult(
+            {"opus": CLAUDE_MODEL}, [SEARCH_MODEL], [], [], True, None
+        ),
     )
     monkeypatch.setattr(claude, "refresh_managed_config", lambda *_: SimpleNamespace(manifest=None))
 
@@ -86,18 +92,21 @@ def test_claude_only_setup_registers_search_without_prior_codex_setup(
     search_model = prefix + expected_name
     monkeypatch.setattr(
         cli,
-        "discover_model_services",
-        lambda *_: (
+        "discover_model_services_with_status",
+        lambda *_: ModelServicesDiscoveryResult(
             {"opus": CLAUDE_MODEL},
             search_models if discovery == "model_services" else [],
             [],
             [],
+            True,
             None,
         ),
     )
     if discovery == "legacy":
         monkeypatch.setattr(
-            cli, "discover_codex_models_with_status", lambda *_: (search_models, None, True)
+            cli,
+            "discover_codex_models_with_status",
+            lambda *_: ModelDiscoveryResult(search_models, None, True),
         )
     else:
 
@@ -138,11 +147,13 @@ def test_claude_only_setup_without_search_models_preserves_existing_search(
 ):
     monkeypatch.setattr(
         cli,
-        "discover_model_services",
-        lambda *_: ({"opus": CLAUDE_MODEL}, [], [], [], None),
+        "discover_model_services_with_status",
+        lambda *_: ModelServicesDiscoveryResult({"opus": CLAUDE_MODEL}, [], [], [], True, None),
     )
     monkeypatch.setattr(
-        cli, "discover_codex_models_with_status", lambda *_: ([], "No available GPT models", True)
+        cli,
+        "discover_codex_models_with_status",
+        lambda *_: ModelDiscoveryResult([], "No available GPT models", True),
     )
 
     state = cli.configure_shared_state(WORKSPACE, profile="test-profile", tools=["claude"])
@@ -172,13 +183,13 @@ def test_claude_only_setup_keeps_saved_search_model_when_legacy_listing_fails(
     state_module.save_state({"workspace": WORKSPACE, "web_search_model": "custom-search-model"})
     monkeypatch.setattr(
         cli,
-        "discover_model_services",
-        lambda *_: ({"opus": CLAUDE_MODEL}, [], [], [], None),
+        "discover_model_services_with_status",
+        lambda *_: ModelServicesDiscoveryResult({"opus": CLAUDE_MODEL}, [], [], [], True, None),
     )
     monkeypatch.setattr(
         cli,
         "discover_codex_models_with_status",
-        lambda *_: ([], "HTTP 500 Internal Server Error", False),
+        lambda *_: ModelDiscoveryResult([], "HTTP 500 Internal Server Error", False),
     )
 
     state = cli.configure_shared_state(WORKSPACE, profile="test-profile", tools=["claude"])

@@ -95,6 +95,7 @@ from ucode.databricks import (
     discover_codex_models_with_status,
     discover_gemini_models,
     discover_model_services,
+    discover_model_services_with_status,
     ensure_databricks_auth,
     ensure_pat_bearer,
     external_bearer_configured,
@@ -890,7 +891,7 @@ def configure_shared_state(
         needs_web_search_model = want_claude and not gateway_verified
         needs_model_listing = not skip_model_discovery or needs_web_search_model
         model_services_discovery = (
-            _start_in_background(discover_model_services, workspace, token)
+            _start_in_background(discover_model_services_with_status, workspace, token)
             if needs_model_listing
             else None
         )
@@ -953,14 +954,14 @@ def configure_shared_state(
         if needs_web_search_model:
             with spinner("Fetching available models..."):
                 assert model_services_discovery is not None
-                _, ws_models, _, _, ms_reason = model_services_discovery.result()
-                # Trust an empty result only when both the UC and legacy listings succeeded.
-                web_search_listed = ms_reason is None
+                ms = model_services_discovery.result()
+                ws_models = ms.codex_models
+                # Trust an empty result only when both the UC and legacy listings completed.
+                web_search_listed = ms.listed
                 if not ws_models:
-                    ws_models, _, fallback_listed = discover_codex_models_with_status(
-                        workspace, token
-                    )
-                    web_search_listed = web_search_listed and fallback_listed
+                    fallback = discover_codex_models_with_status(workspace, token)
+                    ws_models = fallback.models
+                    web_search_listed = web_search_listed and fallback.listed
             web_search_model = claude_agent.select_web_search_model(ws_models)
     else:
         # UC-first, best-effort: one UC model-services call yields all families
@@ -970,30 +971,30 @@ def configure_shared_state(
         # family only.
         assert model_services_discovery is not None
         with spinner("Fetching available models..."):
-            ms_claude, ms_codex, ms_gemini, ms_oss, ms_reason = model_services_discovery.result()
+            ms = model_services_discovery.result()
             if want_claude:
-                claude_models, claude_reason = ms_claude, ms_reason
+                claude_models, claude_reason = ms.claude_models, ms.reason
                 if not claude_models:
                     claude_models, claude_reason = discover_claude_models(workspace, token)
             if want_gemini:
-                gemini_models, gemini_reason = ms_gemini, ms_reason
+                gemini_models, gemini_reason = ms.gemini_models, ms.reason
                 if not gemini_models:
                     gemini_models, gemini_reason = discover_gemini_models(workspace, token)
             if want_codex:
-                codex_models, codex_reason = ms_codex, ms_reason
+                codex_models, codex_reason = ms.codex_models, ms.reason
                 if not codex_models:
-                    codex_models, codex_reason, codex_fallback_listed = (
-                        discover_codex_models_with_status(workspace, token)
-                    )
+                    fallback = discover_codex_models_with_status(workspace, token)
+                    codex_models, codex_reason = fallback.models, fallback.reason
+                    codex_fallback_listed = fallback.listed
             if want_oss:
-                oss_models, oss_reason = ms_oss, ms_reason
+                oss_models, oss_reason = ms.oss_models, ms.reason
             if want_copilot:
                 copilot_models = copilot_agent.catalog_from_listings(
                     cached_model_service_entries(workspace),
                     [*claude_models.values(), *codex_models],
                     list_anthropic_model_catalog(workspace, token),
                 )
-                copilot_reason = ms_reason or claude_reason or codex_reason
+                copilot_reason = ms.reason or claude_reason or codex_reason
         if claude_models:
             opencode_models["anthropic"] = list(claude_models.values())
         if gemini_models:
@@ -1018,11 +1019,12 @@ def configure_shared_state(
         if want_codex:
             state["codex_models"] = codex_models
         if want_claude and want_codex:
-            # Refresh the saved search model; clear it only when every listing succeeded.
+            # Refresh the saved search model; clear it only when both the UC and the
+            # legacy fallback listing completed, so a failed listing never drops a valid pick.
             web_search_model = claude_agent.select_web_search_model(codex_models)
             if web_search_model:
                 state["web_search_model"] = web_search_model
-            elif ms_reason is None and codex_fallback_listed:
+            elif ms.listed and codex_fallback_listed:
                 state.pop("web_search_model", None)
         if want_oss:
             state["oss_models"] = oss_models

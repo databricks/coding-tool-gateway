@@ -35,7 +35,11 @@ from ucode import agents, tls
 from ucode.agents import copilot as copilot_agent
 from ucode.cli import app
 from ucode.codex_config import CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR
-from ucode.databricks import GatewayProbe
+from ucode.databricks import (
+    GatewayProbe,
+    ModelDiscoveryResult,
+    ModelServicesDiscoveryResult,
+)
 from ucode.managed_config import ManagedConfigResult, normalize_managed_config
 from ucode.mcp import McpRevertResult
 from ucode.smart_routing import config as smart_routing_config
@@ -8982,11 +8986,17 @@ class TestConfigureSharedStateUsePat:
         monkeypatch.setattr(
             cli_mod, "probe_unity_gateway_capabilities", lambda w, t: MODEL_SERVICE_PROBE
         )
-        monkeypatch.setattr(cli_mod, "discover_model_services", lambda w, t: ({}, [], [], [], None))
+        monkeypatch.setattr(
+            cli_mod,
+            "discover_model_services_with_status",
+            lambda w, t: ModelServicesDiscoveryResult({}, [], [], [], True, None),
+        )
         monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, None))
         monkeypatch.setattr(cli_mod, "discover_gemini_models", lambda w, t: ([], None))
         monkeypatch.setattr(
-            cli_mod, "discover_codex_models_with_status", lambda w, t: ([], None, True)
+            cli_mod,
+            "discover_codex_models_with_status",
+            lambda w, t: ModelDiscoveryResult([], None, True),
         )
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
         return cli_mod, logins, ensures, saved
@@ -9198,13 +9208,9 @@ class TestConfigureSharedStateUsePat:
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
         monkeypatch.setattr(
             cli_mod,
-            "discover_model_services",
-            lambda w, t: (
-                {"opus": "system.ai.claude-opus-4-8"},
-                ["system.ai.gpt-5"],
-                [],
-                [],
-                None,
+            "discover_model_services_with_status",
+            lambda w, t: ModelServicesDiscoveryResult(
+                {"opus": "system.ai.claude-opus-4-8"}, ["system.ai.gpt-5"], [], [], True, None
             ),
         )
         legacy_called: list[str] = []
@@ -9225,13 +9231,9 @@ class TestConfigureSharedStateUsePat:
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
         monkeypatch.setattr(
             cli_mod,
-            "discover_model_services",
-            lambda w, t: (
-                {},
-                ["system.ai.gpt-5-6-sol"],
-                [],
-                ["system.ai.glm-5-2"],
-                None,
+            "discover_model_services_with_status",
+            lambda w, t: ModelServicesDiscoveryResult(
+                {}, ["system.ai.gpt-5-6-sol"], [], ["system.ai.glm-5-2"], True, None
             ),
         )
 
@@ -9248,12 +9250,13 @@ class TestConfigureSharedStateUsePat:
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
         monkeypatch.setattr(
             cli_mod,
-            "discover_model_services",
-            lambda w, t: (
+            "discover_model_services_with_status",
+            lambda w, t: ModelServicesDiscoveryResult(
                 {"fable": "system.ai.claude-fable-5", "opus": "system.ai.claude-opus-4-8"},
                 [],
                 [],
                 [],
+                True,
                 None,
             ),
         )
@@ -9287,8 +9290,10 @@ class TestConfigureSharedStateUsePat:
         )
         monkeypatch.setattr(
             cli_mod,
-            "discover_model_services",
-            lambda w, t: ({"fable": "system.ai.claude-fable-5"}, [], [], [], None),
+            "discover_model_services_with_status",
+            lambda w, t: ModelServicesDiscoveryResult(
+                {"fable": "system.ai.claude-fable-5"}, [], [], [], True, None
+            ),
         )
 
         state = cli_mod.configure_shared_state(self.WS, profile="DEFAULT")
@@ -9388,7 +9393,9 @@ class TestConfigureSharedStateUsePat:
         # No UC model-services: each family falls back to the legacy listing.
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
         monkeypatch.setattr(
-            cli_mod, "discover_model_services", lambda w, t: ({}, [], [], [], "no model services")
+            cli_mod,
+            "discover_model_services_with_status",
+            lambda w, t: ModelServicesDiscoveryResult({}, [], [], [], True, "no model services"),
         )
         monkeypatch.setattr(
             cli_mod,
@@ -9487,7 +9494,11 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
             assert listing_started.wait(self.WAIT_SECONDS), "listing did not overlap the probe"
             return None, "HTTP 404 Not Found: model service unavailable"
 
-        monkeypatch.setattr(cli_mod, "discover_model_services", db_mod.discover_model_services)
+        monkeypatch.setattr(
+            cli_mod,
+            "discover_model_services_with_status",
+            db_mod.discover_model_services_with_status,
+        )
         monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
         monkeypatch.setattr(
             cli_mod, "probe_unity_gateway_capabilities", db_mod.probe_unity_gateway_capabilities
@@ -9518,7 +9529,7 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
         def discover(workspace, token):
             raise RuntimeError("listing exploded")
 
-        monkeypatch.setattr(cli_mod, "discover_model_services", discover)
+        monkeypatch.setattr(cli_mod, "discover_model_services_with_status", discover)
 
         with pytest.raises(RuntimeError, match="listing exploded"):
             cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=["claude"])
@@ -9528,7 +9539,11 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
         self, monkeypatch, fresh_pooled_client
     ):
         cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
-        monkeypatch.setattr(cli_mod, "discover_model_services", db_mod.discover_model_services)
+        monkeypatch.setattr(
+            cli_mod,
+            "discover_model_services_with_status",
+            db_mod.discover_model_services_with_status,
+        )
         monkeypatch.setattr(
             cli_mod, "probe_unity_gateway_capabilities", db_mod.probe_unity_gateway_capabilities
         )
@@ -9553,7 +9568,11 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
         self, monkeypatch, fresh_pooled_client
     ):
         cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
-        monkeypatch.setattr(cli_mod, "discover_model_services", db_mod.discover_model_services)
+        monkeypatch.setattr(
+            cli_mod,
+            "discover_model_services_with_status",
+            db_mod.discover_model_services_with_status,
+        )
         monkeypatch.setattr(
             cli_mod, "probe_unity_gateway_capabilities", db_mod.probe_unity_gateway_capabilities
         )
@@ -9570,7 +9589,11 @@ class TestConfigureSharedStateOverlapsProbeAndListing:
         self, monkeypatch, fresh_pooled_client
     ):
         cli_mod, *_ = TestConfigureSharedStateUsePat._stub_deps(monkeypatch, pat_token=None)
-        monkeypatch.setattr(cli_mod, "discover_model_services", db_mod.discover_model_services)
+        monkeypatch.setattr(
+            cli_mod,
+            "discover_model_services_with_status",
+            db_mod.discover_model_services_with_status,
+        )
         monkeypatch.setattr(
             cli_mod, "probe_unity_gateway_capabilities", db_mod.probe_unity_gateway_capabilities
         )
@@ -9633,11 +9656,17 @@ class TestConfigureSharedStateMcpCleanup:
         monkeypatch.setattr(
             cli_mod, "probe_unity_gateway_capabilities", lambda w, t: MODEL_SERVICE_PROBE
         )
-        monkeypatch.setattr(cli_mod, "discover_model_services", lambda w, t: ({}, [], [], [], None))
+        monkeypatch.setattr(
+            cli_mod,
+            "discover_model_services_with_status",
+            lambda w, t: ModelServicesDiscoveryResult({}, [], [], [], True, None),
+        )
         monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, None))
         monkeypatch.setattr(cli_mod, "discover_gemini_models", lambda w, t: ([], None))
         monkeypatch.setattr(
-            cli_mod, "discover_codex_models_with_status", lambda w, t: ([], None, True)
+            cli_mod,
+            "discover_codex_models_with_status",
+            lambda w, t: ModelDiscoveryResult([], None, True),
         )
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
 
@@ -9933,14 +9962,19 @@ class TestConfigureSharedStateSkipDiscovery:
         uc_calls: list = []
         monkeypatch.setattr(
             cli_mod,
-            "discover_model_services",
-            lambda w, t: uc_calls.append((w, t)) or ({}, uc_models, [], [], reason),
+            "discover_model_services_with_status",
+            lambda w, t: (
+                uc_calls.append((w, t))
+                or ModelServicesDiscoveryResult({}, uc_models, [], [], reason is None, reason)
+            ),
         )
         codex_calls: list = []
         monkeypatch.setattr(
             cli_mod,
             "discover_codex_models_with_status",
-            lambda w, t: codex_calls.append((w, t)) or (["databricks-gpt-5"], None, True),
+            lambda w, t: (
+                codex_calls.append((w, t)) or ModelDiscoveryResult(["databricks-gpt-5"], None, True)
+            ),
         )
 
         state = cli_mod.configure_shared_state(ws, tools=["claude"], skip_model_discovery=True)
@@ -10303,11 +10337,34 @@ class TestConfigureSharedStateCachedGatewayVerification:
                 ({"endpoints": []}, None),
                 "system.ai.gpt-5",
             ),
+            (
+                [(200, {"model_services": []})],
+                ({"endpoints": []}, None),
+                None,
+            ),
+            (
+                [
+                    (
+                        200,
+                        {
+                            "model_services": [
+                                {"name": "model-services/system.ai.claude-opus-4-8"}
+                            ],
+                            "next_page_token": "page-2",
+                        },
+                    ),
+                ]
+                + [(500, "unavailable")] * 4,
+                ({"endpoints": []}, None),
+                "system.ai.gpt-5",
+            ),
         ],
         ids=[
             "listed-without-gpt-models",
             "legacy-listing-failed",
             "uc-failed-fallback-listed-empty",
+            "uc-empty-legacy-empty-clears",
+            "uc-partial-pagination-failure-keeps",
         ],
     )
     def test_web_search_model_follows_the_listing_outcome(
@@ -10319,8 +10376,9 @@ class TestConfigureSharedStateCachedGatewayVerification:
         foundation_reply,
         expected_web_search_model,
     ):
-        """A listing that succeeded without GPT models clears a saved pick; a failed UC
-        or legacy listing keeps it, even when the other listing then succeeds empty."""
+        """A listing that completed without GPT models clears a saved pick, including an
+        empty UC listing; a failed UC or legacy listing keeps it, even when the other
+        listing then succeeds empty or the UC walk fails after its first page."""
         gateway = gateways()
         gateway.queued["listing"] = list(listing)
         foundation_models["reply"] = foundation_reply
@@ -10501,14 +10559,18 @@ class TestConfigureSharedStateCopilotCatalog:
         sonnet = "system.ai.claude-sonnet-4-6"
         monkeypatch.setattr(
             cli_mod,
-            "discover_model_services",
+            "discover_model_services_with_status",
             lambda w, t: (
-                ({"sonnet": sonnet}, [], [], [], None) if listed else ({}, [], [], [], reason)
+                ModelServicesDiscoveryResult({"sonnet": sonnet}, [], [], [], True, None)
+                if listed
+                else ModelServicesDiscoveryResult({}, [], [], [], False, reason)
             ),
         )
         monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, reason))
         monkeypatch.setattr(
-            cli_mod, "discover_codex_models_with_status", lambda w, t: ([], reason, reason is None)
+            cli_mod,
+            "discover_codex_models_with_status",
+            lambda w, t: ModelDiscoveryResult([], reason, reason is None),
         )
         return cli_mod.configure_shared_state(self.WS, tools=["copilot"])
 
@@ -10617,7 +10679,11 @@ class TestConfigureSharedStateSkipPreflight:
             "probe_unity_gateway_capabilities",
             _boom("probe_unity_gateway_capabilities"),
         )
-        monkeypatch.setattr(cli_mod, "discover_model_services", _boom("discover_model_services"))
+        monkeypatch.setattr(
+            cli_mod,
+            "discover_model_services_with_status",
+            _boom("discover_model_services_with_status"),
+        )
         monkeypatch.setattr(cli_mod, "_start_in_background", _boom("_start_in_background"))
         monkeypatch.setattr(
             cli_mod, "discover_codex_models_with_status", _boom("discover_codex_models_with_status")
