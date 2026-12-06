@@ -13,12 +13,20 @@ import pytest
 from tests.worker_diagnostics import snapshot
 
 
-@pytest.mark.parametrize("outcome", ["failed", "passed", "rerun"])
-def test_worker_snapshot_survives_junit_without_private_data(tmp_path, outcome):
+@pytest.mark.parametrize("workers", [0, 2])
+@pytest.mark.parametrize("outcome", ["failed", "passed", "rerun", "capture-denied"])
+def test_worker_snapshot_survives_junit_without_private_data(tmp_path, outcome, workers):
     script = tmp_path / "test_wait.py"
     script.write_text(
-        """import threading
+        """import sys
+import threading
 import pytest
+
+if "OUTCOME" == "capture-denied":
+    def deny_frame_capture(event, args):
+        if event == "sys._current_frames":
+            raise PermissionError("controlled capture denial")
+    sys.addaudithook(deny_frame_capture)
 
 @pytest.fixture
 def worker():
@@ -41,7 +49,7 @@ def worker():
 
 def test_wait(worker, request):
     outcome = "OUTCOME"
-    if outcome == "failed" or (outcome == "rerun" and request.node.execution_count == 1):
+    if outcome in ("failed", "capture-denied") or (outcome == "rerun" and request.node.execution_count == 1):
         pytest.fail("original failure", pytrace=False)
 """.replace("OUTCOME", outcome),
         encoding="utf-8",
@@ -59,6 +67,8 @@ def test_wait(worker, request):
             "-p",
             "tests.worker_diagnostics",
             str(script),
+            "-n",
+            str(workers),
             "--reruns",
             "1" if outcome == "rerun" else "0",
             f"--junitxml={artifact}",
@@ -74,7 +84,9 @@ def test_wait(worker, request):
         text=True,
         timeout=30,
     )
-    assert result.returncode == (1 if outcome == "failed" else 0), result.stdout + result.stderr
+    assert result.returncode == (1 if outcome in ("failed", "capture-denied") else 0), (
+        result.stdout + result.stderr
+    )
     assert "capture_thread" not in result.stdout + result.stderr
     root = ET.parse(artifact).getroot()
     records = [
@@ -84,6 +96,11 @@ def test_wait(worker, request):
     ]
     if outcome == "passed":
         assert records == []
+        return
+    if outcome in ("failed", "capture-denied"):
+        assert "original failure" in next(root.iter("failure")).attrib["message"]
+    if outcome == "capture-denied":
+        assert records == [{"capture": "unavailable"}]
         return
     assert len(records) == 1
     assert records[0]["phase"] == "call"
@@ -108,8 +125,6 @@ def test_wait(worker, request):
     )
     assert len(records[0]["threads"]) <= 32
     assert all(len(thread["frames"]) <= 32 for thread in records[0]["threads"])
-    if outcome == "failed":
-        assert "original failure" in next(root.iter("failure")).attrib["message"]
 
 
 def test_snapshot_truncates_real_threads_and_deep_stacks():
