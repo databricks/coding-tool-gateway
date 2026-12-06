@@ -3114,3 +3114,6 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+Web-search model rejection and fallback are covered by loopback HTTP component tests in
+`test_mcp_web_search.py`; those tests do not establish live gateway behavior.

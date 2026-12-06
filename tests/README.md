@@ -2975,3 +2975,7 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+Web-search runtime recovery has loopback HTTP coverage for model rejection, discovery,
+retry, persistence, and concurrent refresh suppression. These checks do not establish
+live gateway behavior.

@@ -562,3 +562,195 @@ class TestCallResponsesApiConnectRetry:
             mcp_web_search._call_responses_api("hello")
         assert len(calls) == 1
         assert sleeps == []
+
+
+@pytest.fixture
+def search_server(monkeypatch, tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    from ucode import state
+
+    class Handler(BaseHTTPRequestHandler):
+        posts = []
+        gets = []
+        status = 404
+        catalog = ["system.ai.gpt-5-mini"]
+        catalog_status = 200
+        barrier = None
+        retry_status = 200
+
+        def log_message(self, *args):
+            pass
+
+        def respond(self, status, body):
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.posts.append(body)
+            if body["model"] == "system.ai.gpt-6-luna":
+                if self.barrier:
+                    self.barrier.wait(timeout=5)
+                self.respond(
+                    self.status,
+                    {
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [{"type": "output_text", "text": "answer"}],
+                            }
+                        ]
+                    }
+                    if self.status == 200
+                    else {"error": "original"},
+                )
+            else:
+                self.respond(
+                    self.retry_status,
+                    {
+                        "output": [
+                            {
+                                "type": "message",
+                                "content": [{"type": "output_text", "text": "answer"}],
+                            }
+                        ]
+                    },
+                )
+
+        def do_GET(self):
+            self.gets.append(self.path)
+            self.respond(
+                self.catalog_status, {"model_services": [{"name": name} for name in self.catalog]}
+            )
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    workspace = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setenv("DATABRICKS_HOST", workspace)
+    monkeypatch.setenv("UCODE_WEB_SEARCH_MODEL", "system.ai.gpt-6-luna")
+    monkeypatch.setenv("DATABRICKS_BEARER", "test-token")
+    monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
+    monkeypatch.delenv("DATABRICKS_WORKSPACE_ID", raising=False)
+    monkeypatch.setattr(mcp_web_search, "_active_models", {})
+    monkeypatch.setattr(mcp_web_search, "_failed_refreshes", {})
+    path = tmp_path / "state.json"
+    monkeypatch.setattr(state, "STATE_PATH", path)
+    path.write_text(
+        json.dumps(
+            {
+                "state_version": 3,
+                "current_workspace": workspace,
+                "workspaces": {workspace: {"keep": 1}},
+            }
+        )
+    )
+    try:
+        yield Handler, path, workspace
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_search_refreshes_model_and_persists(search_server, status):
+    server, path, workspace = search_server
+    server.status = status
+    assert mcp_web_search._handle_tools_call({"query": "query"}) == {
+        "content": [{"type": "text", "text": "answer"}]
+    }
+    assert mcp_web_search._handle_tools_call({"query": "next"}) == {
+        "content": [{"type": "text", "text": "answer"}]
+    }
+    assert [p["model"] for p in server.posts] == [
+        "system.ai.gpt-6-luna",
+        "system.ai.gpt-5-mini",
+        "system.ai.gpt-5-mini",
+    ]
+    assert len(server.gets) == 1
+    assert json.loads(path.read_text())["workspaces"][workspace] == {
+        "keep": 1,
+        "web_search_model": "system.ai.gpt-5-mini",
+    }
+
+
+def test_search_success_has_no_discovery(search_server):
+    server, _, _ = search_server
+    server.status = 200
+    assert mcp_web_search._handle_tools_call({"query": "query"}) == {
+        "content": [{"type": "text", "text": "answer"}]
+    }
+    assert len(server.posts) == 1 and not server.gets
+
+
+@pytest.mark.parametrize("status", [401, 500])
+def test_unrelated_error_does_not_discover(search_server, status):
+    server, _, _ = search_server
+    server.status = status
+    with pytest.raises(RuntimeError, match=f"HTTP {status}"):
+        mcp_web_search._call_responses_api("query")
+    assert len(server.posts) == 1 and not server.gets
+
+
+@pytest.mark.parametrize(
+    "catalog,catalog_status", [(["system.ai.gpt-6-luna"], 200), ([], 200), ([], 400)]
+)
+def test_failed_refresh_returns_original_and_suppresses_concurrent_refreshes(
+    search_server, catalog, catalog_status
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    server, _, _ = search_server
+    server.catalog = catalog
+    server.catalog_status = catalog_status
+    server.barrier = Barrier(4)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(
+            pool.map(lambda _: mcp_web_search._handle_tools_call({"query": "x"}), range(4))
+        )
+    assert (
+        results
+        == [
+            {
+                "isError": True,
+                "content": [
+                    {
+                        "type": "text",
+                        "text": 'Responses API returned HTTP 404: {"error": "original"}',
+                    }
+                ],
+            }
+        ]
+        * 4
+    )
+    assert len(server.posts) == 4 and len(server.gets) == (4 if catalog_status == 400 else 1)
+
+
+def test_concurrent_refresh_is_shared(search_server):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    server, _, _ = search_server
+    server.barrier = Barrier(4)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: mcp_web_search._call_responses_api("x"), range(4)))
+    assert all(r["output"][0]["content"][0]["text"] == "answer" for r in results)
+    assert len(server.gets) == 1
+    assert len(server.posts) == 8
+
+
+def test_retry_failure_and_persistence_failure(search_server, capsys):
+    server, path, _ = search_server
+    path.unlink()
+    server.retry_status = 500
+    with pytest.raises(RuntimeError, match="HTTP 500"):
+        mcp_web_search._call_responses_api("x")
+    assert len(server.posts) == 2 and len(server.gets) == 1
+    assert "Could not save web search model" in capsys.readouterr().err

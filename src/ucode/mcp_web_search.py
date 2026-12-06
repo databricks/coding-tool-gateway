@@ -24,9 +24,16 @@ from typing import Any
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 
-from ucode.databricks import get_databricks_token
+from ucode.config_io import atomic_write_json
+from ucode.databricks import (
+    clear_model_services_cache,
+    discover_codex_models,
+    discover_model_services,
+    get_databricks_token,
+)
+from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 from ucode.ug_headers import ug_headers
-from ucode.workspace import WORKSPACE_ID_ENV_VAR, pin, workspace_headers
+from ucode.workspace import WORKSPACE_ID_ENV_VAR, pin, workspace_headers, workspace_key
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "ucode-web-search"
@@ -39,6 +46,9 @@ _MAX_CONCURRENT_SEARCHES = 4
 _CONNECT_ATTEMPTS = 3
 _CONNECT_RETRY_BACKOFF_S = 0.5
 _CONNECT_TIMEOUT_SECONDS = 10.0
+_model_lock = threading.Lock()
+_active_models: dict[tuple[str, str, str], str] = {}
+_failed_refreshes: dict[tuple[str, str, str, str], float] = {}
 
 
 class _ConnectRetryHTTPSConnection(http.client.HTTPSConnection):
@@ -159,6 +169,32 @@ def _extract_response_text(payload: dict[str, Any]) -> str:
     return "\n".join(parts).strip()
 
 
+def _save_search_model(workspace: str, workspace_id: str, model: str) -> None:
+    from ucode.state import STATE_PATH, STATE_VERSION
+
+    try:
+        with STATE_PATH.with_name(".state.json.lock").open("a+b") as lock:
+            acquire_exclusive_file_lock(lock, timeout=5)
+            try:
+                full = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+                if not isinstance(full, dict) or full.get("state_version") != STATE_VERSION:
+                    return
+                key = workspace_key(workspace, workspace_id or None)
+                workspaces = full.get("workspaces")
+                block = workspaces.get(key) if isinstance(workspaces, dict) else None
+                if not isinstance(block, dict):
+                    return
+                block["web_search_model"] = model
+                alias = workspaces.get(workspace)
+                if isinstance(alias, dict) and alias.get("alias_of") == key:
+                    alias["web_search_model"] = model
+                atomic_write_json(STATE_PATH, full)
+            finally:
+                release_file_lock(lock)
+    except (OSError, RuntimeError, ValueError, AttributeError) as exc:
+        print(f"Could not save web search model: {exc}", file=sys.stderr)
+
+
 def _call_responses_api(query: str) -> dict[str, Any]:
     """POST to the Databricks Codex (Responses API) gateway and return the
     parsed JSON payload. Raises RuntimeError on any failure with a message
@@ -179,48 +215,82 @@ def _call_responses_api(query: str) -> dict[str, Any]:
     except RuntimeError as exc:
         raise RuntimeError(f"Failed to acquire Databricks token: {exc}") from exc
 
-    body = json.dumps(
-        {
-            "model": model,
-            "input": [{"role": "user", "content": query}],
-            "tools": [{"type": "web_search"}],
-            "store": False,
-        }
-    ).encode("utf-8")
+    key = (workspace, workspace_id, model)
+    with _model_lock:
+        model = _active_models.get(key, model)
 
-    request = urllib_request.Request(
-        f"{workspace.rstrip('/')}/ai-gateway/codex/v1/responses",
-        data=body,
-        method="POST",
-        headers={
-            **ug_headers(),
-            **workspace_headers(workspace),
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-    )
-    opener = urllib_request.build_opener(_ConnectRetryHTTPSHandler())
-    try:
-        with opener.open(request, timeout=180) as response:
-            raw = response.read().decode("utf-8")
-    except urllib_error.HTTPError as exc:
-        detail = ""
+    def post(model: str) -> dict[str, Any]:
+        body = json.dumps(
+            {
+                "model": model,
+                "input": [{"role": "user", "content": query}],
+                "tools": [{"type": "web_search"}],
+                "store": False,
+            }
+        ).encode("utf-8")
+
+        request = urllib_request.Request(
+            f"{workspace.rstrip('/')}/ai-gateway/codex/v1/responses",
+            data=body,
+            method="POST",
+            headers={
+                **ug_headers(),
+                **workspace_headers(workspace),
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+        opener = urllib_request.build_opener(_ConnectRetryHTTPSHandler())
         try:
-            detail = exc.read().decode("utf-8")[:500]
-        except Exception:
-            pass
-        finally:
-            exc.close()
-        raise RuntimeError(f"Responses API returned HTTP {exc.code}: {detail}") from exc
-    except (urllib_error.URLError, OSError) as exc:
-        reason = exc.reason if isinstance(exc, urllib_error.URLError) else exc
-        raise RuntimeError(f"Responses API request failed: {reason}") from exc
+            with opener.open(request, timeout=180) as response:
+                raw = response.read().decode("utf-8")
+        except urllib_error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8")[:500]
+            except Exception:
+                pass
+            finally:
+                exc.close()
+            raise RuntimeError(f"Responses API returned HTTP {exc.code}: {detail}") from exc
+        except (urllib_error.URLError, OSError) as exc:
+            reason = exc.reason if isinstance(exc, urllib_error.URLError) else exc
+            raise RuntimeError(f"Responses API request failed: {reason}") from exc
+
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"Responses API returned non-JSON payload: {exc}") from exc
 
     try:
-        return json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"Responses API returned non-JSON payload: {exc}") from exc
+        return post(model)
+    except RuntimeError as original:
+        cause = original.__cause__
+        if not isinstance(cause, urllib_error.HTTPError) or cause.code not in (403, 404):
+            raise
+        with _model_lock:
+            replacement = _active_models.get(key, key[2])
+            if replacement == model:
+                refresh_key = (*key, model)
+                if time.monotonic() - _failed_refreshes.get(refresh_key, float("-inf")) < 5:
+                    raise original
+                try:
+                    from ucode.agents.claude import select_web_search_model
+
+                    clear_model_services_cache()
+                    _, models, _, _, _ = discover_model_services(workspace, token)
+                    if not models:
+                        models, _ = discover_codex_models(workspace, token)
+                    replacement = select_web_search_model(models)
+                except Exception:
+                    replacement = None
+                if not replacement or replacement == model:
+                    _failed_refreshes[refresh_key] = time.monotonic()
+                    raise original
+                _active_models[key] = replacement
+                _save_search_model(workspace, workspace_id, replacement)
+        return post(replacement)
 
 
 def _handle_tools_call(arguments: dict[str, Any]) -> dict[str, Any]:
