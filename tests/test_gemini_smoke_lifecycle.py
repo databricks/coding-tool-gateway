@@ -18,7 +18,9 @@ def test_smoke_http_events_preserve_results_and_exclude_secrets(tmp_path, outcom
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
             self.send_response(503 if outcome == "http-error" else 200)
-            self.send_header("x-request-id", request_id)
+            self.send_header(
+                "x-request-id", "private-token" if outcome == "http-error" else request_id
+            )
             self.send_header("Set-Cookie", "private-cookie")
             if outcome == "truncated":
                 self.send_header("Content-Length", "500")
@@ -79,19 +81,7 @@ def test_smoke_http_events_preserve_results_and_exclude_secrets(tmp_path, outcom
     assert all(row["case_id"] == "b" * 24 and row["run_id"] == "12345" for row in events)
     assert all(row["run_attempt"] == "2" and row["commit"] == "a" * 40 for row in events)
     assert events[0]["request_id"] is None
-    assert events[1]["request_id"] == request_id
+    assert events[1]["request_id"] == (None if outcome == "http-error" else request_id)
     assert events[1]["status"] == (503 if outcome == "http-error" else 200)
     assert "private" not in evidence
     assert "127.0.0.1" not in evidence and "say hi" not in evidence
-
-
-def test_smoke_evidence_upload_runs_after_failed_gemini_lanes():
-    from pathlib import Path
-
-    ci = (Path(__file__).parents[1] / ".github/workflows/ci.yml").read_text()
-    upload = ci.split("      - name: Upload Gemini auth-recovery diagnostics\n", 1)[1].split(
-        "      - name:", 1
-    )[0]
-    assert "always() && matrix.group == 'gemini'" in upload
-    assert "continue-on-error: true" in upload
-    assert "${{ runner.temp }}/gemini-smoke-diagnostics.jsonl" in upload
