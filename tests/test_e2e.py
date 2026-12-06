@@ -764,13 +764,20 @@ class TestClaudeLaunch:
             )
 
 
-def _configure_gemini_test_thinking(settings_path: Path) -> None:
+# The gateway accepts MINIMAL for these models and rejects it for 3.6 Flash (PR #2133),
+# so both the Gemini CLI and OpenCode caps share the set.
+_GEMINI_MINIMAL_MODELS = frozenset(
+    {"system.ai.gemini-3-5-flash", "system.ai.gemini-3-1-flash-lite"}
+)
+
+
+def _configure_gemini_minimal_thinking(settings_path: Path) -> None:
+    """Append LOW/MINIMAL thinking overrides to the Gemini CLI's test settings."""
     settings = json.loads(settings_path.read_text(encoding="utf-8"))
     overrides = settings.setdefault("modelConfigs", {}).setdefault("customOverrides", [])
     for match, level in (
         ({"overrideScope": "core"}, "LOW"),
-        ({"model": "system.ai.gemini-3-5-flash"}, "MINIMAL"),
-        ({"model": "system.ai.gemini-3-1-flash-lite"}, "MINIMAL"),
+        *(({"model": model}, "MINIMAL") for model in sorted(_GEMINI_MINIMAL_MODELS, reverse=True)),
     ):
         overrides.append(
             {
@@ -781,6 +788,26 @@ def _configure_gemini_test_thinking(settings_path: Path) -> None:
             }
         )
     settings_path.write_text(json.dumps(settings), encoding="utf-8")
+
+
+def _configure_opencode_minimal_thinking(config_path: Path) -> None:
+    """Set the lowest thinking level for every managed OpenCode model in its config.
+
+    Gemini gets ``thinkingLevel`` (MINIMAL only where the gateway accepts it). The
+    ``databricks-anthropic`` and ``databricks-oss`` providers (the Anthropic Messages
+    provider for Claude, and the OpenAI-compatible Responses provider for GPT and
+    open-weight models) get no thinking field: captured default requests show OpenCode
+    sends no thinking there, which is already the lowest level, and some Claude models
+    reject budget thinking outright — so OpenCode's defaults stay in place.
+    """
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    providers = config.get("provider", {})
+    for model_id, entry in providers.get("databricks-google", {}).get("models", {}).items():
+        if model_id.lower().endswith("-image"):
+            continue
+        thinking = entry.setdefault("options", {}).setdefault("thinkingConfig", {})
+        thinking["thinkingLevel"] = "minimal" if model_id in _GEMINI_MINIMAL_MODELS else "low"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
 
 
 class TestGeminiLaunch:
@@ -839,7 +866,7 @@ class TestGeminiLaunch:
         # against the just-written config, to keep actual CLI smoke coverage
         # without bringing a validation probe back into `ucode configure`.
         env = gemini.build_runtime_env(e2e_workspace, model, e2e_token)
-        _configure_gemini_test_thinking(gemini.GEMINI_SETTINGS_PATH)
+        _configure_gemini_minimal_thinking(gemini.GEMINI_SETTINGS_PATH)
         case_id = _launch_case_tag
         # Gemini splits custom headers at commas, so send a single JSON tag.
         tags = json.dumps({"ug_ci_case": case_id})
@@ -928,6 +955,7 @@ class TestOpencodeLaunch:
                 token=e2e_token,
             )
 
+        _configure_opencode_minimal_thinking(config_path)
         cmd = opencode.validate_cmd("opencode")
         print(f"[opencode-per-model] -> {provider}/{model}", flush=True)
         t0 = time.monotonic()
@@ -1036,6 +1064,7 @@ class TestOpencodeLaunch:
             model,
             token=rejected_token,
         )
+        _configure_opencode_minimal_thinking(opencode.OPENCODE_CONFIG_PATH)
 
         env = opencode.build_runtime_env(rejected_token)
         # CI authenticates this way; the helper subprocess inherits it and

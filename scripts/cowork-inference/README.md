@@ -35,21 +35,22 @@ confirmed native policy consumption on both platforms: Desktop logged `Auto-upda
 by enterprise policy`. Windows used its cached MSIX and macOS its cached archive; the macOS
 verified installed-app cache-hit path still has ordering coverage only.
 
-Set `UG_COWORK_VERIFY_MODEL` to a canonical service ID for explicit-model file/skill checks.
-The native transcript must report that model (qualified or unqualified) on every assistant
-message, in addition to completing the task and its correlated tool calls. Missing model
-evidence or a silent Claude fallback fails the check. This does not verify child models;
-those require child transcripts correlated to the parent's Agent/Task calls.
-All three CI jobs set this value from their selected source. Dated Claude response IDs
-match the same undated version; dotted provider versions normalize without accepting a
-different version or variant. Synthetic recovery records are excluded.
-The known hosted GLM 5.3 Flash response spelling `glm-5-3-flash-on-sp-v1` also
-maps to that service; unknown deployment spellings remain mismatches.
+Set `UG_COWORK_VERIFY_MODEL` to a canonical service ID for target-model selection.
+File/skill/MCP evidence requires a completed non-empty native reply and correlated successful
+tool calls. Explicit tasks, routing parents and routed children all use one generic model-family
+check: the expected base ID must appear as a case-insensitive response keyword, with digit-separated
+dots equivalent to dashes. Token boundaries and longer matching IDs from the UG inventory distinguish
+model variants. Dated/provider-prefixed Claude responses use that same rule, without per-model
+constants or special cases. Missing/unreadable inventory fails explicit tasks clearly. No deployment
+suffix is enumerated or removed. Synthetic recovery records do not prove completed inference.
+Routing evidence instead requires each UG decision's `requested_model` to equal its
+`selected_model`, matching the CLI hook integration contract, and the completed native receipt
+to resolve to that selection. Missing or mismatched UG request records still fail.
 
 Two additional macOS file-task legs select `system.ai.gpt-6-luna` and
 `system.ai.glm-5-3-flash` through their numeric Desktop IDs. Each runs baseline inference
-and reads a hidden file through the native UI, requiring every real assistant response
-to identify the requested model. They use the existing Databricks Hosted time budget.
+and reads a hidden file through the native UI, requiring completed inference and successful
+file-read evidence. They use the existing Databricks Hosted time budget.
 
 The test installs a signed, SHA256-pinned Claude MSIX and drives the real app
 through Windows UI Automation. `--force-renderer-accessibility` exposes the app's
@@ -92,7 +93,8 @@ runs like the other Desktop lanes. The protected runner reaches packages only th
 internal PyPI and npm proxies; the Claude installer still downloads directly. Desktop's
 credential helper authenticates with the lane's `ug-ci-sp` service principal through
 `DATABRICKS_BEARER_COMMAND`, which reruns `bearer-token.py` to mint a fresh M2M token on each
-fetch, so long tasks don't outlive the one-hour token. No protected macOS runner exists, so
+fetch, so long tasks don't outlive the one-hour token; its mint retries resolver outages
+(EAI_AGAIN and EAI_NONAME) alongside the other transient transport failures. No protected macOS runner exists, so
 macOS keeps the legacy non-relay service in the e2e workspace. The configuration check
 requires the profile's `Databricks-Model-Provider-Service` header to equal the selected
 service (absent for Databricks Hosted), and requires the credential helper's `--relay` and
@@ -132,9 +134,9 @@ After inference, three fresh Cowork tasks run through the same native UI:
    `--mcp system.ai.web_search` (the service in `task-fixture.json`). The task requires the
    Desktop profile's `web_search` connector to be UG's stdio proxy for that
    service. Ask Cowork to search for Databricks' official website with that connector's
-   `mcp__web_search__web_search` tool. For this task only, Desktop's managed
-   `disabledBuiltinTools` setting removes the competing native `WebSearch`; the original profile
-   is restored after the app stops. Require a
+   `mcp__web_search__web_search` tool. On macOS, the MCP leg applies Desktop's managed
+   `disabledBuiltinTools` setting before inference to remove the competing native `WebSearch`;
+   the original profile is restored after the app stops. Require a
    successful `mcp__web_search__web_search` call with a nonempty query whose result contains a
    `databricks.com` or `www.databricks.com` URL, and a completed answer repeating one of those
    URLs, including its path, ignoring Markdown, trailing slashes, and the `utm_source` attribution
@@ -152,7 +154,9 @@ After inference, three fresh Cowork tasks run through the same native UI:
    `ug-ci-cowork-desktop`), writes it to the `desktop-ci` profile in `~/.databrickscfg`, and
    `ug configure` runs with `--use-pat`. An always-run step revokes the PAT. Only its token id
    is kept outside the profile, the job masks it in logs, and evidence redaction covers its value
-   and any `dapi…` token.
+   and any `dapi…` token. PAT creation permits three DNS-resolution attempts with short
+   backoff; HTTP failures, response loss, timeouts and TLS failures are not retried because
+   creation may already have succeeded. Persistent DNS failures still fail setup.
 
 `session-evidence.py` reads the native Desktop transcript belonging to the submitted
 prompt and requires an assistant `end_turn`. Every prepared macOS and Windows file, skill,
@@ -178,19 +182,20 @@ the skill fixture from `task-fixture.json`. File-path comparisons remain case-se
 
 Each platform runs one Smart Routing journey: enable routing, complete a simple delegated
 inference task, disable routing, and complete another delegated task. Windows uses
-`test-task.ps1 -Capability routing`, followed by `-RoutingDisabled`; the macOS file
-leg uses `macos/terminal.py --capability routing-on`, followed by `routing-off`. Both select
+`test-task.ps1 -Capability routing`, followed by `-RoutingDisabled`; macOS runs
+`routing-on` and `routing-off` in separate matrix legs. Both select
 Sonnet 4.6 as the parent through the native model picker and toggle routing through
-installed `ug cowork-smart-routing` commands. Each phase restarts Desktop and retains
-its own evidence directory; the macOS routing-on phase additionally checks off/on toggles
-within the same task.
+installed `ug cowork-smart-routing` commands. Each macOS leg first opens Desktop to
+create its native account, then configures routing and reopens Desktop. The off leg
+enables then disables routing before its second launch; the on leg additionally checks
+off/on toggles within the same task. Their evidence is separate.
 
 Each task asks a subagent for a greeting; no file or particular answer is required.
-Enabled evidence checks every classifier decision's assignment digest, tool-use ID and offered
-model. Decisions for explicitly failed or incomplete attempts remain diagnostic evidence;
-completed decisions must
-match a native receipt and the selected child model. A missing native outcome still fails.
-The parent model stays unchanged. A parent or completed-child transcript turn that Claude Code
+Enabled evidence checks every classifier decision's assignment digest, tool-use ID,
+offered model and requested/selected model equality. Decisions for explicitly failed or
+incomplete attempts remain diagnostic evidence; completed decisions must match the native
+receipt's resolved model. A missing native outcome still fails. Backend response names do
+not replace UG's request records. A parent or completed-child transcript turn that Claude Code
 records as an API error (`isApiErrorMessage`, `apiErrorStatus`, or a synthetic "API Error"
 reply) fails the task. Errors in failed or incomplete attempts are ignored, since native
 recovery can replace them, but a routed child must still complete. The parent and each completed child need a
@@ -209,9 +214,15 @@ and preserves the original task error if diagnostic collection fails. For macOS 
 and routing checks, `phase-timing.jsonl` records task, local-command and evidence-capture boundaries in that
 capability's artifact directory; follow-up phases have their own files. Use the elapsed
 values to distinguish UI submission, native completion observation and evidence collection.
-Submission does not prove a network request was dispatched. macOS window lookup failures also
-record the timestamp, UI operation and native AX status in `accessibility-failures.jsonl` (status
-zero means the lookup returned no windows). The bounded artifact excludes control labels and text;
+Follow-ups record navigation, composer readiness/focus and keyboard input boundaries.
+Session commands also record pre-send snapshot and Send boundaries. These separate UI overhead from native completion
+without recording prompt text. PID lookups still validate the process and window but do not
+walk the Accessibility tree; an already-open task reuses its navigation snapshot and still
+requires the original page with an enabled composer before input.
+Submission does not prove a network request was dispatched. macOS window and process unavailability
+failures also record the timestamp, UI operation, kind (`window` or `process`), and native AX status
+in `accessibility-failures.jsonl` (status zero means no AX code was provided or the reported code
+was zero). The bounded artifact excludes control labels and text;
 a capture failure preserves the original error. Windows checks model-label ambiguity using the
 same matching rule as the picker.
 
@@ -318,6 +329,9 @@ If a completed task's routing-live or response snapshot loses its window during 
 reinstall, the harness waits for Desktop and reopens the original task page once without
 resubmitting. It still requires the correlated transcript and routing display; an unfinished
 task, unavailable task page, later activity interaction, or another UI error fails.
+Native command output snapshots also allow one original-task reopen after a new VM reinstall
+marker, only after validating the matching local receipt and absence of inference. The
+command is never replayed; visible output is still required, and a second window loss fails.
 Response assertions wait up to four minutes. The target model must have a unique display
 label in the generated profile so another model cannot satisfy the selection check.
 There are no whole-test retries.

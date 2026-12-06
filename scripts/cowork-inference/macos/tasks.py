@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from controls import NEW_TASK_PAGE, matches_labels
+from controls import NEW_TASK_PAGE, claude_unavailable_details, matches_labels
 from diagnostics import ProbeStopped
 
 from ucode.os_compatibility import subprocess_cross_os as process
@@ -301,27 +301,33 @@ end run"""
 def open_task_page(desktop, task_page):
     task_label = task_page.removesuffix(" - Claude")
     snapshot = desktop.wait_for((task_page, task_label, NEW_TASK_PAGE, "Show sidebar"))
-    on_task = matches_labels(snapshot, task_page, role="AXWebArea")
-    if not on_task:
-        if matches_labels(snapshot, "Show sidebar", enabled=True, role="AXButton"):
-            pointer_click(desktop, "AXButton", "Show sidebar")
-        snapshot = desktop.wait_for(task_label, enabled=True, role="AXButton")
-        candidates = [
-            row
-            for row in json.loads(snapshot)
-            if len(row) == 7 and row[0] == "AXButton" and row[-2] == "1" and task_label in row[1:5]
-        ]
-        if len(candidates) != 1:
-            raise RuntimeError("Could not uniquely identify the original Cowork task")
-        pointer_click(desktop, "AXButton", task_label)
+    if matches_labels(snapshot, task_page, role="AXWebArea"):
+        return snapshot
+    if matches_labels(snapshot, "Show sidebar", enabled=True, role="AXButton"):
+        pointer_click(desktop, "AXButton", "Show sidebar")
+    snapshot = desktop.wait_for(task_label, enabled=True, role="AXButton")
+    candidates = [
+        row
+        for row in json.loads(snapshot)
+        if len(row) == 7 and row[0] == "AXButton" and row[-2] == "1" and task_label in row[1:5]
+    ]
+    if len(candidates) != 1:
+        raise RuntimeError("Could not uniquely identify the original Cowork task")
+    pointer_click(desktop, "AXButton", task_label)
     return desktop.wait_for(task_page, role="AXWebArea")
 
 
-def type_followup(desktop, text, *, task_page):
+def type_followup(desktop, text, *, task_page, record=lambda boundary: None):
+    record("navigation-start")
     open_task_page(desktop, task_page)
-    pointer_click(desktop, "AXTextArea", "Write your prompt to Claude", task_page=task_page)
+    record("navigation-ready")
+    pointer_click(
+        desktop, "AXTextArea", "Write your prompt to Claude", task_page=task_page, record=record
+    )
+    record("input-start")
     if text.startswith("/"):
         keyboard(desktop, "text", text)
+        record("input-entered")
         return
     result = process.run(
         ["/usr/bin/pbcopy"], input=text, capture_output=True, text=True, timeout=30
@@ -329,13 +335,16 @@ def type_followup(desktop, text, *, task_page):
     if result.returncode:
         raise RuntimeError("Could not copy the follow-up prompt: " + result.stderr.strip())
     keyboard(desktop, "paste")
+    record("input-entered")
 
 
-def pointer_click(desktop, role, label, *, task_page=None):
+def pointer_click(desktop, role, label, *, task_page=None, record=lambda boundary: None):
+    record("readiness-start")
     if role == "AXTextArea" and label == "Write your prompt to Claude":
         desktop.wait_for_followup_prompt(task_page=task_page)
     else:
         desktop.wait_for(label, enabled=True)
+    record("composer-ready")
     result = process.run(
         [
             str(desktop.TEMP / "desktop-pointer"),
@@ -352,6 +361,7 @@ def pointer_click(desktop, role, label, *, task_page=None):
     )
     if result.returncode:
         raise RuntimeError("Native mouse click failed: " + result.stderr.strip())
+    record("composer-focused")
 
 
 def select_folder(desktop, task):
@@ -506,7 +516,7 @@ def _run_task(desktop, task, report, deadline, record):
         select_folder(desktop, task)
         report["folderSelected"] = True
     if task.get("followup"):
-        type_followup(desktop, task["prompt"], task_page=task["taskPage"])
+        type_followup(desktop, task["prompt"], task_page=task["taskPage"], record=record)
     else:
         desktop.wait_for(NEW_TASK_PAGE, role="AXWebArea")
         desktop.ui("type", "Write your prompt to Claude", task["prompt"])
@@ -544,7 +554,7 @@ def _run_task(desktop, task, report, deadline, record):
         except RuntimeError as exc:
             task_page = task.get("taskPage") or report.get("taskPage")
             if (
-                str(exc) not in {"Claude window is unavailable", "Claude process is unavailable"}
+                claude_unavailable_details(str(exc)) is None
                 or result["status"] != "passed"
                 or not task_page
                 or recovered_window
@@ -622,8 +632,13 @@ def run_session_command(desktop, transcript, action, expected, name="command", *
 
 def _run_session_command(desktop, transcript, action, expected, name, task_page, record):
     before = session_evidence["read_records"](transcript)
-    type_followup(desktop, f"/smart-router {action}", task_page=task_page)
+    type_followup(desktop, f"/smart-router {action}", task_page=task_page, record=record)
+    record("snapshot-start")
     desktop.save(f"{name}-before-ui.json", desktop.ui("snapshot"))
+    record("snapshot-finish")
+    vm_restarts = getattr(desktop, "vm_restarts", lambda: 0)
+    restart_count = vm_restarts()
+    record("send-start")
     pointer_click(desktop, "AXButton", "Send message")
     deadline = time.monotonic() + 60
     record("submitted")
@@ -638,12 +653,31 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
             record("observed")
             break
         time.sleep(1)
-    snapshot = desktop.ui("snapshot")
-    desktop.save(f"{name}-ui.json", snapshot)
     output = session_evidence["command_output"](command, action) if command else ""
     output = html.unescape(output)
     if command is None or any(value not in output for value in expected):
         raise RuntimeError(f"Native /smart-router {action} did not complete locally")
+    if any(row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows):
+        raise RuntimeError("Smart Router command unexpectedly invoked inference")
+    recovered_window = False
+
+    def snapshot_command():
+        nonlocal recovered_window
+        try:
+            return desktop.ui("snapshot")
+        except RuntimeError as exc:
+            if (
+                claude_unavailable_details(str(exc)) is None
+                or not task_page
+                or recovered_window
+                or vm_restarts() <= restart_count
+            ):
+                raise
+            recovered_window = True
+            return open_task_page(desktop, task_page)
+
+    snapshot = snapshot_command()
+    desktop.save(f"{name}-ui.json", snapshot)
     visibility_deadline = time.monotonic() + 15
     while True:
         visible = "\n".join(
@@ -657,10 +691,8 @@ def _run_session_command(desktop, transcript, action, expected, name, task_page,
         if time.monotonic() >= visibility_deadline:
             raise RuntimeError(f"Desktop did not display /smart-router {action} output")
         time.sleep(1)
-        snapshot = desktop.ui("snapshot")
+        snapshot = snapshot_command()
         desktop.save(f"{name}-ui.json", snapshot)
-    if any(row.get("message", {}).get("model") not in (None, "<synthetic>") for row in rows):
-        raise RuntimeError("Smart Router command unexpectedly invoked inference")
 
 
 def run_session_toggles(desktop, task, report):

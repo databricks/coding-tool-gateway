@@ -59,6 +59,7 @@ jobs:
             .github/scripts/ug-review
             .github/ug-review-instructions.md
             AGENTS.md
+            scripts/ci_http_retry.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 

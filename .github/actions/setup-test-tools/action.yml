@@ -1,0 +1,74 @@
+name: Set up test tools
+description: Install selected test tools
+inputs:
+  node:
+    description: Install Node
+    default: 'false'
+  node-version:
+    description: Node version; empty uses the upstream default
+    default: ''
+  node-cache:
+    description: Node package-manager cache
+    default: ''
+  node-cache-dependency-path:
+    description: Lockfile path for the Node cache
+    default: ''
+  uv:
+    description: Install uv
+    default: 'false'
+  uv-version:
+    description: uv version; empty uses the upstream default
+    default: ''
+  uv-enable-cache:
+    description: setup-uv cache setting
+    default: 'auto'
+  databricks-cli-version:
+    description: Databricks CLI version; empty skips installation
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      if: ${{ inputs.node == 'true' }}
+      with:
+        node-version: ${{ inputs.node-version }}
+        cache: ${{ inputs.node-cache }}
+        cache-dependency-path: ${{ inputs.node-cache-dependency-path }}
+    - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      if: ${{ inputs.uv == 'true' }}
+      with:
+        version: ${{ inputs.uv-version }}
+        enable-cache: ${{ inputs.uv-enable-cache }}
+    - name: Bound Windows Databricks CLI download retries
+      if: ${{ inputs.databricks-cli-version != '' && runner.os == 'Windows' }}
+      shell: pwsh
+      run: |
+        $curlHome = Join-Path $env:RUNNER_TEMP "databricks-cli-curl"
+        New-Item -ItemType Directory -Force -Path $curlHome | Out-Null
+        @(
+          "retry = 3"
+          "retry-all-errors"
+          "retry-max-time = 60"
+          "connect-timeout = 20"
+          "max-time = 120"
+        ) | Set-Content -Path (Join-Path $curlHome ".curlrc") -Encoding ascii
+    # Linux and macOS downloads also hit transient resets from release-assets.githubusercontent.com.
+    - name: Bound Databricks CLI download retries
+      if: ${{ inputs.databricks-cli-version != '' && runner.os != 'Windows' }}
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/databricks-cli-curl"
+        printf '%s\n' "retry = 3" "retry-all-errors" "retry-max-time = 60" \
+          "connect-timeout = 20" "max-time = 120" > "$RUNNER_TEMP/databricks-cli-curl/.curlrc"
+    - if: ${{ inputs.databricks-cli-version != '' }}
+      uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
+      env:
+        CURL_HOME: ${{ runner.temp }}/databricks-cli-curl
+      with:
+        version: ${{ inputs.databricks-cli-version }}
+    - name: Expose the Databricks CLI on Windows
+      if: ${{ inputs.databricks-cli-version != '' && runner.os == 'Windows' }}
+      shell: bash
+      run: | # zizmor: ignore[github-env] runner-owned temporary path, not PR input
+        test -f "$RUNNER_TEMP/.bin/databricks.exe"
+        cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"

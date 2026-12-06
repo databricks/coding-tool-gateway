@@ -1,5 +1,9 @@
 # Integration tests
 
+Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
+loaded from the workflow revision. The integration container installs the CLI in its image
+because host tools do not enter containers.
+
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
@@ -61,8 +65,9 @@ stale rejection and fresh pending/completed sessions, not a new native Desktop p
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
 same-task recovery refuses duplicate Recents titles. Component checks cover returning through
-Recents and failure before input if the original task is unavailable or ambiguous. This does not
-establish fresh macOS UI coverage.
+Recents and failure before input if the original task is unavailable or ambiguous. An exact
+window/process matcher distinguishes kinds, covers bare and AX-annotated errors, and rejects
+unrelated errors. This does not establish fresh macOS UI coverage.
 
 Claude Desktop's shared macOS and Windows CI installers disable automatic updates through
 the documented managed policy before any launch, preserving other policy values and
@@ -101,11 +106,12 @@ results retain child transcript paths and routing history for timeout artifacts.
 capture tolerates partial transcript records. The disabled phase requires the same completed task
 with no routing decision or UG routing role
 in either the call or native receipt. Artifacts retain parent/child transcripts,
-decision details, UI snapshots and configuration output. The macOS hosted-model file leg
-runs the same on-then-off journey through `macos/terminal.py --capability routing-on`
-followed by `routing-off`, selecting Sonnet 4.6 in the native picker. Both platforms restart
-Desktop between baseline workspace-control phases and retain separate evidence. The macOS
-routing-on leg additionally verifies off/on within the same task without a restart.
+decision details, UI snapshots and configuration output. The macOS hosted-model routing-on
+and routing-off legs each bootstrap a native account, configure routing, then restart Desktop
+and select Sonnet 4.6. The off leg runs the on then off configuration commands before its
+second launch; the live on and off checks are on separate runners. The routing-on leg also
+verifies off/on within the same task without a restart. Each new leg retains the existing
+per-job budget, so splitting adds bootstrap work and increases aggregate permitted CI time.
 Wait conditions, elapsed time and redacted observations appear in CI logs and
 `wait-state.json`; pending session details and failed toggle-phase results remain in evidence.
 Recent Desktop logs are captured for routing failures too; unreadable logs do not fail a task.
@@ -204,7 +210,13 @@ recognition still needs validation. CUJ1 requires `prefer1m: true` on its hinted
 component checks also require it in local profiles and MDM policy. Native verification that
 Desktop shows a single 1M picker row remains outstanding. Native GPT/OSS inference and parent/child
 model correlation require the real Desktop runner checks; component passes do not establish them.
-Native file/skill evidence accepts dotted provider versions while rejecting other model identities.
+Cowork selection evidence follows the CLI hook contract in `test_ug_smart_routing_hooks.py`:
+UG's recorded `requested_model` must equal `selected_model`, with a matching completed native
+receipt. All explicit tasks, routing parents and routed children use the same response-keyword
+and catalog-variant guard, including dated/provider-prefixed Claude replies. No model-specific
+constants or branches remain. Missing/unreadable explicit-task catalogs fail clearly. Component
+checks cover both profile layouts, completed replies, correlated tool results and errors; they
+do not establish new live coverage.
 
 CUJ7's `test_ug_claude_saved_provider_smart_routing` and
 `test_ug_codex_saved_provider_smart_routing` configure a saved provider in the unmanaged
@@ -380,8 +392,14 @@ even if the file case fails. The native macOS job runs three parallel legs per m
 source: inference followed by exactly one of file, skill, or MCP web search. Inference
 completes first-launch onboarding on each runner and creates the account directory
 needed by the skill task. Each leg keeps signed Desktop verification, isolated evidence,
-PAT revocation, and the existing blocking source budget. Workflow contracts are local
+PAT revocation, and the existing blocking source budget. PAT creation retries only DNS
+resolution failures, at most three attempts; ambiguous request/response failures remain
+fatal. Component checks cover recovery/exhaustion, not a live resolver outage. Workflow contracts are local
 checks, not live macOS validation.
+The file and MCP legs keep Desktop open between inference and the capability task, with
+separate results and evidence. The MCP leg applies its temporary search policy before
+the first launch and restores it after Desktop exits. Skill and global routing checks
+still need a native account before their plugin changes, then start Desktop afresh.
 The file/skill assertions require real native tool results and completed answers;
 UC skill downloads remain uncovered. All capability checks remain blocking. The job
 budget includes task timeouts and artifact collection; CLI stderr is logged separately
@@ -2145,12 +2163,17 @@ The **CI** workflow calls **Integration** on ready pull requests and hourly/manu
 starting alongside unit tests and the existing agent e2e shards. Integration has
 no dependency on agent e2e; a failure there does not prevent integration from running.
 The final required `e2e` check waits for both suites and requires both to succeed.
-On pull requests, integration jobs enforce the unchanged run and total limits in
+On pull requests, integration jobs enforce the run and total limits in
 `.github/ci-time-budgets.json` against existing JUnit suite durations plus timed non-pytest
 assertion steps, including post-suite version checks recorded in `versions.json`. Package/agent installation and interpreter bootstrap are outside pytest
 work. Checkout, setup, artifact uploads and between-step runner stalls are outside this clock. Setup time
 and setup-limit overruns remain visible separately; setup overruns produce notices.
 Test-work overruns fail every integration job.
+The isolated pytest suites load `tests.retry_budget` to mark actual retries in JUnit.
+Only a job with that marker receives twice the configured run and total allowance,
+once regardless of retry count; both attempts and retry delays remain timed. Jobs without
+retries retain the configured limits. Existing job timeouts, setup limits, and non-pytest
+budgets (including Cowork desktop tasks) are unchanged.
 A PR changing `uv.lock` or `pyproject.toml` receives a notice instead.
 Live shard coverage reports each artifact-download interval in the job summary to distinguish
 storage delays from other setup work.
@@ -2996,6 +3019,8 @@ and native color recording are required for live savings evidence; the ordinary
 routing journeys alone do not establish it. See the
 [footer guide](../../docs/codex-smart-router-statusline.md#savings-estimate).
 Component collector cleanup joins the worker before fixture-owned accounting closes.
+Footer polling tolerates transient Windows read-sharing errors within the existing four-second
+deadline; persistent permissions and invalid JSON remain failures. Thread/value checks share one snapshot.
 The selected-credential catalog component case controls its clock; the separate
 deadline case still verifies lookup suppression after the shared budget expires.
 
@@ -3079,3 +3104,13 @@ no native credential-export support is required. Lifecycle and native-settings/p
 checks are component-level only; schema relay configuration retains unrelated requirements.
 Component checks also cover token, discovery and validation failures preserving an installed
 Desktop relay and its authentication settings, followed by a successful configure retry.
+
+The macOS Cowork harness records follow-up navigation, composer readiness/focus, input and
+command snapshot/Send boundaries in its timing artifact. Component coverage is in
+`../test_macos_cowork_harness.py`; timing and reduced Accessibility traversal still require
+a native macOS run to establish a speed improvement.
+
+macOS Cowork local-command component cases cover window loss after a validated receipt during
+a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
+reopen is bounded to once without command replay; invalid output, inference, unrelated errors
+and repeated loss still fail. Native macOS verification is outstanding.

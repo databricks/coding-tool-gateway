@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import runpy
 import signal
 import subprocess
@@ -9,7 +8,13 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from controls import NEW_TASK_PAGE, first_label_with_prefix, matches_labels, model_option_label
+from controls import (
+    NEW_TASK_PAGE,
+    claude_unavailable_details,
+    first_label_with_prefix,
+    matches_labels,
+    model_option_label,
+)
 from diagnostics import ProbeStopped, redact
 from terminal import PROBE_TIMEOUT_SECONDS
 
@@ -68,8 +73,9 @@ def ui(*args, wait_until_enabled=True, timeout=45):
     )
     if result.returncode:
         error = result.stderr.strip()
-        match = re.fullmatch(r"Claude window is unavailable(?: \(AX error (-?\d{1,11})\))?", error)
-        if match:
+        unavailable = claude_unavailable_details(error)
+        if unavailable is not None:
+            kind, ax_status = unavailable
             path = EVIDENCE / "accessibility-failures.jsonl"
             try:
                 if not path.exists() or path.stat().st_size < 16_384:
@@ -78,7 +84,8 @@ def ui(*args, wait_until_enabled=True, timeout=45):
                         "operation": args[0]
                         if args[0] in {"pid", "snapshot", "click", "click-last", "type"}
                         else "other",
-                        "ax_status": int(match.group(1)) if match.group(1) else 0,
+                        "kind": kind,
+                        "ax_status": ax_status,
                     }
                     with path.open("a", encoding="utf-8") as output:
                         output.write(json.dumps(event) + "\n")
@@ -435,7 +442,36 @@ def stop_probe(signum, _frame):
     raise ProbeStopped(f"Cowork probe stopped by {signal.Signals(signum).name}")
 
 
-def main(private, capability="inference"):
+def stop_app(app):
+    app.terminate()
+    try:
+        app.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        app.kill()
+        app.wait(timeout=10)
+    return app.poll()
+
+
+def stop_desktop_processes():
+    pattern = r"^/Applications/Claude[.]app/Contents/"
+    for sig in ("TERM", "KILL"):
+        result = process.run(
+            ["/usr/bin/pkill", f"-{sig}", "-f", pattern], capture_output=True, timeout=10
+        )
+        if result.returncode not in (0, 1):
+            raise RuntimeError("Could not stop Claude Desktop processes")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            result = process.run(["/usr/bin/pgrep", "-f", pattern], capture_output=True, timeout=10)
+            if result.returncode == 1:
+                return
+            if result.returncode != 0:
+                raise RuntimeError("Could not inspect Claude Desktop processes")
+            time.sleep(0.2)
+    raise RuntimeError("Claude Desktop processes did not exit")
+
+
+def main(private, capability="inference", shared_app=None, mcp_state=None):
     global EVIDENCE
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
@@ -449,18 +485,34 @@ def main(private, capability="inference"):
         "relay": RELAY,
         "responseAsserted": False,
     }
-    app = None
+    app = shared_app[0] if shared_app else None
     task = None
-    policy_backup = private / "desktop-profile.backup"
+    policy_backup = TEMP / "cowork-desktop-policy.backup"
     profile_path = Path.home() / DESKTOP_PROFILE
     policy_script = Path(__file__).parents[1] / "desktop-policy.py"
     raw_log = private / "native.log"
+    native_log_offset = int((private / "native-offset.txt").read_text()) if app is not None else 0
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
     signal.alarm(PROBE_TIMEOUT_SECONDS)
     try:
         if capability == "inference":
             model_label = configure()
             print("UG gateway profile configured", flush=True)
+            if mcp_state is not None:
+                import tasks
+
+                process.run(
+                    [
+                        sys.executable,
+                        str(policy_script),
+                        "apply",
+                        str(profile_path),
+                        str(policy_backup),
+                    ],
+                    check=True,
+                )
+                desktop_log = Path.home() / "Library/Logs/Claude-3p/main.log"
+                mcp_state["checkpoint"] = tasks.log_checkpoint(desktop_log)
         else:
             import tasks
 
@@ -469,7 +521,7 @@ def main(private, capability="inference"):
             ]
             if capability.startswith("routing-"):
                 model_label = configured_model_label(json.loads(profile_path.read_text()))
-            if capability == "mcp":
+            if capability == "mcp" and mcp_state is None:
                 process.run(
                     [
                         sys.executable,
@@ -485,17 +537,24 @@ def main(private, capability="inference"):
             report.update(capability=capability, passed=False, submitted=False)
         if capability == "mcp":
             desktop_log = Path.home() / "Library/Logs/Claude-3p/main.log"
-            log_offset, log_prefix = tasks.log_checkpoint(desktop_log)
-        with os.fdopen(os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as log:
-            app = process.popen(
-                [
-                    "/Applications/Claude.app/Contents/MacOS/Claude",
-                    "--force-renderer-accessibility",
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=log,
+            log_offset, log_prefix = (
+                mcp_state["checkpoint"]
+                if mcp_state is not None
+                else tasks.log_checkpoint(desktop_log)
             )
+        if app is None:
+            with os.fdopen(
+                os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
+            ) as log:
+                app = process.popen(
+                    [
+                        "/Applications/Claude.app/Contents/MacOS/Claude",
+                        "--force-renderer-accessibility",
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=log,
+                )
         if capability == "inference":
             snapshot = wait_for(("Get started", "Continue"), timeout=60)
             save("initial-ui.json", snapshot)
@@ -552,25 +611,46 @@ def main(private, capability="inference"):
                     )
                 except Exception as exc:
                     report["screenshotError"] = str(exc)
-                try:
-                    app.terminate()
+                if (
+                    shared_app is not None
+                    and capability == "inference"
+                    and report["responseAsserted"]
+                ):
+                    shared_app.append(app)
+                else:
                     try:
-                        app.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        app.kill()
-                        app.wait(timeout=10)
-                    report["exitCode"] = app.poll()
-                except (OSError, subprocess.TimeoutExpired) as exc:
-                    report["cleanupError"] = str(exc)
-                    report["responseAsserted"] = False
+                        report["exitCode"] = stop_app(app)
+                        if policy_backup.exists():
+                            stop_desktop_processes()
+                    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                        report["cleanupError"] = str(exc)
+                        report["responseAsserted"] = False
+                    if shared_app:
+                        shared_app.clear()
             try:
                 if raw_log.exists():
-                    save("native.log", raw_log.read_text(errors="replace"))
-                    raw_log.unlink()
+                    save(
+                        "native.log",
+                        raw_log.read_bytes()[native_log_offset:].decode("utf-8", errors="replace"),
+                    )
+                    if not shared_app:
+                        raw_log.unlink()
             except OSError as exc:
                 report["logError"] = str(exc)
                 report["responseAsserted"] = False
-            if policy_backup.exists():
+            if capability == "inference" and shared_app and not report["responseAsserted"]:
+                try:
+                    report["exitCode"] = stop_app(shared_app[0])
+                    if policy_backup.exists():
+                        stop_desktop_processes()
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                    report["cleanupError"] = str(exc)
+                shared_app.clear()
+            if policy_backup.exists() and "cleanupError" in report:
+                report["policyRestoreError"] = "Desktop may still be running; backup retained"
+            elif policy_backup.exists() and not (
+                capability == "inference" and shared_app and report["responseAsserted"]
+            ):
                 try:
                     process.run(
                         [
@@ -582,7 +662,7 @@ def main(private, capability="inference"):
                         ],
                         check=True,
                     )
-                except (OSError, subprocess.SubprocessError) as exc:
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                     report["policyRestoreError"] = str(exc)
                     report["responseAsserted"] = False
             if task:
@@ -592,11 +672,17 @@ def main(private, capability="inference"):
                 except OSError as exc:
                     report["sessionCaptureError"] = str(exc)
             save("result.json", json.dumps(report, indent=2))
-            print(
-                "Cowork inference passed"
-                if report["responseAsserted"]
-                else "Cowork probe failed; see evidence"
-            )
+            if capability == "inference" and shared_app and report["responseAsserted"]:
+                (private / "native-offset.txt").write_text(str(raw_log.stat().st_size))
+            if report["responseAsserted"]:
+                message = (
+                    f"Cowork {capability} passed"
+                    if shared_app is not None
+                    else "Cowork inference passed"
+                )
+            else:
+                message = "Cowork probe failed; see evidence"
+            print(message, flush=True)
         finally:
             EVIDENCE = baseline_evidence
             for sig, handler in handlers.items():
@@ -604,5 +690,53 @@ def main(private, capability="inference"):
     return 0 if report["responseAsserted"] else 1
 
 
+def run_inference_task(private, capability):
+    shared_app = []
+    mcp_state = {} if capability == "mcp" else None
+    try:
+        result = main(private, "inference", shared_app, mcp_state)
+        if result:
+            return result
+        main(private, capability, shared_app, mcp_state)
+        report = json.loads((BASE_EVIDENCE / capability / "result.json").read_text())
+        # The capability result is asserted separately; unsafe teardown must block later checks.
+        return int(any(key in report for key in ("cleanupError", "logError", "policyRestoreError")))
+    finally:
+        if shared_app:
+            pending = sys.exception()
+            errors = []
+            try:
+                stop_app(shared_app[0])
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                errors.append(str(exc))
+            backup = TEMP / "cowork-desktop-policy.backup"
+            if backup.exists() and not errors:
+                try:
+                    stop_desktop_processes()
+                    process.run(
+                        [
+                            sys.executable,
+                            str(Path(__file__).parents[1] / "desktop-policy.py"),
+                            "restore",
+                            str(Path.home() / DESKTOP_PROFILE),
+                            str(backup),
+                        ],
+                        check=True,
+                    )
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                    errors.append(str(exc))
+            if errors:
+                message = redact("Cowork cleanup failed: " + "; ".join(errors))
+                if pending is None:
+                    raise RuntimeError(message)
+                print(message, file=sys.stderr, flush=True)
+
+
 if __name__ == "__main__":
-    sys.exit(main(Path(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else "inference"))
+    private = Path(sys.argv[1])
+    capability = sys.argv[2] if len(sys.argv) > 2 else "inference"
+    if capability in {"inference-file", "inference-mcp"}:
+        result = run_inference_task(private, capability.removeprefix("inference-"))
+    else:
+        result = main(private, capability)
+    sys.exit(result)
