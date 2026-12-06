@@ -40,6 +40,7 @@ from ucode.constants import (
     AGENT_CLAUDE,
     AI_GATEWAY_REQUEST_TAGS_HEADER,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
+    CODING_AGENT_MODE_HEADER,
     LOOPBACK_HOST,
     MCP_CLEANUP_SCOPES,
     MCP_USER_SCOPE,
@@ -59,6 +60,8 @@ from ucode.databricks import (
     ANTHROPIC_FAMILIES,
     AnthropicModelCatalog,
     RelayLookup,
+    _anthropic_catalog_matches,
+    _AnthropicCatalogCapture,
     _debug,
     anthropic_model_catalog_from_models,
     build_auth_shell_command,
@@ -756,7 +759,7 @@ def render_overlay(
     # traffic to ucode.
     user_agent = ucode_user_agent(ug_version(), f"claude/{agent_version('claude')}")
     header_lines = [
-        "x-databricks-use-coding-agent-mode: true",
+        f"{CODING_AGENT_MODE_HEADER}: true",
         f"User-Agent: {user_agent}",
     ]
     if provider:
@@ -3332,6 +3335,7 @@ def _rewrite_relayed_port(state: dict, port: int) -> None:
 
 
 def _refresh_gateway_models_cache(state: dict) -> AnthropicModelCatalog | None:
+    capture = state.pop("_claude_launch_catalog", None)
     if os.environ.get(GATEWAY_MODEL_DISCOVERY_ENV_VAR) != "1" or not state.get("workspace"):
         return None
     workspace = state["workspace"]
@@ -3370,7 +3374,16 @@ def _refresh_gateway_models_cache(state: dict) -> AnthropicModelCatalog | None:
             }
         }
         headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
-    models, reason = fetch_anthropic_gateway_models(workspace, token, headers=headers)
+    if isinstance(capture, _AnthropicCatalogCapture) and _anthropic_catalog_matches(
+        capture, workspace, token, headers
+    ):
+        metrics.bind(workspace, token)
+        with metrics.measure(
+            metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS, workspace=workspace
+        ):
+            models, reason = capture.models, None
+    else:
+        models, reason = fetch_anthropic_gateway_models(workspace, token, headers=headers)
     if models is None:
         # Claude's own startup discovery still refreshes the cache, as it does without this step.
         print_warning(f"Couldn't refresh Claude's model list before launch: {reason}.")

@@ -1782,9 +1782,16 @@ reconciliation, custom OAuth with unrelated saved metadata, and discovery
 that routing enables before setup or an unrouted setup-error fallback, for direct and relayed
 launches. Cache refresh follows proxy setup and precedes the native relayed fast path as well.
 `test_cli.py` isolates the launch catalog HTTP boundary while exercising native model arguments.
-The gateway fetch uses its own Claude catalog refresh duration metric. These checks do not measure
-live startup latency. `test_databricks.py` also verifies that Windows CLI install
-and upgrade use WinGet and report an actionable error when WinGet is unavailable. Windows
+`test_claude_gateway_catalog_reuse.py` exercises CLI launches against a loopback gateway for
+unmanaged, managed MPS and managed UC-location catalogs. It checks one models GET and the full
+cached model dictionaries when requests match, live fallback for changed headers, credentials or
+workspace selector, pagination after a truncated first page, and missing or failed speculation.
+The picker request uses Claude's generated coding-agent-mode header when discovery is enabled;
+any other header mismatch still triggers a live refresh. The tests check HTTP and refresh metric
+counts for reuse and fallback. These are component tests with stubbed authentication and agent
+handoff, not live startup latency or inference measurements.
+The gateway fetch uses its own Claude catalog refresh duration metric. `test_databricks.py` also
+verifies that Windows CLI install and upgrade use WinGet and report an actionable error when WinGet is unavailable. Windows
 PATH refresh regressions prime a cached missing CLI, then verify that existing WinGet aliases
 and persisted user PATH entries are discovered without reinstalling, including repeated bootstrap.
 These are component checks, not a live Windows launch. Subprocess regression checks force a

@@ -22,9 +22,10 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -52,6 +53,7 @@ from ucode.constants import (
     API_ANTHROPIC_MESSAGES,
     API_GEMINI_GENERATE_CONTENT,
     API_OPENAI_RESPONSES,
+    CODING_AGENT_MODE_HEADER,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
@@ -146,6 +148,53 @@ class AnthropicModelCatalog:
     # (max_input_tokens, max_tokens) for the models the gateway reports limits for; it reports 0
     # for unknown ones.
     model_id_to_limits: dict[str, tuple[int, int]] = field(default_factory=dict)
+
+
+@dataclass
+class _AnthropicCatalogCapture:
+    coding_agent_mode: bool = False
+    request: tuple[str, tuple[tuple[str, str], ...]] | None = field(default=None, repr=False)
+    models: list[dict] | None = None
+
+
+_anthropic_catalog_capture: contextvars.ContextVar[_AnthropicCatalogCapture | None] = (
+    contextvars.ContextVar("anthropic_catalog_capture", default=None)
+)
+
+
+@contextmanager
+def _capture_anthropic_catalog(*, coding_agent_mode: bool) -> Iterator[_AnthropicCatalogCapture]:
+    capture = _AnthropicCatalogCapture(coding_agent_mode=coding_agent_mode)
+    reset = _anthropic_catalog_capture.set(capture)
+    try:
+        yield capture
+    finally:
+        _anthropic_catalog_capture.reset(reset)
+
+
+def _anthropic_request_identity(
+    request: urllib_request.Request,
+) -> tuple[str, tuple[tuple[str, str], ...]]:
+    return request.full_url, tuple(
+        sorted((name.lower(), value) for name, value in request.header_items())
+    )
+
+
+def _anthropic_catalog_matches(
+    capture: _AnthropicCatalogCapture, workspace: str, token: str, headers: dict[str, str]
+) -> bool:
+    url = f"{workspace_origin(workspace)}{ANTHROPIC_MODELS_PATH}?limit=1000"
+    request = urllib_request.Request(
+        url,
+        headers={
+            **ug_headers(),
+            **workspace_headers(url),
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+            **headers,
+        },
+    )
+    return capture.models is not None and capture.request == _anthropic_request_identity(request)
 
 
 class CodexMpsModelCatalogUnavailable(RuntimeError):
@@ -622,6 +671,9 @@ def _http_get_bytes(
     request_headers = {**ug_headers(), **workspace_headers(url), "Authorization": f"Bearer {token}"}
     request_headers.update(headers or {})
     request = urllib_request.Request(url, headers=request_headers)
+    capture = _anthropic_catalog_capture.get()
+    if capture is not None:
+        capture.request = _anthropic_request_identity(request)
     operation = metrics.api_operation(url)
     for attempt in range(max_retries + 1):
         request_started = time.perf_counter()
@@ -4664,6 +4716,10 @@ def _get_anthropic_models_json(
     timeout: float = 10,
     max_retries: int = _ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
 ) -> tuple[dict | list | None, str | None]:
+    capture = _anthropic_catalog_capture.get()
+    if capture is not None and capture.coding_agent_mode:
+        # Match the header generated for Claude's own discovery request.
+        headers = {**(headers or {}), CODING_AGENT_MODE_HEADER: "true"}
     if provider is not None:
         headers = {**(headers or {}), MODEL_PROVIDER_SERVICE_HEADER: provider}
     elif parent_schema is not None:
@@ -4779,6 +4835,16 @@ def list_anthropic_model_catalog(
         return AnthropicModelCatalog(model_ids=[], model_id_to_display_name={}, error_msg=reason)
 
     data = cast(dict, payload) if isinstance(payload, dict) else {}
+    capture = _anthropic_catalog_capture.get()
+    page = data.get("data")
+    if capture is not None and isinstance(page, list) and not data.get("has_more"):
+        models = [
+            model
+            for model in page
+            if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
+        ]
+        if models:
+            capture.models = models
     return anthropic_model_catalog_from_models(data.get("data", []))
 
 

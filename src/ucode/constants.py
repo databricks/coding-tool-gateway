@@ -39,6 +39,7 @@ SMART_ROUTING_ENV_KEYS = (
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
 )
 
+CODING_AGENT_MODE_HEADER = "x-databricks-use-coding-agent-mode"
 MODEL_PROVIDER_SERVICE_HEADER = "Databricks-Model-Provider-Service"
 
 # Unity Gateway API types, as a model service lists them in `supported_api_types` and a Model
