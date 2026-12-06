@@ -243,7 +243,7 @@ def _install_probe_runtime(harness, monkeypatch, events):
         SimpleNamespace(platform="darwin", executable=sys.executable, modules=sys.modules),
     )
     monkeypatch.setattr(harness.probe.Path, "home", lambda: harness.root)
-    monkeypatch.setattr(harness.probe.signal, "alarm", lambda *_args: 0)
+    monkeypatch.setattr(harness.probe.signal, "alarm", lambda *_args: 0, raising=False)
     monkeypatch.setattr(harness.probe.signal, "signal", lambda *_args: signal.SIG_DFL)
 
 
@@ -287,6 +287,110 @@ def test_routing_account_probe_stops_before_tasks_when_account_is_absent(
     assert "not_created_before_task" == report["accountOutcome"]
     assert "Cowork account settings were not created before the first task" == report["error"]
     assert not any("Start task" in str(event) or "Send message" in str(event) for event in events)
+
+
+@pytest.mark.parametrize("baseline_succeeds", [True, False])
+def test_onboarding_routing_launch_asserts_baseline_before_the_routed_task(
+    harness, tasks, monkeypatch, baseline_succeeds
+):
+    events = []
+    private = harness.root / "private"
+    private.mkdir(mode=0o700)
+    evidence = harness.probe.EVIDENCE
+    (evidence / "configuration.json").write_text(json.dumps({"label": "Hosted"}))
+    model = "system.ai.claude-sonnet-4-6"
+    profile = harness.root / harness.probe.DESKTOP_PROFILE
+    profile.parent.mkdir(parents=True)
+    profile.write_text(
+        json.dumps(
+            {
+                "inferenceModels": [
+                    {
+                        "name": harness.probe.desktop_model_id(model),
+                        "labelOverride": "Claude Sonnet 4.6",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr(harness.probe, "MODEL", model)
+    monkeypatch.setenv("ONBOARDING_BASELINE_IN_ROUTING", "true")
+    _install_probe_runtime(harness, monkeypatch, events)
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
+
+    new_task_calls = []
+
+    def new_task(desktop):
+        new_task_calls.append(desktop)
+        events.append(f"new-task-{len(new_task_calls)}")
+        return "new Cowork task"
+
+    def wait_for(labels, **_kwargs):
+        if labels == ("Claude responded: 48213", "Claude finished the response"):
+            events.append("baseline-response")
+            if not baseline_succeeds:
+                raise RuntimeError("baseline inference assertion failed")
+            return "baseline response snapshot"
+        return "new Cowork task snapshot"
+
+    def ui(*args, **_kwargs):
+        if args[0] == "type":
+            events.append("baseline-prompt")
+        elif args[:2] == ("click", "Start task"):
+            events.append("baseline-send")
+        return "[]"
+
+    def select_model(_snapshot, label):
+        assert label == "Claude Sonnet 4.6"
+        events.append("select-model")
+        return "Model: Claude Haiku 4.5"
+
+    def prepare_task(capability, _desktop):
+        assert capability == "routing-on"
+        events.append("prepare-routing-task")
+        return {
+            "capability": "routing",
+            "routingEnabled": True,
+            "prompt": "routing task",
+            "startedAfter": "2026-12-06T00:00:00+00:00",
+        }
+
+    def run_task(_desktop, task, report, _deadline):
+        assert task["capability"] == "routing"
+        events.append("run-routing-task")
+        report.update(responseAsserted=True, routingDisplayVerified=True)
+
+    monkeypatch.setattr(tasks, "new_task", new_task)
+    monkeypatch.setattr(tasks, "prepare_task", prepare_task)
+    monkeypatch.setattr(tasks, "run_task", run_task)
+    monkeypatch.setattr(tasks, "run_session_toggles", lambda *_: events.append("toggles"))
+    monkeypatch.setattr(tasks, "capture_sessions", lambda *_: None)
+    monkeypatch.setattr(harness.probe, "wait_for", wait_for)
+    monkeypatch.setattr(harness.probe, "ui", ui)
+    monkeypatch.setattr(harness.probe, "select_model", select_model)
+
+    result = harness.probe.main(private, "routing-on")
+    report = json.loads((evidence / "routing-on/result.json").read_text())
+
+    assert result == (0 if baseline_succeeds else 1)
+    assert report["baselineInferenceAsserted"] is baseline_succeeds
+    if baseline_succeeds:
+        assert report["baselineExpectedResponse"] == "48213"
+        assert report["baselineModelLabel"] == "Claude Sonnet 4.6"
+        assert report["responseAsserted"] and report["routingDisplayVerified"]
+        assert report["passed"] is True
+        assert len(new_task_calls) == 2
+        assert events.index("baseline-response") < events.index("new-task-2")
+        assert events.index("new-task-2") < events.index("run-routing-task")
+        assert events.index("run-routing-task") < events.index("toggles")
+        assert (evidence / "routing-on/baseline-response-ui.json").read_text()
+    else:
+        assert report["responseAsserted"] is False
+        assert report["passed"] is False
+        assert len(new_task_calls) == 1
+        assert "run-routing-task" not in events
+        assert "toggles" not in events
 
 
 def test_routing_account_probe_records_phase_counts_and_allowlisted_vm_events(
@@ -1570,6 +1674,7 @@ def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, rela
         "GITHUB_SHA": "a" * 40,
         "GITHUB_SERVER_URL": "https://github.com",
         "GITHUB_REPOSITORY": "databricks/unity-gateway",
+        "ONBOARDING_BASELINE_IN_ROUTING": "true",
     }
     if expected_model is not None:
         source["UG_COWORK_VERIFY_MODEL"] = expected_model

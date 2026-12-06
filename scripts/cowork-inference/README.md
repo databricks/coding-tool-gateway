@@ -189,11 +189,14 @@ installed `ug cowork-smart-routing` commands. The macOS off leg first opens Desk
 create its native account, then enables and disables routing before its second launch.
 Regular routing-on integration runs retain their existing inference and routing task
 assertions. A temporary `onboarding_probe_only` workflow input narrows the experiment
-branch to the Hosted routing-on leg: it opens Desktop, accepts normal onboarding, opens
-Cowork, and records whether exactly one native account settings file exists before any
-task. It captures only bounded, allowlisted VM markers at each phase and after cleanup.
-This diagnostic submits no task and makes no claim that a passing account check fixed
-guest startup.
+branch to the Hosted routing-on leg: its first Desktop launch accepts normal onboarding,
+opens Cowork, and records whether exactly one native account settings file exists before
+any task. It captures only bounded, allowlisted VM markers at each phase and after cleanup.
+After that probe succeeds and the first app exits, the existing second Desktop launch selects
+the configured model, asserts the baseline `48213` inference, then runs the routing-on task
+with its normal inference, routing-display, and same-task toggle assertions. Both tasks run
+in that configured app lifetime. The account probe does not establish guest readiness or by
+itself show that the guest-startup failure is fixed.
 
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,

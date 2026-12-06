@@ -597,6 +597,21 @@ def stop_desktop_processes():
     raise RuntimeError("Claude Desktop processes did not exit")
 
 
+def submit_baseline_inference(report, response_snapshot="response-ui.json"):
+    wait_for(NEW_TASK_PAGE, role="AXWebArea")
+    ui("type", "Write your prompt to Claude", PROMPT)
+    ui("click", "Start task")
+    print("Start task requested", flush=True)
+    snapshot = wait_for(
+        ("Claude responded: 48213", "Claude finished the response"),
+        timeout=240,
+        require_all=True,
+    )
+    save(response_snapshot, snapshot)
+    report.update(responseFinished=True, expectedResponse="48213")
+    return snapshot
+
+
 def main(private, capability="inference", shared_app=None, mcp_state=None):
     global EVIDENCE
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
@@ -612,6 +627,11 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
         "responseAsserted": False,
     }
     is_account_bootstrap = capability == ROUTING_ACCOUNT_BOOTSTRAP
+    baseline_before_routing = (
+        capability == "routing-on" and os.environ.get("ONBOARDING_BASELINE_IN_ROUTING") == "true"
+    )
+    if baseline_before_routing:
+        report["baselineInferenceAsserted"] = False
     if is_account_bootstrap:
         report.update(
             experiment="onboarding-account-existence",
@@ -763,6 +783,12 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
         if not is_account_bootstrap:
             report["initialModel"] = select_model(snapshot, model_label)
             print("Cowork model selected", flush=True)
+        if baseline_before_routing:
+            report["baselineModelLabel"] = model_label
+            submit_baseline_inference(report, "baseline-response-ui.json")
+            report["baselineExpectedResponse"] = report["expectedResponse"]
+            report["baselineInferenceAsserted"] = True
+            tasks.new_task(sys.modules[__name__])
         if task:
             tasks.run_task(
                 sys.modules[__name__], task, report, deadline if capability == "mcp" else None
@@ -770,17 +796,8 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
             if capability == "routing-on":
                 tasks.run_session_toggles(sys.modules[__name__], task, report)
         elif not is_account_bootstrap:
-            wait_for(NEW_TASK_PAGE, role="AXWebArea")
-            ui("type", "Write your prompt to Claude", PROMPT)
-            ui("click", "Start task")
-            print("Start task requested", flush=True)
-            snapshot = wait_for(
-                ("Claude responded: 48213", "Claude finished the response"),
-                timeout=240,
-                require_all=True,
-            )
-            save("response-ui.json", snapshot)
-            report.update(responseAsserted=True, responseFinished=True, expectedResponse="48213")
+            submit_baseline_inference(report)
+            report["responseAsserted"] = True
     except Exception as exc:
         report["error"] = str(exc)
         report["responseAsserted"] = False
@@ -922,7 +939,9 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                     report.get(key) for key in required_evidence_errors
                 )
             if task:
-                report["passed"] = report["responseAsserted"]
+                report["passed"] = report["responseAsserted"] and (
+                    not baseline_before_routing or report["baselineInferenceAsserted"]
+                )
                 try:
                     tasks.capture_sessions(sys.modules[__name__], task)
                 except OSError as exc:
@@ -947,6 +966,8 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                 signal.signal(sig, handler)
     if is_account_bootstrap:
         return 0 if report.get("experimentPassed") else 1
+    if baseline_before_routing:
+        return 0 if report.get("passed") is True else 1
     return 0 if report["responseAsserted"] else 1
 
 

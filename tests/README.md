@@ -538,10 +538,13 @@ Anthropic relay MPS (see `scripts/cowork-inference/README.md`). Both jobs block 
 integration gate. Each macOS model source has three parallel matrix legs: inference then
 file read, inference then skill execution, and inference then MCP web search. A temporary
 `onboarding_probe_only` input used by the experiment branch restricts integration to the
-Hosted routing-on leg plus its roll-up gate. That leg opens Cowork without submitting a task
-and records whether onboarding plus Cowork navigation created exactly one native account
-settings file, along with bounded VM markers. It does not assert routing or guest readiness.
-Regular integration runs retain the full matrix and existing routing journey. The skill
+Hosted routing-on leg plus its roll-up gate. That leg first opens Cowork without submitting a
+task and records whether onboarding plus Cowork navigation created exactly one native account
+settings file, along with bounded VM markers. On success, the existing second Desktop launch
+selects the configured model, asserts the baseline `48213` inference, then runs the routing-on
+task and its inference, routing-display, and same-task toggle assertions.
+The account probe itself does not assert guest readiness. Regular integration runs retain the
+full matrix and existing routing journey. The skill
 task's account directory stays on the same runner; each leg uploads
 separate evidence and retains its source's blocking time budget. Contract coverage in
 `test_integration_contract.py` checks the capability matrix and inference prerequisite;

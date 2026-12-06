@@ -4461,8 +4461,10 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     assert "steps.cowork-inference.outcome == 'success'" in routing
     assert "matrix.check == 'routing-on' || matrix.check == 'routing-off'" in routing
     assert "cowork-smart-routing on" in routing
-    assert "!inputs.onboarding_probe_only" in routing
+    assert "if: ${{ !cancelled() && !inputs.onboarding_probe_only" not in routing
+    assert "if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success'" in routing
     assert "--capability '${{ matrix.check }}'" in routing
+    assert "ONBOARDING_BASELINE_IN_ROUTING: ${{ inputs.onboarding_probe_only }}" in routing
     assert "--capability routing-account-bootstrap" in job
     assert "ONBOARDING_PROBE_ONLY: ${{ inputs.onboarding_probe_only }}" in job
     for mode in ("on", "off"):
@@ -4796,11 +4798,17 @@ def test_cowork_tasks_enable_expected_response_model_checks():
         assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in routing
     assert "UG_COWORK_VERIFY_MODEL: claude-haiku-4-5-20251001" in jobs["cowork-inference-staging"]
     macos = jobs["cowork-inference-macos"]
+    matrix_literals = re.search(
+        r"(?ms)^      matrix: >-\s+\$\{\{ fromJSON\(\s*inputs\.onboarding_probe_only\s*&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\s*\)\s*\}\}",
+        macos,
+    )
+    assert matrix_literals is not None
+    _, normal_matrix = map(json.loads, matrix_literals.groups())
+    file_models = {
+        entry["source"]["model"] for entry in normal_matrix["include"] if entry["check"] == "file"
+    }
     for model in ("system.ai.gpt-6-luna", "system.ai.glm-5-3-flash"):
-        entry = (
-            macos[: macos.index("    env:")].split("model: " + model)[0].rsplit("- check: ", 1)[1]
-        )
-        assert entry.startswith("file\n")
+        assert model in file_models
 
 
 def test_all_cowork_desktop_lanes_install_update_policy_before_launch():

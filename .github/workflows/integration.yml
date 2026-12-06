@@ -8,7 +8,7 @@ on:
         type: string
         default: ''
       onboarding_probe_only:
-        description: Run only the Hosted Cowork onboarding diagnostic and integration gate
+        description: Run only Hosted Cowork account bootstrap followed by routing validation
         type: boolean
         default: false
   workflow_dispatch:
@@ -678,13 +678,14 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" -c 'import json, pathlib; p = pathlib.Path("${{ runner.temp }}/macos-cowork-evidence/mcp/result.json"); assert p.exists() and json.loads(p.read_text()).get("responseAsserted") is True, "Cowork MCP check failed; see evidence"'
       - name: Assert Cowork global Smart Routing
-        if: ${{ !cancelled() && !inputs.onboarding_probe_only && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' && (matrix.check == 'routing-on' || matrix.check == 'routing-off') }}
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' && (matrix.check == 'routing-on' || matrix.check == 'routing-off') }}
         timeout-minutes: 38
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           UG_COWORK_MODEL: system.ai.claude-sonnet-4-6
           UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6
+          ONBOARDING_BASELINE_IN_ROUTING: ${{ inputs.onboarding_probe_only }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
