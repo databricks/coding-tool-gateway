@@ -97,11 +97,12 @@ try {
             if (-not $pane) { continue }
             $controls = $pane.FindAll([Windows.Automation.TreeScope]::Descendants,
                 [Windows.Automation.Condition]::TrueCondition)
-            $responseError = Get-CoworkResponseError -Names @($controls | ForEach-Object { $_.Current.Name })
+            $names = @($controls | ForEach-Object { $_.Current.Name })
+            $responseError = Get-CoworkResponseError -Names $names
             if ($responseError) { throw $responseError }
             $finishedCondition = [Windows.Automation.PropertyCondition]::new(
                 [Windows.Automation.AutomationElement]::NameProperty, 'Claude finished the response')
-            $answer = Test-CoworkInferenceAnswer -Names @($controls | ForEach-Object { $_.Current.Name })
+            $answer = Test-CoworkInferenceAnswer -Names $names
             $finished = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $finishedCondition)
             if ($answer -and $finished) {
                 $report.responseAsserted = $true

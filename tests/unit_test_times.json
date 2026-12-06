@@ -426,8 +426,8 @@
     16
    ],
    "tests/test_macos_cowork_harness.py": [
-    11.15,
-    373
+    11.69,
+    387
    ],
    "tests/test_macos_provision.py": [
     1.08,
@@ -800,8 +800,8 @@
    "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_requires_fresh_echo_despite_visible_history[1-121]": 3.26,
    "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_stops_submitting_once_the_budget_expires[echo-settles-at-deadline]": 3.4,
    "tests/test_integration_terminal_screen.py::test_codex_mcp_inventory_stops_submitting_once_the_budget_expires[snapshot-just-before-deadline]": 2.96,
-   "tests/test_macos_cowork_harness.py::test_connector_readiness_reports_proxy_connection_failure": 2.03,
-   "tests/test_macos_cowork_harness.py::test_terminal_timeout_stops_process_and_preserves_final_evidence": 2.16,
+   "tests/test_macos_cowork_harness.py::test_connector_readiness_reports_proxy_connection_failure": 2.04,
+   "tests/test_macos_cowork_harness.py::test_terminal_timeout_stops_process_and_preserves_final_evidence": 2.15,
    "tests/test_mcp_proxy_shared.py::test_backend_crash_fails_session_and_next_agent_restarts": 2.82,
    "tests/test_mcp_proxy_shared.py::test_backend_fetches_external_bearer_for_each_request": 2.35,
    "tests/test_mcp_proxy_shared.py::test_concurrent_agents_share_backend_with_distinct_sessions": 2.14,
@@ -1249,8 +1249,8 @@
     16
    ],
    "tests/test_macos_cowork_harness.py": [
-    14.96,
-    373
+    14.29,
+    387
    ],
    "tests/test_macos_provision.py": [
     0.0,

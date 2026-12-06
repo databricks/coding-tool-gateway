@@ -283,10 +283,7 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
         print(message, **kwargs)
 
     def wait_for(*args, **kwargs):
-        if failure == "inference" and args[0] == (
-            "Claude responded: 48213",
-            "Claude finished the response",
-        ):
+        if failure == "inference" and args[0] == "completed inference response: 48213 or 48,213":
             raise RuntimeError("inference failed")
         return "[]"
 
@@ -447,10 +444,7 @@ def test_inference_and_mcp_apply_policy_before_launch_and_restore_after_exit(
         assert events == ["apply", "checkpoint", "launch"]
 
     def wait_for(*args, **kwargs):
-        if failure == "inference" and args[0] == (
-            "Claude responded: 48213",
-            "Claude finished the response",
-        ):
+        if failure == "inference" and args[0] == "completed inference response: 48213 or 48,213":
             raise RuntimeError("inference failed")
         return "[]"
 

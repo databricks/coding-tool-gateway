@@ -20,8 +20,18 @@ if ($readyIndex -lt 0 -or $approvalIndex -le $readyIndex) {
     throw 'Tool permission must follow the VM readiness wait'
 }
 . "$PSScriptRoot/diagnostics.ps1"
-foreach ($answer in @('48213', '48,213', '48214', '48,214', '4,8213', 'Reply with 48213', '')) {
-    $expected = $answer -cin @('48213', '48,213')
+foreach ($case in @(
+    @{ answer = '48213'; expected = $true },
+    @{ answer = '48,213'; expected = $true },
+    @{ answer = '48214'; expected = $false },
+    @{ answer = '48,214'; expected = $false },
+    @{ answer = '4,8213'; expected = $false },
+    @{ answer = 'Reply with 48213'; expected = $false },
+    @{ answer = ''; expected = $false },
+    @{ answer = "48$([char]0x00ad),213"; expected = $false }
+)) {
+    $answer = $case.answer
+    $expected = $case.expected
     if ((Test-CoworkInferenceAnswer -Names @("Claude responded: $answer")) -ne $expected) {
         throw "Inference answer classification failed for '$answer'"
     }

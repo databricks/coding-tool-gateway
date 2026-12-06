@@ -159,6 +159,8 @@ def wait_for(label, timeout=60, require_all=False, enabled=False, role=None, pre
     }
     if role is not None:
         condition["role"] = role
+    if predicate is not None:
+        condition = {"predicate": predicate.__name__, "description": label}
     last = ""
     while (remaining := deadline - time.monotonic()) > 0:
         try:
@@ -593,9 +595,8 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
             ui("click", "Start task")
             print("Start task requested", flush=True)
             snapshot = wait_for(
-                ("Claude responded: 48213", "Claude finished the response"),
+                "completed inference response: 48213 or 48,213",
                 timeout=240,
-                require_all=True,
                 predicate=matches_inference_response,
             )
             save("response-ui.json", snapshot)

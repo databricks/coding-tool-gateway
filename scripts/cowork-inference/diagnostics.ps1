@@ -174,5 +174,11 @@ function Get-CoworkResponseError {
 
 function Test-CoworkInferenceAnswer {
     param([string[]]$Names)
-    return ($Names -ccontains 'Claude responded: 48213') -or ($Names -ccontains 'Claude responded: 48,213')
+    foreach ($name in $Names) {
+        if ([string]::Equals($name, 'Claude responded: 48213', [StringComparison]::Ordinal) -or
+            [string]::Equals($name, 'Claude responded: 48,213', [StringComparison]::Ordinal)) {
+            return $true
+        }
+    }
+    return $false
 }
