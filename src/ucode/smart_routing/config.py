@@ -55,7 +55,10 @@ SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v0_blind_
 
 SUBAGENT_AUTO_V0_CLAUDE_ONLY = "subagent_auto_v0_claude_only"
 SUBAGENT_AUTO_V0 = "subagent_auto_v0"
+SUBAGENT_AUTO_SAVINGS_V0 = "subagent_auto_savings_v0"
 SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY = "subagent_auto_savings_v0_claude_only"
+
+CODEX_AUTO_VERSIONS = (SUBAGENT_AUTO_V0, SUBAGENT_AUTO_SAVINGS_V0)
 
 # Route the first prompt and subagents with orchestration.
 FIRST_PROMPT_AND_SUBAGENT_ORCH_V0 = "first_prompt_and_subagent_orch_v0"
@@ -64,7 +67,7 @@ FIRST_PROMPT_AND_SUBAGENT_ORCH_V0 = "first_prompt_and_subagent_orch_v0"
 FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY = "first_prompt_and_subagent_orch_v0_claude_only"
 
 # Selected by --enable-smart-routing and managed smart routing when no known version is set.
-DEFAULT_ENABLED_VERSION = SUBAGENT_AUTO_V0
+DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL
 
 _RESTORE_KEYS = (*SMART_ROUTING_ENV_KEYS, SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
 
@@ -199,6 +202,10 @@ _VERSIONS = {
         AGENT_CLAUDE: _AUTO_V0,
         AGENT_CODEX: _ROUTING_OFF,
     },
+    SUBAGENT_AUTO_SAVINGS_V0: {
+        AGENT_CLAUDE: {**_AUTO_V0, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1"},
+        AGENT_CODEX: {**_AUTO_V0, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1"},
+    },
     SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY: {
         AGENT_CLAUDE: {**_AUTO_V0, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1"},
         AGENT_CODEX: _ROUTING_OFF,
@@ -262,9 +269,9 @@ def version_scope() -> Iterator[None]:
 
 
 def auto_mode_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Whether this launch selected a Claude Auto configuration version."""
+    """Whether this launch selected an Auto configuration version."""
     return selected_version(env) in (
-        SUBAGENT_AUTO_V0,
+        *CODEX_AUTO_VERSIONS,
         SUBAGENT_AUTO_V0_CLAUDE_ONLY,
         SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
     )

@@ -127,7 +127,8 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
       native.offAttempts++;
       await native.beforeOff?.();
       if (native.offError) return {value:{exitCode:1, stderr:native.offError, stdout:''}};
-      const feedbackRequired = (e.init?.env?.ISAAC_SMART_ROUTER_FEEDBACK ?? env.ISAAC_SMART_ROUTER_FEEDBACK) === '1';
+      const feedbackRequired = (e.init?.env?.ISAAC_SMART_ROUTER_FEEDBACK ?? env.ISAAC_SMART_ROUTER_FEEDBACK) === '1'
+        && (e.init?.env?.SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING ?? env.SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING) !== '1';
       const reasonIndex = e.argv.indexOf('--smart-router-feedback');
       const reason = reasonIndex < 0 ? '' : e.argv[reasonIndex + 1] ?? '';
       const controls = JSON.parse(files['/session/env.json'] ?? '{}');
@@ -641,3 +642,24 @@ for (const {name, result, warning, origin, selection} of [
     await ui.unmount();
   });
 }
+
+
+test('leaving Auto skips Isaac feedback when explicitly requested', {
+  options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
+}, async ($, on) => {
+  const session = await feedbackSession($, on);
+  session.env.SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING = '1';
+  await $.command.run({command:'model', args:''});
+  session.setSelected(MANUAL);
+  await confirmModel($, MANUAL);
+  await session.complete();
+  expect(session.selected()).toBe(MANUAL);
+  expect(session.routed()).toBe(false);
+  expect(JSON.parse(session.files['/session/env.json'] ?? '{}')).toEqual({
+    ENABLE_SMART_ROUTING_V2:'0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY:'0', ENABLE_SMART_ROUTER_ORCHESTRATOR:'0',
+  });
+  expect(session.opened).not.toContain('auto-main');
+  expect(session.opened).not.toContain('smart-router-feedback');
+  expect(session.feedbackCommands).toEqual([]);
+  expect(session.env.ISAAC_SMART_ROUTER_FEEDBACK).toBe('1');
+});

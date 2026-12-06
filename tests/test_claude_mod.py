@@ -74,7 +74,7 @@ def test_native_subagent_statusline_command(tmp_path):
     names.mkdir()
     (names / "agent-child-a.json").write_text('{"session_id":"s1","name":"Otter"}')
     (names / "agent-child-b.json").write_text('{"session_id":"s1","name":"Lynx 2"}')
-    (names / "agent-other-session.json").write_text('{"session_id":"s2","name":"Fox"}')
+    (names / "agent-other-session.json").write_text('{"session_id":"s2","name":"Panda"}')
     (names / "agent-partial.json").write_text('{"session_id":')
     command = json.loads((plugin / "settings.json").read_text())["subagentStatusLine"]["command"]
     if sys.platform != "win32":
@@ -222,6 +222,7 @@ def test_mod_auto_flag_is_derived_only_from_version(version):
         if version
         in (
             config.SUBAGENT_AUTO_V0,
+            config.SUBAGENT_AUTO_SAVINGS_V0,
             config.SUBAGENT_AUTO_V0_CLAUDE_ONLY,
             config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
         )

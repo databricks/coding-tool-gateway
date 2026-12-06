@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from typer.testing import CliRunner
@@ -34,14 +34,14 @@ BASE_STATE = {"workspace": WORKSPACE, "managed_configs": {}, "available_tools": 
 
 
 @pytest.fixture(autouse=True)
-def no_state_writes():
+def no_state_writes(monkeypatch):
     """Prevent tests from touching the real state file."""
-    with (
-        patch("ucode.state.save_state"),
-        patch("ucode.cli.save_state"),
-        patch("ucode.agents.__init__.save_state"),
+    for target in (
+        "ucode.state.save_state",
+        "ucode.cli.save_state",
+        "ucode.agents.save_state",
     ):
-        yield
+        monkeypatch.setattr(target, MagicMock())
 
 
 # ---------------------------------------------------------------------------

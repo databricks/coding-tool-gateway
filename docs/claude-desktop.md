@@ -372,15 +372,17 @@ orchestration; a later child-routing request can retry.
 
 Quit and reopen Desktop to load the updated plugin. Explicit `on` and `off` preferences
 are saved per workspace and take precedence over the managed default. Without either,
-routing is off. It selects a Claude model for each fresh general-purpose
+routing is off. It selects a model for each fresh general-purpose
 subagent using the existing Unity Gateway router; the parent keeps its selected
-model. Candidates use Claude-named entries from the configured Desktop profile, preserving its model
-source and allowlist. GPT/OSS candidates are excluded while native Desktop execution
-remains unsupported. Specialized and resumed agents keep their existing behavior.
+model. Candidates use every entry from the configured Desktop profile, preserving its model
+source and allowlist, so GPT/OSS models route under their Desktop aliases exactly as the
+CLI's Smart Router offers them. A profile larger than the router's 128-candidate limit keeps
+128 candidates, preferring the latest Claude of each family, matching the CLI. Specialized
+and resumed agents keep their existing behavior.
 Before authenticating, each hook checks that Desktop still selects the matching Gateway
 profile and workspace ID. A stale plugin left behind by a failed workspace refresh stays inactive.
 
-As with the CLI's default `subagent_auto_v0` version, enabling routing also turns on Smart Router
+As with the CLI's default `subagent_orch_v0_blind_subagent_model` version, enabling routing also turns on Smart Router
 Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and
 Agent guidance, so the parent delegates substantive work to the workflow's `ug:explorer`,
 `ug:researcher`, `ug:worker`, `ug:tester` and `ug:reviewer` role agents. Each role child gets a
