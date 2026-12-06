@@ -1,7 +1,7 @@
 - date: 2026-12-06
 - test: `tests/integration/test_ug_codex_v2_routing.py::test_ug_codex_native_v2_plain_assignment_routing[split]`
 - kind: test bug
-- PR: #0
+- PR: #2174
 
 Main run 47659497506, job 146113673735, failed the exact assignment-prefix assertion
 on Codex 0.171.0. The retained native transcript shows the parent writing four
