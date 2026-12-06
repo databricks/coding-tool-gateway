@@ -475,7 +475,7 @@ def plan_action(ctx: TurnContext) -> Action:
     subagent_reply_pat = re.search(r'(ug_[A-Za-z0-9_-]+)\s*=\s*([^\s"\'.?!]+)', all_user)
     is_parent_spawn_request = "spawn nothing" not in all_user.lower() and bool(
         re.search(
-            r"(?i)(spawn\s+(?:exactly\s+one\s+)?(?:(?:new|native)\s+)?(?:subagent|child)|do\s+not\s+calculate\s+it\s+yourself|delegate(?:\s+this\s+task)?\s+to\s+(?:a|one|exactly\s+one)\s+.*(?:subagent|child)|do\s+not\s+read\s+the\s+file\s+yourself|actually\s+launch\s+a\s+subagent)",
+            r"(?i)(spawn\s+(?:exactly\s+one\s+)?(?:(?:new|native)\s+)?(?:subagent|child)|do\s+not\s+calculate\s+it\s+yourself|delegate(?:\s+this\s+task)?\s+to\s+(?:a|one|exactly\s+one)\s+.*(?:subagent|child)|do\s+not\s+read\s+the\s+file\s+yourself|actually\s+launch\s+a\s+subagent|use\s+the\s+agent\s+(?:or\s+task\s+)?tool\s+to\s+ask\s+a\s+.*subagent)",
             all_user,
         )
     )
