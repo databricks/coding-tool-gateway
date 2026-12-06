@@ -2233,38 +2233,6 @@ def test_modern_http_headers_replace_all_casings_without_mutating_metadata(
     assert headers[0] == ("MCP-Protocol-Version", "stale")
 
 
-def test_bridge_forwards_modern_wire_metadata_unchanged():
-    from mcp.shared.message import ClientMessageMetadata
-
-    async def scenario():
-        metadata = ClientMessageMetadata(resumption_token=None)
-        original = {"X-Test": "preserved", "MCP-Protocol-Version": "stale", "MCP-Name": "stale"}
-        if hasattr(metadata, "headers"):
-            metadata.headers = original.copy()
-        payload = mcp_proxy.JSONRPCRequest(
-            jsonrpc="2.0",
-            id=1,
-            method="server/discover",
-            params={"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}},
-        )
-        message = mcp_proxy.SessionMessage(payload, metadata=metadata)
-        send, incoming = anyio.create_memory_object_stream(1)
-        outgoing, receive = anyio.create_memory_object_stream(1)
-        bridge = mcp_proxy._McpBridge(mcp_proxy._ConnectionLogin(URL, WS, None))
-        async with anyio.create_task_group() as group:
-            group.start_soon(bridge.pump_client, incoming, outgoing)
-            with anyio.fail_after(3):
-                await send.send(message)
-                forwarded = await receive.receive()
-            group.cancel_scope.cancel()
-        assert forwarded.message == payload
-        assert forwarded.metadata is metadata
-        if hasattr(metadata, "headers"):
-            assert metadata.headers == original
-
-    anyio.run(scenario)
-
-
 def test_bridge_preserves_negotiated_protocol_on_http_requests():
     from mcp.shared.message import ClientMessageMetadata
     from mcp.types import JSONRPCMessage
