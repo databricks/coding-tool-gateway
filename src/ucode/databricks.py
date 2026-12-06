@@ -4988,14 +4988,22 @@ def discover_gemini_models(workspace: str, token: str) -> tuple[list[str], str |
     )
 
 
+def discover_codex_models_with_status(
+    workspace: str, token: str
+) -> tuple[list[str], str | None, bool]:
+    """Like :func:`discover_codex_models`, but also returns whether the listing request
+    succeeded. A successful listing with no matching endpoints still counts as listed;
+    callers use that to tell "no GPT models" from a failed request."""
+    return _discover_endpoints_with_api_type(
+        workspace, token, API_OPENAI_RESPONSES, sort_key=model_version_sort_key
+    )
+
+
 def discover_codex_models(workspace: str, token: str) -> tuple[list[str], str | None]:
     # Order newest model version first (like `discover_gemini_models`), so the picker's top choice
     # and default is e.g. gpt-5-4 rather than the alphabetically-first gpt-5.
-    # A None reason means the listing succeeded, so an empty list means no GPT models.
-    models, reason, listed = _discover_endpoints_with_api_type(
-        workspace, token, API_OPENAI_RESPONSES, sort_key=model_version_sort_key
-    )
-    return models, None if listed else reason
+    models, reason, _ = discover_codex_models_with_status(workspace, token)
+    return models, reason
 
 
 def fetch_gemini_models(workspace: str, token: str) -> list[str]:

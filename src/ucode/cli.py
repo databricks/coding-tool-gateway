@@ -92,6 +92,7 @@ from ucode.databricks import (
     databricks_cli_installed,
     discover_claude_models,
     discover_codex_models,
+    discover_codex_models_with_status,
     discover_gemini_models,
     discover_model_services,
     ensure_databricks_auth,
@@ -944,16 +945,22 @@ def configure_shared_state(
     oss_models = []
     opencode_models: dict[str, list[str]] = {}
     web_search_model: str | None = None
-    web_search_reason: str | None = None
+    web_search_listed = False
     if skip_model_discovery:
         # The agent uses its provider, but web search needs a hosted model. Prefer UC IDs
         # so gateway-only models do not inherit legacy serving-endpoint names.
         if needs_web_search_model:
             with spinner("Fetching available models..."):
                 assert model_services_discovery is not None
-                _, ws_models, _, _, web_search_reason = model_services_discovery.result()
+                _, ws_models, _, _, ms_reason = model_services_discovery.result()
+                # An empty result is trusted to mean no model exists only when the UC
+                # listing succeeded and any legacy fallback listing succeeded too.
+                web_search_listed = ms_reason is None
                 if not ws_models:
-                    ws_models, web_search_reason = discover_codex_models(workspace, token)
+                    ws_models, _, fallback_listed = discover_codex_models_with_status(
+                        workspace, token
+                    )
+                    web_search_listed = web_search_listed and fallback_listed
             web_search_model = claude_agent.select_web_search_model(ws_models)
     else:
         # UC-first, best-effort: one UC model-services call yields all families
@@ -974,8 +981,11 @@ def configure_shared_state(
                     gemini_models, gemini_reason = discover_gemini_models(workspace, token)
             if want_codex:
                 codex_models, codex_reason = ms_codex, ms_reason
+                codex_fallback_listed = True
                 if not codex_models:
-                    codex_models, codex_reason = discover_codex_models(workspace, token)
+                    codex_models, codex_reason, codex_fallback_listed = (
+                        discover_codex_models_with_status(workspace, token)
+                    )
             if want_oss:
                 oss_models, oss_reason = ms_oss, ms_reason
             if want_copilot:
@@ -998,8 +1008,8 @@ def configure_shared_state(
         # claude's web_search MCP keeps working through the normal gateway.
         if web_search_model:
             state["web_search_model"] = web_search_model
-        elif needs_web_search_model and web_search_reason is None:
-            # The listing succeeded without a search model, so the saved pick no longer exists.
+        elif needs_web_search_model and web_search_listed:
+            # Both listings succeeded without a search model, so the saved pick no longer exists.
             state.pop("web_search_model", None)
     else:
         if want_claude:
@@ -1008,14 +1018,15 @@ def configure_shared_state(
             state["gemini_models"] = gemini_models
         if want_codex:
             state["codex_models"] = codex_models
-        if want_claude and want_codex and (codex_models or codex_reason is None):
+        if want_claude and want_codex and (codex_models or ms_reason is None):
             # Discovery owns the cached web-search model: refresh it so a following
-            # warm launch is a cache hit and a removed model does not linger. A failed
-            # listing (codex_reason set, no models) keeps the saved pick.
+            # warm launch is a cache hit and a removed model does not linger. An empty
+            # result clears the saved pick only when the UC listing succeeded and any
+            # legacy fallback listing succeeded too.
             web_search_model = claude_agent.select_web_search_model(codex_models)
             if web_search_model:
                 state["web_search_model"] = web_search_model
-            else:
+            elif ms_reason is None and codex_fallback_listed:
                 state.pop("web_search_model", None)
         if want_oss:
             state["oss_models"] = oss_models

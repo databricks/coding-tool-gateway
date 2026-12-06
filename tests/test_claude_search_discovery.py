@@ -96,13 +96,15 @@ def test_claude_only_setup_registers_search_without_prior_codex_setup(
         ),
     )
     if discovery == "legacy":
-        monkeypatch.setattr(cli, "discover_codex_models", lambda *_: (search_models, None))
+        monkeypatch.setattr(
+            cli, "discover_codex_models_with_status", lambda *_: (search_models, None, True)
+        )
     else:
 
         def unexpected_fallback(*_):
             raise AssertionError("Available model services must not require legacy discovery")
 
-        monkeypatch.setattr(cli, "discover_codex_models", unexpected_fallback)
+        monkeypatch.setattr(cli, "discover_codex_models_with_status", unexpected_fallback)
 
     state = cli.configure_shared_state(
         WORKSPACE,
@@ -139,7 +141,9 @@ def test_claude_only_setup_without_search_models_preserves_existing_search(
         "discover_model_services",
         lambda *_: ({"opus": CLAUDE_MODEL}, [], [], [], None),
     )
-    monkeypatch.setattr(cli, "discover_codex_models", lambda *_: ([], "No available GPT models"))
+    monkeypatch.setattr(
+        cli, "discover_codex_models_with_status", lambda *_: ([], "No available GPT models", True)
+    )
 
     state = cli.configure_shared_state(WORKSPACE, profile="test-profile", tools=["claude"])
     claude.write_tool_config(state, CLAUDE_MODEL)
@@ -176,7 +180,9 @@ def test_claude_only_setup_keeps_saved_search_model_when_listing_fails(search_se
         ),
     )
     monkeypatch.setattr(
-        cli, "discover_codex_models", lambda *_: ([], "HTTP 500 Internal Server Error")
+        cli,
+        "discover_codex_models_with_status",
+        lambda *_: ([], "HTTP 500 Internal Server Error", False),
     )
 
     state = cli.configure_shared_state(WORKSPACE, profile="test-profile", tools=["claude"])

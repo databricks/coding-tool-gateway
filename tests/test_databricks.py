@@ -2860,6 +2860,44 @@ class TestDiscoverGeminiModels:
         assert reason is None
         assert models == ["databricks-gpt-5-2-codex", "databricks-gpt-4-1"]
 
+    def test_codex_discovery_keeps_the_empty_listing_reason(self, monkeypatch):
+        # A 200 listing with only v1 endpoints reports the actionable reason instead of None,
+        # so diagnostics keep the "v1-only endpoints" hint; the status variant is what tells
+        # a successful empty listing apart from a failed request.
+        payload = {
+            "endpoints": [
+                {
+                    "name": "databricks-gpt-4-1",
+                    "config": {
+                        "served_entities": [
+                            {"foundation_model": {"ai_gateway_v2_supported": False}}
+                        ]
+                    },
+                }
+            ]
+        }
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token: (payload, None))
+
+        models, reason = db_mod.discover_codex_models(WS, "token")
+
+        assert models == []
+        assert reason == (
+            "no endpoint exposes api_type `openai/v1/responses` with "
+            "`ai_gateway_v2_supported=true` (workspace has v1-only endpoints)"
+        )
+
+        _, _, listed = db_mod.discover_codex_models_with_status(WS, "token")
+        assert listed is True
+
+    def test_codex_discovery_status_marks_a_failed_request_unlisted(self, monkeypatch):
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token: (None, "HTTP 500"))
+
+        models, reason, listed = db_mod.discover_codex_models_with_status(WS, "token")
+
+        assert models == []
+        assert reason == "HTTP 500"
+        assert listed is False
+
 
 class TestResolvePatToken:
     def test_reads_pat_profile_token_from_cfg(self, monkeypatch, tmp_path):

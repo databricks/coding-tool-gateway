@@ -8985,7 +8985,9 @@ class TestConfigureSharedStateUsePat:
         monkeypatch.setattr(cli_mod, "discover_model_services", lambda w, t: ({}, [], [], [], None))
         monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, None))
         monkeypatch.setattr(cli_mod, "discover_gemini_models", lambda w, t: ([], None))
-        monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], None))
+        monkeypatch.setattr(
+            cli_mod, "discover_codex_models_with_status", lambda w, t: ([], None, True)
+        )
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
         return cli_mod, logins, ensures, saved
 
@@ -9634,7 +9636,9 @@ class TestConfigureSharedStateMcpCleanup:
         monkeypatch.setattr(cli_mod, "discover_model_services", lambda w, t: ({}, [], [], [], None))
         monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, None))
         monkeypatch.setattr(cli_mod, "discover_gemini_models", lambda w, t: ([], None))
-        monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], None))
+        monkeypatch.setattr(
+            cli_mod, "discover_codex_models_with_status", lambda w, t: ([], None, True)
+        )
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
 
     def test_switch_reconciles_source_managed_fallback_without_losing_destination_choices(
@@ -9935,8 +9939,8 @@ class TestConfigureSharedStateSkipDiscovery:
         codex_calls: list = []
         monkeypatch.setattr(
             cli_mod,
-            "discover_codex_models",
-            lambda w, t: codex_calls.append((w, t)) or (["databricks-gpt-5"], None),
+            "discover_codex_models_with_status",
+            lambda w, t: codex_calls.append((w, t)) or (["databricks-gpt-5"], None, True),
         )
 
         state = cli_mod.configure_shared_state(ws, tools=["claude"], skip_model_discovery=True)
@@ -10297,8 +10301,13 @@ class TestConfigureSharedStateCachedGatewayVerification:
                 (None, "HTTP 500 Internal Server Error"),
                 "system.ai.gpt-5",
             ),
+            (
+                [(500, "unavailable")] * 4,
+                ({"endpoints": []}, None),
+                "system.ai.gpt-5",
+            ),
         ],
-        ids=["listed-without-gpt-models", "listing-failed"],
+        ids=["listed-without-gpt-models", "listing-failed", "uc-failed-fallback-listed-empty"],
     )
     def test_web_search_model_follows_the_listing_outcome(
         self,
@@ -10309,7 +10318,8 @@ class TestConfigureSharedStateCachedGatewayVerification:
         foundation_reply,
         expected_web_search_model,
     ):
-        """A successful listing without GPT models clears a saved pick; a failed one keeps it."""
+        """A listing that succeeded without GPT models clears a saved pick; a failed UC
+        listing keeps it, even when the legacy fallback then succeeds empty."""
         gateway = gateways()
         gateway.queued["listing"] = list(listing)
         foundation_models["reply"] = foundation_reply
@@ -10496,7 +10506,9 @@ class TestConfigureSharedStateCopilotCatalog:
             ),
         )
         monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, reason))
-        monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], reason))
+        monkeypatch.setattr(
+            cli_mod, "discover_codex_models_with_status", lambda w, t: ([], reason, reason is None)
+        )
         return cli_mod.configure_shared_state(self.WS, tools=["copilot"])
 
     def test_saves_the_classified_catalog(self, monkeypatch):
@@ -10606,7 +10618,9 @@ class TestConfigureSharedStateSkipPreflight:
         )
         monkeypatch.setattr(cli_mod, "discover_model_services", _boom("discover_model_services"))
         monkeypatch.setattr(cli_mod, "_start_in_background", _boom("_start_in_background"))
-        monkeypatch.setattr(cli_mod, "discover_codex_models", _boom("discover_codex_models"))
+        monkeypatch.setattr(
+            cli_mod, "discover_codex_models_with_status", _boom("discover_codex_models_with_status")
+        )
         monkeypatch.setattr(cli_mod, "find_profile_name_for_host", lambda w: "resolved")
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {"codex": "u/codex"})
         saved: list[dict] = []
