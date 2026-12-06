@@ -1611,9 +1611,9 @@ future-dated record, a changed ug version, profile or auth mode, changed custom 
 (reordered scopes excepted), a workspace switch on another host or workspace ID, and a missing
 saved web-search model still probe. PAT and external-bearer launches always probe live and never
 write the record. Empty, inconclusive and not-enabled (HTTP 404) probes clear the same workspace's record
-on disk. Full Claude model discovery saves a selected web-search model, refreshing a stale value;
-empty or failed listings preserve it. Loopback component tests verify the saved model enables a
-subsequent warm launch without workspace discovery requests.
+on disk. Full Claude model discovery saves a selected web-search model, refreshing a stale value.
+Empty listings, listings without GPT models, and failed listings preserve it. Loopback component
+tests verify the saved model enables a subsequent warm launch without workspace discovery requests.
 `TestWarmClaudeLaunchGatewayVerification` runs two `ug claude` launches through the CLI
 and asserts the second sends no model-services request. `TestExplicitConfigureGatewayVerification`
 asserts `ug configure` probes despite a fresh record. Authentication, managed-config and budget
