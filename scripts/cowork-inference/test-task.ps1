@@ -256,13 +256,7 @@ try {
     $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence -RoutingEnabled (-not $RoutingDisabled) -RoutingParentModel $RoutingParentModel
     $task.startedAfter = $started.ToUniversalTime().ToString('o')
     $task | ConvertTo-Json | Set-Content -LiteralPath $taskPath
-    $claudeArgs = @('--force-renderer-accessibility')
-    if ($env:UG_MOCK_LLM_URL) {
-        $claudeArgs += "--proxy-server=$($env:UG_MOCK_LLM_URL)"
-        $claudeArgs += '--proxy-bypass-list=127.0.0.1;localhost;claude.ai;api.anthropic.com;platform.claude.com'
-        $claudeArgs += '--ignore-certificate-errors'
-    }
-    Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList $claudeArgs | Out-Null
+    Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' | Out-Null
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
         $process = Get-Process -Name Claude -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1

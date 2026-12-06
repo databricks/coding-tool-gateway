@@ -44,13 +44,7 @@ $nativeLogDirectory = Join-Path $env:RUNNER_TEMP ('claude-native-' + [Guid]::New
 New-Item -ItemType Directory -Path $nativeLogDirectory | Out-Null
 try {
     $vmCheckpoint = Get-CoworkLogCheckpoint -LogPath $vmLog
-    $claudeArgs = @('--force-renderer-accessibility')
-    if ($env:UG_MOCK_LLM_URL) {
-        $claudeArgs += "--proxy-server=$($env:UG_MOCK_LLM_URL)"
-        $claudeArgs += '--proxy-bypass-list=127.0.0.1;localhost;claude.ai;api.anthropic.com;platform.claude.com'
-        $claudeArgs += '--ignore-certificate-errors'
-    }
-    $process = Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList $claudeArgs -PassThru `
+    $process = Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' -PassThru `
         -RedirectStandardOutput (Join-Path $nativeLogDirectory 'native-stdout.log') `
         -RedirectStandardError (Join-Path $nativeLogDirectory 'native-stderr.log')
     $deadline = [DateTime]::UtcNow.AddSeconds(30)

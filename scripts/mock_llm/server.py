@@ -863,24 +863,48 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
                     content_type=content_type.split(";", 1)[0].strip() or "application/json",
                     body=plain_body,
                 )
-                # Learn real MPS model allowlists from upstream UC MPS metadata so disallowed-model checks return 403.
+                # Learn real MPS model allowlists from upstream UC MPS list/get metadata so
+                # disallowed-model checks return 403.
                 if group == "uc_model_provider_services" and resp.status == 200:
                     try:
                         mps_obj = json.loads(plain_body.decode("utf-8"))
-                        cfg = mps_obj.get("config") if isinstance(mps_obj, dict) else None
-                        if isinstance(cfg, dict) and cfg.get("allow_all_targets") is False:
-                            mps_name = str(mps_obj.get("name") or "").removeprefix(
-                                "model-provider-services/"
-                            )
-                            targets = {
-                                str(t["model"])
-                                for t in (cfg.get("targets") or [])
-                                if isinstance(t, dict) and t.get("model")
-                            }
-                            if mps_name and targets:
-                                self.server.gateway.record_mps_allowlist(mps_name, targets)
+                        entries = (
+                            mps_obj.get("model_provider_services")
+                            if isinstance(mps_obj, dict)
+                            and isinstance(mps_obj.get("model_provider_services"), list)
+                            else ([mps_obj] if isinstance(mps_obj, dict) else [])
+                        )
+                        for entry in entries:
+                            if not isinstance(entry, dict):
+                                continue
+                            cfg = entry.get("config")
+                            if isinstance(cfg, dict) and cfg.get("allow_all_targets") is False:
+                                mps_name = str(entry.get("name") or "").removeprefix(
+                                    "model-provider-services/"
+                                )
+                                targets = {
+                                    str(t["model"])
+                                    for t in (cfg.get("targets") or [])
+                                    if isinstance(t, dict) and t.get("model")
+                                }
+                                if mps_name and targets:
+                                    self.server.gateway.record_mps_allowlist(mps_name, targets)
                     except (UnicodeDecodeError, json.JSONDecodeError):
                         pass
+                elif group == "anthropic_models" and resp.status == 200:
+                    mps_hdr = lower_hdrs.get("databricks-model-provider-service", "").strip()
+                    if mps_hdr:
+                        try:
+                            models_obj = json.loads(plain_body.decode("utf-8"))
+                            ids = {
+                                str(m["id"])
+                                for m in (models_obj.get("data") or [])
+                                if isinstance(m, dict) and m.get("id")
+                            }
+                            if ids:
+                                self.server.gateway.record_mps_allowlist(mps_hdr, ids)
+                        except (UnicodeDecodeError, json.JSONDecodeError):
+                            pass
             elapsed_ms = int((time.monotonic() - started) * 1000)
             req_encoding = next(
                 (v for k, v in req_headers if k.lower() == "content-encoding"), None
