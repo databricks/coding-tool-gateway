@@ -113,6 +113,8 @@ def test_real_revoke_deadline_preserves_state_and_retains_private_safe_evidence(
             env={
                 **os.environ,
                 "UCODE_TEST_WORKSPACE": f"http://127.0.0.1:{server.server_port}",
+                "NO_PROXY": "127.0.0.1",
+                "no_proxy": "127.0.0.1",
                 "DATABRICKS_BEARER": "private-bearer",
                 "GITHUB_RUN_ID": "12345",
                 "GITHUB_RUN_ATTEMPT": "2",
