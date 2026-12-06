@@ -727,8 +727,11 @@ def test_managed_smart_overlap_keeps_model_guard_and_required_rollup():
     jobs = _integration_jobs()
     assert not re.search(r"(?m)^    needs:", jobs["managed-smart"])
     assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-macos"])
-    assert "if: ${{ !cancelled() && " in jobs["managed-smart"]
-    assert "if: ${{ !cancelled() && " in jobs["codex-desktop-macos"]
+    for name in ("managed-smart", "codex-desktop-macos"):
+        condition = re.search(r"(?m)^    if: (.+)$", jobs[name])
+        assert condition is not None
+        assert "!inputs.onboarding_probe_only" in condition[1]
+        assert "!cancelled()" in condition[1]
     assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-windows"])
     assert "max-parallel: 1" not in jobs["managed"]
     assert "managed-smart" in re.search(r"(?m)^    needs: (.*)$", jobs["cujs"]).group(1)
@@ -2967,11 +2970,16 @@ def test_cowork_ci_permissions_and_required_gate(job_name):
     assert "github.event_name != 'merge_group'" in job
     condition = re.search(r"(?m)^    if: (.*)$", job)
     assert condition is not None
-    assert condition.group(1) == (
-        "${{ github.event_name != 'merge_group' && "
+    expected_condition = (
+        "${{ !inputs.onboarding_probe_only && (github.event_name != 'merge_group' && "
+        "(github.event_name != 'pull_request' || "
+        "github.event.pull_request.head.repo.full_name == github.repository)) }}"
+        if job_name == "cowork-inference-windows"
+        else "${{ github.event_name != 'merge_group' && "
         "(github.event_name != 'pull_request' || "
         "github.event.pull_request.head.repo.full_name == github.repository) }}"
     )
+    assert condition.group(1) == expected_condition
     assert "id-token:" not in job
     assert "continue-on-error:" not in job
     needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
@@ -4143,7 +4151,10 @@ def test_desktop_and_basic_lanes_run_independently():
     assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-macos"])
     assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-windows"])
     for name in ("codex-desktop-macos", "codex-desktop-windows", "managed-smart"):
-        assert "    if: ${{ !cancelled() && " in jobs[name]
+        condition = _job_key(jobs[name], "if")
+        assert condition is not None
+        assert "!inputs.onboarding_probe_only" in condition
+        assert "!cancelled()" in condition
     assert "      max-parallel: 1\n" not in jobs["managed"]
 
 

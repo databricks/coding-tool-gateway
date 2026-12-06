@@ -697,7 +697,12 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
         else:
             import tasks
 
-            model_label = json.loads((baseline_evidence / "configuration.json").read_text())[
+            configuration_evidence = (
+                baseline_evidence / ROUTING_ACCOUNT_BOOTSTRAP
+                if baseline_before_routing
+                else baseline_evidence
+            )
+            model_label = json.loads((configuration_evidence / "configuration.json").read_text())[
                 "label"
             ]
             if capability.startswith("routing-"):

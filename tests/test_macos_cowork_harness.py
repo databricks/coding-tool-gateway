@@ -244,6 +244,7 @@ def _install_probe_runtime(harness, monkeypatch, events):
     )
     monkeypatch.setattr(harness.probe.Path, "home", lambda: harness.root)
     monkeypatch.setattr(harness.probe.signal, "alarm", lambda *_args: 0, raising=False)
+    monkeypatch.setattr(harness.probe.signal, "SIGALRM", 14, raising=False)
     monkeypatch.setattr(harness.probe.signal, "signal", lambda *_args: signal.SIG_DFL)
 
 
@@ -297,7 +298,9 @@ def test_onboarding_routing_launch_asserts_baseline_before_the_routed_task(
     private = harness.root / "private"
     private.mkdir(mode=0o700)
     evidence = harness.probe.EVIDENCE
-    (evidence / "configuration.json").write_text(json.dumps({"label": "Hosted"}))
+    bootstrap_evidence = evidence / harness.probe.ROUTING_ACCOUNT_BOOTSTRAP
+    bootstrap_evidence.mkdir()
+    (bootstrap_evidence / "configuration.json").write_text(json.dumps({"label": "Hosted"}))
     model = "system.ai.claude-sonnet-4-6"
     profile = harness.root / harness.probe.DESKTOP_PROFILE
     profile.parent.mkdir(parents=True)
