@@ -7,9 +7,17 @@ on:
         description: Commit to test; fork-integration.yml passes the PR head pinned by /integration-test
         type: string
         default: ''
+      use_mock_llm:
+        description: Route E2E/integration traffic through the local Mock LLM proxy (pre-merge PR CI only)
+        type: boolean
+        default: false
   workflow_dispatch:
-    # Manual dispatch runs every integration lane.
+    # Manual dispatch runs every integration lane (live by default; opt in to mock via use_mock_llm).
     inputs:
+      use_mock_llm:
+        description: Run against the local Mock LLM proxy instead of live LLM inference
+        type: boolean
+        default: false
       ug_version:
         description: Exact ug release, or checkout
         default: checkout
@@ -60,6 +68,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 env:
+  UG_CI_USE_MOCK_LLM: ${{ inputs.use_mock_llm }}
   EXPECTED_WORKSPACE: https://eng-ml-inference-team-us-east-1.cloud.databricks.com
   UG_VERSION: ${{ inputs.ug_version || 'checkout' }}
   ENTRY_POINT: ${{ inputs.entry_point || 'ug' }}
@@ -328,6 +337,7 @@ jobs:
         shell: pwsh
         run: ./scripts/cowork-inference/install-dependencies.ps1
       - name: Start loopback Mock LLM server
+        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -671,6 +681,7 @@ jobs:
       - name: Install UG checkout
         run: bash scripts/cowork-inference/macos/install-dependencies.sh
       - name: Start loopback Mock LLM server
+        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -972,6 +983,7 @@ jobs:
           $mint = Join-Path $env:GITHUB_WORKSPACE 'scripts/cowork-inference/bearer-token.py'
           "DATABRICKS_BEARER_COMMAND=`"$python`" `"$mint`"" | Add-Content $env:GITHUB_ENV
       - name: Start loopback Mock LLM server
+        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ env.UCODE_TEST_WORKSPACE }}
@@ -1266,6 +1278,7 @@ jobs:
           & $databricks version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Start loopback Mock LLM server
+        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -1652,6 +1665,7 @@ jobs:
           "$old_bin/codex" --version | grep -Eq '(^|[^0-9.])0\.156\.0([^0-9.]|$)'
           echo "UG_INTEGRATION_OLD_CODEX_BIN_DIR=$old_bin" >> "$GITHUB_ENV"
       - name: Start loopback Mock LLM server
+        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}
@@ -1776,6 +1790,7 @@ jobs:
         with:
           version: ${{ env.OPENCODE_VERSION }}
       - name: Start loopback Mock LLM server
+        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}
@@ -1889,7 +1904,6 @@ jobs:
       # Sharded CUJ files: the conftest keeps only this shard's cases and writes the report.
       UG_LIVE_SHARD: ${{ matrix.shard || '' }}
       UG_LIVE_SHARD_LANE: ${{ matrix.shard && format('cuj-{0}', matrix.test) || '' }}
-      UG_MOCK_LLM_MODE: mock
     steps:
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -1916,21 +1930,28 @@ jobs:
             "@openai/codex@$CODEX_VERSION" \
             "@github/copilot@$COPILOT_VERSION"
       - name: Start loopback Mock LLM server
+        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
         uses: ./.github/actions/start-mock-llm
       - *budget-setup-done
       - *quarantine-download
       - name: Run ${{ matrix.test }}
         run: |
-          export HTTP_PROXY="$UG_MOCK_LLM_URL" HTTPS_PROXY="$UG_MOCK_LLM_URL" ALL_PROXY="$UG_MOCK_LLM_URL"
-          export http_proxy="$UG_MOCK_LLM_URL" https_proxy="$UG_MOCK_LLM_URL"
-          export NO_PROXY="127.0.0.1,localhost,::1,pypi.org,files.pythonhosted.org,github.com,codeload.github.com,auth.openai.com,chatgpt.com,api.anthropic.com,platform.claude.com,claude.ai"
-          export no_proxy="$NO_PROXY"
-          export UG_TLS_TRUST_STORE="python"
-          export SSL_CERT_FILE="$UG_MOCK_CA_BUNDLE" REQUESTS_CA_BUNDLE="$UG_MOCK_CA_BUNDLE" CODEX_CA_CERTIFICATE="$UG_MOCK_CA_BUNDLE"
-          export NODE_EXTRA_CA_CERTS="$UG_MOCK_CA_CERT"
-          uv run --offline --with pexpect==4.9.0 --with pyte==0.8.2 \
-            pytest --confcutdir=tests/e2e_cuj "tests/e2e_cuj/${{ matrix.test }}" -v \
-            --basetemp "$RUNNER_TEMP/cuj" --junitxml="$RUNNER_TEMP/cuj-junit.xml"
+          if [ -n "${UG_MOCK_LLM_URL:-}" ]; then
+            export HTTP_PROXY="$UG_MOCK_LLM_URL" HTTPS_PROXY="$UG_MOCK_LLM_URL" ALL_PROXY="$UG_MOCK_LLM_URL"
+            export http_proxy="$UG_MOCK_LLM_URL" https_proxy="$UG_MOCK_LLM_URL"
+            export NO_PROXY="127.0.0.1,localhost,::1,pypi.org,files.pythonhosted.org,github.com,codeload.github.com,auth.openai.com,chatgpt.com,api.anthropic.com,platform.claude.com,claude.ai"
+            export no_proxy="$NO_PROXY"
+            export UG_TLS_TRUST_STORE="python"
+            export SSL_CERT_FILE="$UG_MOCK_CA_BUNDLE" REQUESTS_CA_BUNDLE="$UG_MOCK_CA_BUNDLE" CODEX_CA_CERTIFICATE="$UG_MOCK_CA_BUNDLE"
+            export NODE_EXTRA_CA_CERTS="$UG_MOCK_CA_CERT"
+            uv run --offline --with pexpect==4.9.0 --with pyte==0.8.2 \
+              pytest --confcutdir=tests/e2e_cuj "tests/e2e_cuj/${{ matrix.test }}" -v \
+              --basetemp "$RUNNER_TEMP/cuj" --junitxml="$RUNNER_TEMP/cuj-junit.xml"
+          else
+            uv run --with pexpect==4.9.0 --with pyte==0.8.2 \
+              pytest --confcutdir=tests/e2e_cuj "tests/e2e_cuj/${{ matrix.test }}" -v \
+              --basetemp "$RUNNER_TEMP/cuj" --junitxml="$RUNNER_TEMP/cuj-junit.xml"
+          fi
         env:
           # The runner context is not available in a job-level env, only in steps.
           UG_LIVE_SHARD_REPORT: ${{ runner.temp }}/cuj-shard-report.json
@@ -2126,6 +2147,7 @@ jobs:
           echo "$CHATGPT_APP_SHA256  $zip" | shasum -a 256 -c
           ditto -x -k "$zip" /Applications
       - name: Start loopback Mock LLM server
+        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}
@@ -2235,6 +2257,7 @@ jobs:
             "UG_UIA_PROBE_ASSEMBLY=$observer" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
       - name: Start loopback Mock LLM server
+        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}

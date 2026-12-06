@@ -32,16 +32,16 @@ def configure_databricks_token_profile(session, workspace: str) -> str:
         input_text=token + "\n",
         timeout=30,
     )
+    # Go's databricks CLI ignores SSL_CERT_FILE on macOS/Windows; bypass user-space proxy for this check only.
+    saved_proxy = {}
     if session.env.get("UG_MOCK_LLM_URL"):
-        cfg_path = session.home / ".databrickscfg"
-        if cfg_path.is_file():
-            text = cfg_path.read_text(encoding="utf-8")
-            if "insecure_skip_verify" not in text:
-                cfg_path.write_text(
-                    text.rstrip("\n") + "\ninsecure_skip_verify = true\n",
-                    encoding="utf-8",
-                )
-    session.run("current-user", "me", "--profile", profile, binary=cli, timeout=30)
+        for k in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy"):
+            if k in session.env:
+                saved_proxy[k] = session.env.pop(k)
+    try:
+        session.run("current-user", "me", "--profile", profile, binary=cli, timeout=30)
+    finally:
+        session.env.update(saved_proxy)
     return profile
 
 

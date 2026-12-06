@@ -10,9 +10,9 @@ if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Use a disposable GitHub runner' }
 if ($env:UG_MOCK_LLM_STATE_DIR) {
     $proxyEnvPath = Join-Path $env:UG_MOCK_LLM_STATE_DIR 'proxy-env.json'
     if (Test-Path -LiteralPath $proxyEnvPath) {
-        $proxyEnv = Get-Content -LiteralPath $proxyEnvPath -Raw | ConvertFrom-Json
-        foreach ($prop in $proxyEnv.PSObject.Properties) {
-            if ($prop.Value) { [Environment]::SetEnvironmentVariable($prop.Name, [string]$prop.Value, 'Process') }
+        $proxyEnv = Get-Content -LiteralPath $proxyEnvPath -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($entry in $proxyEnv.GetEnumerator()) {
+            if ($entry.Value) { [Environment]::SetEnvironmentVariable([string]$entry.Key, [string]$entry.Value, 'Process') }
         }
     }
 }
@@ -259,6 +259,7 @@ try {
     $claudeArgs = @('--force-renderer-accessibility')
     if ($env:UG_MOCK_LLM_URL) {
         $claudeArgs += "--proxy-server=$($env:UG_MOCK_LLM_URL)"
+        $claudeArgs += '--proxy-bypass-list=127.0.0.1;localhost;claude.ai;api.anthropic.com;platform.claude.com'
         $claudeArgs += '--ignore-certificate-errors'
     }
     Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList $claudeArgs | Out-Null

@@ -51,6 +51,7 @@ runs:
       with:
         version: ${{ env.OPENCODE_VERSION }}
     - name: Start loopback Mock LLM server
+      if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
       uses: ./.ug-ci-trusted/.github/actions/start-mock-llm
       with:
         upstream: ${{ env.UCODE_TEST_WORKSPACE }}
@@ -128,7 +129,7 @@ runs:
           ${{ runner.temp }}/ug-integration/artifacts/
           ${{ runner.temp }}/ug-integration/wheels/
     - name: Upload Mock LLM logs
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && env.UG_CI_USE_MOCK_LLM == 'true' }}
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
       with:
         name: mock-llm-${{ env.ARTIFACT_NAME }}

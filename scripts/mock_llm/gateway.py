@@ -258,6 +258,12 @@ class MockGateway:
         self.offline = (
             offline if offline is not None else os.environ.get("UG_MOCK_OFFLINE", "").strip() == "1"
         )
+        self._mps_allowlists: dict[str, set[str]] = {}
+
+    def record_mps_allowlist(self, mps_name: str, allowed_models: set[str]) -> None:
+        cleaned = mps_name.strip().lower()
+        if cleaned and allowed_models:
+            self._mps_allowlists[cleaned] = {m.strip().lower() for m in allowed_models if m.strip()}
 
     @property
     def whitelist(self) -> set[str]:
@@ -292,6 +298,20 @@ class MockGateway:
                     status_code=401,
                     summary={"rule": "offline_pat_revoked"},
                 )
+            mps_hdr = headers.get("databricks-model-provider-service", "").strip().lower()
+            if mps_hdr and mps_hdr in self._mps_allowlists:
+                req_model = str(_safe_json(body).get("model") or "").strip().lower()
+                if req_model and req_model not in self._mps_allowlists[mps_hdr]:
+                    return group, _json_response(
+                        {
+                            "error": {
+                                "type": "permission_error",
+                                "message": f"Model '{req_model}' is not in the allowed models list for MPS '{mps_hdr}'.",
+                            }
+                        },
+                        status_code=403,
+                        summary={"rule": "mock_mps_allowlist_403", "model": req_model},
+                    )
             protocol = classify_inference_endpoint(method, path)
             assert protocol is not None
             return group, self.llm_engine.handle(protocol, path, headers, body)

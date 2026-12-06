@@ -5,6 +5,11 @@ on:
   schedule:
     - cron: '5 * * * *'
   workflow_dispatch:
+    inputs:
+      use_mock_llm:
+        description: Run E2E and integration tests against the local Mock LLM proxy (pre-merge CI mode)
+        type: boolean
+        default: false
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
@@ -14,6 +19,9 @@ permissions:
 
 env:
   PYTHONUTF8: 1
+  # Mock LLM/gateway applies only to pre-merge PR CI (or explicit workflow_dispatch opt-in).
+  # Hourly scheduled runs and default manual runs on main keep full live E2E untouched.
+  UG_CI_USE_MOCK_LLM: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.use_mock_llm) }}
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
@@ -716,6 +724,7 @@ jobs:
           fi
           echo "Gemini CLI $target is below the supported ceiling (<$ceiling); per-model launch tests will run."
       - name: Start loopback Mock LLM server
+        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -733,13 +742,15 @@ jobs:
           if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
             export NPM_CONFIG_CACHE="$UG_INTEGRATION_NPM_CACHE"
           fi
-          export HTTP_PROXY="$UG_MOCK_LLM_URL" HTTPS_PROXY="$UG_MOCK_LLM_URL" ALL_PROXY="$UG_MOCK_LLM_URL"
-          export http_proxy="$UG_MOCK_LLM_URL" https_proxy="$UG_MOCK_LLM_URL"
-          export NO_PROXY="127.0.0.1,localhost,::1,pypi.org,files.pythonhosted.org,github.com,codeload.github.com,auth.openai.com,chatgpt.com,api.anthropic.com,platform.claude.com,claude.ai"
-          export no_proxy="$NO_PROXY"
-          export UG_TLS_TRUST_STORE="python"
-          export SSL_CERT_FILE="$UG_MOCK_CA_BUNDLE" REQUESTS_CA_BUNDLE="$UG_MOCK_CA_BUNDLE" CODEX_CA_CERTIFICATE="$UG_MOCK_CA_BUNDLE"
-          export NODE_EXTRA_CA_CERTS="$UG_MOCK_CA_CERT"
+          if [ -n "${UG_MOCK_LLM_URL:-}" ]; then
+            export HTTP_PROXY="$UG_MOCK_LLM_URL" HTTPS_PROXY="$UG_MOCK_LLM_URL" ALL_PROXY="$UG_MOCK_LLM_URL"
+            export http_proxy="$UG_MOCK_LLM_URL" https_proxy="$UG_MOCK_LLM_URL"
+            export NO_PROXY="127.0.0.1,localhost,::1,pypi.org,files.pythonhosted.org,github.com,codeload.github.com,auth.openai.com,chatgpt.com,api.anthropic.com,platform.claude.com,claude.ai"
+            export no_proxy="$NO_PROXY"
+            export UG_TLS_TRUST_STORE="python"
+            export SSL_CERT_FILE="$UG_MOCK_CA_BUNDLE" REQUESTS_CA_BUNDLE="$UG_MOCK_CA_BUNDLE" CODEX_CA_CERTIFICATE="$UG_MOCK_CA_BUNDLE"
+            export NODE_EXTRA_CA_CERTS="$UG_MOCK_CA_CERT"
+          fi
           selection=(tests/test_e2e.py)
           if [ -n "$TEST_TARGET" ]; then selection=($TEST_TARGET); elif [ -n "$TEST_KEYWORD" ]; then selection+=(-k "$TEST_KEYWORD"); fi
           UG_E2E_SHARD_REPORT="$RUNNER_TEMP/e2e-shard-report.json" \
@@ -835,6 +846,8 @@ jobs:
     # Integration needs CI secrets, so it runs only after the security gate passes.
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.security-gate.result == 'success' && !cancelled() }}
     uses: ./.github/workflows/integration.yml
+    with:
+      use_mock_llm: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.use_mock_llm) }}
     secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
 
   # Preserve the exact contexts required by the repository's branch rules.

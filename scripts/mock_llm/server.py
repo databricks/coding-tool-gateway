@@ -848,16 +848,39 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
                         pass
 
             self.close_connection = True
+            if method == "POST" and "/api/2.0/token/delete" in path.lower():
+                with self.server._lock:
+                    self.server._pat_valid_until.clear()
             if should_snapshot and full_capture:
+                plain_body = _decompress_body(bytes(full_capture), resp_encoding)
+                lower_hdrs = {k.lower(): v for k, v in req_headers}
                 self.server.snapshots.put(
                     upstream_host=upstream_host,
                     method=method,
                     path_and_query=path,
-                    headers={k.lower(): v for k, v in req_headers},
+                    headers=lower_hdrs,
                     status_code=resp.status,
                     content_type=content_type.split(";", 1)[0].strip() or "application/json",
-                    body=_decompress_body(bytes(full_capture), resp_encoding),
+                    body=plain_body,
                 )
+                # Learn real MPS model allowlists from upstream UC MPS metadata so disallowed-model checks return 403.
+                if group == "uc_model_provider_services" and resp.status == 200:
+                    try:
+                        mps_obj = json.loads(plain_body.decode("utf-8"))
+                        cfg = mps_obj.get("config") if isinstance(mps_obj, dict) else None
+                        if isinstance(cfg, dict) and cfg.get("allow_all_targets") is False:
+                            mps_name = str(mps_obj.get("name") or "").removeprefix(
+                                "model-provider-services/"
+                            )
+                            targets = {
+                                str(t["model"])
+                                for t in (cfg.get("targets") or [])
+                                if isinstance(t, dict) and t.get("model")
+                            }
+                            if mps_name and targets:
+                                self.server.gateway.record_mps_allowlist(mps_name, targets)
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        pass
             elapsed_ms = int((time.monotonic() - started) * 1000)
             req_encoding = next(
                 (v for k, v in req_headers if k.lower() == "content-encoding"), None

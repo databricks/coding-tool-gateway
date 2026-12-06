@@ -551,7 +551,13 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                     "--force-renderer-accessibility",
                 ]
                 if mock_url := os.environ.get("UG_MOCK_LLM_URL", "").strip():
-                    claude_cmd.extend([f"--proxy-server={mock_url}", "--ignore-certificate-errors"])
+                    claude_cmd.extend(
+                        [
+                            f"--proxy-server={mock_url}",
+                            "--proxy-bypass-list=127.0.0.1;localhost;claude.ai;api.anthropic.com;platform.claude.com",
+                            "--ignore-certificate-errors",
+                        ]
+                    )
                 app = process.popen(
                     claude_cmd,
                     stdin=subprocess.DEVNULL,
