@@ -1,7 +1,7 @@
 - date: 2026-12-06
 - test: `tests/test_cowork_pat_diagnostics.py`
 - kind: pending investigation
-- PR: #2170
+- PR: #2171
 
 Follow-up investigation for [CI run 47660409960](https://github.com/databricks/unity-gateway/actions/runs/47660409960/job/146116522180).
 macOS Anthropic MPS inference and file assertions passed, but PAT cleanup exceeded
