@@ -594,19 +594,14 @@ class _FakeWorkspaceServer:
         self.routes = {key: list(value) for key, value in routes.items()}
         self.records: list[tuple[float, str, dict[str, str]]] = []
         self.condition = threading.Condition()
-        routes_ref, records = self.routes, self.records
-        condition = self.condition
+        server = self
 
         class Handler(BaseHTTPRequestHandler):
             def _reply(self):
                 length = int(self.headers.get("Content-Length") or 0)
                 if length:
                     self.rfile.read(length)
-                status, body, extra = 200, b"{}", {}
-                for key, replies in routes_ref.items():
-                    if key in self.path:
-                        status, body, extra = replies.pop(0) if len(replies) > 1 else replies[0]
-                        break
+                status, body, extra = server.reply_for(self.path)
                 self.send_response(status)
                 for name, value in extra.items():
                     self.send_header(name, value)
@@ -614,9 +609,9 @@ class _FakeWorkspaceServer:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-                with condition:
-                    records.append((time.monotonic(), self.path, dict(self.headers.items())))
-                    condition.notify_all()
+                with server.condition:
+                    server.records.append((time.monotonic(), self.path, dict(self.headers.items())))
+                    server.condition.notify_all()
 
             do_GET = _reply
             do_POST = _reply
@@ -626,6 +621,13 @@ class _FakeWorkspaceServer:
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def reply_for(self, path: str) -> tuple[int, bytes, dict[str, str]]:
+        """The canned reply for ``path``: the first matching route's next entry."""
+        for key, replies in self.routes.items():
+            if key in path:
+                return replies.pop(0) if len(replies) > 1 else replies[0]
+        return 200, b"{}", {}
 
     @property
     def base_url(self) -> str:
@@ -688,6 +690,68 @@ class TestUgLaunchHeaders:
         # Invalid names and control-character values never make it onto the wire.
         for name in req.headers:
             assert " " not in name and "\t" not in name, f"invalid header name sent: {name!r}"
+
+    def test_launch_header_lines_override_inherited_lines_per_name(self, tmp_path, capture_server):
+        """`--header` beats an inherited line of the same name, and within UG_HEADERS a
+        later line beats an earlier one in any casing — one value each on the wire."""
+        _require_binary("codex")
+        home = tmp_path / "home"
+        home.mkdir()
+        env = _journey_env(
+            home,
+            CODEX_HOME=str(home / ".codex"),
+            UG_HEADERS=(
+                "X-Ug-Shared: from-parent\n"
+                "X-Ug-Case-Note: first-value\n"
+                "x-ug-case-note: second-value\n"
+            ),
+        )
+        result = _run_until_first_request(
+            [
+                _ug_binary(),
+                "--header",
+                "X-Ug-Shared: from-launch-flag",
+                "codex",
+                "--workspace",
+                capture_server.base_url,
+                "--skip-preflight",
+            ],
+            env,
+            capture_server,
+            "/api/ai-gateway/v2/coding-agent-configs",
+        )
+        req = capture_server.first_request_with_path_prefix(
+            "/api/ai-gateway/v2/coding-agent-configs"
+        )
+        assert req is not None, _no_request_msg(capture_server, result)
+        assert _header(req, "X-Ug-Shared") == "from-launch-flag"
+        assert _header(req, "x-ug-case-note") == "second-value"
+
+    def test_an_invalid_header_flag_fails_the_launch(self, tmp_path, capture_server):
+        """`ug --header` rejects a malformed line up front instead of launching with it."""
+        _require_binary("codex")
+        home = tmp_path / "home"
+        home.mkdir()
+        result = subprocess.run(
+            [
+                _ug_binary(),
+                "--header",
+                "Bad Header: x",
+                "codex",
+                "--workspace",
+                capture_server.base_url,
+                "--skip-preflight",
+            ],
+            env=_journey_env(home, CODEX_HOME=str(home / ".codex")),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=90,
+            cwd=str(Path(__file__).resolve().parents[1]),
+        )
+        output = result.stdout + result.stderr
+        assert result.returncode == 1, output
+        assert "--header #1" in output, output
 
 
 class TestManagedCodexCatalogRetry:
@@ -848,5 +912,193 @@ class TestAppsPagination:
                 assert folded.get("x-databricks-org-id") == "123", headers
             assert "not in the discovered app list" not in output, output
             assert result.returncode == 0, output
+        finally:
+            server.stop()
+
+
+class TestModelServiceListing:
+    """`ug configure` against a fake workspace: listing pagination, retries and family picks."""
+
+    def test_walks_pages_retries_and_picks_each_familys_newest_model(self, tmp_path):
+        """Model-service discovery pages through next_page_token, retries a transient
+        failure, and picks each Claude family's newest id."""
+        _require_binary("codex")
+        listing = [
+            # A transient 500 on the first attempt: the page walk retries it.
+            (500, b'{"error": "transient"}', {}),
+            (
+                200,
+                json.dumps(
+                    {
+                        "model_services": [
+                            {"name": "system.ai.claude-opus-4-5"},
+                            {"name": "system.ai.claude-opus-4-8"},
+                        ],
+                        "next_page_token": "page-2",
+                    }
+                ).encode(),
+                {},
+            ),
+            (
+                200,
+                json.dumps({"model_services": [{"name": "system.ai.gpt-x"}]}).encode(),
+                {},
+            ),
+        ]
+        server = _FakeWorkspaceServer(
+            {
+                # The schema-scoped walk (parent + filter) carries the scenario.
+                "parent=": listing,
+                # The unscoped metastore walk sees no services.
+                "model-services": [(200, b'{"model_services": []}', {})],
+            }
+        )
+        try:
+            home = tmp_path / "home"
+            home.mkdir()
+            result = subprocess.run(
+                [
+                    _ug_binary(),
+                    "configure",
+                    "--agents",
+                    "claude,codex",
+                    "--skip-upgrade",
+                    "--workspace",
+                    server.base_url,
+                ],
+                env=_journey_env(home),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+            output = result.stdout + result.stderr
+            state = json.loads((home / ".ucode" / "state.json").read_text(encoding="utf-8"))
+            # Discovery saves per-workspace state; take the only workspace's entry.
+            (workspace_state,) = state["workspaces"].values()
+            # The transient failure did not end discovery: the listing was retried.
+            scoped = [r for r in server.requests_to("parent=") if "model-services" in r[1]]
+            assert len(scoped) >= 2, (
+                "the transient 500 was not retried; scoped listing attempts: "
+                f"{[r[1] for r in scoped]}\nug configure output:\n{output}"
+            )
+            # The second page was requested with the continuation token.
+            assert any("page_token=page-2" in r[1] for r in scoped), (
+                f"the listing never requested the second page: {[r[1] for r in scoped]}"
+            )
+            # Claude keeps only the newest id of a family; codex keeps the page-2 model.
+            claude_models = workspace_state.get("claude_models") or {}
+            opus = [str(v) for v in claude_models.values()]
+            assert any("claude-opus-4-8" in v for v in opus), (
+                f"the newest opus id is missing from the saved state: {claude_models}\n"
+                f"ug configure output:\n{output}"
+            )
+            assert not any("claude-opus-4-5" in v for v in opus), (
+                f"an older opus id won the newest-model pick: {claude_models}"
+            )
+            assert any("gpt-x" in str(m) for m in workspace_state.get("codex_models") or []), (
+                "a model published on the second listing page never reached the saved "
+                f"codex models: {workspace_state.get('codex_models')}"
+            )
+        finally:
+            server.stop()
+
+    def test_stops_when_a_page_token_repeats(self, tmp_path):
+        """A server repeating its own continuation token must end the walk, not loop forever."""
+        _require_binary("codex")
+
+        class _LoopingServer(_FakeWorkspaceServer):
+            def reply_for(self, path: str) -> tuple[int, bytes, dict[str, str]]:
+                if "parent=" in path and "model-services" in path:
+                    name = "system.ai.gpt-loop" if "page_token" in path else "system.ai.gpt-first"
+                    body = json.dumps(
+                        {"model_services": [{"name": name}], "next_page_token": "loop"}
+                    ).encode()
+                    return 200, body, {}
+                return 200, b"{}", {}
+
+        server = _LoopingServer({})
+        try:
+            home = tmp_path / "home"
+            home.mkdir()
+            try:
+                subprocess.run(
+                    [
+                        _ug_binary(),
+                        "configure",
+                        "--agents",
+                        "codex",
+                        "--skip-upgrade",
+                        "--workspace",
+                        server.base_url,
+                    ],
+                    env=_journey_env(home),
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                    cwd=str(Path(__file__).resolve().parents[1]),
+                )
+            except subprocess.TimeoutExpired as exc:
+                scoped = [r for r in server.requests_to("parent=") if "model-services" in r[1]]
+                pytest.fail(
+                    "the listing never stopped on the repeated page token "
+                    f"({len(scoped)} page requests in 90s):\n"
+                    f"{(exc.output or b'')!r}"
+                )
+            scoped = [r for r in server.requests_to("parent=") if "model-services" in r[1]]
+            assert len(scoped) <= 3, (
+                f"the repeated page token kept the walk going: {len(scoped)} page requests "
+                f"({[r[1] for r in scoped]})"
+            )
+            assert len(scoped) >= 2, (
+                f"the walk stopped before the second page: {[r[1] for r in scoped]}"
+            )
+        finally:
+            server.stop()
+
+
+class TestAppsListPayload:
+    def test_apps_listing_accepts_a_raw_list_payload(self, tmp_path):
+        """The apps endpoint may answer with a bare JSON list; every entry stays selectable."""
+        _require_binary("codex")
+        raw_list = json.dumps(
+            [
+                {"name": "mcp-app-one", "url": "http://127.0.0.1:9/app"},
+                {"name": "mcp-app-two", "url": "http://127.0.0.1:9/app"},
+            ]
+        ).encode()
+        server = _FakeWorkspaceServer(
+            {
+                "/.well-known/databricks-config": [(200, b'{"host_type": "unified"}', {})],
+                "/api/2.0/apps": [(200, raw_list, {})],
+            }
+        )
+        try:
+            home = tmp_path / "home"
+            home.mkdir()
+            result = subprocess.run(
+                [
+                    _ug_binary(),
+                    "mcp",
+                    "add",
+                    "--names",
+                    "app:mcp-app-two",
+                    "--agents",
+                    "codex",
+                    "--workspace",
+                    f"{server.base_url}?w=123",
+                ],
+                env=_journey_env(home),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+            output = result.stdout + result.stderr
+            assert result.returncode == 0, output
+            assert "not in the discovered app list" not in output, output
         finally:
             server.stop()
