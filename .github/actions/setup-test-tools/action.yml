@@ -43,7 +43,8 @@ runs:
     - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
       if: ${{ inputs.uv == 'true' }}
       env:
-        NODE_OPTIONS: ${{ env.NODE_OPTIONS }} --require=${{ toJSON(steps.uv-diagnostics.outputs.path) }}
+        # Post hooks lack composite step outputs and do not fetch the manifest.
+        NODE_OPTIONS: ${{ env.NODE_OPTIONS }} ${{ steps.uv-diagnostics.outputs.path && format('--require={0}', toJSON(steps.uv-diagnostics.outputs.path)) || '' }}
       with:
         version: ${{ inputs.uv-version }}
         enable-cache: ${{ inputs.uv-enable-cache }}
