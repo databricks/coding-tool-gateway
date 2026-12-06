@@ -113,11 +113,31 @@ def _cached_models(path):
 
 
 @pytest.mark.parametrize(
-    "mismatch",
-    ["custom-header", "token", "ug-header", "location", "provider", "workspace", "coding-mode"],
+    ("mismatch", "before", "after"),
+    [
+        ("custom-header", {"x-custom": None}, {"x-custom": "value"}),
+        ("token", {"authorization": "Bearer token"}, {"authorization": "Bearer new-token"}),
+        ("ug-header", {"x-custom": None}, {"x-custom": "value"}),
+        (
+            "location",
+            {MODEL_SERVICE_PARENT_SCHEMA_HEADER.lower(): None},
+            {MODEL_SERVICE_PARENT_SCHEMA_HEADER.lower(): "other.schema"},
+        ),
+        (
+            "provider",
+            {MODEL_PROVIDER_SERVICE_HEADER.lower(): None},
+            {MODEL_PROVIDER_SERVICE_HEADER.lower(): "main.other.provider"},
+        ),
+        (
+            "workspace",
+            {"x-databricks-org-id": "111", "x-databricks-workspace-id": "111"},
+            {"x-databricks-org-id": "222", "x-databricks-workspace-id": "222"},
+        ),
+        ("coding-mode", {CODING_AGENT_MODE_HEADER: "true"}, {CODING_AGENT_MODE_HEADER: "false"}),
+    ],
 )
 def test_mismatched_request_fetches_live(
-    gateway, launch_setup, monkeypatch, metrics_recorder, mismatch
+    gateway, launch_setup, monkeypatch, metrics_recorder, mismatch, before, after
 ):
     url, requests, pages = gateway
     state = {"workspace": url, "profile": "test"}
@@ -144,6 +164,11 @@ def test_mismatched_request_fetches_live(
     state["_claude_launch_catalog"] = captures[-1]
     claude._launch_configured_claude(state, [], options=LaunchOptions())
     assert len(requests) == 2
+    for request, expected in zip(requests, (before, after), strict=True):
+        assert request[0] == "/ai-gateway/anthropic/v1/models"
+        assert request[1] == {"limit": ["1000"]}
+        headers = {name.lower(): value for name, value in request[2].items()}
+        assert {name: headers.get(name) for name in expected} == expected
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
     assert len(metric_observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)) == 2
     [(_, labels)] = metric_observations(

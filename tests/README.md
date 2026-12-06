@@ -1784,8 +1784,9 @@ launches. Cache refresh follows proxy setup and precedes the native relayed fast
 `test_cli.py` isolates the launch catalog HTTP boundary while exercising native model arguments.
 `test_claude_gateway_catalog_reuse.py` exercises CLI launches against a loopback gateway for
 unmanaged, managed MPS and managed UC-location catalogs. It checks one models GET and the full
-cached model dictionaries when requests match, live fallback for changed headers, credentials or
-workspace selector, pagination after a truncated first page, and missing or failed speculation.
+cached model dictionaries when requests match, live fallback with the changed headers, credentials
+or workspace selector on the wire, pagination after a truncated first page, and missing or failed
+speculation.
 The picker request uses Claude's generated coding-agent-mode header when discovery is enabled;
 any other header mismatch still triggers a live refresh. The tests check HTTP and refresh metric
 counts and `cache_hit` labels for reuse and fallback. These are component tests with stubbed
