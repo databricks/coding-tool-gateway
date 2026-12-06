@@ -251,6 +251,8 @@ def test_native_routing_accepts_any_completed_reply_text(routed_evidence, answer
         ("error", "No completed native delegation receipt"),
         ("model", "Child response does not match the selected model"),
         ("tool_use", "Child has no completed non-empty assistant reply"),
+        ("tool_content", "Child has no completed non-empty assistant reply"),
+        ("tool_content_missing_stop", "Child has no completed non-empty assistant reply"),
     ],
 )
 def test_native_child_without_stop_reason_requires_matching_completed_handback(
@@ -277,6 +279,12 @@ def test_native_child_without_stop_reason_requires_matching_completed_handback(
         child["model"] = task["parentModel"]
     elif defect == "tool_use":
         child["stop_reason"] = "tool_use"
+    elif defect in {"tool_content", "tool_content_missing_stop"}:
+        child["content"].append(
+            {"type": "tool_use", "id": "pending", "name": "Read", "input": {"file_path": "/tmp/a"}}
+        )
+        if defect == "tool_content_missing_stop":
+            del child["stop_reason"]
     result = evaluate_routing(parent, children, decisions if routing_enabled else [], task)
     assert result["status"] == ("passed" if defect is None else "failed")
     assert result.get("error") == expected_error

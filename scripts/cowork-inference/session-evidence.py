@@ -449,6 +449,10 @@ def evaluate_routing(records, children, decisions, task):
             and assistant[-1].get("stop_reason") is None
             and handed_back
             and content_text(assistant[-1].get("content")).strip() == handed_back
+            and not any(
+                block.get("type") == "tool_use"
+                for block in content_blocks(assistant[-1].get("content"))
+            )
         )
         if not completed_reply(assistant) and not matching_handback:
             return {**failure, "error": "Child has no completed non-empty assistant reply"}
