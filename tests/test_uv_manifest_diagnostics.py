@@ -44,10 +44,12 @@ def test_manifest_network_evidence_keeps_transport_errors_without_content(tmp_pa
             [
                 node,
                 "-e",
-                "Promise.all(Array.from({length: Number(process.argv[2])}, () => "
-                "fetch(process.argv[1], {headers: {Authorization: 'Bearer private-token'}})"
-                ".then(r => r.text()))).then(() => process.exitCode = 0)"
-                ".catch(() => process.exitCode = 7)",
+                "(async () => { for (let i = 0; i < Number(process.argv[2]); i++) {"
+                "const response = await fetch(process.argv[1], "
+                "{headers: {Authorization: 'Bearer private-token'}});"
+                "await response.text(); } })().then(() => process.exitCode = 0)"
+                ".catch(error => { console.error(error.cause?.code ?? error.code ?? error.name);"
+                "process.exitCode = 7; })",
                 f"http://127.0.0.1:{server.server_port}{path}",
                 "21" if outcome == "bounded" else "1",
             ],
@@ -61,7 +63,7 @@ def test_manifest_network_evidence_keeps_transport_errors_without_content(tmp_pa
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
-    assert result.returncode == (7 if outcome == "truncated" else 0)
+    assert result.returncode == (7 if outcome == "truncated" else 0), result.stderr
     events = [
         json.loads(line.removeprefix("[uv-manifest] "))
         for line in result.stderr.splitlines()
