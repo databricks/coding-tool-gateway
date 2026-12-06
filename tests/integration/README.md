@@ -1946,6 +1946,13 @@ name; the suite does not delete it, inject a null config, or bypass admin policy
 A code/collection pass does not establish that the live workspace meets this
 prerequisite; the live check must pass on each run.
 
+Loopback component coverage in `../test_claude_gateway_catalog_reuse.py` checks one Claude
+models request when the picker catalog matches the cache refresh, full model dictionaries,
+and live-fetch fallback for changed headers, credentials, workspace or pagination. A relay
+component regression checks port reassignment and state persistence without saving transient
+catalog credentials. These checks use isolated settings and stubbed authentication and agent
+handoff; they do not establish a live gateway or native agent pass.
+
 Current main enables discovery automatically; it has no `UG_ENABLE_MODEL_DISCOVERY`
 switch or configure-time `--model-location`. Cases 7/9 cover configured/fresh
 Claude default discovery, including its real gateway cache and picker. Claude's

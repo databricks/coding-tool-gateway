@@ -17,9 +17,11 @@ import pytest
 
 from tests.conftest import metric_observations
 from ucode import custom_oauth, databricks, gateway_proxy, metrics, workspace
+from ucode import state as state_mod
 from ucode.agents import LaunchOptions, claude
 from ucode.constants import (
     AGENT_CLAUDE,
+    CODING_AGENT_MODE_HEADER,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
@@ -990,7 +992,9 @@ class TestV2Launch:
     @pytest.fixture(autouse=True)
     def _isolate_gateway_cache_io(self, monkeypatch):
         # Native cache I/O is covered by TestGatewayModelsCache; these tests own routing.
+        refresh = claude._refresh_gateway_models_cache
         monkeypatch.setattr(claude, "_refresh_gateway_models_cache", Mock(return_value=None))
+        return refresh
 
     @pytest.mark.parametrize(
         ("mode", "catalog_source"),
@@ -1184,14 +1188,22 @@ class TestV2Launch:
         assert server.server_close.call_count == proxy.call_count
         assert client.close.call_count == proxy.call_count
 
-    def test_relayed_setup_fallback_reuses_listener_and_releases_port(self, monkeypatch):
+    def test_relayed_setup_fallback_reuses_listener_and_releases_port(
+        self, monkeypatch, tmp_path, _isolate_gateway_cache_io
+    ):
+        monkeypatch.setattr(claude, "_refresh_gateway_models_cache", _isolate_gateway_cache_io)
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
         monkeypatch.setattr(claude, "native_settings_paths", lambda: ())
         monkeypatch.setattr(claude, "header_mod_active", lambda **_kw: True)
         monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
         login = Mock()
         monkeypatch.setattr(claude, "_ensure_subscription_login", login)
-        monkeypatch.setattr(claude, "get_databricks_token", lambda *_a, **_kw: "db-token")
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_a, **_kw: "test-secret")
+        monkeypatch.setattr(
+            claude, "fetch_anthropic_gateway_models", Mock(side_effect=AssertionError)
+        )
+        monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(
             v2, "launch_claude", Mock(side_effect=v2.ClaudeRoutingSetupError("setup failed"))
@@ -1200,14 +1212,13 @@ class TestV2Launch:
         claude.CLAUDE_SETTINGS_PATH.write_text(
             json.dumps(
                 {
-                    "env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:0"},
+                    "env": {
+                        "ANTHROPIC_BASE_URL": "http://127.0.0.1:0",
+                        "ANTHROPIC_CUSTOM_HEADERS": f"{CODING_AGENT_MODE_HEADER}: true",
+                    },
                     "permissions": {"deny": ["WebSearch", "Bash(rm:*)"]},
                 }
             )
-        )
-        saved_ports = []
-        monkeypatch.setattr(
-            claude, "save_state", lambda state: saved_ports.append(state["relayed_proxy_port"])
         )
         servers = []
         start_proxy = gateway_proxy.start_relay_proxy
@@ -1238,11 +1249,24 @@ class TestV2Launch:
             return Mock(wait=lambda: 0)
 
         monkeypatch.setattr(claude.subprocess_cross_os, "popen", native_launch)
+        url = "https://example.com"
+        request = databricks._http_get_request(
+            f"{url}/ai-gateway/anthropic/v1/models?limit=1000",
+            "test-secret",
+            headers={"Accept": "application/json", CODING_AGENT_MODE_HEADER: "true"},
+        )
+        reserved_listener = socket.socket()
+        reserved_listener.bind(("127.0.0.1", 0))
+        reserved_listener.listen()
         state = {
-            "workspace": "https://example.com",
+            "workspace": url,
             "claude_relayed": True,
-            "relayed_proxy_port": 0,
+            "relayed_proxy_port": reserved_listener.getsockname()[1],
             "claude_server_side_web_search": True,
+            "_claude_launch_catalog": databricks.AnthropicCatalogCapture(
+                request=databricks._anthropic_request_identity(request),
+                models=[{"id": "catalog-model"}],
+            ),
         }
         try:
             with pytest.raises(SystemExit) as exc:
@@ -1250,11 +1274,23 @@ class TestV2Launch:
             assert exc.value.code == 0
             login.assert_called_once()
             assert len(servers) == 1
-            assert saved_ports == [servers[0].server_address[1]]
+            assert servers[0].server_address[1] != reserved_listener.getsockname()[1]
+            persisted_text = state_mod.STATE_PATH.read_text()
+            persisted = json.loads(persisted_text)
+            assert (
+                persisted["workspaces"][state["workspace"]]["relayed_proxy_port"]
+                == (servers[0].server_address[1])
+            )
+            assert "_claude_launch_catalog" not in persisted_text
+            assert "test-secret" not in persisted_text
+            assert "_claude_launch_catalog" not in state
+            cache = json.loads((tmp_path / "claude/cache/gateway-models.json").read_text())
+            assert cache["models"] == [{"id": "catalog-model"}]
             assert servers[0].socket.fileno() == -1
             with socket.socket() as released:
                 released.bind(servers[0].server_address)
         finally:
+            reserved_listener.close()
             for server in servers:
                 server.server_close()
 

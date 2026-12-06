@@ -84,13 +84,13 @@ from ucode.custom_oauth import (
 )
 from ucode.databricks import (
     SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION,
+    AnthropicCatalogCapture,
     AnthropicModelCatalog,
     DatabricksLoginRequiredError,
-    _AnthropicCatalogCapture,
-    _capture_anthropic_catalog,
     apply_pat_environment,
     build_shared_base_urls,
     cached_model_service_entries,
+    capture_anthropic_catalog,
     databricks_cli_installed,
     discover_claude_models,
     discover_codex_models,
@@ -4730,7 +4730,7 @@ class _SpeculativePickerCatalog:
     workspace_id: str | None
     profile: str | None
     catalog_kwargs: dict[str, str | None]
-    captured: list[_AnthropicCatalogCapture]
+    captured: list[AnthropicCatalogCapture]
 
     @classmethod
     def start(
@@ -4738,7 +4738,7 @@ class _SpeculativePickerCatalog:
     ) -> _SpeculativePickerCatalog:
         workspace = state["workspace"]
         coding_agent_mode = os.environ.get(claude_agent.GATEWAY_MODEL_DISCOVERY_ENV_VAR) == "1"
-        captured: list[_AnthropicCatalogCapture] = []
+        captured: list[AnthropicCatalogCapture] = []
 
         def fetch() -> AnthropicModelCatalog:
             # The undecorated fetch: a failure here is reported by the join's fallback
@@ -4749,7 +4749,7 @@ class _SpeculativePickerCatalog:
             # doubles configure's own fetch. Its exception rides the future; the join site
             # falls back to the serial fetch on the live token.
             token = fetch_databricks_token_untimed(workspace, profile)
-            with _capture_anthropic_catalog(coding_agent_mode=coding_agent_mode) as capture:
+            with capture_anthropic_catalog(coding_agent_mode=coding_agent_mode) as capture:
                 result = list_anthropic_model_catalog(workspace, token, **catalog_kwargs)
             captured.append(capture)
             return result
@@ -4808,14 +4808,14 @@ def _picker_catalog(
     state: dict,
     profile: str | None,
     scope: dict[str, str | None],
-    captured: list[_AnthropicCatalogCapture],
+    captured: list[AnthropicCatalogCapture],
 ) -> AnthropicModelCatalog:
     """The speculative picker catalog when its identity and scope still match, else the
     serial fetch on the live token — one join-then-fallback for every reader."""
     picker_catalog = speculation.result(state, profile, **scope) if speculation else None
     if picker_catalog is None:
         token = get_databricks_token(state["workspace"], profile)
-        with _capture_anthropic_catalog(
+        with capture_anthropic_catalog(
             coding_agent_mode=os.environ.get(claude_agent.GATEWAY_MODEL_DISCOVERY_ENV_VAR) == "1"
         ) as capture:
             picker_catalog = list_anthropic_model_catalog(
@@ -5054,7 +5054,7 @@ def _launch_tool(
         # `configure_shared_state` runs. A launch shape whose routing wouldn't read the catalog
         # abandons the request on its daemon thread.
         picker_catalog_speculation: _SpeculativePickerCatalog | None = None
-        captured_catalog: list[_AnthropicCatalogCapture] = []
+        captured_catalog: list[AnthropicCatalogCapture] = []
         launch_only_auto_picker = (
             tool == AGENT_CLAUDE
             and smart_routing_config.auto_mode_enabled()

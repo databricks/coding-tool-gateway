@@ -151,20 +151,23 @@ class AnthropicModelCatalog:
 
 
 @dataclass
-class _AnthropicCatalogCapture:
+class AnthropicCatalogCapture:
+    """Launch-scoped catalog and request identity for a possible cache refresh."""
+
     coding_agent_mode: bool = False
     request: tuple[str, tuple[tuple[str, str], ...]] | None = field(default=None, repr=False)
     models: list[dict] | None = None
 
 
-_anthropic_catalog_capture: contextvars.ContextVar[_AnthropicCatalogCapture | None] = (
+_anthropic_catalog_capture: contextvars.ContextVar[AnthropicCatalogCapture | None] = (
     contextvars.ContextVar("anthropic_catalog_capture", default=None)
 )
 
 
 @contextmanager
-def _capture_anthropic_catalog(*, coding_agent_mode: bool) -> Iterator[_AnthropicCatalogCapture]:
-    capture = _AnthropicCatalogCapture(coding_agent_mode=coding_agent_mode)
+def capture_anthropic_catalog(*, coding_agent_mode: bool) -> Iterator[AnthropicCatalogCapture]:
+    """Capture the current thread's picker request and complete model page."""
+    capture = AnthropicCatalogCapture(coding_agent_mode=coding_agent_mode)
     reset = _anthropic_catalog_capture.set(capture)
     try:
         yield capture
@@ -180,20 +183,12 @@ def _anthropic_request_identity(
     )
 
 
-def _anthropic_catalog_matches(
-    capture: _AnthropicCatalogCapture, workspace: str, token: str, headers: dict[str, str]
+def anthropic_catalog_matches(
+    capture: AnthropicCatalogCapture, workspace: str, token: str, headers: dict[str, str]
 ) -> bool:
+    """Check that a complete captured page matches the refresh request."""
     url = f"{workspace_origin(workspace)}{ANTHROPIC_MODELS_PATH}?limit=1000"
-    request = urllib_request.Request(
-        url,
-        headers={
-            **ug_headers(),
-            **workspace_headers(url),
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/json",
-            **headers,
-        },
-    )
+    request = _http_get_request(url, token, headers={"Accept": "application/json", **headers})
     return capture.models is not None and capture.request == _anthropic_request_identity(request)
 
 
@@ -648,6 +643,14 @@ def _http_open(request: urllib_request.Request, *, timeout: float):
     return pooled_response
 
 
+def _http_get_request(
+    url: str, token: str, *, headers: dict[str, str] | None = None
+) -> urllib_request.Request:
+    request_headers = {**ug_headers(), **workspace_headers(url), "Authorization": f"Bearer {token}"}
+    request_headers.update(headers or {})
+    return urllib_request.Request(url, headers=request_headers)
+
+
 @metrics.http_result
 def _http_get_bytes(
     url: str,
@@ -668,9 +671,7 @@ def _http_get_bytes(
     if max_retries < 0:
         raise ValueError("max_retries must be non-negative")
 
-    request_headers = {**ug_headers(), **workspace_headers(url), "Authorization": f"Bearer {token}"}
-    request_headers.update(headers or {})
-    request = urllib_request.Request(url, headers=request_headers)
+    request = _http_get_request(url, token, headers=headers)
     capture = _anthropic_catalog_capture.get()
     if capture is not None:
         capture.request = _anthropic_request_identity(request)
@@ -4738,6 +4739,7 @@ def _get_anthropic_models_json(
     metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS,
     reason_result=True,
     continued_with_fallback=True,
+    cache_hit=False,
 )
 def fetch_anthropic_gateway_models(
     workspace: str, token: str, *, headers: dict[str, str]
@@ -4763,6 +4765,14 @@ def fetch_anthropic_gateway_models(
         return None, "Claude gateway model catalog refresh deadline exceeded"
 
 
+def _valid_anthropic_models(models: list) -> list[dict]:
+    return [
+        model
+        for model in models
+        if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
+    ]
+
+
 def _fetch_anthropic_gateway_models(
     workspace: str, token: str, headers: dict[str, str], deadline: float
 ) -> tuple[list[dict] | None, str | None]:
@@ -4782,12 +4792,7 @@ def _fetch_anthropic_gateway_models(
         page = data.get("data")
         if not isinstance(page, list):
             return None, "AI Gateway returned an invalid Anthropic model catalog"
-        # Skip malformed entries, as list_anthropic_model_catalog does.
-        models.extend(
-            model
-            for model in page
-            if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
-        )
+        models.extend(_valid_anthropic_models(page))
         if not data.get("has_more"):
             return (models, None) if models else (None, "AI Gateway returned no Anthropic models")
         cursor = data.get("last_id")
@@ -4838,11 +4843,7 @@ def list_anthropic_model_catalog(
     capture = _anthropic_catalog_capture.get()
     page = data.get("data")
     if capture is not None and isinstance(page, list) and not data.get("has_more"):
-        models = [
-            model
-            for model in page
-            if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
-        ]
+        models = _valid_anthropic_models(page)
         if models:
             capture.models = models
     return anthropic_model_catalog_from_models(data.get("data", []))

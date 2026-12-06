@@ -113,55 +113,6 @@ def _cached_models(path):
 
 
 @pytest.mark.parametrize(
-    ("scope", "header", "speculate"),
-    [
-        ({}, None, True),
-        (
-            {"parent_schema": "main.models"},
-            (MODEL_SERVICE_PARENT_SCHEMA_HEADER, "main.models"),
-            True,
-        ),
-        (
-            {"provider": "main.models.mps"},
-            (MODEL_PROVIDER_SERVICE_HEADER, "main.models.mps"),
-            False,
-        ),
-    ],
-    ids=["unmanaged", "managed-location", "managed-mps"],
-)
-def test_launch_reuses_complete_catalog(
-    gateway, launch_setup, metrics_recorder, scope, header, speculate
-):
-    url, requests, pages = gateway
-    state = {"workspace": url, "profile": "test"}
-    if header:
-        _write_headers(f"{header[0]}: {header[1]}")
-    if "provider" in scope:
-        state["_claude_launch_provider"] = scope["provider"]
-    _launch_with_capture(state, scope, speculate=speculate)
-    assert _cached_models(launch_setup) == pages["first"]["data"][:3]
-    assert len(requests) == 1
-    assert requests[0][0] == "/ai-gateway/anthropic/v1/models"
-    assert requests[0][1] == {"limit": ["1000"]}
-    assert {name.lower(): value for name, value in requests[0][2].items()}[
-        CODING_AGENT_MODE_HEADER
-    ] == "true"
-    if header:
-        assert {name.lower(): value for name, value in requests[0][2].items()}[
-            header[0].lower()
-        ] == header[1]
-    assert len(metric_observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)) == 1
-    assert (
-        len(
-            metric_observations(
-                metrics_recorder, metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS
-            )
-        )
-        == 1
-    )
-
-
-@pytest.mark.parametrize(
     "mismatch",
     ["custom-header", "token", "ug-header", "location", "provider", "workspace", "coding-mode"],
 )
@@ -195,14 +146,10 @@ def test_mismatched_request_fetches_live(
     assert len(requests) == 2
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
     assert len(metric_observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)) == 2
-    assert (
-        len(
-            metric_observations(
-                metrics_recorder, metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS
-            )
-        )
-        == 1
+    [(_, labels)] = metric_observations(
+        metrics_recorder, metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS
     )
+    assert labels["cache_hit"] is False
 
 
 def test_truncated_catalog_fetches_all_pages(gateway, launch_setup):
@@ -239,7 +186,9 @@ def test_failed_speculation_uses_live_token(gateway, launch_setup, monkeypatch):
 
 
 @pytest.mark.parametrize("source", ["unmanaged", "location", "provider"])
-def test_cli_launch_threads_catalog_to_claude(gateway, launch_setup, monkeypatch, source):
+def test_cli_launch_threads_catalog_to_claude(
+    gateway, launch_setup, monkeypatch, metrics_recorder, source
+):
     from typer.testing import CliRunner
 
     from tests.test_cli import MINIMAL_STATE
@@ -292,17 +241,28 @@ def test_cli_launch_threads_catalog_to_claude(gateway, launch_setup, monkeypatch
     monkeypatch.setattr(cli, "_fetch_budget_recommendation", lambda *_a: None)
     monkeypatch.setattr(cli, "refresh_downloaded_skills_on_launch", lambda *_a: None)
     monkeypatch.setattr(cli, "_reconcile_managed_mcp_on_launch", lambda *_a: None)
-    monkeypatch.setattr(
-        cli,
-        "launch_agent",
-        lambda _tool, configured, args, *, options: claude._launch_configured_claude(
-            configured, args, options=options
-        ),
-    )
+    launched_states = []
+
+    def launch(_tool, configured, args, *, options):
+        claude.launch(configured, args, options=options)
+        launched_states.append(configured)
+
+    monkeypatch.setattr(cli, "launch_agent", launch)
     result = CliRunner().invoke(cli.app, ["claude"])
     assert result.exit_code == 0, result.output
     assert len(requests) == 1
-    assert "model-a" in picker_catalogs[0].model_ids
+    assert requests[0][0] == "/ai-gateway/anthropic/v1/models"
+    assert requests[0][1] == {"limit": ["1000"]}
+    request_headers = {name.lower(): value for name, value in requests[0][2].items()}
+    assert request_headers[CODING_AGENT_MODE_HEADER] == "true"
+    assert {"model-a", "model-b"} <= set(picker_catalogs[0].model_ids)
+    assert picker_catalogs[0].model_id_to_display_name["model-a"] == "A"
+    assert "_claude_launch_catalog" not in launched_states[0]
+    assert len(metric_observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)) == 1
+    [(_, labels)] = metric_observations(
+        metrics_recorder, metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS
+    )
+    assert labels["cache_hit"] is True
     if header:
         assert {name.lower(): value for name, value in requests[0][2].items()}[
             header[0].lower()

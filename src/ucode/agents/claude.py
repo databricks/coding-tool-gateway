@@ -58,11 +58,11 @@ from ucode.custom_oauth import (
 )
 from ucode.databricks import (
     ANTHROPIC_FAMILIES,
+    AnthropicCatalogCapture,
     AnthropicModelCatalog,
     RelayLookup,
-    _anthropic_catalog_matches,
-    _AnthropicCatalogCapture,
     _debug,
+    anthropic_catalog_matches,
     anthropic_model_catalog_from_models,
     build_auth_shell_command,
     build_otel_headers_shell_command,
@@ -3374,12 +3374,12 @@ def _refresh_gateway_models_cache(state: dict) -> AnthropicModelCatalog | None:
             }
         }
         headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
-    if isinstance(capture, _AnthropicCatalogCapture) and _anthropic_catalog_matches(
+    if isinstance(capture, AnthropicCatalogCapture) and anthropic_catalog_matches(
         capture, workspace, token, headers
     ):
         metrics.bind(workspace, token)
         with metrics.measure(
-            metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS, workspace=workspace
+            metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS, workspace=workspace, cache_hit=True
         ):
             models, reason = capture.models, None
     else:
@@ -3530,6 +3530,8 @@ def launch(
     *,
     options: LaunchOptions,
 ) -> None:
+    # Relay startup can persist state after binding a replacement port.
+    capture = state.pop("_claude_launch_catalog", None)
     tool_args = _external_web_search_args(state, tool_args)
     workspace = state.get("workspace")
     ensure_hooks_modules_gate()
@@ -3540,7 +3542,12 @@ def launch(
         # than persisting it in Claude's private or OS-managed settings.
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
     with _relayed_proxy(state) if state.get("claude_relayed") else nullcontext():
-        _launch_configured_claude(state, tool_args, options=options)
+        if capture is not None:
+            state["_claude_launch_catalog"] = capture
+        try:
+            _launch_configured_claude(state, tool_args, options=options)
+        finally:
+            state.pop("_claude_launch_catalog", None)
 
 
 def _launch_configured_claude(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
