@@ -7,8 +7,11 @@ on:
         description: Commit to test; fork-integration.yml passes the PR head pinned by /integration-test
         type: string
         default: ''
+      onboarding_probe_only:
+        description: Run only Hosted Cowork account bootstrap followed by routing validation
+        type: boolean
+        default: false
   workflow_dispatch:
-    # Manual dispatch runs every integration lane.
     inputs:
       ug_version:
         description: Exact ug release, or checkout
@@ -81,6 +84,7 @@ env:
 
 jobs:
   installation:
+    if: ${{ !inputs.onboarding_probe_only }}
     name: Installation tests
     env:
       BUDGET_WORKFLOW: integration
@@ -207,6 +211,7 @@ jobs:
             --ended "$(date +%s)" --run-seconds "${BUDGET_RUN_SECONDS:-0}" "${reports[@]}" --changed-files "$changed"
 
   installation-windows:
+    if: ${{ !inputs.onboarding_probe_only }}
     name: Windows installation tests
     env:
       BUDGET_WORKFLOW: integration
@@ -263,7 +268,7 @@ jobs:
   cowork-inference-windows:
     name: Cowork desktop tasks · Windows · ${{ matrix.source.name }}
     runs-on: windows-latest
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !inputs.onboarding_probe_only && (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -479,58 +484,12 @@ jobs:
     timeout-minutes: 80
     strategy:
       fail-fast: false
-      # Each leg completes first-launch onboarding before its one capability check;
-      # the skill check also needs the account directory created by inference here.
-      matrix:
-        check: [file, skill, mcp]
-        source:
-          - id: databricks
-            name: Databricks Hosted
-            provider: ''
-            model: system.ai.claude-haiku-4-5
-            relay: false
-          - id: anthropic
-            name: Anthropic MPS
-            provider: main.ucode.ci_e2e_anthropic_nonrelay_mps
-            model: claude-haiku-4-5-20251001
-            relay: false
-          - id: anthropic-relay
-            name: Anthropic relay MPS
-            provider: main.ucode.ci_e2e_anthropic_relay_mps
-            model: claude-haiku-4-5-20251001
-            relay: true
-        include:
-          - check: file
-            source:
-              id: databricks-gpt
-              name: Databricks Hosted GPT
-              budget_name: Databricks Hosted
-              provider: ''
-              model: system.ai.gpt-6-luna
-              relay: false
-          - check: file
-            source:
-              id: databricks-oss
-              name: Databricks Hosted OSS
-              budget_name: Databricks Hosted
-              provider: ''
-              model: system.ai.glm-5-3-flash
-              relay: false
-          # These lanes need a native-account bootstrap before the routing plugin can be configured.
-          - check: routing-on
-            source:
-              id: databricks
-              name: Databricks Hosted
-              provider: ''
-              model: system.ai.claude-haiku-4-5
-              relay: false
-          - check: routing-off
-            source:
-              id: databricks
-              name: Databricks Hosted
-              provider: ''
-              model: system.ai.claude-haiku-4-5
-              relay: false
+      matrix: >-
+        ${{ fromJSON(
+          inputs.onboarding_probe_only &&
+          '{"include":[{"check":"routing-on","source":{"id":"databricks","name":"Databricks Hosted","provider":"","model":"system.ai.claude-haiku-4-5","relay":false}}]}' ||
+          '{"check":["file","skill","mcp"],"source":[{"id":"databricks","name":"Databricks Hosted","provider":"","model":"system.ai.claude-haiku-4-5","relay":false},{"id":"anthropic","name":"Anthropic MPS","provider":"main.ucode.ci_e2e_anthropic_nonrelay_mps","model":"claude-haiku-4-5-20251001","relay":false},{"id":"anthropic-relay","name":"Anthropic relay MPS","provider":"main.ucode.ci_e2e_anthropic_relay_mps","model":"claude-haiku-4-5-20251001","relay":true}],"include":[{"check":"file","source":{"id":"databricks-gpt","name":"Databricks Hosted GPT","budget_name":"Databricks Hosted","provider":"","model":"system.ai.gpt-6-luna","relay":false}},{"check":"file","source":{"id":"databricks-oss","name":"Databricks Hosted OSS","budget_name":"Databricks Hosted","provider":"","model":"system.ai.glm-5-3-flash","relay":false}},{"check":"routing-on","source":{"id":"databricks","name":"Databricks Hosted","provider":"","model":"system.ai.claude-haiku-4-5","relay":false}},{"check":"routing-off","source":{"id":"databricks","name":"Databricks Hosted","provider":"","model":"system.ai.claude-haiku-4-5","relay":false}}]}'
+        ) }}
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}
@@ -547,6 +506,52 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - name: Select comparison arm
+        id: comparison
+        if: ${{ inputs.onboarding_probe_only }}
+        run: |
+          case "$GITHUB_RUN_ATTEMPT" in
+            1|3) echo 'ref=434e589751a2ccbb23663600aaf37bd8daa24420' >> "$GITHUB_OUTPUT"
+                 echo 'UG_COWORK_VM_REPRODUCTION=interrupted' >> "$GITHUB_ENV" ;;
+            2|4) echo 'ref=54a98e8552b1f6b254c145766d4156d5e0983508' >> "$GITHUB_OUTPUT"
+                 echo 'UG_COWORK_ROUTING_BOOTSTRAP=true' >> "$GITHUB_ENV"
+                 echo 'UG_COWORK_VM_REPRODUCTION=ready-before-stop' >> "$GITHUB_ENV" ;;
+            *) echo '::error::Comparison is limited to two pairs'; exit 1 ;;
+          esac
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        if: ${{ inputs.onboarding_probe_only }}
+        with:
+          ref: ${{ steps.comparison.outputs.ref }}
+          path: .comparison-source
+          persist-credentials: false
+      - name: Use pinned comparison source
+        id: comparison-source
+        if: ${{ inputs.onboarding_probe_only }}
+        env:
+          COMPARISON_REF: ${{ steps.comparison.outputs.ref }}
+        run: |
+          test "$(git -C .comparison-source rev-parse HEAD)" = "$COMPARISON_REF"
+          cp scripts/cowork-inference/validate-comparison.py "$RUNNER_TEMP/comparison-validator.py"
+          cp scripts/cowork-inference/comparison-build-requirements.txt "$RUNNER_TEMP/comparison-build-requirements.txt"
+          rm -rf src scripts/cowork-inference tests/integration/utils
+          cp -R .comparison-source/src src
+          cp -R .comparison-source/scripts/cowork-inference scripts/cowork-inference
+          cp -R .comparison-source/tests/integration/utils tests/integration/utils
+          cp .comparison-source/pyproject.toml .comparison-source/uv.lock .
+          for path in src scripts/cowork-inference tests/integration/utils pyproject.toml uv.lock; do
+            diff -qr ".comparison-source/$path" "$path"
+          done
+          mkdir -p "$RUNNER_TEMP/macos-cowork-evidence"
+          printf 'source=%s\nattempt=%s\n' "$COMPARISON_REF" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/macos-cowork-evidence/comparison.txt"
+          for name in probe.py terminal.py; do
+            git -C .comparison-source hash-object "scripts/cowork-inference/macos/$name" >> "$RUNNER_TEMP/macos-cowork-evidence/comparison.txt"
+          done
+      - name: Require cached Python for comparison
+        if: ${{ inputs.onboarding_probe_only }}
+        run: |
+          compgen -G "$RUNNER_TOOL_CACHE/Python/3.12.*/x64.complete" >/dev/null || {
+            echo '::error::Python 3.12 tool cache is missing'; exit 1;
+          }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         id: python
         with:
@@ -565,6 +570,14 @@ jobs:
       - name: Discard partial Node
         if: ${{ steps.cowork-node-cache.outputs.cache-hit != 'true' && steps.cowork-node-cache.outputs.cache-matched-key != '' }}
         run: rm -rf "$RUNNER_TOOL_CACHE/node/22.19.0"
+      - name: Require cached Node for comparison
+        if: ${{ inputs.onboarding_probe_only }}
+        env:
+          NODE_CACHE_HIT: ${{ steps.cowork-node-cache.outputs.cache-hit }}
+        run: |
+          test "$NODE_CACHE_HIT" = true && test -f "$RUNNER_TOOL_CACHE/node/22.19.0/x64.complete" && test -x "$RUNNER_TOOL_CACHE/node/22.19.0/x64/bin/node" || {
+            echo '::error::Pinned Node cache is missing or incomplete'; exit 1;
+          }
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
         with:
           node: 'true'
@@ -587,11 +600,18 @@ jobs:
         if: ${{ steps.cowork-app-cache.outputs.cache-hit != 'true' && steps.cowork-app-cache.outputs.cache-matched-key != '' }}
         run: rm -rf /Applications/Claude.app
       - name: Cache the pinned Claude app
+        id: cowork-archive-cache
         if: ${{ steps.cowork-app-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/Claude.zip
           key: claude-desktop-macos-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}
+      - name: Require cached Desktop for comparison
+        if: ${{ inputs.onboarding_probe_only && steps.cowork-app-cache.outputs.cache-hit != 'true' && steps.cowork-archive-cache.outputs.cache-hit != 'true' }}
+        run: echo '::error::Pinned Claude Desktop app and archive caches are missing' && exit 1
+      - name: Verify cached Desktop archive exists
+        if: ${{ inputs.onboarding_probe_only && steps.cowork-app-cache.outputs.cache-hit != 'true' }}
+        run: test -f "$RUNNER_TEMP/Claude.zip" || { echo '::error::Cached Desktop archive is absent'; exit 1; }
       - name: Install and verify Claude Desktop
         env:
           COWORK_VERIFIED_APP_CACHE_HIT: ${{ steps.cowork-app-cache.outputs.cache-hit }}
@@ -611,11 +631,14 @@ jobs:
           path: ${{ runner.temp }}/cowork-claude-2.1.290
           key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.290
       - name: Install pinned Claude CLI
-        if: ${{ steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.onboarding_probe_only && steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
         run: |
           "$(command -v python)" scripts/ci_npm_install.py "$(command -v npm)" install \
             --prefix "$RUNNER_TEMP/cowork-claude-2.1.290" --save-exact --no-audit --fund=false \
             --registry https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=30000 '@anthropic-ai/claude-code@2.1.290'
+      - name: Require cached Claude CLI for comparison
+        if: ${{ inputs.onboarding_probe_only && steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
+        run: echo '::error::Pinned Claude CLI cache is missing' && exit 1
       - name: Save pinned Claude CLI
         if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -643,7 +666,7 @@ jobs:
         if: ${{ steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-legacy-cache.outputs.cache-matched-key != '' }}
         run: rm -rf "$RUNNER_TEMP/macos-desktop-runtime"
       - name: Initialize desktop runtime
-        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.onboarding_probe_only && steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
         env:
           LEGACY_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-legacy-cache.outputs.cache-hit }}
         run: |
@@ -652,7 +675,7 @@ jobs:
           fi
           PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip install --disable-pip-version-check uv==0.13.5 --index-url https://pypi.org/simple
       - name: Install desktop runtime dependencies
-        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.onboarding_probe_only && steps.cowork-runtime-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true' }}
         run: |
           "$RUNNER_TEMP/macos-desktop-runtime/bin/uv" export --frozen --no-dev --no-emit-project --no-hashes -o "$RUNNER_TEMP/cowork-requirements.txt"
           PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip install \
@@ -663,23 +686,54 @@ jobs:
         with:
           path: ${{ runner.temp }}/macos-desktop-runtime
           key: cowork-runtime-v2-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+      - name: Require cached runtime for comparison
+        if: ${{ inputs.onboarding_probe_only && steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
+        run: echo '::error::Pinned desktop runtime cache is missing' && exit 1
       - name: Install UG checkout
+        if: ${{ !inputs.onboarding_probe_only }}
         run: bash scripts/cowork-inference/macos/install-dependencies.sh
+      - name: Install pinned comparison source
+        if: ${{ inputs.onboarding_probe_only }}
+        run: |
+          runtime="$RUNNER_TEMP/macos-desktop-runtime"
+          build="$RUNNER_TEMP/cowork-build-env"
+          "$RUNNER_TEMP/cowork-claude-2.1.290/node_modules/.bin/claude" --version
+          echo "$RUNNER_TEMP/cowork-claude-2.1.290/node_modules/.bin" >> "$GITHUB_PATH"
+          python -m venv "$build"
+          PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' PIP_FIND_LINKS='' PIP_NO_INDEX='' "$build/bin/python" -m pip install \
+            --disable-pip-version-check --retries 0 --timeout 15 --only-binary=:all: \
+            --index-url https://pypi-proxy.cloud.databricks.com/simple --require-hashes \
+            -r "$RUNNER_TEMP/comparison-build-requirements.txt"
+          "$build/bin/python" -m pip wheel --no-index --no-deps --no-build-isolation \
+            --wheel-dir "$RUNNER_TEMP/comparison-wheel" .comparison-source
+          "$runtime/bin/python" -m pip install --no-index --no-deps "$RUNNER_TEMP"/comparison-wheel/*.whl
+          "$runtime/bin/python" -m pip check
+          echo "UG_COWORK_PYTHON=$runtime/bin/python" >> "$GITHUB_ENV"
+          echo "$runtime/bin" >> "$GITHUB_PATH"
       - *budget-setup-done
-      - name: Configure and assert Cowork inference through macOS Accessibility
+      - name: Prepare and assert initial Cowork behavior through macOS Accessibility
         id: cowork-inference
         timeout-minutes: ${{ (matrix.check == 'file' || matrix.check == 'mcp') && 38 || 19 }}
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          ONBOARDING_PROBE_ONLY: ${{ inputs.onboarding_probe_only }}
+          COWORK_CHECK: ${{ matrix.check }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
-          if [ '${{ matrix.check }}' = file ] || [ '${{ matrix.check }}' = mcp ]; then
-            "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability 'inference-${{ matrix.check }}'
+          if [ "$COWORK_CHECK" = routing-on ] && [ "$ONBOARDING_PROBE_ONLY" = true ]; then
+            if [ "$UG_COWORK_VM_REPRODUCTION" = interrupted ] || [ "$UG_COWORK_VM_REPRODUCTION" = ready-before-stop ]; then
+              "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py
+            else
+              "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-account-bootstrap
+            fi
+            exit $?
+          elif [ "$COWORK_CHECK" = file ] || [ "$COWORK_CHECK" = mcp ]; then
+            "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability "inference-$COWORK_CHECK"
             exit $?
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py
@@ -722,15 +776,35 @@ jobs:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           UG_COWORK_MODEL: system.ai.claude-sonnet-4-6
           UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6
+          COWORK_CHECK: ${{ matrix.check }}
+          ONBOARDING_BASELINE_IN_ROUTING: ${{ inputs.onboarding_probe_only && env.UG_COWORK_VM_REPRODUCTION == 'onboarding' }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
-          if [ '${{ matrix.check }}' = routing-off ]; then
+          if [ "$COWORK_CHECK" = routing-off ]; then
             "$(dirname "$UG_COWORK_PYTHON")/ug" cowork-smart-routing on
           fi
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability '${{ matrix.check }}'
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability "$COWORK_CHECK"
+      - name: Capture comparison VM timeline
+        if: ${{ always() && inputs.onboarding_probe_only && steps.comparison-source.outcome == 'success' }}
+        run: |
+          "$UG_COWORK_PYTHON" - <<'PYCODE'
+          import json, os, runpy, sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts/cowork-inference/macos')
+          probe = runpy.run_path('scripts/cowork-inference/macos/probe.py')
+          checkpoint = {'status': 'missing_at_checkpoint', 'offset': 0, 'prefixHash': ''}
+          summary = probe['vm_event_summary'](Path.home() / probe['VM_LOG'], checkpoint)
+          path = Path(os.environ['RUNNER_TEMP']) / 'macos-cowork-evidence' / 'comparison-vm-timeline.json'
+          path.write_text(json.dumps(summary, indent=2))
+          if summary['status'] != 'available' or summary.get('truncated'):
+              raise SystemExit('Comparison VM timeline is unavailable or truncated')
+          PYCODE
+          if [ "$GITHUB_RUN_ATTEMPT" = 2 ] || [ "$GITHUB_RUN_ATTEMPT" = 4 ]; then
+            "$UG_COWORK_PYTHON" "$RUNNER_TEMP/comparison-validator.py" "$RUNNER_TEMP/macos-cowork-evidence"
+          fi
       - name: Stop desktop processes
         id: cowork-stop
         if: always()
@@ -778,7 +852,7 @@ jobs:
 
   cowork-inference-staging:
     name: Cowork desktop tasks · Staging Anthropic MPS · ${{ matrix.check.name }}
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !inputs.onboarding_probe_only && (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on:
       group: databricks-protected-runner-group
       labels: windows-server-latest
@@ -1055,7 +1129,7 @@ jobs:
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Workspace validation
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !inputs.onboarding_probe_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1090,6 +1164,7 @@ jobs:
       - *budget-check
 
   smoke:
+    if: ${{ !inputs.onboarding_probe_only }}
     name: Smoke journeys · ${{ matrix.agent == 'claude' && 'Claude' || 'Codex' }} · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
     needs: workspace
     runs-on: ${{ matrix.os }}
@@ -1123,7 +1198,7 @@ jobs:
 
   anthropic-mps:
     name: Anthropic MPS - Staging workspace · Claude · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !inputs.onboarding_probe_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: databricks-protected-runner-group
       labels: ${{ matrix.os == 'windows-latest' && 'windows-server-latest' || 'linux-ubuntu-latest' }}
@@ -1179,7 +1254,7 @@ jobs:
   # anthropic-mps job above.
   anthropic-mps-copilot:
     name: Anthropic MPS - Staging workspace · Copilot · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !inputs.onboarding_probe_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: databricks-protected-runner-group
       labels: ${{ matrix.os == 'windows-latest' && 'windows-server-latest' || 'linux-ubuntu-latest' }}
@@ -1215,6 +1290,7 @@ jobs:
       - *budget-check
 
   headless-windows:
+    if: ${{ !inputs.onboarding_probe_only }}
     name: Windows headless journey · Claude
     needs: workspace
     runs-on: windows-latest
@@ -1288,7 +1364,7 @@ jobs:
 
   full:
     name: Full journeys · ${{ matrix.agent == 'claude' && 'Claude' || 'Codex' }} · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}${{ matrix.smart_routing && ' · Smart routing' || '' }}
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    if: ${{ !inputs.onboarding_probe_only && (!cancelled() && needs.workspace.result == 'success') }}
     needs: workspace
     runs-on: ${{ matrix.os }}
     # The runner enforces its own 3600s pytest deadline; keep the job above it
@@ -1376,7 +1452,7 @@ jobs:
 
   full-codex-windows:
     name: Full journeys · Codex · Windows
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    if: ${{ !inputs.onboarding_probe_only && (!cancelled() && needs.workspace.result == 'success') }}
     needs: workspace
     runs-on: ${{ matrix.os }}
     timeout-minutes: 70
@@ -1425,6 +1501,7 @@ jobs:
       - *budget-check
 
   codex-relay:
+    if: ${{ !inputs.onboarding_probe_only }}
     name: Codex relay login and inference
     needs: workspace
     runs-on:
@@ -1460,7 +1537,7 @@ jobs:
   # and Linux, and ug installs no Windows build.
   antigravity:
     name: Full journeys · Antigravity · Linux
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    if: ${{ !inputs.onboarding_probe_only && (!cancelled() && needs.workspace.result == 'success') }}
     needs: workspace
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -1488,7 +1565,7 @@ jobs:
 
   opencode:
     name: Full journeys · OpenCode · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    if: ${{ !inputs.onboarding_probe_only && (!cancelled() && needs.workspace.result == 'success') }}
     needs: workspace
     runs-on: ${{ matrix.os }}
     strategy:
@@ -1519,7 +1596,7 @@ jobs:
       - *budget-check
   copilot:
     name: Full journeys · Copilot · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    if: ${{ !inputs.onboarding_probe_only && (!cancelled() && needs.workspace.result == 'success') }}
     needs: workspace
     runs-on: ${{ matrix.os }}
     strategy:
@@ -1554,7 +1631,7 @@ jobs:
   # sits well below the required lanes' standard.
   vscode:
     name: Full journeys · VS Code Copilot Chat · Linux
-    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    if: ${{ !inputs.onboarding_probe_only && (!cancelled() && needs.workspace.result == 'success') }}
     needs: workspace
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -1582,7 +1659,7 @@ jobs:
   # The managed lane is Linux-only; anthropic-mps covers Claude MPS on Windows.
   managed:
     name: Managed config · ${{ matrix.agent == 'claude' && 'Claude' || 'Codex' }}
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !inputs.onboarding_probe_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -1684,7 +1761,7 @@ jobs:
 
   managed-smart:
     name: Managed config · Codex · Smart routing
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !inputs.onboarding_probe_only && (!cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -1718,7 +1795,7 @@ jobs:
   # `managed` lane).
   managed-opencode:
     name: Managed OpenCode self-managed
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !inputs.onboarding_probe_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
@@ -1797,7 +1874,7 @@ jobs:
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Plan E2E CUJs
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !inputs.onboarding_probe_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -1836,6 +1913,7 @@ jobs:
       - *budget-check
 
   dedicated-cuj:
+    if: ${{ !inputs.onboarding_probe_only }}
     name: E2E CUJs · ${{ matrix.name }}
     # CUJ definitions: https://docs.google.com/document/d/1WKd1fdWD0Y4tAV1H9Si-SGx2UZFL7iZ2S3HtBjidmS0/edit?usp=drive_web&ouid=117446678071138243519
     # One runner per file: CUJs own separate workspaces but share machine-wide /etc agent settings.
@@ -1916,7 +1994,7 @@ jobs:
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Live shard coverage
-    if: ${{ !cancelled() && needs.full.result == 'success' && needs.full-codex-windows.result == 'success' && needs.anthropic-mps.result == 'success' && needs.dedicated-cuj.result == 'success' && needs.managed-smart.result == 'success' }}
+    if: ${{ !inputs.onboarding_probe_only && (!cancelled() && needs.full.result == 'success' && needs.full-codex-windows.result == 'success' && needs.anthropic-mps.result == 'success' && needs.dedicated-cuj.result == 'success' && needs.managed-smart.result == 'success') }}
     needs: [full, full-codex-windows, anthropic-mps, dedicated-cuj, managed-smart]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -2018,6 +2096,7 @@ jobs:
       - name: Require every integration job to pass
         env:
           RESULTS: ${{ toJSON(needs) }}
+          ONBOARDING_PROBE_ONLY: ${{ inputs.onboarding_probe_only }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
@@ -2027,11 +2106,12 @@ jobs:
           import json
           import os
           results = json.loads(os.environ["RESULTS"])
-          failed = [job for job, result in results.items()
-                    if result["result"] != "success"]
+          expected = ["cowork-inference-macos"] if os.environ["ONBOARDING_PROBE_ONLY"] == "true" else results
+          failed = [job for job in expected
+                    if job not in results or results[job]["result"] != "success"]
           if failed:
               raise SystemExit("Integration jobs did not pass: " + ", ".join(failed))
-          print("All integration jobs passed: " + ", ".join(results))
+          print("All integration jobs passed: " + ", ".join(expected))
           PY
 
       - *budget-check
@@ -2041,7 +2121,7 @@ jobs:
   codex-desktop-macos:
     name: Codex desktop inference · macOS
     # Model ledgers reject observed overlap with managed lanes.
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !inputs.onboarding_probe_only && (!cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -2131,7 +2211,7 @@ jobs:
   codex-desktop-windows:
     name: Codex desktop inference · Windows
     # Separate runners isolate app/config state; only inference quota is shared (ITPM 1.5M).
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !inputs.onboarding_probe_only && (!cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: windows-latest
     timeout-minutes: 30
     env:

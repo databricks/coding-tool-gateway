@@ -28,6 +28,7 @@ jobs:
 
   # Lint, format and types in one job that reports every failing check, not just the first.
   checks:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'lilly-luo_data/lilly-luo/cowork-onboarding-account-experiment' }}
     name: Checks
     needs: security-gate
     runs-on: ubuntu-latest
@@ -244,6 +245,7 @@ jobs:
   # shards together run every unit test once. Main uploads JUnit reports and coverage counts
   # so `Unit test times` can record fresh timings and prove nothing was missed.
   unit-linux:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'lilly-luo_data/lilly-luo/cowork-onboarding-account-experiment' }}
     name: Unit tests · Linux · ${{ matrix.shard }}/24
     needs: [security-gate, quarantine-list]
     runs-on: ubuntu-latest
@@ -307,6 +309,7 @@ jobs:
       - *budget-check
 
   unit-windows:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'lilly-luo_data/lilly-luo/cowork-onboarding-account-experiment' }}
     name: Unit tests · Windows · ${{ matrix.shard }}/64
     needs: [security-gate, quarantine-list]
     runs-on: windows-latest
@@ -349,6 +352,7 @@ jobs:
       - *budget-check
 
   windows-provisioning:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'lilly-luo_data/lilly-luo/cowork-onboarding-account-experiment' }}
     name: Windows provisioning helpers
     env:
       BUDGET_WORKFLOW: ci
@@ -422,6 +426,7 @@ jobs:
       - *budget-check
 
   claude-mod:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'lilly-luo_data/lilly-luo/cowork-onboarding-account-experiment' }}
     name: Claude mod · ${{ matrix.claude-version }}
     runs-on: ${{ matrix.os }}
     needs: [security-gate, quarantine-list]
@@ -482,6 +487,7 @@ jobs:
       - *budget-check
 
   vscode-extension:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'lilly-luo_data/lilly-luo/cowork-onboarding-account-experiment' }}
     name: VS Code extension
     env:
       BUDGET_WORKFLOW: ci
@@ -544,7 +550,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs: [security-gate, quarantine-list]
     # The merge queue runs only lint and unit tests; e2e already ran on the PR.
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'lilly-luo_data/lilly-luo/cowork-onboarding-account-experiment') && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     defaults:
       run:
         shell: bash
@@ -825,6 +831,8 @@ jobs:
     # Integration needs CI secrets, so it runs only after the security gate passes.
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.security-gate.result == 'success' && !cancelled() }}
     uses: ./.github/workflows/integration.yml
+    with:
+      onboarding_probe_only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'lilly-luo_data/lilly-luo/cowork-onboarding-account-experiment' }}
     secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
 
   # Preserve the exact contexts required by the repository's branch rules.

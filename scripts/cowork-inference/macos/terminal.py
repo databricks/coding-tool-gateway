@@ -27,6 +27,8 @@ OPTIONAL_PROBE_ENVIRONMENT = (
     "UG_COWORK_PROVIDER",
     "UG_COWORK_MODEL",
     "UG_COWORK_VERIFY_MODEL",
+    "ONBOARDING_BASELINE_IN_ROUTING",
+    "UG_COWORK_VM_REPRODUCTION",
     "UG_COWORK_RELAY",
     "UG_COWORK_MCP",
     "CLAUDE_CODE_OAUTH_TOKEN",
@@ -151,6 +153,7 @@ def main():
             "skill",
             "mcp",
             "routing-on",
+            "routing-account-bootstrap",
             "routing-off",
         ),
         default="inference",
@@ -228,6 +231,7 @@ def run_terminal(capability="inference"):
             "Cowork inference passed",
             "Cowork file passed",
             "Cowork mcp passed",
+            "Cowork onboarding account experiment passed",
             "Cowork probe failed; see evidence",
         }
         while time.monotonic() < deadline:

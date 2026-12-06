@@ -727,8 +727,11 @@ def test_managed_smart_overlap_keeps_model_guard_and_required_rollup():
     jobs = _integration_jobs()
     assert not re.search(r"(?m)^    needs:", jobs["managed-smart"])
     assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-macos"])
-    assert "if: ${{ !cancelled() && " in jobs["managed-smart"]
-    assert "if: ${{ !cancelled() && " in jobs["codex-desktop-macos"]
+    for name in ("managed-smart", "codex-desktop-macos"):
+        condition = re.search(r"(?m)^    if: (.+)$", jobs[name])
+        assert condition is not None
+        assert "!inputs.onboarding_probe_only" in condition[1]
+        assert "!cancelled()" in condition[1]
     assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-windows"])
     assert "max-parallel: 1" not in jobs["managed"]
     assert "managed-smart" in re.search(r"(?m)^    needs: (.*)$", jobs["cujs"]).group(1)
@@ -2651,7 +2654,11 @@ def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
 
     assert checkouts and caches
     for block in checkouts:
-        assert "ref: ${{ inputs.ref || github.sha }}" in block, block
+        if "ref: ${{ steps.comparison.outputs.ref }}" in block:
+            assert "if: ${{ inputs.onboarding_probe_only }}" in block
+            assert "path: .comparison-source" in block
+        else:
+            assert "ref: ${{ inputs.ref || github.sha }}" in block, block
         assert "persist-credentials: false" in block, block
     for block in caches:
         # `enable-cache: false` touches no cache at all, so it is fork-safe too;
@@ -2733,7 +2740,7 @@ def test_integration_ci_gate_requires_every_job(failed_job, job_result):
     results[failed_job]["result"] = job_result
     result = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(script.group(1))],
-        env={"RESULTS": json.dumps(results)},
+        env={"RESULTS": json.dumps(results), "ONBOARDING_PROBE_ONLY": "false"},
         capture_output=True,
         text=True,
         timeout=10,
@@ -2744,6 +2751,27 @@ def test_integration_ci_gate_requires_every_job(failed_job, job_result):
     else:
         assert result.returncode != 0
         assert f"Integration jobs did not pass: {failed_job}" in result.stderr
+
+
+def test_onboarding_probe_rollup_reports_only_the_selected_job():
+    workflow = Path(__file__).parent.parent / ".github/workflows/integration.yml"
+    gate = workflow.read_text().split("\n  cujs:\n", 1)[1]
+    script = re.search(r"          python3 - <<'PY'\n(.*?)          PY", gate, re.DOTALL)
+    assert script is not None
+    results = {
+        "cowork-inference-macos": {"result": "success"},
+        "cowork-inference-windows": {"result": "skipped"},
+        "full": {"result": "skipped"},
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script.group(1))],
+        env={"RESULTS": json.dumps(results), "ONBOARDING_PROBE_ONLY": "true"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "All integration jobs passed: cowork-inference-macos\n"
 
 
 def test_integration_suite_uses_only_public_process_boundaries():
@@ -2946,11 +2974,16 @@ def test_cowork_ci_permissions_and_required_gate(job_name):
     assert "github.event_name != 'merge_group'" in job
     condition = re.search(r"(?m)^    if: (.*)$", job)
     assert condition is not None
-    assert condition.group(1) == (
-        "${{ github.event_name != 'merge_group' && "
+    expected_condition = (
+        "${{ !inputs.onboarding_probe_only && (github.event_name != 'merge_group' && "
+        "(github.event_name != 'pull_request' || "
+        "github.event.pull_request.head.repo.full_name == github.repository)) }}"
+        if job_name == "cowork-inference-windows"
+        else "${{ github.event_name != 'merge_group' && "
         "(github.event_name != 'pull_request' || "
         "github.event.pull_request.head.repo.full_name == github.repository) }}"
     )
+    assert condition.group(1) == expected_condition
     assert "id-token:" not in job
     assert "continue-on-error:" not in job
     needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
@@ -2966,22 +2999,23 @@ def test_cowork_ci_permissions_and_required_gate(job_name):
 def test_cowork_ci_covers_each_claude_model_source(job_name):
     job = _integration_jobs()[job_name]
     assert "      fail-fast: false\n" in job
-    hosted = (
-        "            provider: ''\n            model: system.ai.claude-haiku-4-5\n"
-        "            relay: false\n"
-    )
-    relay = (
-        "            provider: main.ucode.ci_e2e_anthropic_relay_mps\n"
-        "            model: claude-haiku-4-5-20251001\n            relay: true\n"
-    )
-    legacy_anthropic = (
-        "            provider: main.ucode.ci_e2e_anthropic_nonrelay_mps\n"
-        "            model: claude-haiku-4-5-20251001\n            relay: false\n"
-    )
-    assert hosted in job
-    assert relay in job
     # Windows runs the non-relay service in the staging anthropic-mps lane instead.
-    assert (legacy_anthropic in job) is job_name.endswith("macos")
+    if job_name.endswith("macos"):
+        hosted = '"id":"databricks","name":"Databricks Hosted","provider":"","model":"system.ai.claude-haiku-4-5","relay":false'
+        relay = '"id":"anthropic-relay","name":"Anthropic relay MPS","provider":"main.ucode.ci_e2e_anthropic_relay_mps","model":"claude-haiku-4-5-20251001","relay":true'
+        legacy_anthropic = '"id":"anthropic","name":"Anthropic MPS","provider":"main.ucode.ci_e2e_anthropic_nonrelay_mps","model":"claude-haiku-4-5-20251001","relay":false'
+        assert hosted in job
+        assert relay in job
+        assert legacy_anthropic in job
+    else:
+        hosted = "            provider: ''\n            model: system.ai.claude-haiku-4-5\n            relay: false\n"
+        relay = (
+            "            provider: main.ucode.ci_e2e_anthropic_relay_mps\n"
+            "            model: claude-haiku-4-5-20251001\n            relay: true\n"
+        )
+        assert hosted in job
+        assert relay in job
+        assert "provider: main.ucode.ci_e2e_anthropic_nonrelay_mps" not in job
     for variable in ("PROVIDER", "MODEL", "RELAY"):
         assert f"      UG_COWORK_{variable}: ${{{{ matrix.source.{variable.lower()} }}}}\n" in job
     # Only the relay source receives the subscription token.
@@ -2998,7 +3032,12 @@ def test_cowork_ci_covers_each_claude_model_source(job_name):
 @pytest.mark.parametrize("job_name", ["cowork-inference-windows", "cowork-inference-macos"])
 def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     job = _integration_jobs()[job_name]
-    configure = job.index("      - name: Configure ")
+    configure_name = (
+        "Prepare and assert initial Cowork behavior"
+        if job_name.endswith("macos")
+        else "Configure Desktop with existing CI credentials"
+    )
+    configure = job.index(f"      - name: {configure_name}")
     assert job.index("databricks-cli-version: 1.17.0") < configure
     step = job.split("      - name: Assert Cowork MCP web search\n", 1)[1].split(
         "      - name: ", 1
@@ -3011,12 +3050,13 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     ) in step
     # `ug mcp add` and the connector proxy authenticate against the e2e workspace.
     if job_name.endswith("macos"):
-        inference = job.split("      - name: Configure and assert Cowork inference", 1)[1].split(
-            "      - name: ", 1
-        )[0]
+        inference = job.split("      - name: Prepare and assert initial Cowork behavior", 1)[
+            1
+        ].split("      - name: ", 1)[0]
         assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in inference
         assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in inference
-        assert "--capability 'inference-${{ matrix.check }}'" in job
+        assert '--capability "inference-$COWORK_CHECK"' in job
+        assert "COWORK_CHECK: ${{ matrix.check }}" in job
         assert "macos-cowork-evidence/mcp/result.json" in step
     else:
         assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in step
@@ -4116,7 +4156,10 @@ def test_desktop_and_basic_lanes_run_independently():
     assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-macos"])
     assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-windows"])
     for name in ("codex-desktop-macos", "codex-desktop-windows", "managed-smart"):
-        assert "    if: ${{ !cancelled() && " in jobs[name]
+        condition = _job_key(jobs[name], "if")
+        assert condition is not None
+        assert "!inputs.onboarding_probe_only" in condition
+        assert "!cancelled()" in condition
     assert "      max-parallel: 1\n" not in jobs["managed"]
 
 
@@ -4393,14 +4436,17 @@ def test_manual_integration_dispatch_keeps_every_lane_input():
 
 def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     job = _integration_jobs()["cowork-inference-macos"]
-    assert "        check: [file, skill, mcp]\n" in job
+    assert "matrix: >-\n" in job
+    assert "inputs.onboarding_probe_only &&" in job
+    assert '"check":["file","skill","mcp"]' in job
+    assert '"include":[{"check":"routing-on","source":{"id":"databricks"' in job
     # One leg per check dimension, named after both matrix axes per the
     # #1906 plain-name convention.
     assert (
         "name: Cowork desktop tasks · macOS · ${{ matrix.source.name }} · ${{ matrix.check }}\n"
         in job
     )
-    inference = job.index("      - name: Configure and assert Cowork inference")
+    inference = job.index("      - name: Prepare and assert initial Cowork behavior")
     assert (
         "timeout-minutes: ${{ (matrix.check == 'file' || matrix.check == 'mcp') && 38 || 19 }}"
         in job
@@ -4420,22 +4466,34 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         ) in step
         if capability in {"file", "mcp"}:
             assert f"macos-cowork-evidence/{capability}/result.json" in step
-            assert "--capability 'inference-${{ matrix.check }}'" in job
+            assert '--capability "inference-$COWORK_CHECK"' in job
+            assert "COWORK_CHECK: ${{ matrix.check }}" in job
         else:
             assert f"--capability {capability}\n" in step
         assert "timeout-minutes: 19" in step
-    assert job.count("scripts/cowork-inference/macos/terminal.py\n") == 1
+    assert job.count("scripts/cowork-inference/macos/terminal.py\n") == 2
     routing = job.split("      - name: Assert Cowork global Smart Routing\n", 1)[1].split(
         "      - name: ", 1
     )[0]
     assert "steps.cowork-inference.outcome == 'success'" in routing
     assert "matrix.check == 'routing-on' || matrix.check == 'routing-off'" in routing
     assert "cowork-smart-routing on" in routing
-    assert "--capability '${{ matrix.check }}'" in routing
+    assert "if: ${{ !cancelled() && !inputs.onboarding_probe_only" not in routing
+    assert "if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success'" in routing
+    assert '--capability "$COWORK_CHECK"' in routing
+    assert "COWORK_CHECK: ${{ matrix.check }}" in routing
+    assert (
+        "ONBOARDING_BASELINE_IN_ROUTING: ${{ inputs.onboarding_probe_only && env.UG_COWORK_VM_REPRODUCTION == 'onboarding' }}"
+        in routing
+    )
+    assert "1|3) echo 'ref=434e589751a2ccbb23663600aaf37bd8daa24420'" in job
+    assert "2|4) echo 'ref=54a98e8552b1f6b254c145766d4156d5e0983508'" in job
+    assert "UG_COWORK_VM_REPRODUCTION=interrupted" in job
+    assert "UG_COWORK_ROUTING_BOOTSTRAP=true" in job
+    assert "--capability routing-account-bootstrap" in job
+    assert "ONBOARDING_PROBE_ONLY: ${{ inputs.onboarding_probe_only }}" in job
     for mode in ("on", "off"):
-        assert (
-            f"- check: routing-{mode}\n            source:\n              id: databricks\n" in job
-        )
+        assert f'"check":"routing-{mode}"' in job
     restore = job.split("      - name: Restore Cowork MCP policy\n", 1)[1].split(
         "      - name: ", 1
     )[0]
@@ -4448,6 +4506,85 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     )
 
 
+def test_onboarding_probe_input_runs_only_hosted_cowork_after_security_gate():
+    ci = _workflow("ci.yml").split("\n  integration:\n", 1)[1].split("\n  required-tests:", 1)[0]
+    assert "needs: [security-gate, quarantine-list]" in ci
+    assert "onboarding_probe_only:" in ci
+    assert "head.repo.full_name == github.repository" in ci
+    assert "head.ref == 'lilly-luo_data/lilly-luo/cowork-onboarding-account-experiment'" in ci
+
+    jobs = _integration_jobs()
+    for name, body in jobs.items():
+        if name not in {"cowork-inference-macos", "cujs"}:
+            assert "!inputs.onboarding_probe_only" in _job_key(body, "if")
+
+    macos = jobs["cowork-inference-macos"]
+    matrix_literals = re.search(
+        r"(?ms)^      matrix: >-\s+\$\{\{ fromJSON\(\s*inputs\.onboarding_probe_only\s*&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\s*\)\s*\}\}",
+        macos,
+    )
+    assert matrix_literals is not None
+    probe_matrix, normal_matrix = map(json.loads, matrix_literals.groups())
+    assert probe_matrix["include"] == [
+        {
+            "check": "routing-on",
+            "source": {
+                "id": "databricks",
+                "name": "Databricks Hosted",
+                "provider": "",
+                "model": "system.ai.claude-haiku-4-5",
+                "relay": False,
+            },
+        }
+    ]
+    assert len(normal_matrix["check"]) == 3
+    assert len(normal_matrix["source"]) == 3
+    assert len(normal_matrix["include"]) == 4
+    assert '"check":"routing-on","source":{"id":"databricks"' in macos
+    initial = macos.split("      - name: Prepare and assert initial Cowork behavior", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "ONBOARDING_PROBE_ONLY: ${{ inputs.onboarding_probe_only }}" in initial
+    assert "--capability routing-account-bootstrap" in initial
+    assert "exit $?" in initial
+    assert "matrix.source.name" in macos
+
+    gate = jobs["cujs"]
+    assert "cowork-inference-macos" in gate
+    assert 'expected = ["cowork-inference-macos"]' in gate
+    assert 'results[job]["result"] != "success"' in gate
+
+
+def test_cowork_comparison_uses_exact_sources_and_pinned_build_dependencies():
+    job = _integration_jobs()["cowork-inference-macos"]
+    selector = job.split("      - name: Select comparison arm\n", 1)[1].split(
+        "      - uses: actions/checkout@", 1
+    )[0]
+    assert "1|3)" in selector and "434e589751a2ccbb23663600aaf37bd8daa24420" in selector
+    assert "2|4)" in selector and "54a98e8552b1f6b254c145766d4156d5e0983508" in selector
+    assert "Comparison is limited to two pairs" in selector
+    assert 'diff -qr ".comparison-source/$path" "$path"' in job
+    assert job.index("      - name: Use pinned comparison source") < job.index(
+        "      - name: Restore verified Claude app"
+    )
+    assert job.index("      - name: Use pinned comparison source") < job.index(
+        "      - name: Restore desktop runtime dependencies"
+    )
+    assert "git -C .comparison-source rev-parse HEAD" in job
+    for label in ("Python", "Node", "Desktop", "Claude CLI", "runtime"):
+        assert f"Require cached {label} for comparison" in job
+    assert "--no-index --no-deps --no-build-isolation" in job
+    assert "--index-url https://pypi-proxy.cloud.databricks.com/simple --require-hashes" in job
+    assert "--retries 0" in job
+    for label in (
+        "Install pinned Claude CLI",
+        "Initialize desktop runtime",
+        "Install desktop runtime dependencies",
+    ):
+        step = job.split(f"      - name: {label}\n", 1)[1].split("      - name: ", 1)[0]
+        assert "!inputs.onboarding_probe_only" in step
+
+
 def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     job = _integration_jobs()["cowork-inference-macos"]
     cli_restore = job.index("      - name: Restore pinned Claude CLI\n")
@@ -4457,7 +4594,7 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     runtime_install = job.index("      - name: Install desktop runtime dependencies\n")
     runtime_save = job.index("      - name: Save desktop runtime dependencies\n")
     checkout_install = job.index("      - name: Install UG checkout\n")
-    inference = job.index("      - name: Configure and assert Cowork inference")
+    inference = job.index("      - name: Prepare and assert initial Cowork behavior")
     assert cli_restore < cli_install < cli_save < inference
     assert runtime_restore < runtime_install < runtime_save < checkout_install < inference
     for name in ("Restore pinned Claude CLI", "Restore desktop runtime dependencies"):
@@ -4716,11 +4853,17 @@ def test_cowork_tasks_enable_expected_response_model_checks():
         assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in routing
     assert "UG_COWORK_VERIFY_MODEL: claude-haiku-4-5-20251001" in jobs["cowork-inference-staging"]
     macos = jobs["cowork-inference-macos"]
+    matrix_literals = re.search(
+        r"(?ms)^      matrix: >-\s+\$\{\{ fromJSON\(\s*inputs\.onboarding_probe_only\s*&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\s*\)\s*\}\}",
+        macos,
+    )
+    assert matrix_literals is not None
+    _, normal_matrix = map(json.loads, matrix_literals.groups())
+    file_models = {
+        entry["source"]["model"] for entry in normal_matrix["include"] if entry["check"] == "file"
+    }
     for model in ("system.ai.gpt-6-luna", "system.ai.glm-5-3-flash"):
-        entry = (
-            macos[: macos.index("    env:")].split("model: " + model)[0].rsplit("- check: ", 1)[1]
-        )
-        assert entry.startswith("file\n")
+        assert model in file_models
 
 
 def test_all_cowork_desktop_lanes_install_update_policy_before_launch():

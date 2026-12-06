@@ -212,6 +212,807 @@ def harness(monkeypatch, tmp_path):
     return SimpleNamespace(**modules, root=tmp_path)
 
 
+def _install_probe_runtime(harness, monkeypatch, events):
+    class App:
+        returncode = None
+
+        def terminate(self):
+            self.returncode = 0
+            events.append("stop-app")
+
+        def wait(self, **_kwargs):
+            return 0
+
+        def poll(self):
+            return self.returncode
+
+    def launch(_args, **kwargs):
+        events.append("launch-app")
+        kwargs["stdout"].write("native log\n")
+        return App()
+
+    def run(args, **_kwargs):
+        events.append(Path(args[0]).name)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(run=run, popen=launch),
+    )
+    monkeypatch.setattr(
+        harness.probe,
+        "sys",
+        SimpleNamespace(platform="darwin", executable=sys.executable, modules=sys.modules),
+    )
+    monkeypatch.setattr(harness.probe.Path, "home", lambda: harness.root)
+    monkeypatch.setattr(harness.probe.signal, "alarm", lambda *_args: 0, raising=False)
+    monkeypatch.setattr(harness.probe.signal, "SIGALRM", 14, raising=False)
+    monkeypatch.setattr(harness.probe.signal, "signal", lambda *_args: signal.SIG_DFL)
+
+
+def test_routing_account_probe_stops_before_tasks_when_account_is_absent(
+    harness, tasks, monkeypatch
+):
+    events = []
+    private = harness.root / "private"
+    private.mkdir(mode=0o700)
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    _install_probe_runtime(harness, monkeypatch, events)
+    monkeypatch.setattr(harness.probe, "configure", lambda: "Haiku")
+    monkeypatch.setattr(
+        harness.probe,
+        "wait_for",
+        lambda *_args, **_kwargs: json.dumps([["AXButton", "", "Get started", "", "", "1", "0"]]),
+    )
+    monkeypatch.setattr(
+        harness.probe,
+        "ui",
+        lambda *args, **_kwargs: "[]" if args == ("snapshot",) else events.append(args),
+    )
+    monkeypatch.setattr(harness.probe, "open_cowork", lambda: "cowork screen")
+    monkeypatch.setattr(tasks, "prepare_task", lambda *_args: pytest.fail("task prepared"))
+
+    assert harness.probe.main(private, harness.probe.ROUTING_ACCOUNT_BOOTSTRAP) == 1
+
+    report = json.loads(
+        (harness.probe.EVIDENCE / "routing-account-bootstrap/result.json").read_text()
+    )
+    assert report["experimentPassed"] is False
+    assert report["taskSubmitted"] is False
+    assert (
+        report["accountProbePhases"]["afterConfigurationBeforeLaunch"]["accountSettingsCount"] == 0
+    )
+    assert report["accountProbePhases"]["afterOnboarding"]["accountSettingsCount"] == 0
+    assert (
+        report["accountProbePhases"]["afterOnboardingAndCoworkNavigation"]["accountSettingsCount"]
+        == 0
+    )
+    assert "not_created_before_task" == report["accountOutcome"]
+    assert "Cowork account settings were not created before the first task" == report["error"]
+    assert not any("Start task" in str(event) or "Send message" in str(event) for event in events)
+
+
+@pytest.mark.parametrize("baseline_succeeds", [True, False])
+def test_onboarding_routing_launch_asserts_baseline_before_the_routed_task(
+    harness, tasks, monkeypatch, baseline_succeeds
+):
+    events = []
+    private = harness.root / "private"
+    private.mkdir(mode=0o700)
+    evidence = harness.probe.EVIDENCE
+    bootstrap_evidence = evidence / harness.probe.ROUTING_ACCOUNT_BOOTSTRAP
+    bootstrap_evidence.mkdir()
+    (bootstrap_evidence / "configuration.json").write_text(json.dumps({"label": "Hosted"}))
+    model = "system.ai.claude-sonnet-4-6"
+    profile = harness.root / harness.probe.DESKTOP_PROFILE
+    profile.parent.mkdir(parents=True)
+    profile.write_text(
+        json.dumps(
+            {
+                "inferenceModels": [
+                    {
+                        "name": harness.probe.desktop_model_id(model),
+                        "labelOverride": "Claude Sonnet 4.6",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr(harness.probe, "MODEL", model)
+    monkeypatch.setenv("ONBOARDING_BASELINE_IN_ROUTING", "true")
+    monkeypatch.setenv("UG_COWORK_VM_REPRODUCTION", "onboarding")
+    clock = iter(range(1000))
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None)
+    )
+    _install_probe_runtime(harness, monkeypatch, events)
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
+
+    new_task_calls = []
+
+    def new_task(desktop):
+        new_task_calls.append(desktop)
+        events.append(f"new-task-{len(new_task_calls)}")
+        return "new Cowork task"
+
+    def wait_for(labels, **_kwargs):
+        if labels == ("Claude responded: 48213", "Claude finished the response"):
+            events.append("baseline-response")
+            if not baseline_succeeds:
+                raise RuntimeError("baseline inference assertion failed")
+            return "baseline response snapshot"
+        return "new Cowork task snapshot"
+
+    def ui(*args, **_kwargs):
+        if args[0] == "type":
+            events.append("baseline-prompt")
+        elif args[:2] == ("click", "Start task"):
+            events.append("baseline-send")
+        return "[]"
+
+    def select_model(_snapshot, label):
+        assert label == "Claude Sonnet 4.6"
+        events.append("select-model")
+        return "Model: Claude Haiku 4.5"
+
+    def prepare_task(capability, _desktop):
+        assert capability == "routing-on"
+        events.append("prepare-routing-task")
+        return {
+            "capability": "routing",
+            "routingEnabled": True,
+            "prompt": "routing task",
+            "startedAfter": "2026-12-06T00:00:00+00:00",
+        }
+
+    def run_task(_desktop, task, report, _deadline):
+        assert task["capability"] == "routing"
+        events.append("run-routing-task")
+        vm_log = harness.root / harness.probe.VM_LOG
+        vm_log.parent.mkdir(parents=True, exist_ok=True)
+        vm_log.write_text(
+            "2026-12-06 02:00:00 [info] [VM:steps] guest_vsock_connect started\n"
+            "2026-12-06 02:00:40 [info] [VM:steps] guest_vsock_connect completed (40000ms)\n"
+            "2026-12-06 02:00:45 [info] [VM:steps] guest_ready completed (5000ms)\n"
+        )
+        report.update(responseAsserted=True, routingDisplayVerified=True)
+
+    monkeypatch.setattr(tasks, "new_task", new_task)
+    monkeypatch.setattr(tasks, "prepare_task", prepare_task)
+    monkeypatch.setattr(tasks, "run_task", run_task)
+    monkeypatch.setattr(tasks, "run_session_toggles", lambda *_: events.append("toggles"))
+    monkeypatch.setattr(tasks, "capture_sessions", lambda *_: None)
+    monkeypatch.setattr(harness.probe, "wait_for", wait_for)
+    monkeypatch.setattr(harness.probe, "ui", ui)
+    monkeypatch.setattr(harness.probe, "select_model", select_model)
+
+    result = harness.probe.main(private, "routing-on")
+    report = json.loads((evidence / "routing-on/result.json").read_text())
+
+    assert result == (0 if baseline_succeeds else 1)
+    assert report["baselineInferenceAsserted"] is baseline_succeeds
+    if baseline_succeeds:
+        assert report["baselineExpectedResponse"] == "48213"
+        assert report["baselineModelLabel"] == "Claude Sonnet 4.6"
+        assert report["responseAsserted"] and report["routingDisplayVerified"]
+        assert report["passed"] is True
+        assert len(new_task_calls) == 2
+        assert events.index("baseline-response") < events.index("new-task-2")
+        assert events.index("new-task-2") < events.index("run-routing-task")
+        assert events.index("run-routing-task") < events.index("toggles")
+        assert (evidence / "routing-on/baseline-response-ui.json").read_text()
+    else:
+        assert report["responseAsserted"] is False
+        assert report["passed"] is False
+        assert len(new_task_calls) == 1
+        assert "run-routing-task" not in events
+        assert "toggles" not in events
+
+
+@pytest.mark.parametrize("completes_during_cleanup", [False, True])
+def test_vm_reproduction_checks_preparation_through_cleanup(
+    harness, monkeypatch, completes_during_cleanup
+):
+    events = []
+    private = harness.root / "private"
+    private.mkdir()
+    _install_probe_runtime(harness, monkeypatch, events)
+    monkeypatch.setenv("UG_COWORK_VM_REPRODUCTION", "interrupted")
+    monkeypatch.setattr(harness.probe, "configure", lambda: "Haiku")
+    monkeypatch.setattr(harness.probe, "open_cowork", lambda: "[]")
+    monkeypatch.setattr(harness.probe, "select_model", lambda *_: "Haiku")
+    log = harness.root / harness.probe.VM_LOG
+    log.parent.mkdir(parents=True)
+
+    def wait_for(labels, **_kwargs):
+        if isinstance(labels, tuple) and "Claude responded: 48213" in labels:
+            log.write_text(
+                "2026-12-06 02:00:00 [info] [VM:steps] download_and_sdk_prepare started\n"
+            )
+        return "[]"
+
+    def ui(*args, **_kwargs):
+        if args == ("snapshot",) and completes_during_cleanup:
+            with log.open("a") as output:
+                output.write(
+                    "2026-12-06 02:00:01 [info] [VM:steps] download_and_sdk_prepare completed (1000ms)\n"
+                )
+        return "[]"
+
+    monkeypatch.setattr(harness.probe, "wait_for", wait_for)
+    monkeypatch.setattr(harness.probe, "ui", ui)
+    result = harness.probe.main(private)
+    report = json.loads((harness.probe.EVIDENCE / "result.json").read_text())
+    assert result == int(completes_during_cleanup)
+    assert report["responseAsserted"] is not completes_during_cleanup
+    assert "stop-app" in events
+    if completes_during_cleanup:
+        assert report["reproductionError"]
+    else:
+        assert report["vmReproductionPhases"]["preparation-before-stop"]["appExitCode"] is None
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "ready",
+        "stale",
+        "socket-only",
+        "missing",
+        "snapshot-timeout",
+        "cleanup-timeout",
+        "late-startup",
+        "no-shutdown",
+        "rotated",
+        "exited",
+    ],
+)
+def test_ready_before_stop_requires_full_current_startup_through_cleanup(
+    harness, monkeypatch, condition
+):
+    events = []
+    private = harness.root / "private"
+    private.mkdir()
+    _install_probe_runtime(harness, monkeypatch, events)
+    monkeypatch.setenv("UG_COWORK_VM_REPRODUCTION", "ready-before-stop")
+    monkeypatch.setattr(harness.probe, "configure", lambda: "Haiku")
+    monkeypatch.setattr(harness.probe, "open_cowork", lambda: "[]")
+    monkeypatch.setattr(harness.probe, "select_model", lambda *_: "Haiku")
+    clock = iter(range(5000))
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None)
+    )
+    log = harness.root / harness.probe.VM_LOG
+    log.parent.mkdir(parents=True)
+
+    def append(marker):
+        with log.open("a") as output:
+            output.write(f"2026-12-06 02:00:00 [info] {marker}\n")
+
+    if condition == "stale":
+        append("[VM:start] Startup complete")
+    launch = harness.probe.process.popen
+    app = None
+
+    def popen(*args, **kwargs):
+        nonlocal app
+        app = launch(*args, **kwargs)
+        terminate = app.terminate
+
+        def stop():
+            if condition == "cleanup-timeout":
+                append("[VM:start] Connection timeout after 60s")
+            if condition == "rotated":
+                log.unlink()
+            if condition == "late-startup":
+                append("[VM:start] Startup complete")
+            if condition != "no-shutdown":
+                append("[VM:shutdown] App quit, stopping VM")
+            terminate()
+
+        app.terminate = stop
+        return app
+
+    def wait_for(labels, **_kwargs):
+        if isinstance(labels, tuple) and "Claude responded: 48213" in labels:
+            if condition not in {"stale", "missing"}:
+                append("[VM:start] Beginning startup")
+                append("[VM:steps] guest_vsock_connect completed (1ms)")
+                append("[VM:steps] guest_ready completed (1ms)")
+                if condition not in {"socket-only", "late-startup"}:
+                    append("[VM:start] Startup complete")
+            if condition == "exited":
+                app.returncode = 1
+        return "[]"
+
+    def ui(*args, **_kwargs):
+        if args == ("snapshot",) and condition == "snapshot-timeout":
+            append("[VM:start] Connection timeout after 60s")
+        return "[]"
+
+    monkeypatch.setattr(harness.probe.process, "popen", popen)
+    monkeypatch.setattr(harness.probe, "wait_for", wait_for)
+    monkeypatch.setattr(harness.probe, "ui", ui)
+    result = harness.probe.main(private)
+    report = json.loads((harness.probe.EVIDENCE / "result.json").read_text())
+    assert result == (0 if condition == "ready" else 1)
+    assert report["responseAsserted"] is (condition == "ready")
+    assert "stop-app" in events
+    if condition == "ready":
+        phase = report["vmReproductionPhases"]["startup-before-stop"]
+        assert phase["startupState"] == "ready"
+        assert phase["appExitCode"] is None
+    else:
+        assert report.get("error") or report.get("reproductionError")
+
+
+@pytest.mark.parametrize("startup", ["not_observed", "starting", "ready", "task-failed"])
+def test_ready_after_routing_task_gates_second_launch_toggles(harness, tasks, monkeypatch, startup):
+    ready = startup == "ready"
+    task_failed = startup == "task-failed"
+    events = []
+    private = harness.root / "private"
+    private.mkdir()
+    _install_probe_runtime(harness, monkeypatch, events)
+    monkeypatch.setenv("UG_COWORK_VM_REPRODUCTION", "ready-before-stop")
+    monkeypatch.delenv("ONBOARDING_BASELINE_IN_ROUTING", raising=False)
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
+    (harness.probe.EVIDENCE / "configuration.json").write_text('{"label": "Haiku"}')
+    profile = harness.root / harness.probe.DESKTOP_PROFILE
+    profile.parent.mkdir(parents=True)
+    profile.write_text("{}")
+    monkeypatch.setattr(harness.probe, "configured_model_label", lambda _: "Haiku")
+    clock = iter(range(5000))
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None)
+    )
+    log = harness.root / harness.probe.VM_LOG
+    log.parent.mkdir(parents=True)
+    log.write_text("2026-12-06 01:00:00 [info] [VM:start] Startup complete\n")
+    monkeypatch.setattr(tasks, "prepare_task", lambda *_: {"capability": "routing"})
+    monkeypatch.setattr(tasks, "new_task", lambda *_: events.append("new-task") or "[]")
+    monkeypatch.setattr(tasks, "capture_sessions", lambda *_: None)
+    monkeypatch.setattr(harness.probe, "ui", lambda *_: "[]")
+    wait_for_phase = harness.probe.wait_for_vm_phase
+
+    def observe_phase(*args, **kwargs):
+        if args[4] == "startup-after-routing-task":
+            assert "routing-task-success" in events
+            events.append("startup-gate")
+        return wait_for_phase(*args, **kwargs)
+
+    monkeypatch.setattr(harness.probe, "wait_for_vm_phase", observe_phase)
+
+    def select_model(*_):
+        events.append("select-model")
+        return "Haiku"
+
+    def run_task(_desktop, _task, report, _deadline):
+        events.append("routing-task-submitted")
+        report.update(submitted=True, passed=not task_failed, responseAsserted=not task_failed)
+        if not task_failed and startup == "starting":
+            with log.open("a") as output:
+                output.write("2026-12-06 02:00:00 [info] [VM:start] Beginning startup\n")
+        if ready:
+            with log.open("a") as output:
+                for marker in [
+                    "[VM:steps] guest_vsock_connect started",
+                    "[VM:steps] guest_vsock_connect completed (1ms)",
+                    "[VM:steps] guest_ready completed (1ms)",
+                    "[VM:start] Startup complete",
+                ]:
+                    output.write(f"2026-12-06 02:00:00 [info] {marker}\n")
+        if not task_failed:
+            events.append("routing-task-success")
+
+    monkeypatch.setattr(harness.probe, "select_model", select_model)
+    monkeypatch.setattr(tasks, "run_task", run_task)
+    monkeypatch.setattr(tasks, "run_session_toggles", lambda *_: events.append("toggles"))
+    result = harness.probe.main(private, "routing-on")
+    report = json.loads((harness.probe.EVIDENCE / "routing-on/result.json").read_text())
+    assert result == (0 if ready else 1)
+    assert events.count("routing-task-submitted") == 1
+    assert ("routing-task-success" in events) is not task_failed
+    assert report["submitted"]
+    assert ("toggles" in events) is ready
+    assert "stop-app" in events
+    assert "baselineInferenceAsserted" not in report
+    if ready:
+        assert (
+            events.index("new-task")
+            < events.index("select-model")
+            < events.index("routing-task-submitted")
+            < events.index("routing-task-success")
+            < events.index("startup-gate")
+            < events.index("toggles")
+        )
+    elif task_failed:
+        assert "startup-after-routing-task" not in report.get("vmReproductionPhases", {})
+        assert "Routing task did not succeed" in report["error"]
+        assert "startup-gate" not in events
+        assert "toggles" not in events
+    else:
+        assert (
+            report["vmReproductionPhases"]["startup-after-routing-task"]["startupState"] == startup
+        )
+        assert "startup-after-routing-task" in report["error"]
+        assert "startup-gate" in events
+        assert "toggles" not in events
+
+
+def test_routing_account_probe_records_phase_counts_and_allowlisted_vm_events(
+    harness, tasks, monkeypatch
+):
+    events = []
+    private = harness.root / "private"
+    private.mkdir(mode=0o700)
+    account = tasks.session_root() / "org/account/cowork_account_settings.json"
+    account.parent.mkdir(parents=True)
+    vm_log = harness.root / harness.probe.VM_LOG
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    _install_probe_runtime(harness, monkeypatch, events)
+    monkeypatch.setattr(harness.probe, "configure", lambda: "Haiku")
+    monkeypatch.setattr(
+        harness.probe,
+        "wait_for",
+        lambda *_args, **_kwargs: json.dumps([["AXButton", "", "Get started", "", "", "1", "0"]]),
+    )
+    monkeypatch.setattr(
+        harness.probe,
+        "ui",
+        lambda *args, **_kwargs: "[]" if args == ("snapshot",) else events.append(args),
+    )
+
+    def open_cowork():
+        account.write_text("account contents must not be read")
+        vm_log.parent.mkdir(parents=True, exist_ok=True)
+        vm_log.write_text(
+            "2026-12-06 01:02:03 [info] [VM:start] Beginning startup\n"
+            "2026-12-06 01:02:04 [info] [VM:steps] download_and_sdk_prepare started\n"
+            "2026-12-06 01:02:05 [info] rootfs.img not found, downloading...\n"
+            "2026-12-06 01:02:06 [info] [cache] Decompressing rootfs.img\n"
+            "2026-12-06 01:02:07 [info] [VM:steps] vm_boot completed (458ms)\n"
+            "2026-12-06 01:02:08 [info] [VM:steps] guest_vsock_connect started\n"
+            "2026-12-06 01:02:04 [info] private account contents\n"
+        )
+        return "cowork screen"
+
+    monkeypatch.setattr(harness.probe, "open_cowork", open_cowork)
+    monkeypatch.setattr(tasks, "prepare_task", lambda *_args: pytest.fail("task prepared"))
+
+    assert harness.probe.main(private, harness.probe.ROUTING_ACCOUNT_BOOTSTRAP) == 0
+
+    report_text = (harness.probe.EVIDENCE / "routing-account-bootstrap/result.json").read_text()
+    report = json.loads(report_text)
+    assert report["experimentPassed"] is True
+    assert report["accountConditionPassed"] is True
+    assert report["taskSubmitted"] is False
+    assert (
+        report["accountProbePhases"]["afterConfigurationBeforeLaunch"]["accountSettingsCount"] == 0
+    )
+    assert report["accountProbePhases"]["afterOnboarding"]["accountSettingsCount"] == 0
+    phase = report["accountProbePhases"]["afterOnboardingAndCoworkNavigation"]
+    assert phase["accountSettingsCount"] == 1
+    assert phase["vmEvents"]["status"] == "available"
+    assert phase["vmEvents"]["events"] == [
+        {"at": "2026-12-06 01:02:03", "event": "vm_start_beginning"},
+        {"at": "2026-12-06 01:02:04", "event": "download_and_sdk_prepare_started"},
+        {"at": "2026-12-06 01:02:05", "event": "rootfs_download_started"},
+        {"at": "2026-12-06 01:02:06", "event": "rootfs_decompress_started"},
+        {"at": "2026-12-06 01:02:07", "event": "vm_boot_completed"},
+        {"at": "2026-12-06 01:02:08", "event": "guest_vsock_connect_started"},
+    ]
+    assert report["vmEventsAfterCleanup"]["status"] == "available"
+    assert report["vmTimelineStatus"] == "incomplete"
+    assert report["vmHypothesisEvidence"]["status"] == "incomplete"
+    assert "account outcome is independent" in report["vmHypothesisEvidence"]["note"].lower()
+    assert "account contents must not be read" not in report_text
+    assert "private account contents" not in report_text
+    assert "Start task" not in str(events)
+
+
+def test_vm_event_summary_ignores_stale_prefix_and_marks_rotated_or_missing_logs(
+    harness, monkeypatch
+):
+    log = harness.root / "cowork_vm_node.log"
+    log.write_text("2026-12-06 01:00:00 [info] [VM:start] Beginning startup\n")
+    checkpoint = harness.probe.vm_log_checkpoint(log)
+    with log.open("a") as output:
+        output.write("2026-12-06 01:01:00 [info] [VM:steps] vm_boot started\n")
+
+    summary = harness.probe.vm_event_summary(log, checkpoint)
+    assert summary["status"] == "available"
+    assert summary["events"] == [{"at": "2026-12-06 01:01:00", "event": "vm_boot_started"}]
+
+    log.write_text("2026-12-06 01:02:00 [info] [VM:start] Startup complete\n")
+    assert harness.probe.vm_event_summary(log, checkpoint)["status"] == "rotated"
+    assert (
+        harness.probe.vm_event_summary(harness.root / "missing.log", checkpoint)["status"]
+        == "missing"
+    )
+
+    monkeypatch.setattr(harness.probe, "VM_LOG_MAX_BYTES", 16)
+    assert harness.probe.vm_log_checkpoint(log)["status"] == "too_large_at_checkpoint"
+
+
+@pytest.mark.parametrize(
+    ("phase", "markers", "error"),
+    [
+        ("preparation-before-stop", ["download_and_sdk_prepare started"], None),
+        (
+            "preparation-before-stop",
+            ["download_and_sdk_prepare started", "download_and_sdk_prepare completed (1ms)"],
+            "already completed",
+        ),
+        ("connection-before-toggles", ["guest_vsock_connect started"], None),
+        (
+            "connection-after-toggles",
+            [
+                "guest_vsock_connect started",
+                "guest_vsock_connect completed (40850ms)",
+                "guest_ready completed (5000ms)",
+            ],
+            None,
+        ),
+        ("connection-after-toggles", ["guest_vsock_connect started"], "did not reach"),
+        (
+            "connection-after-toggles",
+            [
+                "guest_vsock_connect completed (1ms)",
+                "[VM:start] Auto-reinstalling workspace after startup failure",
+            ],
+            "startup failed",
+        ),
+        ("connection-after-toggles", ["[VM:start] Connection timeout after 60s"], "startup failed"),
+    ],
+)
+def test_vm_reproduction_requires_current_launch_phase(harness, monkeypatch, phase, markers, error):
+    log = harness.root / "vm.log"
+    log.write_text("2026-12-06 01:00:00 [info] [VM:steps] guest_vsock_connect completed (1ms)\n")
+    checkpoint = harness.probe.vm_log_checkpoint(log)
+    with log.open("a") as output:
+        for marker in markers:
+            output.write(f"2026-12-06 02:00:00 [info] [VM:steps] {marker}\n")
+    # Simulate elapsed time without sleeping; the log parser and phase checks stay real.
+    ticks = iter(range(100))
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: next(ticks), sleep=lambda _: None)
+    )
+    report = {}
+    app = SimpleNamespace(poll=lambda: None)
+    if error:
+        with pytest.raises(RuntimeError, match=error):
+            harness.probe.wait_for_vm_phase(log, checkpoint, app, report, phase, timeout=3)
+    else:
+        harness.probe.wait_for_vm_phase(log, checkpoint, app, report, phase, timeout=3)
+    saved = json.loads((harness.probe.EVIDENCE / "vm-reproduction.json").read_text())
+    assert saved == report["vmReproductionPhases"]
+    assert all(
+        event["at"].startswith("2026-12-06 02") for event in saved[phase]["timeline"]["events"]
+    )
+
+
+@pytest.mark.parametrize("times_out", [False, True])
+def test_vm_reproduction_observes_native_timeout_window_after_connection(
+    harness, monkeypatch, times_out
+):
+    log = harness.root / "vm.log"
+    checkpoint = harness.probe.vm_log_checkpoint(log)
+    log.write_text(
+        "2026-12-06 02:00:00 [info] [VM:steps] guest_vsock_connect started\n"
+        "2026-12-06 02:00:40 [info] [VM:steps] guest_vsock_connect completed (40000ms)\n"
+        "2026-12-06 02:00:45 [info] [VM:steps] guest_ready completed (5000ms)\n"
+    )
+    now = [0]
+
+    def sleep(seconds):
+        now[0] += seconds
+        if times_out and now[0] == 60:
+            with log.open("a") as output:
+                output.write(
+                    "2026-12-06 02:01:00 [error] [VM:start] Connection timeout after 60s\n"
+                )
+
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+    )
+    app = SimpleNamespace(poll=lambda: None)
+    report = {}
+    if times_out:
+        with pytest.raises(RuntimeError, match="startup failed"):
+            harness.probe.wait_for_vm_phase(
+                log, checkpoint, app, report, "connection-after-toggles", not_before=75
+            )
+        assert now[0] == 60
+    else:
+        harness.probe.wait_for_vm_phase(
+            log, checkpoint, app, report, "connection-after-toggles", not_before=75
+        )
+        assert now[0] == 75
+
+
+@pytest.mark.parametrize("condition", ["missing", "rotated", "exited"])
+def test_vm_reproduction_rejects_unknown_health(harness, monkeypatch, condition):
+    log = harness.root / "vm.log"
+    log.write_text("old log\n")
+    checkpoint = harness.probe.vm_log_checkpoint(log)
+    if condition == "missing":
+        log.unlink()
+    else:
+        log.write_text(
+            "2026-12-06 02:00:00 [info] [VM:steps] guest_vsock_connect completed (1ms)\n"
+        )
+    ticks = iter(range(100))
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: next(ticks), sleep=lambda _: None)
+    )
+    report = {}
+    app = SimpleNamespace(poll=lambda: 0 if condition == "exited" else None)
+    with pytest.raises(RuntimeError):
+        harness.probe.wait_for_vm_phase(
+            log, checkpoint, app, report, "connection-after-toggles", timeout=3
+        )
+    assert (harness.probe.EVIDENCE / "vm-reproduction.json").exists()
+
+
+def test_routing_account_probe_rejects_account_created_during_configure(
+    harness, tasks, monkeypatch
+):
+    events = []
+    private = harness.root / "private"
+    private.mkdir(mode=0o700)
+    account = tasks.session_root() / "org/account/cowork_account_settings.json"
+    account.parent.mkdir(parents=True)
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    _install_probe_runtime(harness, monkeypatch, events)
+
+    def configure():
+        account.write_text("account contents must not be read")
+        return "Haiku"
+
+    monkeypatch.setattr(harness.probe, "configure", configure)
+    monkeypatch.setattr(tasks, "prepare_task", lambda *_args: pytest.fail("task prepared"))
+
+    assert harness.probe.main(private, harness.probe.ROUTING_ACCOUNT_BOOTSTRAP) == 1
+
+    report_text = (harness.probe.EVIDENCE / "routing-account-bootstrap/result.json").read_text()
+    report = json.loads(report_text)
+    assert report["accountOutcome"] == "account_present_before_desktop_launch"
+    assert (
+        report["accountProbePhases"]["afterConfigurationBeforeLaunch"]["accountSettingsCount"] == 1
+    )
+    assert "launch-app" not in events
+    assert "account contents must not be read" not in report_text
+
+
+def test_routing_account_probe_keeps_missing_vm_timeline_separate_from_account_result(
+    harness, tasks, monkeypatch
+):
+    events = []
+    private = harness.root / "private"
+    private.mkdir(mode=0o700)
+    account = tasks.session_root() / "org/account/cowork_account_settings.json"
+    account.parent.mkdir(parents=True)
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    _install_probe_runtime(harness, monkeypatch, events)
+    monkeypatch.setattr(harness.probe, "configure", lambda: "Haiku")
+    monkeypatch.setattr(
+        harness.probe,
+        "wait_for",
+        lambda *_args, **_kwargs: json.dumps([["AXButton", "", "Get started", "", "", "1", "0"]]),
+    )
+    monkeypatch.setattr(
+        harness.probe,
+        "ui",
+        lambda *args, **_kwargs: "[]" if args == ("snapshot",) else events.append(args),
+    )
+
+    def open_cowork():
+        account.write_text("account contents must not be read")
+        return "cowork screen"
+
+    monkeypatch.setattr(harness.probe, "open_cowork", open_cowork)
+    monkeypatch.setattr(tasks, "prepare_task", lambda *_args: pytest.fail("task prepared"))
+
+    assert harness.probe.main(private, harness.probe.ROUTING_ACCOUNT_BOOTSTRAP) == 0
+
+    report = json.loads(
+        (harness.probe.EVIDENCE / "routing-account-bootstrap/result.json").read_text()
+    )
+    assert report["accountConditionPassed"] is True
+    assert report["experimentPassed"] is True
+    assert report["accountOutcome"] == "created_before_task"
+    assert report["vmTimelineStatus"] == "incomplete"
+    assert report["vmHypothesisEvidence"]["status"] == "incomplete"
+    assert (
+        "startup may not have begun or the log may be unavailable"
+        in report["vmHypothesisEvidence"]["note"]
+    )
+    assert report["taskSubmitted"] is False
+
+
+@pytest.mark.parametrize(
+    "failure", ["post_account", "capture", "log", "missing_log", "screenshot", "cleanup"]
+)
+def test_routing_account_probe_does_not_pass_after_required_evidence_errors(
+    harness, tasks, monkeypatch, capsys, failure
+):
+    events = []
+    private = harness.root / "private"
+    private.mkdir(mode=0o700)
+    account = tasks.session_root() / "org/account/cowork_account_settings.json"
+    account.parent.mkdir(parents=True)
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    _install_probe_runtime(harness, monkeypatch, events)
+    monkeypatch.setattr(harness.probe, "configure", lambda: "Haiku")
+    monkeypatch.setattr(
+        harness.probe,
+        "wait_for",
+        lambda *_args, **_kwargs: json.dumps([["AXButton", "", "Get started", "", "", "1", "0"]]),
+    )
+
+    def ui(*args, **_kwargs):
+        if failure == "capture" and args == ("snapshot",):
+            raise RuntimeError("capture failed")
+        return "[]" if args == ("snapshot",) else events.append(args)
+
+    monkeypatch.setattr(harness.probe, "ui", ui)
+
+    def open_cowork():
+        account.write_text("account contents must not be read")
+        if failure == "missing_log":
+            (private / "native.log").unlink()
+        return "cowork screen"
+
+    monkeypatch.setattr(harness.probe, "open_cowork", open_cowork)
+    monkeypatch.setattr(tasks, "prepare_task", lambda *_args: pytest.fail("task prepared"))
+    original_save = harness.probe.save
+
+    def save(name, contents):
+        if failure == "post_account" and name == "cowork-ui.json":
+            raise OSError("post-account report capture failed")
+        if failure == "log" and name == "native.log":
+            raise OSError("native log capture failed")
+        original_save(name, contents)
+
+    monkeypatch.setattr(harness.probe, "save", save)
+    original_run = harness.probe.process.run
+
+    def run(args, **kwargs):
+        if failure == "screenshot" and Path(args[0]).name == "screencapture":
+            return subprocess.CompletedProcess(args, 1)
+        return original_run(args, **kwargs)
+
+    monkeypatch.setattr(harness.probe.process, "run", run)
+    if failure == "cleanup":
+        monkeypatch.setattr(
+            harness.probe,
+            "stop_app",
+            lambda _app: (_ for _ in ()).throw(RuntimeError("Desktop cleanup failed")),
+        )
+
+    assert harness.probe.main(private, harness.probe.ROUTING_ACCOUNT_BOOTSTRAP) == 1
+
+    report = json.loads(
+        (harness.probe.EVIDENCE / "routing-account-bootstrap/result.json").read_text()
+    )
+    assert report["accountConditionPassed"] is True
+    assert report["experimentPassed"] is False
+    expected_error = {
+        "post_account": "error",
+        "capture": "captureError",
+        "log": "logError",
+        "missing_log": "logError",
+        "screenshot": "screenshotError",
+        "cleanup": "cleanupError",
+    }[failure]
+    assert report.get(expected_error)
+    assert "Cowork onboarding account experiment passed" not in capsys.readouterr().out
+
+
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
 @pytest.mark.parametrize(
     "failure",
@@ -1243,6 +2044,8 @@ def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, rela
         "GITHUB_SHA": "a" * 40,
         "GITHUB_SERVER_URL": "https://github.com",
         "GITHUB_REPOSITORY": "databricks/unity-gateway",
+        "ONBOARDING_BASELINE_IN_ROUTING": "true",
+        "UG_COWORK_VM_REPRODUCTION": "interrupted",
     }
     if expected_model is not None:
         source["UG_COWORK_VERIFY_MODEL"] = expected_model

@@ -652,7 +652,22 @@ def test_every_integration_matrix_variant_has_a_budget():
         ("cowork-inference-windows", "Windows"),
         ("cowork-inference-macos", "macOS"),
     ):
-        sources = re.findall(r"(?m)^            name: (.+)$", jobs[job])
+        if job == "cowork-inference-macos":
+            matrix_literals = re.search(
+                r"(?ms)^      matrix: >-\s+\$\{\{ fromJSON\(\s*inputs\.onboarding_probe_only\s*&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\s*\)\s*\}\}",
+                jobs[job],
+            )
+            assert matrix_literals is not None
+            sources = {
+                source.get("budget_name") or source["name"]
+                for encoded in matrix_literals.groups()
+                for source in (
+                    [*json.loads(encoded).get("source", [])]
+                    + [entry["source"] for entry in json.loads(encoded).get("include", [])]
+                )
+            }
+        else:
+            sources = set(re.findall(r"(?m)^            name: (.+)$", jobs[job]))
         expected[job] = {f"Cowork desktop tasks · {platform} · {name}" for name in sources}
     for job, names in expected.items():
         assert names, job

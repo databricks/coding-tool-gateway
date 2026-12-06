@@ -537,8 +537,14 @@ installed UG through its CLI, and asserts a completed exact-answer task through 
 Accessibility for each model source: Databricks Hosted, the Anthropic MPS, and the
 Anthropic relay MPS (see `scripts/cowork-inference/README.md`). Both jobs block the
 integration gate. Each macOS model source has three parallel matrix legs: inference then
-file read, inference then skill execution, and inference then MCP web search. First-launch
-onboarding and the skill task's account directory stay on the same runner; each leg uploads
+file read, inference then skill execution, and inference then MCP web search. A temporary
+`onboarding_probe_only` input used by the experiment branch restricts integration to the
+Hosted routing-on leg plus its roll-up gate. The selected variant controls first-launch
+task submission and VM synchronization; see the three temporary VM variants below.
+The current variant requires full startup before the first shutdown and before the
+second app's routing inference. Regular integration runs retain the
+full matrix and existing routing journey. The skill
+task's account directory stays on the same runner; each leg uploads
 separate evidence and retains its source's blocking time budget. Contract coverage in
 `test_integration_contract.py` checks the capability matrix and inference prerequisite;
 these local contracts do not establish a live macOS pass. Apple Silicon, Code-tab, MCP
@@ -558,6 +564,11 @@ removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capt
 and graceful timeout termination of a real isolated subprocess. Denied process-group signals
 are tolerated only after bounded inspection finds no live members; live groups, failed
 inspection and malformed output still fail cleanup without changing the probe result.
+Routing-on account-bootstrap component cases verify phase-by-phase account counts without
+submitting a task and check that allowlisted VM markers exclude pre-checkpoint log data.
+They also verify that missing VM timeline evidence is reported separately from the account
+outcome and that capture, log, cleanup, or post-account exceptions prevent an experiment pass.
+These component checks do not establish native account creation or guest readiness.
 Component tests also cover
 transient OAuth and PAT-revocation retries, bounded bearer-command deadlines, and
 fail-closed authentication errors. `test_integration_runner.py` covers the CI OAuth
@@ -2975,3 +2986,38 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+### Temporary VM failure reproduction (#2164)
+
+The current comparison runs the pinned interrupted reproducer and extracted fix on serial fresh runners. The selected commit supplies the complete runtime and task harness; the workflow remains from the test PR. The fix validator reports each startup-to-shutdown interval and does not treat a short observation as a full 60-second window.
+
+Earlier experiment variants:
+
+- `interrupted`: original baseline task, then require current-launch preparation
+  started but incomplete through the first Desktop shutdown.
+- `onboarding`: account-only first launch without a task, then baseline inference
+  and routing in the configured second app.
+- `ready-before-stop`: original baseline task, then wait up to 300 seconds for the
+  current launch's full `[VM:start] Startup complete` before the first shutdown.
+  Recheck after captures immediately before stopping, and require full startup
+  before the cleanup shutdown marker with no startup failure through cleanup.
+  In the second configured app, navigate to a new task and select the model, submit
+  the routing task once, and require its success plus current-launch full startup
+  before session toggles or logs commands. The startup evidence is recorded as
+  `startup-after-routing-task`. No second baseline or hidden warmup task is submitted.
+  If the routing task fails, or startup does not complete after it succeeds, the
+  variant fails within the existing budget.
+
+All variants retain the routing task and session toggles. The second app requires
+socket connection and guest readiness and observes at least 75 seconds after
+connection-start detection before cleanup. Socket or guest readiness alone cannot
+satisfy either full-startup gate. Existing 900-second probe and CI deadlines remain;
+there is no added relaunch or task replay.
+
+`vm-reproduction.json` and the result report retain current-launch allowlisted events,
+app exit status, and whether startup is unobserved, starting, or ready. Missing,
+rotated, or truncated required evidence, app exit, failure, or a missed phase fails
+the relevant gate and still cleans up. Component lifecycle tests cover stale startup,
+partial readiness, capture/cleanup races, and second-launch submission gating.
+Native CI must validate the selected variant; a successful run is not causality or
+prevention proof. No VM fault is injected.

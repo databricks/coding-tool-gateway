@@ -185,10 +185,13 @@ inference task, disable routing, and complete another delegated task. Windows us
 `test-task.ps1 -Capability routing`, followed by `-RoutingDisabled`; macOS runs
 `routing-on` and `routing-off` in separate matrix legs. Both select
 Sonnet 4.6 as the parent through the native model picker and toggle routing through
-installed `ug cowork-smart-routing` commands. Each macOS leg first opens Desktop to
-create its native account, then configures routing and reopens Desktop. The off leg
-enables then disables routing before its second launch; the on leg additionally checks
-off/on toggles within the same task. Their evidence is separate.
+installed `ug cowork-smart-routing` commands. The macOS off leg first opens Desktop to
+create its native account, then enables and disables routing before its second launch.
+Regular routing-on integration runs retain their existing inference and routing task
+assertions. A temporary `onboarding_probe_only` workflow input narrows the experiment
+branch to the Hosted routing-on leg. Its selected VM synchronization variant controls
+first-launch onboarding/task submission and startup gates; see the three variants below.
+All retain the configured second app's routing-display and same-task toggle assertions.
 
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,
@@ -353,3 +356,38 @@ model labels, and rejection of partial, incorrect, or unfinished responses. Comp
 tests cover launch, cleanup, and evidence-write failures, plus graceful termination of
 a real isolated subprocess.
 These checks do not replace running the native macOS job.
+
+### Temporary VM failure reproduction (#2164)
+
+The current comparison runs the pinned interrupted reproducer and extracted fix on serial fresh runners. The selected commit supplies the complete runtime and task harness; the workflow remains from the test PR. The fix validator reports each startup-to-shutdown interval and does not treat a short observation as a full 60-second window.
+
+Earlier experiment variants:
+
+- `interrupted`: original baseline task, then require current-launch preparation
+  started but incomplete through the first Desktop shutdown.
+- `onboarding`: account-only first launch without a task, then baseline inference
+  and routing in the configured second app.
+- `ready-before-stop`: original baseline task, then wait up to 300 seconds for the
+  current launch's full `[VM:start] Startup complete` before the first shutdown.
+  Recheck after captures immediately before stopping, and require full startup
+  before the cleanup shutdown marker with no startup failure through cleanup.
+  In the second configured app, navigate to a new task and select the model, submit
+  the routing task once, and require its success plus current-launch full startup
+  before session toggles or logs commands. The startup evidence is recorded as
+  `startup-after-routing-task`. No second baseline or hidden warmup task is submitted.
+  If the routing task fails, or startup does not complete after it succeeds, the
+  variant fails within the existing budget.
+
+All variants retain the routing task and session toggles. The second app requires
+socket connection and guest readiness and observes at least 75 seconds after
+connection-start detection before cleanup. Socket or guest readiness alone cannot
+satisfy either full-startup gate. Existing 900-second probe and CI deadlines remain;
+there is no added relaunch or task replay.
+
+`vm-reproduction.json` and the result report retain current-launch allowlisted events,
+app exit status, and whether startup is unobserved, starting, or ready. Missing,
+rotated, or truncated required evidence, app exit, failure, or a missed phase fails
+the relevant gate and still cleans up. Component lifecycle tests cover stale startup,
+partial readiness, capture/cleanup races, and second-launch submission gating.
+Native CI must validate the selected variant; a successful run is not causality or
+prevention proof. No VM fault is injected.
