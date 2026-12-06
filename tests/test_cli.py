@@ -10540,7 +10540,9 @@ class TestConfigureSharedStateCopilotCatalog:
 
     WS = "https://copilot.databricks.com"
 
-    def _configure(self, monkeypatch, *, listed, saved=None, previous_ws=None, dest_saved=None):
+    def _configure(
+        self, monkeypatch, *, listed, saved=None, previous_ws=None, dest_saved=None, uc_listed=True
+    ):
         import ucode.cli as cli_mod
         import ucode.databricks as db_mod
 
@@ -10554,14 +10556,15 @@ class TestConfigureSharedStateCopilotCatalog:
             cli_mod, "load_full_state", lambda: {"workspaces": {self.WS: dest_block}}
         )
         if listed is not None:
-            db_mod._MODEL_SERVICES_CACHE[self.WS] = [db_mod.ModelServiceEntry(m) for m in listed]
+            entries = [db_mod.ModelServiceEntry(m) for m in listed]
+            db_mod._MODEL_SERVICES_CACHE[self.WS] = (entries, uc_listed)
         reason = None if listed else "HTTP 503"
         sonnet = "system.ai.claude-sonnet-4-6"
         monkeypatch.setattr(
             cli_mod,
             "discover_model_services_with_status",
             lambda w, t: (
-                ModelServicesDiscoveryResult({"sonnet": sonnet}, [], [], [], True, None)
+                ModelServicesDiscoveryResult({"sonnet": sonnet}, [], [], [], uc_listed, None)
                 if listed
                 else ModelServicesDiscoveryResult({}, [], [], [], False, reason)
             ),
@@ -10613,6 +10616,20 @@ class TestConfigureSharedStateCopilotCatalog:
             "system.ai.gpt-6-luna",
         ]
         assert state["copilot_catalog"]["limits"] == {"system.ai.gpt-6-luna": [922_000, 128_000]}
+
+    def test_partial_walk_saves_the_page_one_models(self, monkeypatch):
+        # A page that fails after page one leaves the models already listed cached,
+        # so Copilot keeps them even though the walk did not complete.
+        state = self._configure(
+            monkeypatch,
+            listed=["system.ai.claude-sonnet-4-6", "system.ai.gpt-5-4"],
+            uc_listed=False,
+        )
+
+        assert state["copilot_catalog"]["models"] == [
+            "system.ai.claude-sonnet-4-6",
+            "system.ai.gpt-5-4",
+        ]
 
     def test_failed_listing_keeps_the_saved_catalog(self, monkeypatch, capsys):
         saved = {"models": ["system.ai.gpt-5-4"], "discovered_at": "2026-10-01T00:00:00+00:00"}

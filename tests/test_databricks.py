@@ -797,6 +797,38 @@ class TestDiscoverModelServices:
         assert result.reason is None
         assert result.listed is False
 
+    def test_partial_walk_is_cached_with_its_completion_flag(self, monkeypatch):
+        # Copilot's catalog reads the cache without a request, so the page-one
+        # entries must be cached; the flag keeps the walk from looking completed.
+        calls = {"n": 0}
+
+        def fake_get(url, token, timeout=10):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return (
+                    {
+                        "model_services": [_model_service("system.ai.gpt-5")],
+                        "next_page_token": "page-2",
+                    },
+                    None,
+                )
+            return None, "HTTP 500 Internal Server Error"
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        listing = db_mod._list_model_service_entries_with_status(WS, "token")
+
+        assert listing.listed is False
+        assert db_mod.cached_model_service_entries(WS) == listing.entries
+
+        calls_before = calls["n"]
+        cached = db_mod._list_model_service_entries_with_status(WS, "token")
+
+        assert cached.entries == listing.entries
+        assert cached.listed is False
+        assert cached.reason is None
+        assert calls["n"] == calls_before  # the cached partial walk is not re-walked
+
     def test_with_status_counts_an_empty_listing_as_listed(self, monkeypatch):
         monkeypatch.setattr(
             db_mod, "_http_get_json", lambda url, token, timeout=10: ({"model_services": []}, None)

@@ -2880,13 +2880,15 @@ def _get_model_services_page(
     return payload, reason
 
 
-# Successful model-service listings for this process, keyed by workspace. The listing is a paginated
-# walk of the whole metastore catalog, and several callers want different views of the same result
-# (`discover_model_services` buckets it per family, `discover_claude_models_unbucketed` keeps the raw
-# Claude ids), so a single `ucode setup` run would otherwise page it twice. Cached per process, not
-# persisted: a long-lived process is not a thing here, and a new model appearing mid-command is not
-# worth a second walk. Failures are never cached, so a transient error still retries.
-_MODEL_SERVICES_CACHE: dict[str, list[ModelServiceEntry]] = {}
+# Model-service listings for this process, keyed by workspace, stored as (entries, listed). The
+# listing is a paginated walk of the whole metastore catalog, and several callers want different
+# views of the same result (`discover_model_services` buckets it per family,
+# `discover_claude_models_unbucketed` keeps the raw Claude ids), so a single `ucode setup` run
+# would otherwise page it twice. Cached per process, not persisted: a long-lived process is not
+# a thing here, and a new model appearing mid-command is not worth a second walk. A partial walk
+# is cached with its completion flag; a walk that collected nothing is never cached, so a
+# transient error still retries.
+_MODEL_SERVICES_CACHE: dict[str, tuple[list[ModelServiceEntry], bool]] = {}
 
 # Same idea for the Model Provider Service listing (a different endpoint). It is workspace-wide and
 # filtered per agent afterwards, so `ucode setup` would otherwise re-list it once per MPS-capable
@@ -2896,9 +2898,12 @@ _MODEL_PROVIDER_SERVICES_CACHE: dict[tuple[str, str], list[dict]] = {}
 
 
 def cached_model_service_entries(workspace: str) -> list[ModelServiceEntry] | None:
-    """The model services this process already listed for ``workspace``, without a request."""
+    """The model services this process already listed for ``workspace``, without a request.
+
+    Answers even when the cached walk was partial: the entries were really listed, so
+    callers like Copilot's catalog can use them."""
     cached = _MODEL_SERVICES_CACHE.get(workspace)
-    return list(cached) if cached is not None else None
+    return list(cached[0]) if cached is not None else None
 
 
 def clear_model_services_cache() -> None:
@@ -2999,7 +3004,7 @@ def _list_model_service_entries_with_status(
     if use_cache:
         cached = _MODEL_SERVICES_CACHE.get(workspace)
         if cached is not None:
-            return ModelServiceListing(list(cached), None, True)
+            return ModelServiceListing(list(cached[0]), None, cached[1])
 
     origin = workspace_origin(workspace)
     entries: dict[str, ModelServiceEntry] = {}
@@ -3063,10 +3068,8 @@ def _list_model_service_entries_with_status(
 
     sorted_entries = [entries[model_id] for model_id in sorted(entries)]
     if sorted_entries:
-        # Only a completed walk is cached: a partial one must not later surface from
-        # the cache as a listing that completed.
-        if use_cache and completed:
-            _MODEL_SERVICES_CACHE[workspace] = list(sorted_entries)
+        if use_cache:
+            _MODEL_SERVICES_CACHE[workspace] = (list(sorted_entries), completed)
         return ModelServiceListing(sorted_entries, None, completed)
     return ModelServiceListing(
         [], last_reason or "model-services listing returned no models", completed
