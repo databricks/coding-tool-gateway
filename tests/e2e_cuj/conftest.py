@@ -29,6 +29,7 @@ def pytest_configure(config):
     install_if_enabled()
     # The confcutdir excludes the root conftest, so load the CI quarantine plugin here.
     config.pluginmanager.import_plugin("tests.quarantine")
+    config.pluginmanager.import_plugin("tests.retry_budget")
 
 
 def _scrubbed(error: DatabricksError) -> RuntimeError:

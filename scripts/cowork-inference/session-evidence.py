@@ -10,6 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import unquote_plus, urlparse
 
+from ucode.agents.desktop.claude_config import PROFILE_ID
+
 DATABRICKS_HOSTS = {"databricks.com", "www.databricks.com"}
 
 
@@ -158,30 +160,33 @@ def matches_task_prompt(records, task):
     )
 
 
-def response_model_identity(model):
-    if not isinstance(model, str) or not model:
-        return None
-    model = model.removeprefix("system.ai.")
-    if model.startswith("claude-"):
-        model = re.sub(r"-\d{8}$", "", model)
-    model = re.sub(r"(?<=\d)\.(?=\d)", "-", model)
-    return {"glm-5-3-flash-on-sp-v1": "glm-5-3-flash"}.get(model, model)
-
-
-def routed_model_identity(model):
-    """Compare an offered gateway alias with what the child's transcript reports.
-
-    Aliases decode to their gateway id; a hosted model's outer context hint is not
-    part of its name, and non-Claude backends may report a deployment spelling.
-    Custom-service brackets stay inside the decoded name, matching the product
-    decoder.
-    """
+def model_keyword(model):
+    if not isinstance(model, str):
+        return ""
     from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 
-    model = unwrap_anthropic_gateway_model(model, hosted_only=False)
+    model = unwrap_anthropic_gateway_model(model, hosted_only=False).casefold()
     if model.startswith("system.ai."):
-        model = model.removesuffix("[1m]").removesuffix("[200k]")
-    return response_model_identity(model)
+        model = model.removeprefix("system.ai.").removesuffix("[1m]").removesuffix("[200k]")
+    return re.sub(r"(?<=\d)\.(?=\d)", "-", model)
+
+
+def response_matches_model(response, expected, candidates):
+    # This matters especially for OSS models that Cowork filters out: the lane must
+    # not pass after silently running a different model.
+    response = model_keyword(response)
+    expected = model_keyword(expected)
+    known = {model_keyword(candidate) for candidate in candidates}
+    if not expected or expected not in known:
+        return False
+    matched = {
+        name
+        for name in known
+        if name and re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", response)
+    }
+    return expected in matched and not any(
+        name.startswith(expected + "-") for name in matched if name != expected
+    )
 
 
 def evaluate(records, task):
@@ -209,14 +214,19 @@ def evaluate(records, task):
             for message in messages
             if message.get("role") == "assistant" and message.get("model") != "<synthetic>"
         ]
-        if not assistant_models or any(
-            response_model_identity(model) != response_model_identity(expected_model)
+        if not completed_reply(model_replies(messages)):
+            return {
+                "status": "failed",
+                "error": "No completed non-empty native assistant reply",
+                "assistantModels": assistant_models,
+            }
+        if any(
+            not response_matches_model(model, expected_model, task.get("candidates", []))
             for model in assistant_models
         ):
             return {
                 "status": "failed",
-                "error": "Native assistant model differs from the requested model",
-                "expectedModel": expected_model,
+                "error": "Native assistant response does not match the pinned model",
                 "assistantModels": assistant_models,
             }
     blocks = [block for message in messages for block in content_blocks(message.get("content"))]
@@ -329,8 +339,7 @@ def completed_reply(replies):
 
 
 def evaluate_routing(records, children, decisions, task):
-    # Only inference success and routing structure are asserted; reply wording, and whether the
-    # parent or child chose to Read the file, are model behavior and are deliberately unchecked.
+    # Reply wording is model behavior; routing evidence requires completed inference and delegation.
     if error := first_api_error(records):
         return {"status": "failed", "error": f"Parent inference call failed: {error}"}
     messages = [row["message"] for row in records if isinstance(row.get("message"), dict)]
@@ -339,8 +348,9 @@ def evaluate_routing(records, children, decisions, task):
         return {"status": "pending"}
     failure = {"status": "failed"}
     models = {message["model"] for message in replies}
-    if models != {task["parentModel"]}:
-        return {**failure, "error": "Parent model changed during subagent routing"}
+    parent_model = task["parentModel"]
+    if any(not response_matches_model(model, parent_model, task["candidates"]) for model in models):
+        return {**failure, "error": "Parent response does not match the expected model"}
     calls = {
         block["id"]: block
         for message in messages
@@ -373,7 +383,9 @@ def evaluate_routing(records, children, decisions, task):
     completed = {
         tool_id: receipt
         for tool_id, receipt in receipts.items()
-        if receipt.get("status") == "completed" and tool_id not in incomplete
+        if receipt.get("status") == "completed"
+        and tool_id in delegation_results
+        and tool_id not in incomplete
     }
     if not completed:
         return {**failure, "error": "No completed native delegation receipt"}
@@ -394,6 +406,8 @@ def evaluate_routing(records, children, decisions, task):
         tool_id = decision.get("tool_use_id")
         if tool_id not in calls or decision.get("selected_model") not in task["candidates"]:
             return {**failure, "error": "Routing decision does not match a completed offered route"}
+        if decision.get("requested_model") != decision["selected_model"]:
+            return {**failure, "error": "UG requested model differs from the selected route"}
         call_prompt = calls[tool_id].get("input", {}).get("prompt", "")
         digest = hashlib.sha256(call_prompt.encode()).hexdigest()
         if decision.get("prompt", {}).get("sha256") != digest:
@@ -428,19 +442,16 @@ def evaluate_routing(records, children, decisions, task):
             receipt.get("resolvedModel"),
         )
         assistant = model_replies(row.get("message", {}) for row in rows)
-        # Only an offered alias is normalized; a plain model id must match exactly.
-        offered_alias = expected_model.startswith("anthropic-aigw-")
-        if not assistant or any(
-            (message.get("model") != expected_model)
-            if not offered_alias
-            else (
-                routed_model_identity(message.get("model")) != routed_model_identity(expected_model)
-            )
-            for message in assistant
-        ):
-            return {**failure, "error": "Child transcript differs from resolved model"}
         if not completed_reply(assistant):
             return {**failure, "error": "Child has no completed non-empty assistant reply"}
+        if any(
+            not response_matches_model(message.get("model"), expected_model, task["candidates"])
+            for message in assistant
+        ):
+            return {
+                **failure,
+                "error": "Child response does not match the selected model",
+            }
         child_models.append(expected_model)
     return {
         "status": "passed",
@@ -473,6 +484,19 @@ def transcript_checkpoint(path):
 
 def inspect_sessions(root, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
+    if task.get("expectedModel") and not task.get("candidates"):
+        profile = root.parent / "configLibrary" / f"{PROFILE_ID}.json"
+        try:
+            inventory = json.loads(profile.read_text(encoding="utf-8-sig"))["inferenceModels"]
+            candidates = [entry["name"] for entry in inventory]
+            if not candidates or any(not isinstance(name, str) or not name for name in candidates):
+                raise ValueError("invalid model inventory")
+        except (OSError, ValueError, TypeError, KeyError):
+            return {
+                "status": "failed",
+                "error": "UG Desktop model inventory is missing or unreadable",
+            }
+        task = {**task, "candidates": candidates}
     paths = []
     for path in root.glob("**/projects/session/*.jsonl"):
         try:

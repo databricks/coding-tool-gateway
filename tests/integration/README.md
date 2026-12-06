@@ -1,5 +1,9 @@
 # Integration tests
 
+Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
+loaded from the workflow revision. The integration container installs the CLI in its image
+because host tools do not enter containers.
+
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
@@ -32,7 +36,10 @@ with zero model turns. This journey passed on Intel macOS / Desktop 7.37095.0 in
 including visible logs while off and after re-enabling routing.
 That run used boxed text. Current Markdown tables and detail fields have reader/native-host
 coverage, including rendering recorded Markdown/math punctuation literally and omitting internal validation diagnostics;
-fresh Desktop UI verification of the new presentation is pending.
+fresh Desktop UI verification of the new presentation is pending. macOS local-command checks
+decode HTML entities in the Markdown transcript before comparing visible text. Component
+regressions cover escaped context hints and model punctuation in both native transcript formats,
+including rejection of wrong models and unexpected inference; they are not live Desktop tests.
 Component coverage verifies bounded prompt previews in Cowork list and detail views,
 with the same preview-only history and JSON details as Claude Code and Codex.
 
@@ -44,16 +51,23 @@ cover a status write overlapping CLI disable and invalid controls disabling both
 and recipe attribution. The native process check
 asserts actual parent and fresh-child Messages bodies across on/off/on against controlled
 upstream responses, including the parent continuation after each child. It is not live
-gateway inference. The macOS routing-on task now adds same-task `/smart-router off` and
-`on` phases with exact hidden-file and child/model assertions. Checkpoints exclude earlier
+gateway inference. The macOS routing-on task also runs same-task `/smart-router off` and
+`on` phases with completed delegated inference and child/model assertions. Checkpoints exclude earlier
 turns while still rejecting any new routing decision during the off phase. Usage-table correlation is performed separately against the live workspace,
 distinguishing primary model requests from auxiliary calls sharing their request IDs.
+
+Every prepared macOS/Windows task prefixes its fixture prompt with a fresh nonce and records
+the full prompt in `task.json`. The shared evidence reader matches that native user prompt;
+recent metadata writes cannot select an older task with a different nonce. The existing mtime
+candidate filter remains, without native prompt timestamp requirements. Component checks cover
+stale rejection and fresh pending/completed sessions, not a new native Desktop pass.
 
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
 same-task recovery refuses duplicate Recents titles. Component checks cover returning through
-Recents and failure before input if the original task is unavailable or ambiguous. This does not
-establish fresh macOS UI coverage.
+Recents and failure before input if the original task is unavailable or ambiguous. An exact
+window/process matcher distinguishes kinds, covers bare and AX-annotated errors, and rejects
+unrelated errors. This does not establish fresh macOS UI coverage.
 
 Claude Desktop's shared macOS and Windows CI installers disable automatic updates through
 the documented managed policy before any launch, preserving other policy values and
@@ -70,7 +84,7 @@ permission-review guards, denied calls, failed selections and unchanged assignme
 The server-review header expectation requires task and model only, with no routing reason.
 The macOS probe requires each selected model in a routed activity label, accepting
 the shortened model name without `system.ai.` and requiring no reason. This is additional to
-strict child-model, hidden-file and disabled-control assertions. Native display
+child-model, completion and disabled-control assertions. Native display
 validation passed on Intel macOS 15.7.9 / Desktop 4.23118.0:
 [run 46646653513](https://github.com/databricks/unity-gateway/actions/runs/46646653513).
 Desktop 7.37095.0 / agent 2.1.331 on Intel macOS 15.7.9 passed model-only labels
@@ -81,28 +95,34 @@ The Windows Cowork hosted-model lane runs one on-then-off journey using
 `test-task.ps1 -Capability routing` followed by `-RoutingDisabled`, with Sonnet 4.6
 selected through the native picker as the parent for both tasks. The picker scrolls
 offscreen model options into view before activation. Setup enables/disables routing through the installed
-`ug cowork-smart-routing` command, and tasks run through the real Desktop UI. A child
-must read a hidden file and return its exact value in a completed child turn; the parent
-must return the same exact value and must not use Read on the file itself. Enabled evidence correlates each recorded
-classifier decision's assignment digest and tool-use ID with native completion receipts
-and child transcript models; file-read and correct final-answer proof must come from a
-child matched to a routing decision, and the parent model stays unchanged. Explicitly failed or
-incomplete extra delegations cannot supply proof and do not invalidate a successful reader;
-every decision still requires a valid assignment and offered model, and completed children
-retain all model/result checks. Pending results retain child transcript paths and routing
-history for timeout artifacts. macOS activity capture tolerates partial transcript records.
-The disabled phase requires the same completed file task with no routing decision or UG routing role
+`ug cowork-smart-routing` command, and tasks run through the real Desktop UI. The parent
+delegates a simple greeting; the parent and child must complete inference, but no particular
+answer or file read is required. Enabled evidence correlates each recorded classifier decision's
+assignment digest and tool-use ID with native completion receipts and child transcript models;
+the parent model stays unchanged. Explicitly failed or incomplete extra delegations cannot
+supply proof and do not invalidate a successful child; every decision still requires a valid
+assignment and offered model, and completed children retain all model/result checks. Pending
+results retain child transcript paths and routing history for timeout artifacts. macOS activity
+capture tolerates partial transcript records. The disabled phase requires the same completed task
+with no routing decision or UG routing role
 in either the call or native receipt. Artifacts retain parent/child transcripts,
-decision details, UI snapshots and configuration output. The macOS hosted-model file leg
-runs the same on-then-off journey through `macos/terminal.py --capability routing-on`
-followed by `routing-off`, selecting Sonnet 4.6 in the native picker. Both platforms restart
-Desktop between baseline workspace-control phases and retain separate evidence. The macOS
-routing-on leg additionally verifies off/on within the same task without a restart.
+decision details, UI snapshots and configuration output. The macOS hosted-model routing-on
+and routing-off legs each bootstrap a native account, configure routing, then restart Desktop
+and select Sonnet 4.6. The off leg runs the on then off configuration commands before its
+second launch; the live on and off checks are on separate runners. The routing-on leg also
+verifies off/on within the same task without a restart. Each new leg retains the existing
+per-job budget, so splitting adds bootstrap work and increases aggregate permitted CI time.
 Wait conditions, elapsed time and redacted observations appear in CI logs and
 `wait-state.json`; pending session details and failed toggle-phase results remain in evidence.
 Recent Desktop logs are captured for routing failures too; unreadable logs do not fail a task.
-Upload remains `if: always()`; these diagnostics do not retry tasks, extend deadlines or
-establish a new live pass.
+Window lookup errors also retain bounded operation, timestamp and AX status metadata, with no UI
+text. A native empty-window event was captured in [CI](https://github.com/databricks/unity-gateway/actions/runs/47527098577);
+native AX-error capture remains unverified. Upload remains `if: always()`; these diagnostics do
+not retry tasks or extend deadlines.
+The shared macOS UI helper accepts a stale Show sidebar AXPress (`-25202`) only when
+an enabled Hide sidebar button proves expansion, without replaying the press. Both
+onboarding and new-task component checks cover this transition and fatal negative
+controls; native recovery remains unverified.
 Folder selection handles the recent-folder menu with the existing macOS pointer driver,
 selecting an exact matching path or opening the native dialog for another folder.
 Native on/off verification passed
@@ -165,7 +185,9 @@ launch flag, and terminal config isolation. Native checks must verify badge colo
 and ON/OFF text; OFF stays visible, matching Claude's persistent hint. See the
 [footer validation steps](../../docs/codex-smart-router-statusline.md). A native
 footer or resource read alone does not establish gateway inference or routed-child
-coverage. Windows native footer rendering remains untested.
+coverage. The TUI harness recognizes both the older prompt layout and Codex 0.174.0's
+input divider, while still requiring the model/directory footer before sending input.
+Windows native footer rendering remains untested.
 
 Component checks preserve routing feature overrides when the remote TUI forwards
 its footer configuration to the app-server. Live validation must still confirm a
@@ -188,7 +210,13 @@ recognition still needs validation. CUJ1 requires `prefer1m: true` on its hinted
 component checks also require it in local profiles and MDM policy. Native verification that
 Desktop shows a single 1M picker row remains outstanding. Native GPT/OSS inference and parent/child
 model correlation require the real Desktop runner checks; component passes do not establish them.
-Native file/skill evidence accepts dotted provider versions while rejecting other model identities.
+Cowork selection evidence follows the CLI hook contract in `test_ug_smart_routing_hooks.py`:
+UG's recorded `requested_model` must equal `selected_model`, with a matching completed native
+receipt. All explicit tasks, routing parents and routed children use the same response-keyword
+and catalog-variant guard, including dated/provider-prefixed Claude replies. No model-specific
+constants or branches remain. Missing/unreadable explicit-task catalogs fail clearly. Component
+checks cover both profile layouts, completed replies, correlated tool results and errors; they
+do not establish new live coverage.
 
 CUJ7's `test_ug_claude_saved_provider_smart_routing` and
 `test_ug_codex_saved_provider_smart_routing` configure a saved provider in the unmanaged
@@ -340,7 +368,8 @@ trigger reads. Missing/unreadable log behavior is covered through the CLI tests;
 direct-reader case and UUID failure injection were removed.
 
 Windows and macOS Cowork desktop coverage, installation detection, and required
-integration gating are documented in the [main test guide](../README.md).
+integration gating are documented in the [main test guide](../README.md). Both platforms'
+routing tasks use delegated inference without a file or a fixed answer.
 `../test_macos_cowork_harness.py` separately covers bounded Accessibility retries,
 ambiguous model labels, private logs, explicit expected-model forwarding through Terminal,
 and launch/timeout/cleanup/evidence-write failures. Forwarding checks cover present and absent
@@ -349,7 +378,9 @@ Malformed UTF-8 in diagnostic transcript copies does not lose the result report;
 session capture errors remain separate. Shared transcript-parser component tests reject
 malformed tool inputs, paths, and IDs without crashing or accepting invalid evidence.
 Navigation checks cover both Cowork and Claude task layouts, sidebar auto-opening,
-and failure when any required task control is missing.
+and failure when any required task control is missing. Completed task routing-live and response
+snapshots recover once after a recorded VM reinstall without resubmitting; pending tasks and unrelated UI
+errors remain failures.
 Those component tests control native boundaries and use an isolated subprocess for
 termination checks; they do not replace the native desktop inference jobs. Cleanup checks
 cover denied signals for vanished/zombie-only groups, rejection of live members, and
@@ -361,8 +392,14 @@ even if the file case fails. The native macOS job runs three parallel legs per m
 source: inference followed by exactly one of file, skill, or MCP web search. Inference
 completes first-launch onboarding on each runner and creates the account directory
 needed by the skill task. Each leg keeps signed Desktop verification, isolated evidence,
-PAT revocation, and the existing blocking source budget. Workflow contracts are local
+PAT revocation, and the existing blocking source budget. PAT creation retries only DNS
+resolution failures, at most three attempts; ambiguous request/response failures remain
+fatal. Component checks cover recovery/exhaustion, not a live resolver outage. Workflow contracts are local
 checks, not live macOS validation.
+The file and MCP legs keep Desktop open between inference and the capability task, with
+separate results and evidence. The MCP leg applies its temporary search policy before
+the first launch and restores it after Desktop exits. Skill and global routing checks
+still need a native account before their plugin changes, then start Desktop afresh.
 The file/skill assertions require real native tool results and completed answers;
 UC skill downloads remain uncovered. All capability checks remain blocking. The job
 budget includes task timeouts and artifact collection; CLI stderr is logged separately
@@ -2125,12 +2162,17 @@ The **CI** workflow calls **Integration** on ready pull requests and hourly/manu
 starting alongside unit tests and the existing agent e2e shards. Integration has
 no dependency on agent e2e; a failure there does not prevent integration from running.
 The final required `e2e` check waits for both suites and requires both to succeed.
-On pull requests, integration jobs enforce the unchanged run and total limits in
+On pull requests, integration jobs enforce the run and total limits in
 `.github/ci-time-budgets.json` against existing JUnit suite durations plus timed non-pytest
 assertion steps, including post-suite version checks recorded in `versions.json`. Package/agent installation and interpreter bootstrap are outside pytest
 work. Checkout, setup, artifact uploads and between-step runner stalls are outside this clock. Setup time
 and setup-limit overruns remain visible separately; setup overruns produce notices.
 Test-work overruns fail every integration job.
+The isolated pytest suites load `tests.retry_budget` to mark actual retries in JUnit.
+Only a job with that marker receives twice the configured run and total allowance,
+once regardless of retry count; both attempts and retry delays remain timed. Jobs without
+retries retain the configured limits. Existing job timeouts, setup limits, and non-pytest
+budgets (including Cowork desktop tasks) are unchanged.
 A PR changing `uv.lock` or `pyproject.toml` receives a notice instead.
 Live shard coverage reports each artifact-download interval in the job summary to distinguish
 storage delays from other setup work.
@@ -2976,6 +3018,8 @@ and native color recording are required for live savings evidence; the ordinary
 routing journeys alone do not establish it. See the
 [footer guide](../../docs/codex-smart-router-statusline.md#savings-estimate).
 Component collector cleanup joins the worker before fixture-owned accounting closes.
+Footer polling tolerates transient Windows read-sharing errors within the existing four-second
+deadline; persistent permissions and invalid JSON remain failures. Thread/value checks share one snapshot.
 The selected-credential catalog component case controls its clock; the separate
 deadline case still verifies lookup suppression after the shared budget expires.
 
@@ -3059,3 +3103,13 @@ no native credential-export support is required. Lifecycle and native-settings/p
 checks are component-level only; schema relay configuration retains unrelated requirements.
 Component checks also cover token, discovery and validation failures preserving an installed
 Desktop relay and its authentication settings, followed by a successful configure retry.
+
+The macOS Cowork harness records follow-up navigation, composer readiness/focus, input and
+command snapshot/Send boundaries in its timing artifact. Component coverage is in
+`../test_macos_cowork_harness.py`; timing and reduced Accessibility traversal still require
+a native macOS run to establish a speed improvement.
+
+macOS Cowork local-command component cases cover window loss after a validated receipt during
+a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
+reopen is bounded to once without command replay; invalid output, inference, unrelated errors
+and repeated loss still fail. Native macOS verification is outstanding.

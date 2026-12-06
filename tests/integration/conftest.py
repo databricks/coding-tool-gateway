@@ -34,6 +34,7 @@ def pytest_configure(config):
 
     install_if_enabled()
     config.pluginmanager.import_plugin("tests.quarantine")
+    config.pluginmanager.import_plugin("tests.retry_budget")
 
 
 @pytest.fixture

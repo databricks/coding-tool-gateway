@@ -639,21 +639,61 @@ def test_isolated_sessions_capture_proxy_diagnostics(tmp_path, monkeypatch):
 def test_integration_ci_pins_a_skills_capable_databricks_cli():
     from ucode.databricks import SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION
 
-    setup_blocks = []
-    for path, step_indent, field_indent in (
-        (WORKFLOW, "      ", "        "),
-        # The shared live steps install the CLI one indent shallower.
-        (LIVE_STEPS, "    ", "      "),
+    action = (
+        Path(__file__).parent.parent / ".github/actions/setup-test-tools/action.yml"
+    ).read_text()
+    assert "uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a" in action
+    assert "version: ${{ inputs.databricks-cli-version }}" in action
+    versions = re.findall(
+        r"(?m)^ +databricks-cli-version: (\d+)\.(\d+)\.(\d+)\s*$",
+        WORKFLOW.read_text() + LIVE_STEPS.read_text(),
+    )
+    assert versions
+    assert all(
+        tuple(map(int, version)) >= SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION for version in versions
+    )
+    assert 'cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"' in action
+    assert "retry-max-time = 60" in action
+    assert "if: ${{ inputs.node == 'true' }}" in action
+    assert "if: ${{ inputs.uv == 'true' }}" in action
+    assert "if: ${{ inputs.databricks-cli-version != '' }}" in action
+    assert "node-version: ${{ inputs.node-version }}" in action
+    assert "cache: ${{ inputs.node-cache }}" in action
+    assert "cache-dependency-path: ${{ inputs.node-cache-dependency-path }}" in action
+    ci = (WORKFLOW.parent / "ci.yml").read_text()
+    assert "node-cache: npm" in ci
+    assert "node-cache-dependency-path: vscode-extension/package-lock.json" in ci
+    assert "version: ${{ inputs.uv-version }}" in action
+    assert "enable-cache: ${{ inputs.uv-enable-cache }}" in action
+    assert "continue-on-error" not in action
+
+
+def test_live_host_lanes_use_shared_databricks_cli_setup():
+    jobs = _integration_jobs()
+    setup = "- uses: ./.ug-ci-trusted/.github/actions/setup-test-tools"
+    for name in (
+        "cowork-inference-windows",
+        "cowork-inference-macos",
+        "cowork-inference-staging",
+        "headless-windows",
+        "managed",
+        "managed-opencode",
+        "dedicated-cuj",
+        "codex-desktop-macos",
+        "codex-desktop-windows",
     ):
-        setup_blocks += re.findall(
-            rf"(?m)^{step_indent}- uses: databricks/setup-cli@[^\n]+\n((?:{field_indent}[^\n]*\n)*)",
-            path.read_text(),
-        )
-    assert setup_blocks, "Integration CI must install the Databricks CLI explicitly"
-    for block in setup_blocks:
-        version = re.search(r"(?m)^ +version: (\d+)\.(\d+)\.(\d+)\s*$", block)
-        assert version, "Every integration setup-cli step must pin an exact CLI version"
-        assert tuple(map(int, version.groups())) >= SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION
+        job = jobs[name]
+        assert (
+            job.index("- uses: actions/checkout@")
+            < job.index("live-steps-checkout")
+            < job.index(setup)
+        ), name
+        assert "databricks-cli-version: 1.17.0" in job, name
+    assert "databricks-cli-version: 1.17.0" in LIVE_STEPS.read_text()
+    assert setup in LIVE_STEPS.read_text()
+    for workflow in ("ci.yml", "terminal-bench.yml", "harness-latest.yml"):
+        source = (WORKFLOW.parent / workflow).read_text()
+        assert "- uses: ./.github/actions/setup-test-tools" in source
 
 
 def test_model_ledger_case_directories_do_not_collide():
@@ -1145,7 +1185,7 @@ def test_staging_windows_node_toolcache_is_restored_before_setup():
     assert LIVE_STEPS_USE in staging
     live_steps = LIVE_STEPS.read_text()
     restore = live_steps.index("name: Restore pinned Node toolcache")
-    setup = live_steps.index("uses: actions/setup-node@", restore)
+    setup = live_steps.index("node: 'true'", restore)
     save = live_steps.index("name: Save pinned Node toolcache", setup)
     assert restore < setup < save
     segment = live_steps[restore:save]
@@ -2605,7 +2645,7 @@ def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
             rf"(?m)^{step_indent}- uses: actions/checkout@.*\n((?:{field_indent}.*\n)*)", source
         )
         caches += re.findall(
-            rf"(?m)^{step_indent}- uses: astral-sh/setup-uv@.*\n((?:{field_indent}.*\n)*)",
+            rf"(?m)^{step_indent}- uses: .*setup-test-tools\n((?:{field_indent}.*\n)*)",
             source,
         )
 
@@ -2616,9 +2656,11 @@ def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
     for block in caches:
         # `enable-cache: false` touches no cache at all, so it is fork-safe too;
         # any enabled uv cache must be gated to non-fork runs.
-        assert "enable-cache: ${{ inputs.ref == '' }}" in block or "enable-cache: false" in block, (
-            block
-        )
+        if "uv: 'true'" not in block:
+            continue
+        assert (
+            "uv-enable-cache: ${{ inputs.ref == '' }}" in block or "uv-enable-cache: false" in block
+        ), block
 
 
 def test_windows_integration_ci_uses_shared_claude_version():
@@ -2956,6 +2998,8 @@ def test_cowork_ci_covers_each_claude_model_source(job_name):
 @pytest.mark.parametrize("job_name", ["cowork-inference-windows", "cowork-inference-macos"])
 def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     job = _integration_jobs()[job_name]
+    configure = job.index("      - name: Configure ")
+    assert job.index("databricks-cli-version: 1.17.0") < configure
     step = job.split("      - name: Assert Cowork MCP web search\n", 1)[1].split(
         "      - name: ", 1
     )[0]
@@ -2966,9 +3010,18 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
         + " }}\n"
     ) in step
     # `ug mcp add` and the connector proxy authenticate against the e2e workspace.
-    assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in step
-    assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in step
-    assert ("-Capability mcp" in step) or ("--capability mcp" in step)
+    if job_name.endswith("macos"):
+        inference = job.split("      - name: Configure and assert Cowork inference", 1)[1].split(
+            "      - name: ", 1
+        )[0]
+        assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in inference
+        assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in inference
+        assert "--capability 'inference-${{ matrix.check }}'" in job
+        assert "macos-cowork-evidence/mcp/result.json" in step
+    else:
+        assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in step
+        assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in step
+        assert "-Capability mcp" in step
     # The PAT minted for Desktop's connectors is revoked even when the job fails.
     revoke = job.split("      - name: Revoke the Desktop PAT\n", 1)[1].split("      - name: ", 1)[0]
     assert "        if: always()\n" in revoke
@@ -3005,12 +3058,7 @@ def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners
     # the connector proxy resolve the PAT profile through `databricks auth profiles`, and
     # this lane has no DATABRICKS_BEARER to short-circuit that resolution with. Configure's
     # own winget bootstrap only fixes the configure process, never the later steps.
-    assert "uses: databricks/setup-cli@" in job
-    expose = job.split("      - name: Expose the Databricks CLI on Windows\n", 1)[1].split(
-        "      - name: ", 1
-    )[0]
-    assert "cygpath -w" in expose
-    assert job.index("uses: databricks/setup-cli@") < job.index(
+    assert job.index("databricks-cli-version: 1.17.0") < job.index(
         "name: Assert Cowork inference through Windows UI Automation"
     )
     # Every leg completes gateway onboarding; the skill leg also runs inference so its
@@ -4353,6 +4401,10 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         in job
     )
     inference = job.index("      - name: Configure and assert Cowork inference")
+    assert (
+        "timeout-minutes: ${{ (matrix.check == 'file' || matrix.check == 'mcp') && 38 || 19 }}"
+        in job
+    )
     for capability, name in (
         ("file", "file read"),
         ("skill", "skill execution"),
@@ -4361,13 +4413,34 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         start = job.index(f"      - name: Assert Cowork {name}\n")
         assert inference < start
         step = job[start:].split("      - name: ", 2)[1]
+        inference_condition = "steps.cowork-inference.outcome == 'success'"
         assert (
-            "        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && "
+            f"        if: ${{{{ !cancelled() && {inference_condition} && "
             f"matrix.check == '{capability}' }}}}\n"
         ) in step
-        assert f"--capability {capability}\n" in step
+        if capability in {"file", "mcp"}:
+            assert f"macos-cowork-evidence/{capability}/result.json" in step
+            assert "--capability 'inference-${{ matrix.check }}'" in job
+        else:
+            assert f"--capability {capability}\n" in step
         assert "timeout-minutes: 19" in step
     assert job.count("scripts/cowork-inference/macos/terminal.py\n") == 1
+    routing = job.split("      - name: Assert Cowork global Smart Routing\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "steps.cowork-inference.outcome == 'success'" in routing
+    assert "matrix.check == 'routing-on' || matrix.check == 'routing-off'" in routing
+    assert "cowork-smart-routing on" in routing
+    assert "--capability '${{ matrix.check }}'" in routing
+    for mode in ("on", "off"):
+        assert (
+            f"- check: routing-{mode}\n            source:\n              id: databricks\n" in job
+        )
+    restore = job.split("      - name: Restore Cowork MCP policy\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "steps.cowork-stop.outcome" in restore
+    assert restore.index("steps.cowork-stop.outcome") < restore.index("desktop-policy.py restore")
     assert "cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}" in job
     assert (
         "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}\n"
@@ -4421,7 +4494,7 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
 def test_macos_cowork_setup_reuses_exact_trusted_caches():
     job = _integration_jobs()["cowork-inference-macos"]
     assert job.index("Restore pinned Node") < job.index("Discard partial Node")
-    assert job.index("Discard partial Node") < job.index("actions/setup-node@")
+    assert job.index("Discard partial Node") < job.index("node: 'true'")
     assert "steps.cowork-node-cache.outputs.cache-matched-key != ''" in job
     assert "key: cowork-node-${{ runner.os }}-${{ runner.arch }}-22.19.0" in job
     assert "${{ runner.tool_cache }}/node/22.19.0" in job
@@ -4634,7 +4707,12 @@ def test_cowork_tasks_enable_expected_response_model_checks():
     jobs = _integration_jobs()
     for name in ("cowork-inference-windows", "cowork-inference-macos"):
         assert "UG_COWORK_VERIFY_MODEL: ${{ matrix.source.model }}" in jobs[name]
-        routing = jobs[name].split("      - name: Assert Cowork Smart Routing on then off\n", 1)[1]
+        routing_name = (
+            "Assert Cowork global Smart Routing"
+            if name.endswith("macos")
+            else "Assert Cowork Smart Routing on then off"
+        )
+        routing = jobs[name].split(f"      - name: {routing_name}\n", 1)[1]
         assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in routing
     assert "UG_COWORK_VERIFY_MODEL: claude-haiku-4-5-20251001" in jobs["cowork-inference-staging"]
     macos = jobs["cowork-inference-macos"]
