@@ -241,11 +241,20 @@ def test_native_routing_accepts_any_completed_reply_text(routed_evidence, answer
 
 @pytest.mark.parametrize("routing_enabled", [False, True])
 @pytest.mark.parametrize(
-    "defect",
-    [None, "empty", "mismatch", "missing_receipt", "running", "error", "model", "tool_use"],
+    ("defect", "expected_error"),
+    [
+        (None, None),
+        ("empty", "Child has no completed non-empty assistant reply"),
+        ("mismatch", "Child has no completed non-empty assistant reply"),
+        ("missing_receipt", "Child has no completed non-empty assistant reply"),
+        ("running", "No completed native delegation receipt"),
+        ("error", "No completed native delegation receipt"),
+        ("model", "Child response does not match the selected model"),
+        ("tool_use", "Child has no completed non-empty assistant reply"),
+    ],
 )
 def test_native_child_without_stop_reason_requires_matching_completed_handback(
-    routed_evidence, routing_enabled, defect
+    routed_evidence, routing_enabled, defect, expected_error
 ):
     parent, children, decisions, task = routed_evidence
     task["routingEnabled"] = routing_enabled
@@ -270,6 +279,7 @@ def test_native_child_without_stop_reason_requires_matching_completed_handback(
         child["stop_reason"] = "tool_use"
     result = evaluate_routing(parent, children, decisions if routing_enabled else [], task)
     assert result["status"] == ("passed" if defect is None else "failed")
+    assert result.get("error") == expected_error
 
 
 def api_error_row(status):
