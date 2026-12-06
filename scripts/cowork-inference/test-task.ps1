@@ -7,6 +7,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Use a disposable GitHub runner' }
+if ($env:UG_MOCK_LLM_STATE_DIR) {
+    $proxyEnvPath = Join-Path $env:UG_MOCK_LLM_STATE_DIR 'proxy-env.json'
+    if (Test-Path -LiteralPath $proxyEnvPath) {
+        $proxyEnv = Get-Content -LiteralPath $proxyEnvPath -Raw | ConvertFrom-Json
+        foreach ($prop in $proxyEnv.PSObject.Properties) {
+            if ($prop.Value) { [Environment]::SetEnvironmentVariable($prop.Name, [string]$prop.Value, 'Process') }
+        }
+    }
+}
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 Add-Type @'
 using System;
@@ -247,7 +256,12 @@ try {
     $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence -RoutingEnabled (-not $RoutingDisabled) -RoutingParentModel $RoutingParentModel
     $task.startedAfter = $started.ToUniversalTime().ToString('o')
     $task | ConvertTo-Json | Set-Content -LiteralPath $taskPath
-    Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' | Out-Null
+    $claudeArgs = @('--force-renderer-accessibility')
+    if ($env:UG_MOCK_LLM_URL) {
+        $claudeArgs += "--proxy-server=$($env:UG_MOCK_LLM_URL)"
+        $claudeArgs += '--ignore-certificate-errors'
+    }
+    Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList $claudeArgs | Out-Null
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
         $process = Get-Process -Name Claude -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1

@@ -57,6 +57,7 @@ def clean_environment(home: Path) -> dict[str, str]:
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
         "REQUESTS_CA_BUNDLE",
+        "CODEX_CA_CERTIFICATE",
         "NODE_EXTRA_CA_CERTS",
         "HTTPS_PROXY",
         "HTTP_PROXY",

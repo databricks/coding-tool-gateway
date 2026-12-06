@@ -593,13 +593,21 @@ class MockGateway:
     ) -> MockResponse | None:
         base = urlsplit(path).path.rstrip("/")
         if base == "/oidc/.well-known/oauth-authorization-server":
-            return _json_response(
-                {
-                    "client_id_metadata_document_supported": True,
-                    "token_endpoint_auth_methods_supported": ["none", "client_secret_basic"],
-                },
-                summary={"rule": "mock_oidc_well_known"},
-            )
+            host = (headers.get("host") or "").strip()
+            origin = f"https://{host}" if host and not host.startswith("127.0.0.1") else ""
+            meta: dict[str, Any] = {
+                "client_id_metadata_document_supported": True,
+                "token_endpoint_auth_methods_supported": [
+                    "none",
+                    "client_secret_basic",
+                    "client_secret_post",
+                ],
+            }
+            if origin:
+                meta["issuer"] = f"{origin}/oidc"
+                meta["authorization_endpoint"] = f"{origin}/oidc/v1/authorize"
+                meta["token_endpoint"] = f"{origin}/oidc/v1/token"
+            return _json_response(meta, summary={"rule": "mock_oidc_well_known"})
         if base == "/oidc/v1/token":
             text = body.decode("utf-8", errors="replace")
             if "ug-probe-invalid-code" in text:

@@ -18,6 +18,10 @@ inputs:
     description: Export HTTPS_PROXY/HTTP_PROXY/SSL_CERT_FILE/NODE_EXTRA_CA_CERTS immediately to GITHUB_ENV
     default: 'false'
     required: false
+  install_venv_sitecustomize:
+    description: Optional path to a disposable test venv Python executable to equip with proxy sitecustomize.py
+    default: ''
+    required: false
 
 runs:
   using: composite
@@ -29,6 +33,7 @@ runs:
         MOCK_LLM_MODE: ${{ inputs.mode }}
         MOCK_LLM_OFFLINE: ${{ inputs.offline }}
         MOCK_LLM_EXPORT_PROXY_ENV: ${{ inputs.export_proxy_env }}
+        MOCK_LLM_VENV_PYTHON: ${{ inputs.install_venv_sitecustomize }}
       run: |
         set -euo pipefail
         state_dir="$RUNNER_TEMP/ug-mock-llm"
@@ -38,6 +43,9 @@ runs:
         fi
         if [[ "$MOCK_LLM_EXPORT_PROXY_ENV" == "true" ]]; then
           extra_args+=(--export-proxy-env)
+        fi
+        if [[ -n "$MOCK_LLM_VENV_PYTHON" ]]; then
+          extra_args+=(--install-venv-sitecustomize "$MOCK_LLM_VENV_PYTHON")
         fi
         if command -v uv >/dev/null 2>&1; then
           uv run --no-project --python 3.12 python scripts/mock_llm/start_loopback.py \

@@ -2,6 +2,15 @@ param([Parameter(Mandatory)][string]$OutputDirectory, [switch]$OnboardingOnly)
 
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Run on a disposable GitHub Actions runner' }
+if ($env:UG_MOCK_LLM_STATE_DIR) {
+    $proxyEnvPath = Join-Path $env:UG_MOCK_LLM_STATE_DIR 'proxy-env.json'
+    if (Test-Path -LiteralPath $proxyEnvPath) {
+        $proxyEnv = Get-Content -LiteralPath $proxyEnvPath -Raw | ConvertFrom-Json
+        foreach ($prop in $proxyEnv.PSObject.Properties) {
+            if ($prop.Value) { [Environment]::SetEnvironmentVariable($prop.Name, [string]$prop.Value, 'Process') }
+        }
+    }
+}
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 function Wait-Control {
@@ -35,7 +44,12 @@ $nativeLogDirectory = Join-Path $env:RUNNER_TEMP ('claude-native-' + [Guid]::New
 New-Item -ItemType Directory -Path $nativeLogDirectory | Out-Null
 try {
     $vmCheckpoint = Get-CoworkLogCheckpoint -LogPath $vmLog
-    $process = Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' -PassThru `
+    $claudeArgs = @('--force-renderer-accessibility')
+    if ($env:UG_MOCK_LLM_URL) {
+        $claudeArgs += "--proxy-server=$($env:UG_MOCK_LLM_URL)"
+        $claudeArgs += '--ignore-certificate-errors'
+    }
+    $process = Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList $claudeArgs -PassThru `
         -RedirectStandardOutput (Join-Path $nativeLogDirectory 'native-stdout.log') `
         -RedirectStandardError (Join-Path $nativeLogDirectory 'native-stderr.log')
     $deadline = [DateTime]::UtcNow.AddSeconds(30)

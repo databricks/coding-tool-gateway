@@ -546,11 +546,14 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
             with os.fdopen(
                 os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
             ) as log:
+                claude_cmd = [
+                    "/Applications/Claude.app/Contents/MacOS/Claude",
+                    "--force-renderer-accessibility",
+                ]
+                if mock_url := os.environ.get("UG_MOCK_LLM_URL", "").strip():
+                    claude_cmd.extend([f"--proxy-server={mock_url}", "--ignore-certificate-errors"])
                 app = process.popen(
-                    [
-                        "/Applications/Claude.app/Contents/MacOS/Claude",
-                        "--force-renderer-accessibility",
-                    ],
+                    claude_cmd,
                     stdin=subprocess.DEVNULL,
                     stdout=log,
                     stderr=log,
