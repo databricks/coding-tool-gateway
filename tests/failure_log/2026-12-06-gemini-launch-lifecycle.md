@@ -1,7 +1,7 @@
 - date: 2026-12-06
 - test: `tests/test_e2e.py::TestGeminiLaunch::test_launch_gemini_per_model[system.ai.gemini-4-carbon]`
 - kind: pending investigation
-- PR: #2131
+- PR: #2168
 
 Main run [47632038202](https://github.com/databricks/unity-gateway/actions/runs/47632038202/job/146026644591)
 used Gemini CLI 0.44.1 and timed out twice after 60 seconds with no stdout. The case
