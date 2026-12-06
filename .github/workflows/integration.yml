@@ -506,6 +506,46 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - name: Select comparison arm
+        id: comparison
+        if: ${{ inputs.onboarding_probe_only }}
+        run: |
+          case "$GITHUB_RUN_ATTEMPT" in
+            1|3) echo 'ref=434e589751a2ccbb23663600aaf37bd8daa24420' >> "$GITHUB_OUTPUT"
+                 echo 'UG_COWORK_VM_REPRODUCTION=interrupted' >> "$GITHUB_ENV" ;;
+            2|4) echo 'ref=54a98e8552b1f6b254c145766d4156d5e0983508' >> "$GITHUB_OUTPUT"
+                 echo 'UG_COWORK_ROUTING_BOOTSTRAP=true' >> "$GITHUB_ENV"
+                 echo 'UG_COWORK_VM_REPRODUCTION=ready-before-stop' >> "$GITHUB_ENV" ;;
+            *) echo '::error::Comparison is limited to two pairs'; exit 1 ;;
+          esac
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        if: ${{ inputs.onboarding_probe_only }}
+        with:
+          ref: ${{ steps.comparison.outputs.ref }}
+          path: .comparison-source
+          persist-credentials: false
+      - name: Use pinned comparison source
+        id: comparison-source
+        if: ${{ inputs.onboarding_probe_only }}
+        env:
+          COMPARISON_REF: ${{ steps.comparison.outputs.ref }}
+        run: |
+          test "$(git -C .comparison-source rev-parse HEAD)" = "$COMPARISON_REF"
+          cp scripts/cowork-inference/validate-comparison.py "$RUNNER_TEMP/comparison-validator.py"
+          cp scripts/cowork-inference/comparison-build-requirements.txt "$RUNNER_TEMP/comparison-build-requirements.txt"
+          rm -rf src scripts/cowork-inference tests/integration/utils
+          cp -R .comparison-source/src src
+          cp -R .comparison-source/scripts/cowork-inference scripts/cowork-inference
+          cp -R .comparison-source/tests/integration/utils tests/integration/utils
+          cp .comparison-source/pyproject.toml .comparison-source/uv.lock .
+          for path in src scripts/cowork-inference tests/integration/utils pyproject.toml uv.lock; do
+            diff -qr ".comparison-source/$path" "$path"
+          done
+          mkdir -p "$RUNNER_TEMP/macos-cowork-evidence"
+          printf 'source=%s\nattempt=%s\n' "$COMPARISON_REF" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/macos-cowork-evidence/comparison.txt"
+          for name in probe.py terminal.py; do
+            git -C .comparison-source hash-object "scripts/cowork-inference/macos/$name" >> "$RUNNER_TEMP/macos-cowork-evidence/comparison.txt"
+          done
       - name: Require cached Python for comparison
         if: ${{ inputs.onboarding_probe_only }}
         run: |
@@ -652,64 +692,24 @@ jobs:
       - name: Install UG checkout
         if: ${{ !inputs.onboarding_probe_only }}
         run: bash scripts/cowork-inference/macos/install-dependencies.sh
-      - name: Install UG checkout offline
+      - name: Install pinned comparison source
         if: ${{ inputs.onboarding_probe_only }}
         run: |
           runtime="$RUNNER_TEMP/macos-desktop-runtime"
+          build="$RUNNER_TEMP/cowork-build-env"
           "$RUNNER_TEMP/cowork-claude-2.1.290/node_modules/.bin/claude" --version
           echo "$RUNNER_TEMP/cowork-claude-2.1.290/node_modules/.bin" >> "$GITHUB_PATH"
-          "$runtime/bin/python" -c 'import hatchling, uv_dynamic_versioning' || {
-            echo '::error::Cached runtime lacks the project build backends'; exit 1;
-          }
-          "$runtime/bin/python" -m pip install --no-index --no-deps --no-build-isolation .
+          python -m venv "$build"
+          PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' PIP_FIND_LINKS='' PIP_NO_INDEX='' "$build/bin/python" -m pip install \
+            --disable-pip-version-check --retries 0 --timeout 15 --only-binary=:all: \
+            --index-url https://pypi-proxy.cloud.databricks.com/simple --require-hashes \
+            -r "$RUNNER_TEMP/comparison-build-requirements.txt"
+          "$build/bin/python" -m pip wheel --no-index --no-deps --no-build-isolation \
+            --wheel-dir "$RUNNER_TEMP/comparison-wheel" .comparison-source
+          "$runtime/bin/python" -m pip install --no-index --no-deps "$RUNNER_TEMP"/comparison-wheel/*.whl
           "$runtime/bin/python" -m pip check
           echo "UG_COWORK_PYTHON=$runtime/bin/python" >> "$GITHUB_ENV"
           echo "$runtime/bin" >> "$GITHUB_PATH"
-      - name: Select comparison arm
-        id: comparison
-        if: ${{ inputs.onboarding_probe_only }}
-        run: |
-          case "$GITHUB_RUN_ATTEMPT" in
-            1|3) echo 'ref=434e589751a2ccbb23663600aaf37bd8daa24420' >> "$GITHUB_OUTPUT"
-                 echo 'UG_COWORK_VM_REPRODUCTION=interrupted' >> "$GITHUB_ENV" ;;
-            2|4) echo 'ref=54a98e8552b1f6b254c145766d4156d5e0983508' >> "$GITHUB_OUTPUT"
-                 echo 'UG_COWORK_ROUTING_BOOTSTRAP=true' >> "$GITHUB_ENV"
-                 echo 'UG_COWORK_VM_REPRODUCTION=ready-before-stop' >> "$GITHUB_ENV" ;;
-            *) echo '::error::Comparison is limited to two pairs'; exit 1 ;;
-          esac
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
-        if: ${{ inputs.onboarding_probe_only }}
-        with:
-          ref: ${{ steps.comparison.outputs.ref }}
-          path: .comparison-source
-          persist-credentials: false
-      - name: Use exact comparison harness
-        id: comparison-source
-        if: ${{ inputs.onboarding_probe_only }}
-        env:
-          COMPARISON_REF: ${{ steps.comparison.outputs.ref }}
-        run: |
-          test "$(git -C .comparison-source rev-parse HEAD)" = "$COMPARISON_REF"
-          mkdir -p "$RUNNER_TEMP/macos-cowork-evidence"
-          paths=(src scripts/cowork-inference tests/integration/utils pyproject.toml uv.lock)
-          git ls-files "${paths[@]}" | sed '/^scripts\/cowork-inference\/validate-comparison.py$/d' | LC_ALL=C sort > "$RUNNER_TEMP/comparison-files"
-          git -C .comparison-source ls-files "${paths[@]}" | LC_ALL=C sort > "$RUNNER_TEMP/comparison-source-files"
-          cmp "$RUNNER_TEMP/comparison-files" "$RUNNER_TEMP/comparison-source-files"
-          while IFS= read -r path; do
-            case "$path" in
-              scripts/cowork-inference/README.md|scripts/cowork-inference/macos/probe.py|scripts/cowork-inference/macos/terminal.py) continue ;;
-            esac
-            cmp "$path" ".comparison-source/$path" || { echo "::error::Runtime source differs: $path"; exit 1; }
-          done < "$RUNNER_TEMP/comparison-files"
-          echo 'Runtime source files verified against selected commit' >> "$RUNNER_TEMP/macos-cowork-evidence/comparison.txt"
-          for name in probe.py terminal.py; do
-            source=".comparison-source/scripts/cowork-inference/macos/$name"
-            target="scripts/cowork-inference/macos/$name"
-            cp "$source" "$target"
-            cmp "$source" "$target"
-            git -C .comparison-source hash-object "scripts/cowork-inference/macos/$name" >> "$RUNNER_TEMP/macos-cowork-evidence/comparison.txt"
-          done
-          printf 'source=%s\nattempt=%s\n' "$COMPARISON_REF" "$GITHUB_RUN_ATTEMPT" >> "$RUNNER_TEMP/macos-cowork-evidence/comparison.txt"
       - *budget-setup-done
       - name: Prepare and assert initial Cowork behavior through macOS Accessibility
         id: cowork-inference
@@ -803,7 +803,7 @@ jobs:
               raise SystemExit('Comparison VM timeline is unavailable or truncated')
           PYCODE
           if [ "$GITHUB_RUN_ATTEMPT" = 2 ] || [ "$GITHUB_RUN_ATTEMPT" = 4 ]; then
-            "$UG_COWORK_PYTHON" scripts/cowork-inference/validate-comparison.py "$RUNNER_TEMP/macos-cowork-evidence"
+            "$UG_COWORK_PYTHON" "$RUNNER_TEMP/comparison-validator.py" "$RUNNER_TEMP/macos-cowork-evidence"
           fi
       - name: Stop desktop processes
         id: cowork-stop

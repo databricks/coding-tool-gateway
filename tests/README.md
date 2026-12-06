@@ -2988,8 +2988,9 @@ and repeated loss still fail. Native macOS verification is outstanding.
 
 ### Temporary VM failure reproduction (#2164)
 
-The experiment branch currently selects `UG_COWORK_VM_REPRODUCTION=ready-before-stop`.
-Three variants run serially on fresh runners:
+The current comparison runs the pinned interrupted reproducer and extracted fix on serial fresh runners. The selected commit supplies the complete runtime and task harness; the workflow remains from the test PR. The fix validator reports each startup-to-shutdown interval and does not treat a short observation as a full 60-second window.
+
+Earlier experiment variants:
 
 - `interrupted`: original baseline task, then require current-launch preparation
   started but incomplete through the first Desktop shutdown.
