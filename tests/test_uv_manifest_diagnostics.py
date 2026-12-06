@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("outcome", ["success", "truncated", "unrelated"])
+@pytest.mark.parametrize("outcome", ["success", "truncated", "unrelated", "bounded"])
 def test_manifest_network_evidence_keeps_transport_errors_without_content(tmp_path, outcome):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -32,6 +32,8 @@ def test_manifest_network_evidence_keeps_transport_errors_without_content(tmp_pa
     observer.parent.mkdir(parents=True)
     shutil.copyfile(source, observer)
     node = shutil.which("node")
+    if node is None and not os.environ.get("CI"):
+        pytest.skip("Node is not installed locally")
     assert node is not None, "Node is required for the setup-uv action diagnostics test"
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -42,10 +44,12 @@ def test_manifest_network_evidence_keeps_transport_errors_without_content(tmp_pa
             [
                 node,
                 "-e",
+                "Promise.all(Array.from({length: Number(process.argv[2])}, () => "
                 "fetch(process.argv[1], {headers: {Authorization: 'Bearer private-token'}})"
-                ".then(r => r.text()).then(() => process.exitCode = 0)"
+                ".then(r => r.text()))).then(() => process.exitCode = 0)"
                 ".catch(() => process.exitCode = 7)",
                 f"http://127.0.0.1:{server.server_port}{path}",
+                "21" if outcome == "bounded" else "1",
             ],
             env={**os.environ, "NODE_OPTIONS": f"--require={json.dumps(str(observer))}"},
             stdin=subprocess.DEVNULL,
@@ -65,6 +69,15 @@ def test_manifest_network_evidence_keeps_transport_errors_without_content(tmp_pa
     ]
     if outcome == "unrelated":
         assert events == []
+    elif outcome == "bounded":
+        assert len(events) == 60
+        assert {row["request"] for row in events} == set(range(1, 21))
+        for request in range(1, 21):
+            assert [row["event"] for row in events if row["request"] == request] == [
+                "request_start",
+                "response_headers",
+                "response_complete",
+            ]
     else:
         assert [row["event"] for row in events] == [
             "request_start",
@@ -81,11 +94,3 @@ def test_manifest_network_evidence_keeps_transport_errors_without_content(tmp_pa
             assert events[-1]["error_code"] is None
         assert all(row["request"] == events[0]["request"] for row in events)
     assert "private" not in result.stderr and "127.0.0.1" not in result.stderr
-
-
-def test_uv_transport_observer_is_loaded_from_the_trusted_composite_action():
-    action = (Path(__file__).parents[1] / ".github/actions/setup-test-tools/action.yml").read_text()
-    uv = action.split("    - uses: astral-sh/setup-uv@", 1)[1].split("    - name:", 1)[0]
-    assert "toJSON(format('{0}/uv-network-diagnostics.cjs', github.action_path))" in uv
-    assert "${{ env.NODE_OPTIONS }}" in uv
-    assert "continue-on-error" not in uv

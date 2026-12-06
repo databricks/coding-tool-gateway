@@ -16,8 +16,11 @@ for (const [channel, event] of [
 ]) {
   diagnostics.channel(`undici:request:${channel}`).subscribe(({ request, response, error }) => {
     try {
-      if (request.path !== '/astral-sh/versions/main/v1/uv.ndjson' || count >= 20) return;
-      if (!requests.has(request)) requests.set(request, { id: ++count, started: performance.now() });
+      if (request.path !== '/astral-sh/versions/main/v1/uv.ndjson') return;
+      if (!requests.has(request)) {
+        if (count >= 20) return;
+        requests.set(request, { id: ++count, started: performance.now() });
+      }
       const { id, started } = requests.get(request);
       const code = error?.code ?? error?.cause?.code;
       console.error('[uv-manifest]', JSON.stringify({

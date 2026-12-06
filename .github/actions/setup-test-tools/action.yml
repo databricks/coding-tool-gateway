@@ -34,10 +34,15 @@ runs:
         node-version: ${{ inputs.node-version }}
         cache: ${{ inputs.node-cache }}
         cache-dependency-path: ${{ inputs.node-cache-dependency-path }}
+    - name: Locate the uv transport observer
+      if: ${{ inputs.uv == 'true' }}
+      id: uv-diagnostics
+      shell: bash
+      run: printf 'path=%s/uv-network-diagnostics.cjs\n' "$GITHUB_ACTION_PATH" >> "$GITHUB_OUTPUT"
     - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
       if: ${{ inputs.uv == 'true' }}
       env:
-        NODE_OPTIONS: ${{ env.NODE_OPTIONS }} --require=${{ toJSON(format('{0}/uv-network-diagnostics.cjs', github.action_path)) }}
+        NODE_OPTIONS: ${{ env.NODE_OPTIONS }} --require=${{ toJSON(steps.uv-diagnostics.outputs.path) }}
       with:
         version: ${{ inputs.uv-version }}
         enable-cache: ${{ inputs.uv-enable-cache }}
