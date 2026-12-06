@@ -1,7 +1,7 @@
 - date: 2026-12-06
 - test: `tests/test_cowork_session_evidence.py::test_native_child_without_stop_reason_requires_matching_completed_handback`
 - kind: test bug
-- PR: https://github.com/databricks/unity-gateway/pull/2170
+- PR: #2170
 
 [Main CI run 47642522724](https://github.com/databricks/unity-gateway/actions/runs/47642522724/job/146059968531)
 failed Windows Cowork routing with "Child has no completed non-empty assistant reply".
