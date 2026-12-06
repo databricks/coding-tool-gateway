@@ -11,7 +11,10 @@ from `tests.owners` and select the collaborator responsible for maintaining the 
 Use enum members rather than strings. Add new collaborators to that enum when needed.
 Ownership validation runs during collection, including for skipped, quarantined and
 deselected cases and every parametrized instance. Do not combine a class/module owner
-with a function owner: inherited duplicate ownership is rejected. Embedded synthetic
+with a function owner: inherited duplicate ownership is rejected. The premerge static
+check requires ownership on each function/method and rejects class/module ownership.
+Run `uv run python -m tests.owners` before submitting; CI Checks runs the same scan
+across all suites without imports, platform prerequisites or credentials. Embedded synthetic
 tests for plugin self-checks need owners only when loading the ownership plugin.
 
 ## Categories

@@ -1,6 +1,11 @@
 """Collaborator owners and collection-time ownership validation for every pytest suite."""
 
+import ast
+import fnmatch
+import os
+import sys
 from enum import Enum
+from pathlib import Path
 
 import pytest
 
@@ -81,3 +86,84 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             errors.append(f"{item.nodeid}: {error}")
     if errors:
         raise pytest.UsageError("Invalid test ownership:\n" + "\n".join(errors))
+
+
+def check_test_ownership(root: Path) -> list[str]:
+    """Check all maintained pytest source without importing or collecting live suites."""
+    errors = []
+    for directory, folders, filenames in os.walk(root):
+        folders[:] = sorted(
+            name
+            for name in folders
+            if name not in {".git", ".venv", "node_modules", "__pycache__"}
+            and not (Path(directory) == root / "bench/terminal_bench" and name == "tasks")
+        )
+        for filename in sorted(filenames):
+            if not any(
+                fnmatch.fnmatch(filename, pattern) for pattern in ("test_*.py", "*_test.py")
+            ):
+                continue
+            path = Path(directory) / filename
+            label = path.relative_to(root).as_posix()
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"), filename=label)
+            except SyntaxError as error:
+                errors.append(f"{label}:{error.lineno}: {error.msg}")
+                continue
+            _check_definitions(tree, label, errors)
+    return errors
+
+
+def _is_owner_marker(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and ast.unparse(node.func) == "pytest.mark.owner"
+
+
+def _check_definitions(node: ast.AST, path: str, errors: list[str]) -> None:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        # Nested functions are synthetic examples/helpers rather than collected tests.
+        if node.name.startswith("test"):
+            label = f"{path}:{node.lineno}: {node.name}"
+            marks = [mark for mark in node.decorator_list if _is_owner_marker(mark)]
+            if len(marks) != 1:
+                errors.append(
+                    f"{label}: expected exactly one explicit owner marker, got {len(marks)}"
+                )
+            else:
+                mark = marks[0]
+                assert isinstance(mark, ast.Call)
+                value = mark.keywords[0].value if len(mark.keywords) == 1 else None
+                if (
+                    mark.args
+                    or len(mark.keywords) != 1
+                    or mark.keywords[0].arg != "test_owner"
+                    or not isinstance(value, ast.Attribute)
+                    or not isinstance(value.value, ast.Name)
+                    or value.value.id != "TestOwner"
+                    or value.attr not in TestOwner.__members__
+                ):
+                    errors.append(f"{label}: use @pytest.mark.owner(test_owner=TestOwner.MEMBER)")
+        return
+    if isinstance(node, ast.ClassDef) and any(
+        _is_owner_marker(mark) for mark in node.decorator_list
+    ):
+        errors.append(f"{path}:{node.lineno}: declare ownership on each test, not its class")
+    if isinstance(node, (ast.Assign, ast.AnnAssign)):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        if any(isinstance(target, ast.Name) and target.id == "pytestmark" for target in targets):
+            if node.value is not None and any(
+                _is_owner_marker(mark) for mark in ast.walk(node.value)
+            ):
+                errors.append(
+                    f"{path}:{node.lineno}: declare ownership on each test, not pytestmark"
+                )
+    for child in ast.iter_child_nodes(node):
+        _check_definitions(child, path, errors)
+
+
+if __name__ == "__main__":
+    issues = check_test_ownership(Path(__file__).resolve().parents[1])
+    if issues:
+        print("Invalid test ownership:\n" + "\n".join(issues), file=sys.stderr)
+    else:
+        print("Test ownership: every test definition has exactly one valid owner.")
+    raise SystemExit(bool(issues))

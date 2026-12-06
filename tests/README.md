@@ -22,9 +22,17 @@ maintenance assignments that owners can update, rather than a claim of sole auth
 The plugin validates exactly one correctly typed marker before collection filters
 (including skips, quarantine and shards), so new unowned tests fail collection.
 Parametrized cases inherit their test function’s owner. Do not add another owner at
-class or module scope to an explicitly owned test. The standard pytest markers and
-decorators are unchanged; `validate_test_owner(test_owner: TestOwner)` provides the
+class or module scope; the static check requires an explicit marker on each test.
+The standard pytest markers and decorators are unchanged; `validate_test_owner(test_owner: TestOwner)` provides the
 shared typed validation contract.
+
+`uv run python -m tests.owners` statically scans every maintained pytest source file,
+including standalone suites omitted from default collection. It parses source without
+importing tests or contacting workspaces, checks async and conditional definitions,
+and excludes nested synthetic examples, dependencies and benchmark task inputs.
+The CI **Checks** job runs this command for PRs and merge groups; the required
+aggregate **test** job depends on Checks, so an unowned test blocks merging even
+when its suite cannot run on that platform or lacks credentials.
 
 The root conftest and standalone integration, CUJ, connector-behavior and publish-skills
 entrypoints load the same plugin, including `--confcutdir` runs. Native Claude tests

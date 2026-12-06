@@ -146,3 +146,128 @@ def _run_collection_case(tmp_path, source, *, plugin, arguments=()):
         text=True,
         timeout=30,
     )
+
+
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
+@pytest.mark.parametrize(
+    ("source", "diagnostic"),
+    [
+        ("def test_missing(): pass\n", "expected exactly one explicit owner marker"),
+        (
+            "@pytest.mark.owner(test_owner='lilly-luo')\ndef test_invalid(): pass\n",
+            "test_owner=TestOwner.MEMBER",
+        ),
+        (
+            "@pytest.mark.owner(test_owner=TestOwner.UNKNOWN)\ndef test_unknown(): pass\n",
+            "test_owner=TestOwner.MEMBER",
+        ),
+        (
+            "@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)\n"
+            "@pytest.mark.owner(test_owner=TestOwner.JTSIV1)\ndef test_duplicate(): pass\n",
+            "expected exactly one explicit owner marker",
+        ),
+        (
+            "@pytest.mark.owner(TestOwner.LILLY_LUO)\ndef test_positional(): pass\n",
+            "test_owner=TestOwner.MEMBER",
+        ),
+        (
+            "@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO, extra=True)\n"
+            "def test_extra(): pass\n",
+            "test_owner=TestOwner.MEMBER",
+        ),
+        (
+            "@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)\n"
+            "class TestCases:\n"
+            "    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)\n"
+            "    def test_duplicate(self): pass\n",
+            "not its class",
+        ),
+        (
+            "pytestmark = pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)\n"
+            "@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)\ndef test_duplicate(): pass\n",
+            "not pytestmark",
+        ),
+        ("def test_broken(:\n", "invalid syntax"),
+    ],
+    ids=[
+        "missing",
+        "string",
+        "unknown",
+        "duplicate",
+        "positional",
+        "extra",
+        "class",
+        "module",
+        "syntax",
+    ],
+)
+def test_static_checker_rejects_invalid_ownership(tmp_path, source, diagnostic):
+    from tests.owners import check_test_ownership
+
+    (tmp_path / "test_case.py").write_text(source, encoding="utf-8")
+    errors = check_test_ownership(tmp_path)
+    assert errors
+    assert any("test_case.py:" in error and diagnostic in error for error in errors)
+
+
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
+def test_static_checker_checks_all_suites_without_importing_them(tmp_path):
+    from tests.owners import check_test_ownership
+
+    paths = [
+        "tests/test_unit.py",
+        "tests/integration/test_live.py",
+        "tests/e2e_cuj/test_cuj.py",
+        "tests/native_claude/test_native.py",
+        "tests/connector_behavior/test_connector.py",
+        "actions/publish-skills/tests/test_publish.py",
+        "another_suite/example_test.py",
+    ]
+    for relative in paths:
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "raise AssertionError('must never import this suite')\ndef test_missing(): pass\n",
+            encoding="utf-8",
+        )
+    errors = check_test_ownership(tmp_path)
+    assert len(errors) == len(paths)
+    assert all(any(relative in error for error in errors) for relative in paths)
+
+
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
+def test_static_checker_handles_async_classes_and_conditional_definitions(tmp_path):
+    from tests.owners import check_test_ownership
+
+    (tmp_path / "test_case.py").write_text(
+        "raise AssertionError('must never execute source')\n"
+        "if platform_available:\n"
+        "    @pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)\n"
+        "    async def test_conditional(): pass\n"
+        "class TestCases:\n"
+        "    @pytest.mark.owner(test_owner=TestOwner.JTSIV1)\n"
+        "    @pytest.mark.parametrize('value', [1, 2])\n"
+        "    async def test_method(self, value):\n"
+        "        def test_synthetic(): pass\n"
+        "def helper():\n"
+        "    class TestSynthetic:\n"
+        "        def test_example(self): pass\n",
+        encoding="utf-8",
+    )
+    assert check_test_ownership(tmp_path) == []
+
+
+@pytest.mark.owner(test_owner=TestOwner.LILLY_LUO)
+def test_static_checker_excludes_dependencies_and_benchmark_inputs(tmp_path):
+    from tests.owners import check_test_ownership
+
+    for relative in [
+        ".venv/test_dependency.py",
+        ".git/test_example.py",
+        "vscode-extension/node_modules/library/test_vendor.py",
+        "bench/terminal_bench/tasks/example/tests/test_outputs.py",
+    ]:
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("def test_task_input(): pass\n", encoding="utf-8")
+    assert check_test_ownership(tmp_path) == []
