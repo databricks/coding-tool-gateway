@@ -99,11 +99,9 @@ try {
                 [Windows.Automation.Condition]::TrueCondition)
             $responseError = Get-CoworkResponseError -Names @($controls | ForEach-Object { $_.Current.Name })
             if ($responseError) { throw $responseError }
-            $responseCondition = [Windows.Automation.PropertyCondition]::new(
-                [Windows.Automation.AutomationElement]::NameProperty, 'Claude responded: 48213')
             $finishedCondition = [Windows.Automation.PropertyCondition]::new(
                 [Windows.Automation.AutomationElement]::NameProperty, 'Claude finished the response')
-            $answer = $pane.FindFirst([Windows.Automation.TreeScope]::Descendants, $responseCondition)
+            $answer = Test-CoworkInferenceAnswer -Names @($controls | ForEach-Object { $_.Current.Name })
             $finished = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $finishedCondition)
             if ($answer -and $finished) {
                 $report.responseAsserted = $true

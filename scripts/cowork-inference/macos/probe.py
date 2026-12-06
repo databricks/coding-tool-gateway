@@ -12,6 +12,7 @@ from controls import (
     NEW_TASK_PAGE,
     claude_unavailable_details,
     first_label_with_prefix,
+    matches_inference_response,
     matches_labels,
     model_option_label,
 )
@@ -146,7 +147,7 @@ def vm_restarts():
 handled_vm_restarts = vm_restarts()
 
 
-def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
+def wait_for(label, timeout=60, require_all=False, enabled=False, role=None, predicate=None):
     global handled_vm_restarts
     started = time.monotonic()
     deadline = started + timeout
@@ -162,7 +163,13 @@ def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             last = ui("snapshot", timeout=min(45, remaining))
-            if matches_labels(last, label, require_all=require_all, enabled=enabled, role=role):
+            if (
+                predicate(last)
+                if predicate is not None
+                else matches_labels(
+                    last, label, require_all=require_all, enabled=enabled, role=role
+                )
+            ):
                 return last
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             last = str(exc)
@@ -589,6 +596,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                 ("Claude responded: 48213", "Claude finished the response"),
                 timeout=240,
                 require_all=True,
+                predicate=matches_inference_response,
             )
             save("response-ui.json", snapshot)
             report.update(responseAsserted=True, responseFinished=True, expectedResponse="48213")

@@ -28,6 +28,12 @@ def matches_labels(snapshot, labels, *, require_all=False, enabled=False, role=N
     return bool(found) and (all(found) if require_all else any(found))
 
 
+def matches_inference_response(snapshot):
+    return matches_labels(snapshot, "Claude finished the response") and matches_labels(
+        snapshot, ("Claude responded: 48213", "Claude responded: 48,213")
+    )
+
+
 def first_label_with_prefix(snapshot, prefix):
     for row in json.loads(snapshot):
         if len(row) == 7 and row[-2] == "1":

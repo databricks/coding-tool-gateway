@@ -171,3 +171,8 @@ function Get-CoworkResponseError {
     }
     return $null
 }
+
+function Test-CoworkInferenceAnswer {
+    param([string[]]$Names)
+    return ($Names -ccontains 'Claude responded: 48213') -or ($Names -ccontains 'Claude responded: 48,213')
+}

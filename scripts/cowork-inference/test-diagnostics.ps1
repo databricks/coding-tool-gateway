@@ -20,6 +20,15 @@ if ($readyIndex -lt 0 -or $approvalIndex -le $readyIndex) {
     throw 'Tool permission must follow the VM readiness wait'
 }
 . "$PSScriptRoot/diagnostics.ps1"
+foreach ($answer in @('48213', '48,213', '48214', '48,214', '4,8213', 'Reply with 48213', '')) {
+    $expected = $answer -cin @('48213', '48,213')
+    if ((Test-CoworkInferenceAnswer -Names @("Claude responded: $answer")) -ne $expected) {
+        throw "Inference answer classification failed for '$answer'"
+    }
+    if (Test-CoworkInferenceAnswer -Names @("You said: Claude responded: $answer")) {
+        throw 'An echoed prompt is not an inference response'
+    }
+}
 $savedBearer = $env:DATABRICKS_BEARER
 $savedOAuthToken = $env:CLAUDE_CODE_OAUTH_TOKEN
 $savedClientSecret = $env:DATABRICKS_CLIENT_SECRET

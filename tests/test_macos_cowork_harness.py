@@ -187,6 +187,19 @@ def test_desktop_response_requires_exact_answer_and_completion(answer, finished)
     ) is (answer == "48213" and finished)
 
 
+@pytest.mark.parametrize(
+    "answer", ["48213", "48,213", "48214", "48,214", "4,8213", "Reply with 48213", ""]
+)
+@pytest.mark.parametrize("finished", [True, False])
+def test_inference_response_accepts_only_the_completed_expected_number(answer, finished):
+    rows = [["AXHeading", f"Claude responded: {answer}", "", "3", "", "1", "0"]]
+    if finished:
+        rows.append(["AXStaticText", "", "", "Claude finished the response", "", "1", "0"])
+    assert controls["matches_inference_response"](json.dumps(rows)) is (
+        answer in {"48213", "48,213"} and finished
+    )
+
+
 @pytest.mark.parametrize("value", ["\n", "\n\n", "line one\nline two | value"])
 def test_desktop_prompt_with_multiline_value_remains_accessible(value):
     snapshot = json.dumps([["AXTextArea", "", "Write your prompt to Claude", value, "", "1", "0"]])
