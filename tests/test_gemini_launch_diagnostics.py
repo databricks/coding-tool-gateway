@@ -128,7 +128,11 @@ def test_retry(request):
     run_with_diagnostics(run, ["cmd"], dict(os.environ), 1, "1234567890abcdef12345678", "system.ai.gemini-4-carbon", attempt=attempt)
 """
     )
-    env = {**os.environ, "UG_GEMINI_DIAGNOSTICS_DIR": str(tmp_path / "artifacts")}
+    env = {
+        **os.environ,
+        "PYTEST_ADDOPTS": "",
+        "UG_GEMINI_DIAGNOSTICS_DIR": str(tmp_path / "artifacts"),
+    }
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-c", os.devnull, str(script), "--reruns", "1", "-q"],
         cwd=Path(__file__).resolve().parents[1],
