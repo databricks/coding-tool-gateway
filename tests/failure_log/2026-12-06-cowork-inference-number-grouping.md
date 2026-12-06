@@ -1,7 +1,7 @@
 - date: 2026-12-06
 - test: `tests/test_macos_cowork_harness.py::test_inference_response_accepts_only_the_completed_expected_number`
 - kind: test bug
-- PR: #0
+- PR: #2176
 
 Main [run 47702452918](https://github.com/databricks/unity-gateway/actions/runs/47702452918/job/146249420060)
 failed the macOS Anthropic MPS skill lane during its initial inference bootstrap.
