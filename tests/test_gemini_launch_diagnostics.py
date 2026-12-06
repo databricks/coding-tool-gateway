@@ -7,6 +7,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -243,6 +244,50 @@ def test_collector_closes_incomplete_headers(tmp_path):
         return subprocess.CompletedProcess(cmd, 0)
 
     run_with_diagnostics(run, ["cmd"], env, 3, CASE, MODEL, attempt=2)
+
+
+def test_inflight_export_at_process_exit(tmp_path):
+    env = {**os.environ, "UG_GEMINI_DIAGNOSTICS_DIR": str(tmp_path)}
+    connections = []
+
+    def run(cmd, *, env, timeout):
+        endpoint = urlsplit(env["GEMINI_TELEMETRY_OTLP_ENDPOINT"])
+        connection = socket.create_connection((endpoint.hostname, endpoint.port), timeout=8)
+        connections.append(connection)
+        connection.sendall(
+            f"POST {endpoint.path}/v1/logs HTTP/1.1\r\nHost: localhost\r\n"
+            "Content-Length: 100\r\n\r\n{".encode()
+        )
+        # A later accepted request establishes the incomplete connection is in flight.
+        ack = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=2)
+        try:
+            ack.request("POST", endpoint.path + "/v1/metrics", "{}")
+            assert ack.getresponse().status == 200
+        finally:
+            ack.close()
+        return _run(cmd, env=env, timeout=timeout)
+
+    started = time.monotonic()
+    try:
+        result = run_with_diagnostics(
+            run, [sys.executable, "-c", "raise SystemExit(7)"], env, 5, CASE, MODEL, attempt=2
+        )
+        assert result.returncode == 7
+        assert time.monotonic() - started < 5
+        artifact = json.loads((tmp_path / f"{CASE}.json").read_text())
+        assert artifact["outcome"] == "exited" and artifact["returncode"] == 7
+        assert artifact["collector_drained"] is False
+        assert artifact["native_events"] == []
+        # The socket inactivity timeout eventually finishes the outstanding handler.
+        response = http.client.HTTPResponse(connections[0])
+        response.begin()
+        assert response.status == 400
+        response.read()
+        response.close()
+        assert connections[0].recv(1) == b""
+    finally:
+        for connection in connections:
+            connection.close()
 
 
 @pytest.mark.parametrize("invalid", ["wrong-token", "oversized-fixed", "oversized-chunked"])
