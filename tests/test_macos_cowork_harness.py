@@ -548,11 +548,10 @@ def test_ready_before_stop_requires_full_current_startup_through_cleanup(
         assert report.get("error") or report.get("reproductionError")
 
 
-@pytest.mark.parametrize("startup", ["not_observed", "starting", "ready"])
-def test_ready_before_inference_gates_second_launch_submission(
-    harness, tasks, monkeypatch, startup
-):
+@pytest.mark.parametrize("startup", ["not_observed", "starting", "ready", "task-failed"])
+def test_ready_after_routing_task_gates_second_launch_toggles(harness, tasks, monkeypatch, startup):
     ready = startup == "ready"
+    task_failed = startup == "task-failed"
     events = []
     private = harness.root / "private"
     private.mkdir()
@@ -577,10 +576,24 @@ def test_ready_before_inference_gates_second_launch_submission(
     monkeypatch.setattr(tasks, "new_task", lambda *_: events.append("new-task") or "[]")
     monkeypatch.setattr(tasks, "capture_sessions", lambda *_: None)
     monkeypatch.setattr(harness.probe, "ui", lambda *_: "[]")
+    wait_for_phase = harness.probe.wait_for_vm_phase
+
+    def observe_phase(*args, **kwargs):
+        if args[4] == "startup-after-routing-task":
+            assert "routing-task-success" in events
+            events.append("startup-gate")
+        return wait_for_phase(*args, **kwargs)
+
+    monkeypatch.setattr(harness.probe, "wait_for_vm_phase", observe_phase)
 
     def select_model(*_):
         events.append("select-model")
-        if startup == "starting":
+        return "Haiku"
+
+    def run_task(_desktop, _task, report, _deadline):
+        events.append("routing-task-submitted")
+        report.update(submitted=True, passed=not task_failed, responseAsserted=not task_failed)
+        if not task_failed and startup == "starting":
             with log.open("a") as output:
                 output.write("2026-12-06 02:00:00 [info] [VM:start] Beginning startup\n")
         if ready:
@@ -592,12 +605,8 @@ def test_ready_before_inference_gates_second_launch_submission(
                     "[VM:start] Startup complete",
                 ]:
                     output.write(f"2026-12-06 02:00:00 [info] {marker}\n")
-        return "Haiku"
-
-    def run_task(_desktop, _task, report, _deadline):
-        assert report["vmReproductionPhases"]["startup-before-inference"]["startupState"] == "ready"
-        events.append("inference")
-        report["responseAsserted"] = True
+        if not task_failed:
+            events.append("routing-task-success")
 
     monkeypatch.setattr(harness.probe, "select_model", select_model)
     monkeypatch.setattr(tasks, "run_task", run_task)
@@ -605,15 +614,33 @@ def test_ready_before_inference_gates_second_launch_submission(
     result = harness.probe.main(private, "routing-on")
     report = json.loads((harness.probe.EVIDENCE / "routing-on/result.json").read_text())
     assert result == (0 if ready else 1)
-    assert ("inference" in events) is ready
+    assert events.count("routing-task-submitted") == 1
+    assert ("routing-task-success" in events) is not task_failed
+    assert report["submitted"]
     assert ("toggles" in events) is ready
     assert "stop-app" in events
     assert "baselineInferenceAsserted" not in report
     if ready:
-        assert events.index("new-task") < events.index("select-model") < events.index("inference")
+        assert (
+            events.index("new-task")
+            < events.index("select-model")
+            < events.index("routing-task-submitted")
+            < events.index("routing-task-success")
+            < events.index("startup-gate")
+            < events.index("toggles")
+        )
+    elif task_failed:
+        assert "startup-after-routing-task" not in report.get("vmReproductionPhases", {})
+        assert "Routing task did not succeed" in report["error"]
+        assert "startup-gate" not in events
+        assert "toggles" not in events
     else:
-        assert report["vmReproductionPhases"]["startup-before-inference"]["startupState"] == startup
-        assert "startup-before-inference" in report["error"]
+        assert (
+            report["vmReproductionPhases"]["startup-after-routing-task"]["startupState"] == startup
+        )
+        assert "startup-after-routing-task" in report["error"]
+        assert "startup-gate" in events
+        assert "toggles" not in events
 
 
 def test_routing_account_probe_records_phase_counts_and_allowlisted_vm_events(

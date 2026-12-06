@@ -370,10 +370,12 @@ Three variants run serially on fresh runners:
   current launch's full `[VM:start] Startup complete` before the first shutdown.
   Recheck after captures immediately before stopping, and require full startup
   before the cleanup shutdown marker with no startup failure through cleanup.
-  In the second configured app, navigate to a new task and select the model, then
-  require current-launch full startup before submitting the routing task. No second
-  baseline or hidden warmup task is submitted. If VM startup is lazy and never
-  completes before submission, this variant fails honestly within the existing budget.
+  In the second configured app, navigate to a new task and select the model, submit
+  the routing task once, and require its success plus current-launch full startup
+  before session toggles or logs commands. The startup evidence is recorded as
+  `startup-after-routing-task`. No second baseline or hidden warmup task is submitted.
+  If the routing task fails, or startup does not complete after it succeeds, the
+  variant fails within the existing budget.
 
 All variants retain the routing task and session toggles. The second app requires
 socket connection and guest readiness and observes at least 75 seconds after

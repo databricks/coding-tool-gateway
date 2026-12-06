@@ -309,7 +309,7 @@ def wait_for_vm_phase(log, checkpoint, app, report, phase, timeout=300, not_befo
             reached = "guest_vsock_connect_started" in events
         elif phase == "connection-after-toggles":
             reached = {"guest_vsock_connect_completed", "guest_ready_completed"} <= events
-        elif phase in {"startup-before-stop", "startup-before-inference"}:
+        elif phase in {"startup-before-stop", "startup-after-routing-task"}:
             reached = "startup_complete" in events
         else:
             raise ValueError(f"Unknown VM reproduction phase: {phase}")
@@ -851,8 +851,6 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
         if not is_account_bootstrap:
             report["initialModel"] = select_model(snapshot, model_label)
             print("Cowork model selected", flush=True)
-        if reproduction == "ready-before-stop" and capability == "routing-on":
-            wait_for_vm_phase(vm_log, vm_checkpoint, app, report, "startup-before-inference")
         if baseline_before_routing:
             report["baselineModelLabel"] = model_label
             submit_baseline_inference(report, "baseline-response-ui.json")
@@ -865,6 +863,18 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
             )
             if capability == "routing-on":
                 if reproduction:
+                    if reproduction == "ready-before-stop":
+                        if not report.get("passed") or not report.get("responseAsserted"):
+                            raise RuntimeError(
+                                "Routing task did not succeed before VM startup check"
+                            )
+                        wait_for_vm_phase(
+                            vm_log,
+                            vm_checkpoint,
+                            app,
+                            report,
+                            "startup-after-routing-task",
+                        )
                     wait_for_vm_phase(
                         vm_log, vm_checkpoint, app, report, "connection-before-toggles"
                     )
