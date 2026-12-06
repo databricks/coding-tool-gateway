@@ -1590,6 +1590,8 @@ def main() -> int:
             # helper or hook subprocess inherits HTTPS_PROXY + ephemeral CA automatically.
             state_dir_raw = os.environ.get("UG_MOCK_LLM_STATE_DIR", "").strip()
             if state_dir_raw:
+                if str(ROOT) not in sys.path:
+                    sys.path.insert(0, str(ROOT))
                 from scripts.mock_llm.start_loopback import install_venv_sitecustomize
 
                 install_venv_sitecustomize(python, Path(state_dir_raw))
