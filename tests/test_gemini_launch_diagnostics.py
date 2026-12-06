@@ -113,6 +113,41 @@ def test_first_attempt_keeps_original_environment(tmp_path):
     assert not (tmp_path / f"{CASE}.json").exists()
 
 
+@pytest.mark.parametrize(
+    "exclusions",
+    [
+        {},
+        {"NO_PROXY": "upper.example"},
+        {"no_proxy": "lower.example"},
+        {"NO_PROXY": "upper.example", "no_proxy": "lower.example"},
+    ],
+)
+def test_retry_excludes_loopback_from_both_proxy_environment_variants(tmp_path, exclusions):
+    env = {key: value for key, value in os.environ.items() if key not in ("NO_PROXY", "no_proxy")}
+    env.update(exclusions)
+    env["UG_GEMINI_DIAGNOSTICS_DIR"] = str(tmp_path)
+    result = run_with_diagnostics(
+        _run,
+        [
+            sys.executable,
+            "-c",
+            "import json, os; print(json.dumps({k: os.environ[k] for k in ('NO_PROXY', 'no_proxy')}))",
+        ],
+        env,
+        5,
+        CASE,
+        MODEL,
+        attempt=2,
+    )
+    assert result.returncode == 0, result.stderr
+    actual = json.loads(result.stdout)
+    for key, other in (("NO_PROXY", "no_proxy"), ("no_proxy", "NO_PROXY")):
+        assert (
+            actual[key] == exclusions.get(key, exclusions.get(other, "")) + ",127.0.0.1,localhost"
+        )
+        assert env.get(key) == exclusions.get(key)
+
+
 def test_real_pytest_retry_enables_only_the_second_attempt(tmp_path):
     script = tmp_path / "test_retry.py"
     script.write_text(

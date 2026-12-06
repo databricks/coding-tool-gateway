@@ -213,7 +213,8 @@ def run_with_diagnostics(
         "GEMINI_TELEMETRY_USE_CLI_AUTH": "false",
         "GEMINI_TELEMETRY_LOG_PROMPTS": "false",
         "GEMINI_TELEMETRY_TRACES_ENABLED": "false",
-        "NO_PROXY": env.get("NO_PROXY", "") + ",127.0.0.1,localhost",
+        "NO_PROXY": env.get("NO_PROXY", env.get("no_proxy", "")) + ",127.0.0.1,localhost",
+        "no_proxy": env.get("no_proxy", env.get("NO_PROXY", "")) + ",127.0.0.1,localhost",
     }
     native_env.pop("GEMINI_TELEMETRY_OUTFILE", None)
     started = datetime.now(UTC).isoformat()
