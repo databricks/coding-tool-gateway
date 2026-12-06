@@ -7,15 +7,15 @@ on:
         description: Commit to test; fork-integration.yml passes the PR head pinned by /integration-test
         type: string
         default: ''
-      use_mock_llm:
-        description: Route E2E/integration traffic through the local Mock LLM proxy (pre-merge PR CI only)
+      use_mock_servers:
+        description: Route E2E/integration traffic through local mock servers (pre-merge PR CI only)
         type: boolean
         default: false
   workflow_dispatch:
-    # Manual dispatch runs every integration lane (live by default; opt in to mock via use_mock_llm).
+    # Manual dispatch runs every integration lane (live by default; opt in to mock via use_mock_servers).
     inputs:
-      use_mock_llm:
-        description: Run against the local Mock LLM proxy instead of live LLM inference
+      use_mock_servers:
+        description: Run against local mock servers instead of live LLM/gateway servers
         type: boolean
         default: false
       ug_version:
@@ -68,7 +68,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 env:
-  UG_CI_USE_MOCK_LLM: ${{ inputs.use_mock_llm }}
+  UG_CI_USE_MOCK_SERVERS: ${{ inputs.use_mock_servers }}
   EXPECTED_WORKSPACE: https://eng-ml-inference-team-us-east-1.cloud.databricks.com
   UG_VERSION: ${{ inputs.ug_version || 'checkout' }}
   ENTRY_POINT: ${{ inputs.entry_point || 'ug' }}
@@ -337,7 +337,7 @@ jobs:
         shell: pwsh
         run: ./scripts/cowork-inference/install-dependencies.ps1
       - name: Start loopback Mock LLM server
-        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -681,7 +681,7 @@ jobs:
       - name: Install UG checkout
         run: bash scripts/cowork-inference/macos/install-dependencies.sh
       - name: Start loopback Mock LLM server
-        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -983,7 +983,7 @@ jobs:
           $mint = Join-Path $env:GITHUB_WORKSPACE 'scripts/cowork-inference/bearer-token.py'
           "DATABRICKS_BEARER_COMMAND=`"$python`" `"$mint`"" | Add-Content $env:GITHUB_ENV
       - name: Start loopback Mock LLM server
-        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ env.UCODE_TEST_WORKSPACE }}
@@ -1278,7 +1278,7 @@ jobs:
           & $databricks version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Start loopback Mock LLM server
-        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -1665,7 +1665,7 @@ jobs:
           "$old_bin/codex" --version | grep -Eq '(^|[^0-9.])0\.156\.0([^0-9.]|$)'
           echo "UG_INTEGRATION_OLD_CODEX_BIN_DIR=$old_bin" >> "$GITHUB_ENV"
       - name: Start loopback Mock LLM server
-        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}
@@ -1790,7 +1790,7 @@ jobs:
         with:
           version: ${{ env.OPENCODE_VERSION }}
       - name: Start loopback Mock LLM server
-        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}
@@ -1930,7 +1930,7 @@ jobs:
             "@openai/codex@$CODEX_VERSION" \
             "@github/copilot@$COPILOT_VERSION"
       - name: Start loopback Mock LLM server
-        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
         uses: ./.github/actions/start-mock-llm
       - *budget-setup-done
       - *quarantine-download
@@ -2147,7 +2147,7 @@ jobs:
           echo "$CHATGPT_APP_SHA256  $zip" | shasum -a 256 -c
           ditto -x -k "$zip" /Applications
       - name: Start loopback Mock LLM server
-        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}
@@ -2257,7 +2257,7 @@ jobs:
             "UG_UIA_PROBE_ASSEMBLY=$observer" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
       - name: Start loopback Mock LLM server
-        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.E2E_ADMIN_WORKSPACE }}

@@ -6,8 +6,8 @@ on:
     - cron: '5 * * * *'
   workflow_dispatch:
     inputs:
-      use_mock_llm:
-        description: Run E2E and integration tests against the local Mock LLM proxy (pre-merge CI mode)
+      use_mock_servers:
+        description: Run E2E and integration tests against local mock servers (pre-merge CI mode)
         type: boolean
         default: false
   pull_request:
@@ -21,7 +21,7 @@ env:
   PYTHONUTF8: 1
   # Mock LLM/gateway applies only to pre-merge PR CI (or explicit workflow_dispatch opt-in).
   # Hourly scheduled runs and default manual runs on main keep full live E2E untouched.
-  UG_CI_USE_MOCK_LLM: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.use_mock_llm) }}
+  UG_CI_USE_MOCK_SERVERS: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.use_mock_servers) }}
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
@@ -724,7 +724,7 @@ jobs:
           fi
           echo "Gemini CLI $target is below the supported ceiling (<$ceiling); per-model launch tests will run."
       - name: Start loopback Mock LLM server
-        if: ${{ env.UG_CI_USE_MOCK_LLM == 'true' }}
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
         uses: ./.github/actions/start-mock-llm
         with:
           upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -847,7 +847,7 @@ jobs:
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.security-gate.result == 'success' && !cancelled() }}
     uses: ./.github/workflows/integration.yml
     with:
-      use_mock_llm: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.use_mock_llm) }}
+      use_mock_servers: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.use_mock_servers) }}
     secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
 
   # Preserve the exact contexts required by the repository's branch rules.
