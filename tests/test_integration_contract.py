@@ -3051,7 +3051,8 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
         ].split("      - name: ", 1)[0]
         assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in inference
         assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in inference
-        assert "--capability 'inference-${{ matrix.check }}'" in job
+        assert '--capability "inference-$COWORK_CHECK"' in job
+        assert "COWORK_CHECK: ${{ matrix.check }}" in job
         assert "macos-cowork-evidence/mcp/result.json" in step
     else:
         assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in step
@@ -4461,7 +4462,8 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         ) in step
         if capability in {"file", "mcp"}:
             assert f"macos-cowork-evidence/{capability}/result.json" in step
-            assert "--capability 'inference-${{ matrix.check }}'" in job
+            assert '--capability "inference-$COWORK_CHECK"' in job
+            assert "COWORK_CHECK: ${{ matrix.check }}" in job
         else:
             assert f"--capability {capability}\n" in step
         assert "timeout-minutes: 19" in step
@@ -4474,7 +4476,8 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     assert "cowork-smart-routing on" in routing
     assert "if: ${{ !cancelled() && !inputs.onboarding_probe_only" not in routing
     assert "if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success'" in routing
-    assert "--capability '${{ matrix.check }}'" in routing
+    assert '--capability "$COWORK_CHECK"' in routing
+    assert "COWORK_CHECK: ${{ matrix.check }}" in routing
     assert (
         "ONBOARDING_BASELINE_IN_ROUTING: ${{ inputs.onboarding_probe_only && env.UG_COWORK_VM_REPRODUCTION == 'onboarding' }}"
         in routing

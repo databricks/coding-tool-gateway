@@ -230,6 +230,8 @@ def vm_event_summary(log, checkpoint):
         ("[VM:steps] vm_boot completed", "vm_boot_completed"),
         ("[VM:steps] guest_vsock_connect started", "guest_vsock_connect_started"),
         ("[VM:steps] guest_vsock_connect completed", "guest_vsock_connect_completed"),
+        ("[VM:steps] guest_ready started", "guest_ready_started"),
+        ("[VM:steps] guest_ready completed", "guest_ready_completed"),
         ("Still waiting for guest connection...", "guest_connection_wait"),
         ("Connection timeout after 60s", "guest_vsock_timeout"),
         ("[VM:start] Startup complete", "startup_complete"),
@@ -268,7 +270,7 @@ def vm_event_summary(log, checkpoint):
     return result
 
 
-def wait_for_vm_phase(log, checkpoint, app, report, phase, timeout=300):
+def wait_for_vm_phase(log, checkpoint, app, report, phase, timeout=300, not_before=0):
     """Keep the experimental app alive until the observed startup boundary is exercised."""
     started = time.monotonic()
     deadline = started + timeout
@@ -299,10 +301,10 @@ def wait_for_vm_phase(log, checkpoint, app, report, phase, timeout=300):
         elif phase == "connection-before-toggles":
             reached = "guest_vsock_connect_started" in events
         elif phase == "connection-after-toggles":
-            reached = "guest_vsock_connect_completed" in events
+            reached = {"guest_vsock_connect_completed", "guest_ready_completed"} <= events
         else:
             raise ValueError(f"Unknown VM reproduction phase: {phase}")
-        if reached:
+        if reached and time.monotonic() >= not_before:
             return
         if time.monotonic() >= deadline:
             raise RuntimeError(f"VM reproduction did not reach {phase} within {timeout}s")
@@ -851,10 +853,18 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                     wait_for_vm_phase(
                         vm_log, vm_checkpoint, app, report, "connection-before-toggles"
                     )
+                    # The native 60s deadline can still fire after a socket connection event.
+                    connection_observation_end = time.monotonic() + 75
+                    report["vmConnectionObservationSeconds"] = 75
                 tasks.run_session_toggles(sys.modules[__name__], task, report)
                 if reproduction:
                     wait_for_vm_phase(
-                        vm_log, vm_checkpoint, app, report, "connection-after-toggles"
+                        vm_log,
+                        vm_checkpoint,
+                        app,
+                        report,
+                        "connection-after-toggles",
+                        not_before=connection_observation_end,
                     )
         elif not is_account_bootstrap:
             submit_baseline_inference(report)

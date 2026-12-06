@@ -499,7 +499,7 @@ jobs:
       UG_COWORK_RELAY: ${{ matrix.source.relay }}
       # configure selects this lane's MCP service (task-fixture.json mcpService).
       UG_COWORK_MCP: true
-      UG_COWORK_VM_REPRODUCTION: ${{ inputs.onboarding_probe_only && 'interrupted' || '' }}
+      UG_COWORK_VM_REPRODUCTION: ${{ inputs.onboarding_probe_only && 'onboarding' || '' }}
     steps:
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -634,20 +634,21 @@ jobs:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           ONBOARDING_PROBE_ONLY: ${{ inputs.onboarding_probe_only }}
+          COWORK_CHECK: ${{ matrix.check }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
-          if [ '${{ matrix.check }}' = routing-on ] && [ "$ONBOARDING_PROBE_ONLY" = true ]; then
+          if [ "$COWORK_CHECK" = routing-on ] && [ "$ONBOARDING_PROBE_ONLY" = true ]; then
             if [ "$UG_COWORK_VM_REPRODUCTION" = interrupted ]; then
               "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py
             else
               "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-account-bootstrap
             fi
             exit $?
-          elif [ '${{ matrix.check }}' = file ] || [ '${{ matrix.check }}' = mcp ]; then
-            "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability 'inference-${{ matrix.check }}'
+          elif [ "$COWORK_CHECK" = file ] || [ "$COWORK_CHECK" = mcp ]; then
+            "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability "inference-$COWORK_CHECK"
             exit $?
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py
@@ -690,16 +691,17 @@ jobs:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           UG_COWORK_MODEL: system.ai.claude-sonnet-4-6
           UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6
+          COWORK_CHECK: ${{ matrix.check }}
           ONBOARDING_BASELINE_IN_ROUTING: ${{ inputs.onboarding_probe_only && env.UG_COWORK_VM_REPRODUCTION == 'onboarding' }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
-          if [ '${{ matrix.check }}' = routing-off ]; then
+          if [ "$COWORK_CHECK" = routing-off ]; then
             "$(dirname "$UG_COWORK_PYTHON")/ug" cowork-smart-routing on
           fi
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability '${{ matrix.check }}'
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability "$COWORK_CHECK"
       - name: Stop desktop processes
         id: cowork-stop
         if: always()

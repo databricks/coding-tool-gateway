@@ -364,12 +364,13 @@ These checks do not replace running the native macOS job.
 
 ### Temporary VM failure reproduction (#2164)
 
-The experiment branch currently selects `UG_COWORK_VM_REPRODUCTION=interrupted`.
-It runs the original baseline task and requires current-launch VM preparation to
+The experiment branch currently selects `UG_COWORK_VM_REPRODUCTION=onboarding`.
+The `interrupted` variant runs the original baseline task and requires current-launch VM preparation to
 have started but not completed before the normal Desktop shutdown. The configured
 second launch completes the routing task, waits for guest connection to start,
-runs the existing session toggles, and requires a completed guest connection before
-cleanup. `onboarding` selects the comparison flow: account-only onboarding, then
+runs the existing session toggles, and requires both completed guest connection and guest readiness before
+cleanup. It observes at least 75 seconds from detecting connection start, covering
+the native 60-second timeout even if a completion marker appears earlier. `onboarding` selects the comparison flow: account-only onboarding, then
 baseline inference and routing in the configured app. Each run uses a fresh runner;
 run the two variants serially by changing only this branch's mode selector.
 

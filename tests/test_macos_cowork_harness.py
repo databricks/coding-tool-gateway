@@ -322,6 +322,10 @@ def test_onboarding_routing_launch_asserts_baseline_before_the_routed_task(
     monkeypatch.setattr(harness.probe, "MODEL", model)
     monkeypatch.setenv("ONBOARDING_BASELINE_IN_ROUTING", "true")
     monkeypatch.setenv("UG_COWORK_VM_REPRODUCTION", "onboarding")
+    clock = iter(range(1000))
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None)
+    )
     _install_probe_runtime(harness, monkeypatch, events)
     monkeypatch.setitem(sys.modules, "tasks", tasks)
     monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
@@ -371,6 +375,7 @@ def test_onboarding_routing_launch_asserts_baseline_before_the_routed_task(
         vm_log.write_text(
             "2026-12-06 02:00:00 [info] [VM:steps] guest_vsock_connect started\n"
             "2026-12-06 02:00:40 [info] [VM:steps] guest_vsock_connect completed (40000ms)\n"
+            "2026-12-06 02:00:45 [info] [VM:steps] guest_ready completed (5000ms)\n"
         )
         report.update(responseAsserted=True, routingDisplayVerified=True)
 
@@ -556,7 +561,11 @@ def test_vm_event_summary_ignores_stale_prefix_and_marks_rotated_or_missing_logs
         ("connection-before-toggles", ["guest_vsock_connect started"], None),
         (
             "connection-after-toggles",
-            ["guest_vsock_connect started", "guest_vsock_connect completed (40850ms)"],
+            [
+                "guest_vsock_connect started",
+                "guest_vsock_connect completed (40850ms)",
+                "guest_ready completed (5000ms)",
+            ],
             None,
         ),
         ("connection-after-toggles", ["guest_vsock_connect started"], "did not reach"),
@@ -595,6 +604,45 @@ def test_vm_reproduction_requires_current_launch_phase(harness, monkeypatch, pha
     assert all(
         event["at"].startswith("2026-12-06 02") for event in saved[phase]["timeline"]["events"]
     )
+
+
+@pytest.mark.parametrize("times_out", [False, True])
+def test_vm_reproduction_observes_native_timeout_window_after_connection(
+    harness, monkeypatch, times_out
+):
+    log = harness.root / "vm.log"
+    checkpoint = harness.probe.vm_log_checkpoint(log)
+    log.write_text(
+        "2026-12-06 02:00:00 [info] [VM:steps] guest_vsock_connect started\n"
+        "2026-12-06 02:00:40 [info] [VM:steps] guest_vsock_connect completed (40000ms)\n"
+        "2026-12-06 02:00:45 [info] [VM:steps] guest_ready completed (5000ms)\n"
+    )
+    now = [0]
+
+    def sleep(seconds):
+        now[0] += seconds
+        if times_out and now[0] == 60:
+            with log.open("a") as output:
+                output.write(
+                    "2026-12-06 02:01:00 [error] [VM:start] Connection timeout after 60s\n"
+                )
+
+    monkeypatch.setattr(
+        harness.probe, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+    )
+    app = SimpleNamespace(poll=lambda: None)
+    report = {}
+    if times_out:
+        with pytest.raises(RuntimeError, match="startup failed"):
+            harness.probe.wait_for_vm_phase(
+                log, checkpoint, app, report, "connection-after-toggles", not_before=75
+            )
+        assert now[0] == 60
+    else:
+        harness.probe.wait_for_vm_phase(
+            log, checkpoint, app, report, "connection-after-toggles", not_before=75
+        )
+        assert now[0] == 75
 
 
 @pytest.mark.parametrize("condition", ["missing", "rotated", "exited"])
