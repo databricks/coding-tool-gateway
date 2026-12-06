@@ -1528,3 +1528,554 @@ class TestAppsListPayload:
             assert "not in the discovered app list" not in output, output
         finally:
             server.stop()
+
+
+def _write_cli_stubs(directory: Path, *, codex: bool = False) -> tuple[Path, Path | None]:
+    """Stub `databricks` (and optionally `codex`) binaries that log their argv.
+
+    The journeys stay real — only the external agent CLI binaries are replaced,
+    the way an integration run pins its tool versions. Both stubs answer the
+    probes ucode makes (`--version`, `auth token`, `debug models --bundled`).
+    Returns the argv log paths (databricks, codex).
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    databricks_log = directory / "databricks-argv.jsonl"
+    codex_log = directory / "codex-argv.jsonl" if codex else None
+
+    def stub(log: Path, *, version: str, answers: str) -> str:
+        return f"""#!/usr/bin/env python3
+import json
+import sys
+
+with open({str(log)!r}, "a") as stream:
+    json.dump(sys.argv[1:], stream)
+    stream.write("\\n")
+args = sys.argv[1:]
+if "--version" in args:
+    print({version!r})
+    raise SystemExit(0)
+{answers}
+raise SystemExit(0)
+"""
+
+    (directory / "databricks").write_text(
+        stub(
+            databricks_log,
+            version="Databricks CLI v1.100.0-stub",
+            answers="""if "auth" in args and "token" in args:
+    print(json.dumps({"access_token": "stub-token", "token_type": "Bearer", "expires_in": 3600}))
+    raise SystemExit(0)""",
+        ),
+        encoding="utf-8",
+    )
+    (directory / "databricks").chmod(0o755)
+    if codex:
+        (directory / "codex").write_text(
+            stub(
+                codex_log,
+                version="codex 0.174.0-stub",
+                answers="""if args[:3] == ["debug", "models", "--bundled"]:
+    print(json.dumps({"models": [{"slug": "gpt-5.1"}]}))
+    raise SystemExit(0)""",
+            ),
+            encoding="utf-8",
+        )
+        (directory / "codex").chmod(0o755)
+    return databricks_log, codex_log
+
+
+def _stubbed_env(home: Path, stub_dir: Path, **extra: str) -> dict[str, str]:
+    env = _journey_env(home, **extra)
+    env["PATH"] = f"{stub_dir}:/usr/bin:/bin"
+    return env
+
+
+class TestTokenHelperProfile:
+    def test_the_token_fetch_passes_the_selected_profile_to_the_cli(self, tmp_path):
+        """`ug auth-token --profile` must reach `databricks auth token`: without the
+        flag the CLI picks whatever profile matches the host first."""
+        stub_dir = tmp_path / "bin"
+        databricks_log, _ = _write_cli_stubs(stub_dir)
+        home = tmp_path / "home"
+        home.mkdir()
+        env = _stubbed_env(home, stub_dir)
+        env.pop("DATABRICKS_BEARER", None)
+        result = subprocess.run(
+            [
+                _ug_binary(),
+                "auth-token",
+                "--host",
+                "https://workspace.example.com",
+                "--profile",
+                "component",
+            ],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=90,
+            cwd=str(Path(__file__).resolve().parents[1]),
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.strip() == "stub-token"
+        invocations = [json.loads(line) for line in databricks_log.read_text().splitlines()]
+        token_fetches = [argv for argv in invocations if argv[:2] == ["auth", "token"]]
+        assert token_fetches, f"the CLI stub never fetched a token: {invocations}"
+        assert token_fetches[0] == [
+            "auth",
+            "token",
+            "--host",
+            "https://workspace.example.com",
+            "--profile",
+            "component",
+            "--output",
+            "json",
+        ]
+
+
+class TestManagedClaudeOverlay:
+    def test_admin_headers_replace_ucodes_and_the_helper_ttl_is_pinned(self, tmp_path):
+        """The admin's http_headers win by name over ucode's own, and the token
+        helper refresh window stays pinned at 15 minutes."""
+        server = _FakeWorkspaceServer(
+            {
+                "parent=": [
+                    (
+                        200,
+                        json.dumps(
+                            {"model_services": [{"name": "system.ai.claude-opus-4-8"}]}
+                        ).encode(),
+                        {},
+                    )
+                ],
+                "model-services": [(200, b'{"model_services": []}', {})],
+            }
+        )
+        try:
+            home = tmp_path / "home"
+            home.mkdir()
+            stub = tmp_path / "managed-stub.json"
+            stub.write_text(
+                json.dumps(
+                    {
+                        "spec_version": 1,
+                        "default_agent": "CODING_AGENT_CLAUDE_CODE",
+                        "enabled_agents": [
+                            {
+                                "agent": "CODING_AGENT_CLAUDE_CODE",
+                                "config": {
+                                    "models": {"model_services": ["system.ai.claude-opus-4-8"]},
+                                    "http_headers": {"User-Agent": "managed-agent/9"},
+                                },
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [
+                    _ug_binary(),
+                    "configure",
+                    "--agents",
+                    "claude",
+                    "--skip-upgrade",
+                    "--workspace",
+                    server.base_url,
+                ],
+                env=_journey_env(home, UCODE_MANAGED_CONFIG_STUB=str(stub)),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+            assert result.returncode == 0, result.stdout + result.stderr
+            settings = json.loads(
+                (home / ".claude" / "ucode-settings.json").read_text(encoding="utf-8")
+            )
+            assert settings["env"]["CLAUDE_CODE_API_KEY_HELPER_TTL_MS"] == "900000"
+            header_lines = [
+                line
+                for line in settings["env"]["ANTHROPIC_CUSTOM_HEADERS"].splitlines()
+                if line.partition(":")[0].strip().casefold() == "user-agent"
+            ]
+            assert header_lines == ["User-Agent: managed-agent/9"], header_lines
+        finally:
+            server.stop()
+
+
+class TestManagedCodexWildcard:
+    def test_a_fully_qualified_catalog_slug_is_expanded_once(self, tmp_path):
+        """A provider wildcard must not prefix a catalog slug that already carries
+        the provider's own `catalog.schema.` prefix."""
+        provider = {
+            "name": "main.default.openai-mps",
+            "config": {
+                "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_OPENAI",
+                "allow_all_targets": True,
+            },
+        }
+        server = _FakeWorkspaceServer(
+            {
+                "model-provider-services/main.default.openai-mps": [
+                    (200, json.dumps(provider).encode(), {})
+                ],
+                "/ai-gateway/codex/v1/models": [
+                    (
+                        200,
+                        json.dumps(
+                            {"models": [{"slug": "main.default.openai-mps.gpt-x"}]}
+                        ).encode(),
+                        {},
+                    )
+                ],
+                "parent=": [
+                    (
+                        200,
+                        json.dumps({"model_services": [{"name": "system.ai.gpt-x"}]}).encode(),
+                        {},
+                    )
+                ],
+                "model-services": [(200, b'{"model_services": []}', {})],
+            }
+        )
+        try:
+            home = tmp_path / "home"
+            home.mkdir()
+            stub = tmp_path / "managed-stub.json"
+            stub.write_text(
+                json.dumps(
+                    {
+                        "spec_version": 1,
+                        "default_agent": "CODING_AGENT_CODEX",
+                        "enabled_agents": [
+                            {
+                                "agent": "CODING_AGENT_CODEX",
+                                "config": {
+                                    "models": {"sources": ["main.default.openai-mps.*"]},
+                                    "default_models": {"default_model": "gpt-x"},
+                                },
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [
+                    _ug_binary(),
+                    "configure",
+                    "--agents",
+                    "codex",
+                    "--skip-upgrade",
+                    "--workspace",
+                    server.base_url,
+                ],
+                env=_journey_env(home, UCODE_MANAGED_CONFIG_STUB=str(stub)),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+            state = json.loads((home / ".ucode" / "state.json").read_text(encoding="utf-8"))
+            (workspace_state,) = state["workspaces"].values()
+            expansions = workspace_state.get("managed_model_source_expansions") or {}
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert expansions.get("codex", {}).get("main.default.openai-mps.*") == [
+                "main.default.openai-mps.gpt-x"
+            ], expansions
+        finally:
+            server.stop()
+
+
+class TestCodexLaunchProviderHeaders:
+    def test_launch_headers_do_not_replace_admin_provider_headers(self, tmp_path):
+        """A launch's UG_HEADERS must not overwrite the admin's provider headers
+        that the managed config pinned by name."""
+        server = _FakeWorkspaceServer(
+            {
+                "parent=": [
+                    (
+                        200,
+                        json.dumps(
+                            {"model_services": [{"name": "system.ai.gpt-5-6-terra"}]}
+                        ).encode(),
+                        {},
+                    )
+                ],
+                "model-services": [(200, b'{"model_services": []}', {})],
+            }
+        )
+        try:
+            stub_dir = tmp_path / "bin"
+            _, codex_log = _write_cli_stubs(stub_dir, codex=True)
+            home = tmp_path / "home"
+            home.mkdir()
+            stub = tmp_path / "managed-stub.json"
+            stub.write_text(
+                json.dumps(
+                    {
+                        "spec_version": 1,
+                        "default_agent": "CODING_AGENT_CODEX",
+                        "enabled_agents": [
+                            {
+                                "agent": "CODING_AGENT_CODEX",
+                                "config": {
+                                    "models": {"model_services": ["system.ai.gpt-5-6-terra"]},
+                                    "default_models": {"default_model": "system.ai.gpt-5-6-terra"},
+                                    "http_headers": {"X-Admin-Choice": "admin-value"},
+                                },
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [
+                    _ug_binary(),
+                    "codex",
+                    "--workspace",
+                    server.base_url,
+                    "--skip-preflight",
+                    "--",
+                    "exec",
+                    "--skip-git-repo-check",
+                    "say hi in 3 words",
+                ],
+                env=_stubbed_env(
+                    home,
+                    stub_dir,
+                    CODEX_HOME=str(home / ".codex"),
+                    UCODE_MANAGED_CONFIG_STUB=str(stub),
+                    UG_HEADERS="X-Admin-Choice: launch-value",
+                ),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+            assert result.returncode == 0, result.stdout + result.stderr
+            invocations = [json.loads(line) for line in codex_log.read_text().splitlines()]
+            launches = [argv for argv in invocations if "exec" in argv]
+            assert launches, f"the codex stub was never launched: {invocations}"
+            payload = " ".join(launches[-1])
+            assert 'X-Admin-Choice = "admin-value"' in payload, payload
+            assert "launch-value" not in payload, payload
+            assert f"{server.base_url}/ai-gateway/codex/v1" in payload, payload
+        finally:
+            server.stop()
+
+
+class TestCodexRoutingHeaders:
+    def test_a_stale_parent_schema_header_is_cleared_when_a_provider_takes_over(self, tmp_path):
+        """Switching the codex routing source to a provider service must remove the
+        parent-schema header the earlier --model-location configure wrote."""
+        _require_binary("python3")
+        import tomllib
+
+        provider = {
+            "name": "main.default.openai-mps",
+            "config": {
+                "provider_type": "EXTERNAL_MODEL_PROVIDER_TYPE_OPENAI",
+                "allow_all_targets": True,
+            },
+        }
+        server = _FakeWorkspaceServer(
+            {
+                "model-provider-services/main.default.openai-mps": [
+                    (200, json.dumps(provider).encode(), {})
+                ],
+                "parent=": [
+                    (
+                        200,
+                        json.dumps(
+                            {"model_services": [{"name": "system.ai.gpt-5-6-terra"}]}
+                        ).encode(),
+                        {},
+                    )
+                ],
+                "model-services": [(200, b'{"model_services": []}', {})],
+                "/ai-gateway/codex": [
+                    (200, json.dumps({"models": [{"slug": "gpt-5.1"}]}).encode(), {})
+                ],
+            }
+        )
+        try:
+            stub_dir = tmp_path / "bin"
+            _write_cli_stubs(stub_dir, codex=True)
+            home = tmp_path / "home"
+            home.mkdir()
+            config = home / ".codex" / "ucode.config.toml"
+            base = [
+                _ug_binary(),
+                "configure",
+                "--agents",
+                "codex",
+                "--skip-upgrade",
+                "--workspace",
+                server.base_url,
+            ]
+
+            def provider_headers() -> dict[str, str]:
+                document = tomllib.loads(config.read_text(encoding="utf-8"))
+                return (
+                    document.get("model_providers", {})
+                    .get("Databricks", {})
+                    .get("http_headers", {})
+                )
+
+            first = subprocess.run(
+                base + ["--model-location", "system.ai"],
+                env=_stubbed_env(home, stub_dir, CODEX_HOME=str(home / ".codex")),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+            assert first.returncode == 0, first.stdout + first.stderr
+            assert provider_headers().get("Databricks-Model-Service-Parent-Schema") == ("system.ai")
+            second = subprocess.run(
+                base + ["--provider", "main.default.openai-mps"],
+                env=_stubbed_env(home, stub_dir, CODEX_HOME=str(home / ".codex")),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+            assert second.returncode == 0, second.stdout + second.stderr
+            headers = provider_headers()
+            assert "Databricks-Model-Service-Parent-Schema" not in headers, headers
+        finally:
+            server.stop()
+
+
+class TestMcpServerNaming:
+    def test_typed_selectors_slug_catalog_and_schema_names(self, tmp_path):
+        """A `vector-search:` selector derives a stable server name: the catalog
+        and schema are lowercased, whitespace collapsed, and hyphens trimmed."""
+        _require_binary("codex")
+        import tomllib
+
+        server = _FakeWorkspaceServer(
+            {
+                "/.well-known/databricks-config": [(200, b'{"host_type": "unified"}', {})],
+                "model-services": [(200, b'{"model_services": []}', {})],
+            }
+        )
+        try:
+            home = tmp_path / "home"
+            (home / ".codex").mkdir(parents=True)
+            result = subprocess.run(
+                [
+                    _ug_binary(),
+                    "mcp",
+                    "add",
+                    "--names",
+                    "vector-search:My Catalog.Sales--Demo-",
+                    "--agents",
+                    "codex",
+                    "--workspace",
+                    f"{server.base_url}?w=123",
+                ],
+                env=_journey_env(home, CODEX_HOME=str(home / ".codex")),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+            output = result.stdout + result.stderr
+            assert result.returncode == 0, output
+            document = tomllib.loads((home / ".codex" / "config.toml").read_text(encoding="utf-8"))
+            servers = document.get("mcp_servers", {})
+            assert "databricks-vector-search-my-catalog-sales-demo" in servers, servers
+            entry = servers["databricks-vector-search-my-catalog-sales-demo"]
+            # The URL keeps the raw catalog/schema path; only the name is slugged.
+            assert any(
+                "vector-search/My Catalog/Sales--Demo-" in str(part) for part in entry["args"]
+            ), entry
+        finally:
+            server.stop()
+
+
+class TestConfigOnlyClients:
+    def test_a_config_file_without_the_cli_keeps_the_client_configurable(self, tmp_path):
+        """A codex config file present without the codex CLI keeps codex a
+        configurable MCP client even when the client is not named explicitly."""
+        _require_binary("codex")
+        import tomllib
+
+        server = _FakeWorkspaceServer(
+            {
+                "/.well-known/databricks-config": [(200, b'{"host_type": "unified"}', {})],
+                "model-services": [(200, b'{"model_services": []}', {})],
+                "/api/2.0/apps": [
+                    (
+                        200,
+                        json.dumps(
+                            {"apps": [{"name": "mcp-app-two", "url": "http://127.0.0.1:9/app"}]}
+                        ).encode(),
+                        {},
+                    )
+                ],
+            }
+        )
+        try:
+            home = tmp_path / "home"
+            (home / ".codex").mkdir(parents=True)
+            # First, with the CLI available, register a server so codex is a
+            # configured client for this workspace.
+            first = subprocess.run(
+                [
+                    _ug_binary(),
+                    "mcp",
+                    "add",
+                    "--names",
+                    "vector-search:main.default",
+                    "--agents",
+                    "codex",
+                    "--workspace",
+                    f"{server.base_url}?w=123",
+                ],
+                env=_journey_env(home, CODEX_HOME=str(home / ".codex")),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+            assert first.returncode == 0, first.stdout + first.stderr
+            # Then the CLI disappears (a config file remains): an add without
+            # --agents must still configure the configured client.
+            stub_dir = tmp_path / "bin"
+            _write_cli_stubs(stub_dir)  # databricks only: no codex on the PATH
+            second = subprocess.run(
+                [
+                    _ug_binary(),
+                    "mcp",
+                    "add",
+                    "--names",
+                    "app:mcp-app-two",
+                    "--workspace",
+                    f"{server.base_url}?w=123",
+                ],
+                env=_stubbed_env(home, stub_dir, CODEX_HOME=str(home / ".codex")),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+            output = second.stdout + second.stderr
+            assert second.returncode == 0, output
+            document = tomllib.loads((home / ".codex" / "config.toml").read_text(encoding="utf-8"))
+            servers = document.get("mcp_servers", {})
+            assert "databricks-app-mcp-app-two" in servers, servers
+        finally:
+            server.stop()
