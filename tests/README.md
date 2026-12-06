@@ -1611,10 +1611,11 @@ future-dated record, a changed ug version, profile or auth mode, changed custom 
 (reordered scopes excepted), a workspace switch on another host or workspace ID, and a missing
 saved web-search model still probe. PAT and external-bearer launches always probe live and never
 write the record. Empty, inconclusive and not-enabled (HTTP 404) probes clear the same workspace's record
-on disk. Full discovery persists the web-search model selected from the codex
+on disk. Full discovery that covers both Claude and Codex persists the web-search model selected from the codex
 listing, so the immediately following warm launch sends no request; it refreshes
-a saved model, and a listing without GPT models clears the saved model for full
-discovery and a skip-discovery cache miss. `TestWarmClaudeLaunchGatewayVerification` runs two `ug claude` launches through the CLI
+a saved model, and a successful listing without GPT models clears it. Full discovery
+and a skip-discovery cache miss both follow this rule, and a failed listing (HTTP 500 or network error)
+keeps the saved model. `TestWarmClaudeLaunchGatewayVerification` runs two `ug claude` launches through the CLI
 and asserts the second sends no model-services request. `TestExplicitConfigureGatewayVerification`
 asserts `ug configure` probes despite a fresh record. Authentication, managed-config and budget
 fetches, agent configuration and the agent launch are faked at the CLI boundary. These are component checks and do not establish live launch-time savings.
@@ -1635,7 +1636,7 @@ checks, not a live Isaac or gateway journey.
 
 `test_claude_search_discovery.py` covers fresh Claude-only and provider-mode setup through model
 discovery, saved state, and search registration, with both UC and legacy model
-catalogs. `TestConfigureSharedStateSkipDiscovery` in `test_cli.py` checks provider mode
+catalogs. A failed listing keeps a saved search model in the registered MCP entry. `TestConfigureSharedStateSkipDiscovery` in `test_cli.py` checks provider mode
 prefers UC model-service IDs, replaces a saved legacy search model, and falls back to
 serving endpoints when UC returns no GPT models or fails, preserving existing agent models.
 The discovery matrix verifies UC Luna, UC Mini, then the discovered default across both setup

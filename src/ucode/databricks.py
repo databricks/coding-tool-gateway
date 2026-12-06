@@ -4919,12 +4919,26 @@ def discover_endpoints_with_api_type(
     describes why the list is empty. `sort_key` overrides the default
     alphabetical ordering of the returned names.
     """
+    endpoints, reason, _ = _discover_endpoints_with_api_type(
+        workspace, token, api_type, sort_key=sort_key
+    )
+    return endpoints, reason
+
+
+def _discover_endpoints_with_api_type(
+    workspace: str,
+    token: str,
+    api_type: str,
+    *,
+    sort_key=None,
+) -> tuple[list[str], str | None, bool]:
+    """Returns (endpoints, reason, listed); listed is False when the listing request failed."""
     hostname = workspace_hostname(workspace)
     payload, reason = _http_get_json(
         f"https://{hostname}/api/2.0/serving-endpoints:foundation-models", token
     )
     if payload is None:
-        return [], reason
+        return [], reason, False
 
     data = cast(dict, payload) if isinstance(payload, dict) else {}
     endpoints = data.get("endpoints", [])
@@ -4945,15 +4959,19 @@ def discover_endpoints_with_api_type(
         if api_type in api_types:
             out.append(name)
     if out:
-        return sorted(out, key=sort_key), None
+        return sorted(out, key=sort_key), None, True
     if not endpoints:
-        return [], "foundation-models listing returned no endpoints"
+        return [], "foundation-models listing returned no endpoints", True
     if saw_endpoint_without_v2:
-        return [], (
-            f"no endpoint exposes api_type `{api_type}` with "
-            "`ai_gateway_v2_supported=true` (workspace has v1-only endpoints)"
+        return (
+            [],
+            (
+                f"no endpoint exposes api_type `{api_type}` with "
+                "`ai_gateway_v2_supported=true` (workspace has v1-only endpoints)"
+            ),
+            True,
         )
-    return [], f"no endpoint exposes api_type `{api_type}`"
+    return [], f"no endpoint exposes api_type `{api_type}`", True
 
 
 def _fetch_endpoints_with_api_type(workspace: str, token: str, api_type: str) -> list[str]:
@@ -4973,9 +4991,11 @@ def discover_gemini_models(workspace: str, token: str) -> tuple[list[str], str |
 def discover_codex_models(workspace: str, token: str) -> tuple[list[str], str | None]:
     # Order newest model version first (like `discover_gemini_models`), so the picker's top choice
     # and default is e.g. gpt-5-4 rather than the alphabetically-first gpt-5.
-    return discover_endpoints_with_api_type(
+    # A None reason means the listing succeeded, so an empty list means no GPT models.
+    models, reason, listed = _discover_endpoints_with_api_type(
         workspace, token, API_OPENAI_RESPONSES, sort_key=model_version_sort_key
     )
+    return models, None if listed else reason
 
 
 def fetch_gemini_models(workspace: str, token: str) -> list[str]:

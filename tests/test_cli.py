@@ -10269,15 +10269,50 @@ class TestConfigureSharedStateCachedGatewayVerification:
 
         assert state["web_search_model"] == "system.ai.gpt-5"
 
+    @pytest.fixture
+    def foundation_models(self, monkeypatch):
+        """Replies for the foundation-models listing, which is HTTPS and cannot reach the loopback fake."""
+        replies = {"reply": ({"endpoints": []}, None)}
+        real_get_json = db_mod._http_get_json
+
+        def get_json(url, token, **kwargs):
+            if "serving-endpoints:foundation-models" in url:
+                return replies["reply"]
+            return real_get_json(url, token, **kwargs)
+
+        monkeypatch.setattr(db_mod, "_http_get_json", get_json)
+        return replies
+
     @pytest.mark.parametrize("skip_model_discovery", [False, True])
-    def test_discovery_without_gpt_models_clears_the_saved_web_search_model(
-        self, gateways, skip_model_discovery
+    @pytest.mark.parametrize(
+        ("listing", "foundation_reply", "expected_web_search_model"),
+        [
+            (
+                [(200, {"model_services": [{"name": "model-services/system.ai.claude-opus-4-8"}]})],
+                ({"endpoints": []}, None),
+                None,
+            ),
+            (
+                [(500, "unavailable")] * 4,
+                (None, "HTTP 500 Internal Server Error"),
+                "system.ai.gpt-5",
+            ),
+        ],
+        ids=["listed-without-gpt-models", "listing-failed"],
+    )
+    def test_web_search_model_follows_the_listing_outcome(
+        self,
+        gateways,
+        foundation_models,
+        skip_model_discovery,
+        listing,
+        foundation_reply,
+        expected_web_search_model,
     ):
-        """Both full discovery and a skip-discovery cache miss clear a saved pick that no longer exists."""
+        """A successful listing without GPT models clears a saved pick; a failed one keeps it."""
         gateway = gateways()
-        gateway.queued["listing"] = [
-            (200, {"model_services": [{"name": "model-services/system.ai.claude-opus-4-8"}]})
-        ]
+        gateway.queued["listing"] = list(listing)
+        foundation_models["reply"] = foundation_reply
         real_save_state(self._saved(workspace=gateway.url))
 
         state = self._configure(
@@ -10286,7 +10321,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
             allow_cached_gateway_verification=True,
         )
 
-        assert "web_search_model" not in state
+        assert state.get("web_search_model") == expected_web_search_model
 
     @pytest.mark.parametrize(
         "probe_pages",

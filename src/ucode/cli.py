@@ -944,15 +944,16 @@ def configure_shared_state(
     oss_models = []
     opencode_models: dict[str, list[str]] = {}
     web_search_model: str | None = None
+    web_search_reason: str | None = None
     if skip_model_discovery:
         # The agent uses its provider, but web search needs a hosted model. Prefer UC IDs
         # so gateway-only models do not inherit legacy serving-endpoint names.
         if needs_web_search_model:
             with spinner("Fetching available models..."):
                 assert model_services_discovery is not None
-                _, ws_models, _, _, _ = model_services_discovery.result()
+                _, ws_models, _, _, web_search_reason = model_services_discovery.result()
                 if not ws_models:
-                    ws_models, _ = discover_codex_models(workspace, token)
+                    ws_models, web_search_reason = discover_codex_models(workspace, token)
             web_search_model = claude_agent.select_web_search_model(ws_models)
     else:
         # UC-first, best-effort: one UC model-services call yields all families
@@ -997,8 +998,8 @@ def configure_shared_state(
         # claude's web_search MCP keeps working through the normal gateway.
         if web_search_model:
             state["web_search_model"] = web_search_model
-        elif needs_web_search_model:
-            # This refresh found no search model, so the saved pick no longer exists.
+        elif needs_web_search_model and web_search_reason is None:
+            # The listing succeeded without a search model, so the saved pick no longer exists.
             state.pop("web_search_model", None)
     else:
         if want_claude:
@@ -1007,9 +1008,10 @@ def configure_shared_state(
             state["gemini_models"] = gemini_models
         if want_codex:
             state["codex_models"] = codex_models
-        if want_claude and want_codex:
+        if want_claude and want_codex and (codex_models or codex_reason is None):
             # Discovery owns the cached web-search model: refresh it so a following
-            # warm launch is a cache hit and a removed model does not linger.
+            # warm launch is a cache hit and a removed model does not linger. A failed
+            # listing (codex_reason set, no models) keeps the saved pick.
             web_search_model = claude_agent.select_web_search_model(codex_models)
             if web_search_model:
                 state["web_search_model"] = web_search_model
