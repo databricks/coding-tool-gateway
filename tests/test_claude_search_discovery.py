@@ -11,11 +11,7 @@ import pytest
 from ucode import cli
 from ucode import state as state_module
 from ucode.agents import claude
-from ucode.databricks import (
-    GatewayProbe,
-    ModelDiscoveryResult,
-    ModelServicesDiscoveryResult,
-)
+from ucode.databricks import GatewayProbe
 from ucode.mcp_web_search import PROVIDER_ENV
 from ucode.os_compatibility import subprocess_cross_os
 
@@ -50,10 +46,8 @@ def search_setup(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(
         cli,
-        "discover_model_services_with_status",
-        lambda *_: ModelServicesDiscoveryResult(
-            {"opus": CLAUDE_MODEL}, [SEARCH_MODEL], [], [], True, None
-        ),
+        "discover_model_services",
+        lambda *_: ({"opus": CLAUDE_MODEL}, [SEARCH_MODEL], [], [], None),
     )
     monkeypatch.setattr(claude, "refresh_managed_config", lambda *_: SimpleNamespace(manifest=None))
 
@@ -92,28 +86,23 @@ def test_claude_only_setup_registers_search_without_prior_codex_setup(
     search_model = prefix + expected_name
     monkeypatch.setattr(
         cli,
-        "discover_model_services_with_status",
-        lambda *_: ModelServicesDiscoveryResult(
+        "discover_model_services",
+        lambda *_: (
             {"opus": CLAUDE_MODEL},
             search_models if discovery == "model_services" else [],
             [],
             [],
-            True,
             None,
         ),
     )
     if discovery == "legacy":
-        monkeypatch.setattr(
-            cli,
-            "discover_codex_models_with_status",
-            lambda *_: ModelDiscoveryResult(search_models, None, True),
-        )
+        monkeypatch.setattr(cli, "discover_codex_models", lambda *_: (search_models, None))
     else:
 
         def unexpected_fallback(*_):
             raise AssertionError("Available model services must not require legacy discovery")
 
-        monkeypatch.setattr(cli, "discover_codex_models_with_status", unexpected_fallback)
+        monkeypatch.setattr(cli, "discover_codex_models", unexpected_fallback)
 
     state = cli.configure_shared_state(
         WORKSPACE,
@@ -147,14 +136,10 @@ def test_claude_only_setup_without_search_models_preserves_existing_search(
 ):
     monkeypatch.setattr(
         cli,
-        "discover_model_services_with_status",
-        lambda *_: ModelServicesDiscoveryResult({"opus": CLAUDE_MODEL}, [], [], [], True, None),
+        "discover_model_services",
+        lambda *_: ({"opus": CLAUDE_MODEL}, [], [], [], None),
     )
-    monkeypatch.setattr(
-        cli,
-        "discover_codex_models_with_status",
-        lambda *_: ModelDiscoveryResult([], "No available GPT models", True),
-    )
+    monkeypatch.setattr(cli, "discover_codex_models", lambda *_: ([], "No available GPT models"))
 
     state = cli.configure_shared_state(WORKSPACE, profile="test-profile", tools=["claude"])
     claude.write_tool_config(state, CLAUDE_MODEL)
@@ -173,28 +158,5 @@ def test_claude_only_setup_refreshes_saved_search_model(search_setup):
 
     servers = json.loads(search_setup.config_path.read_text())["mcpServers"]
     assert servers["web_search"]["env"]["UCODE_WEB_SEARCH_MODEL"] == SEARCH_MODEL
-    assert servers["web-search"] == search_setup.isaac_entry
     assert state_module.load_state()["web_search_model"] == SEARCH_MODEL
-
-
-def test_claude_only_setup_keeps_saved_search_model_when_legacy_listing_fails(
-    search_setup, monkeypatch
-):
-    state_module.save_state({"workspace": WORKSPACE, "web_search_model": "custom-search-model"})
-    monkeypatch.setattr(
-        cli,
-        "discover_model_services_with_status",
-        lambda *_: ModelServicesDiscoveryResult({"opus": CLAUDE_MODEL}, [], [], [], True, None),
-    )
-    monkeypatch.setattr(
-        cli,
-        "discover_codex_models_with_status",
-        lambda *_: ModelDiscoveryResult([], "HTTP 500 Internal Server Error", False),
-    )
-
-    state = cli.configure_shared_state(WORKSPACE, profile="test-profile", tools=["claude"])
-    claude.write_tool_config(state, CLAUDE_MODEL)
-
-    servers = json.loads(search_setup.config_path.read_text())["mcpServers"]
-    assert servers["web_search"]["env"]["UCODE_WEB_SEARCH_MODEL"] == "custom-search-model"
-    assert state_module.load_state()["web_search_model"] == "custom-search-model"
+    assert servers["web-search"] == search_setup.isaac_entry
