@@ -119,7 +119,11 @@ def test_first_attempt_keeps_original_environment(tmp_path):
         {},
         {"NO_PROXY": "upper.example"},
         {"no_proxy": "lower.example"},
-        {"NO_PROXY": "upper.example", "no_proxy": "lower.example"},
+        # Windows aliases environment keys by case.
+        {
+            "NO_PROXY": "upper.example",
+            "no_proxy": "upper.example" if os.name == "nt" else "lower.example",
+        },
     ],
 )
 def test_retry_excludes_loopback_from_both_proxy_environment_variants(tmp_path, exclusions):
