@@ -184,14 +184,16 @@ def _safe_env(env, name, pattern):
     return value if re.fullmatch(pattern, value) else None
 
 
-def run_with_diagnostics(run, cmd, env, timeout, case_id, model, *, attempt=1):
+def run_with_diagnostics(
+    run, cmd, env, timeout, case_id, model, *, attempt=1, collector_factory=_Collector
+):
     """Run once, capturing allowlisted metadata on an existing retry."""
     destination = env.get("UG_GEMINI_DIAGNOSTICS_DIR")
     if not destination or attempt < 2:
         return run(cmd, env=env, timeout=timeout)
     collector = None
     try:
-        collector = _Collector()
+        collector = collector_factory()
         thread = threading.Thread(
             target=collector.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True
         )

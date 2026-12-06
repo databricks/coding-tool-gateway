@@ -7,6 +7,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -253,6 +254,15 @@ def test_collector_closes_incomplete_headers(tmp_path):
 def test_inflight_export_at_process_exit(tmp_path):
     env = {**os.environ, "UG_GEMINI_DIAGNOSTICS_DIR": str(tmp_path)}
     connections = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    class PausedCollector(gemini_launch_diagnostics._Collector):
+        def process_request_thread(self, request, client_address):
+            entered.set()
+            # Delay handler setup so its socket timeout cannot race child startup.
+            release.wait(10)
+            super().process_request_thread(request, client_address)
 
     def run(cmd, *, env, timeout):
         endpoint = urlsplit(env["GEMINI_TELEMETRY_OTLP_ENDPOINT"])
@@ -262,19 +272,20 @@ def test_inflight_export_at_process_exit(tmp_path):
             f"POST {endpoint.path}/v1/logs HTTP/1.1\r\nHost: localhost\r\n"
             "Content-Length: 100\r\n\r\n{".encode()
         )
-        # A later accepted request establishes the incomplete connection is in flight.
-        ack = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=2)
-        try:
-            ack.request("POST", endpoint.path + "/v1/metrics", "{}")
-            assert ack.getresponse().status == 200
-        finally:
-            ack.close()
+        assert entered.wait(5)
         return _run(cmd, env=env, timeout=timeout)
 
     started = time.monotonic()
     try:
         result = run_with_diagnostics(
-            run, [sys.executable, "-c", "raise SystemExit(7)"], env, 5, CASE, MODEL, attempt=2
+            run,
+            [sys.executable, "-c", "raise SystemExit(7)"],
+            env,
+            5,
+            CASE,
+            MODEL,
+            attempt=2,
+            collector_factory=PausedCollector,
         )
         assert result.returncode == 7
         assert time.monotonic() - started < 5
@@ -282,6 +293,7 @@ def test_inflight_export_at_process_exit(tmp_path):
         assert artifact["outcome"] == "exited" and artifact["returncode"] == 7
         assert artifact["collector_drained"] is False
         assert artifact["native_events"] == []
+        release.set()
         # The socket inactivity timeout eventually finishes the outstanding handler.
         response = http.client.HTTPResponse(connections[0])
         response.begin()
@@ -290,6 +302,7 @@ def test_inflight_export_at_process_exit(tmp_path):
         response.close()
         assert connections[0].recv(1) == b""
     finally:
+        release.set()
         for connection in connections:
             connection.close()
 
