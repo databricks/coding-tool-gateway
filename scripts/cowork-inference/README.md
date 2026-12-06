@@ -189,14 +189,9 @@ installed `ug cowork-smart-routing` commands. The macOS off leg first opens Desk
 create its native account, then enables and disables routing before its second launch.
 Regular routing-on integration runs retain their existing inference and routing task
 assertions. A temporary `onboarding_probe_only` workflow input narrows the experiment
-branch to the Hosted routing-on leg: its first Desktop launch accepts normal onboarding,
-opens Cowork, and records whether exactly one native account settings file exists before
-any task. It captures only bounded, allowlisted VM markers at each phase and after cleanup.
-After that probe succeeds and the first app exits, the existing second Desktop launch selects
-the configured model, asserts the baseline `48213` inference, then runs the routing-on task
-with its normal inference, routing-display, and same-task toggle assertions. Both tasks run
-in that configured app lifetime. The account probe does not establish guest readiness or by
-itself show that the guest-startup failure is fixed.
+branch to the Hosted routing-on leg. Its selected VM synchronization variant controls
+first-launch onboarding/task submission and startup gates; see the three variants below.
+All retain the configured second app's routing-display and same-task toggle assertions.
 
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,
@@ -364,19 +359,32 @@ These checks do not replace running the native macOS job.
 
 ### Temporary VM failure reproduction (#2164)
 
-The experiment branch currently selects `UG_COWORK_VM_REPRODUCTION=onboarding`.
-The `interrupted` variant runs the original baseline task and requires current-launch VM preparation to
-have started but not completed before the normal Desktop shutdown. The configured
-second launch completes the routing task, waits for guest connection to start,
-runs the existing session toggles, and requires both completed guest connection and guest readiness before
-cleanup. It observes at least 75 seconds from detecting connection start, covering
-the native 60-second timeout even if a completion marker appears earlier. `onboarding` selects the comparison flow: account-only onboarding, then
-baseline inference and routing in the configured app. Each run uses a fresh runner;
-run the two variants serially by changing only this branch's mode selector.
+The experiment branch currently selects `UG_COWORK_VM_REPRODUCTION=ready-before-stop`.
+Three variants run serially on fresh runners:
 
-Each observation is saved in `vm-reproduction.json` and the result report, including
-current-launch allowlisted VM events and app exit status. Missing/rotated logs,
-missed preparation interruption, app exit, VM failure, or no connection within the
-bounded observation fail the experiment. Existing probe and CI deadlines remain.
-No VM fault is injected: reproducing the timing does not guarantee the intermittent
-guest stall, and passing before a guest connection cannot satisfy this experiment.
+- `interrupted`: original baseline task, then require current-launch preparation
+  started but incomplete through the first Desktop shutdown.
+- `onboarding`: account-only first launch without a task, then baseline inference
+  and routing in the configured second app.
+- `ready-before-stop`: original baseline task, then wait up to 300 seconds for the
+  current launch's full `[VM:start] Startup complete` before the first shutdown.
+  Recheck after captures immediately before stopping, and require full startup
+  before the cleanup shutdown marker with no startup failure through cleanup.
+  In the second configured app, navigate to a new task and select the model, then
+  require current-launch full startup before submitting the routing task. No second
+  baseline or hidden warmup task is submitted. If VM startup is lazy and never
+  completes before submission, this variant fails honestly within the existing budget.
+
+All variants retain the routing task and session toggles. The second app requires
+socket connection and guest readiness and observes at least 75 seconds after
+connection-start detection before cleanup. Socket or guest readiness alone cannot
+satisfy either full-startup gate. Existing 900-second probe and CI deadlines remain;
+there is no added relaunch or task replay.
+
+`vm-reproduction.json` and the result report retain current-launch allowlisted events,
+app exit status, and whether startup is unobserved, starting, or ready. Missing,
+rotated, or truncated required evidence, app exit, failure, or a missed phase fails
+the relevant gate and still cleans up. Component lifecycle tests cover stale startup,
+partial readiness, capture/cleanup races, and second-launch submission gating.
+Native CI must validate the selected variant; a successful run is not causality or
+prevention proof. No VM fault is injected.

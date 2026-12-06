@@ -499,7 +499,7 @@ jobs:
       UG_COWORK_RELAY: ${{ matrix.source.relay }}
       # configure selects this lane's MCP service (task-fixture.json mcpService).
       UG_COWORK_MCP: true
-      UG_COWORK_VM_REPRODUCTION: ${{ inputs.onboarding_probe_only && 'onboarding' || '' }}
+      UG_COWORK_VM_REPRODUCTION: ${{ inputs.onboarding_probe_only && 'ready-before-stop' || '' }}
     steps:
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -641,7 +641,7 @@ jobs:
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
           if [ "$COWORK_CHECK" = routing-on ] && [ "$ONBOARDING_PROBE_ONLY" = true ]; then
-            if [ "$UG_COWORK_VM_REPRODUCTION" = interrupted ]; then
+            if [ "$UG_COWORK_VM_REPRODUCTION" = interrupted ] || [ "$UG_COWORK_VM_REPRODUCTION" = ready-before-stop ]; then
               "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py
             else
               "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-account-bootstrap

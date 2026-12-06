@@ -284,8 +284,15 @@ def wait_for_vm_phase(log, checkpoint, app, report, phase, timeout=300, not_befo
             timeline=summary,
             appExitCode=app.poll(),
         )
-        save("vm-reproduction.json", json.dumps(report["vmReproductionPhases"], indent=2))
         events = {event["event"] for event in summary["events"]}
+        observation["startupState"] = (
+            "ready"
+            if "startup_complete" in events
+            else "starting"
+            if events & {"vm_start_beginning", "download_and_sdk_prepare_started"}
+            else "not_observed"
+        )
+        save("vm-reproduction.json", json.dumps(report["vmReproductionPhases"], indent=2))
         if events & {"guest_vsock_timeout", "startup_failed", "auto_reinstall", "shutdown_started"}:
             raise RuntimeError("VM startup failed during reproduction; see vm-reproduction.json")
         if observation["appExitCode"] is not None:
@@ -302,6 +309,8 @@ def wait_for_vm_phase(log, checkpoint, app, report, phase, timeout=300, not_befo
             reached = "guest_vsock_connect_started" in events
         elif phase == "connection-after-toggles":
             reached = {"guest_vsock_connect_completed", "guest_ready_completed"} <= events
+        elif phase in {"startup-before-stop", "startup-before-inference"}:
+            reached = "startup_complete" in events
         else:
             raise ValueError(f"Unknown VM reproduction phase: {phase}")
         if reached and time.monotonic() >= not_before:
@@ -671,8 +680,12 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
     }
     is_account_bootstrap = capability == ROUTING_ACCOUNT_BOOTSTRAP
     reproduction = os.environ.get("UG_COWORK_VM_REPRODUCTION", "")
-    if reproduction not in {"", "interrupted", "onboarding"}:
+    if reproduction not in {"", "interrupted", "onboarding", "ready-before-stop"}:
         raise ValueError("Unknown VM reproduction mode")
+    first_vm_phase = {
+        "interrupted": "preparation-before-stop",
+        "ready-before-stop": "startup-before-stop",
+    }.get(reproduction)
     if reproduction:
         report["vmReproductionMode"] = reproduction
     baseline_before_routing = (
@@ -838,6 +851,8 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
         if not is_account_bootstrap:
             report["initialModel"] = select_model(snapshot, model_label)
             print("Cowork model selected", flush=True)
+        if reproduction == "ready-before-stop" and capability == "routing-on":
+            wait_for_vm_phase(vm_log, vm_checkpoint, app, report, "startup-before-inference")
         if baseline_before_routing:
             report["baselineModelLabel"] = model_label
             submit_baseline_inference(report, "baseline-response-ui.json")
@@ -869,8 +884,8 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
         elif not is_account_bootstrap:
             submit_baseline_inference(report)
             report["responseAsserted"] = True
-            if reproduction == "interrupted":
-                wait_for_vm_phase(vm_log, vm_checkpoint, app, report, "preparation-before-stop")
+            if first_vm_phase:
+                wait_for_vm_phase(vm_log, vm_checkpoint, app, report, first_vm_phase)
     except Exception as exc:
         report["error"] = str(exc)
         report["responseAsserted"] = False
@@ -903,17 +918,17 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                 ):
                     shared_app.append(app)
                 else:
-                    if reproduction == "interrupted" and capability == "inference":
+                    if first_vm_phase and capability == "inference":
                         try:
                             wait_for_vm_phase(
                                 vm_log,
                                 vm_checkpoint,
                                 app,
                                 report,
-                                "preparation-before-stop",
+                                first_vm_phase,
                                 timeout=0,
                             )
-                        except RuntimeError as exc:
+                        except (OSError, RuntimeError) as exc:
                             report["reproductionError"] = str(exc)
                             report["responseAsserted"] = False
                     try:
@@ -984,6 +999,21 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                     ):
                         report["reproductionError"] = (
                             "Preparation interruption was not confirmed through cleanup"
+                        )
+                        report["responseAsserted"] = False
+                if reproduction == "ready-before-stop" and capability == "inference":
+                    summary = report["vmAfterCleanup"]
+                    events = [event["event"] for event in summary["events"]]
+                    if (
+                        summary["status"] != "available"
+                        or summary.get("truncated")
+                        or "startup_complete" not in events
+                        or "shutdown_started" not in events
+                        or events.index("startup_complete") > events.index("shutdown_started")
+                        or {"guest_vsock_timeout", "startup_failed", "auto_reinstall"} & set(events)
+                    ):
+                        report["reproductionError"] = (
+                            "Full VM startup before shutdown was not confirmed through cleanup"
                         )
                         report["responseAsserted"] = False
             if is_account_bootstrap:

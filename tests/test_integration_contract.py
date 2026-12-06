@@ -4483,7 +4483,7 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         in routing
     )
     assert re.search(
-        r"UG_COWORK_VM_REPRODUCTION: \$\{\{ inputs\.onboarding_probe_only && '(interrupted|onboarding)' \|\| '' \}\}",
+        r"UG_COWORK_VM_REPRODUCTION: \$\{\{ inputs\.onboarding_probe_only && '(interrupted|onboarding|ready-before-stop)' \|\| '' \}\}",
         job,
     )
     assert "--capability routing-account-bootstrap" in job
