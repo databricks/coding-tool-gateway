@@ -45,7 +45,7 @@ VM_RESTART_MARKER = "[VM:start] Auto-reinstalling workspace after startup failur
 VM_RESTART_GRACE_SECONDS = 120
 VM_LOG_MAX_BYTES = 4 * 1024 * 1024
 VM_LOG_EVENT_LIMIT = 64
-VM_STARTUP_TIMEOUT_SECONDS = 300
+VM_STARTUP_TIMEOUT_SECONDS = 600
 ROUTING_BOOTSTRAP_ENV = "UG_COWORK_ROUTING_BOOTSTRAP"
 PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."

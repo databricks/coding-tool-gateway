@@ -196,7 +196,9 @@ rechecks immediately before stopping Desktop, then verifies ordered startup/shut
 through cleanup. The second launch requires its own full startup after the successful routing
 task; routing-on session toggles run after that gate. Both launches checkpoint the VM log
 before Desktop starts and use bounded, current-launch events. Missing or rotated evidence,
-startup failure, app exit, or a 300-second timeout fails the gate. File, skill, and MCP legs
+startup failure, app exit, or a 600-second timeout fails the gate. Cold rootfs preparation
+can consume four minutes before guest boot, so the gate leaves time for full startup after
+guest readiness. The existing 900-second probe deadline still bounds each launch. File, skill, and MCP legs
 keep their existing shared inference lifetime. Component coverage exercises both routing
 modes; the serial native validation in PR #2164 exercised routing-on only, so routing-off still
 needs live validation.
