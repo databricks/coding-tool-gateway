@@ -10,17 +10,23 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
+_HOSTNAME_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+
 
 def _default_config_path() -> Path:
+    """Root-only directory separated from ``/etc/unitygateway`` so ``_ugwriter`` cannot unlink it."""
     if sys.platform == "darwin":
-        return Path("/private/etc/unitygateway/daemon.json")
-    return Path("/etc/unitygateway/daemon.json")
+        return Path("/private/etc/unitygateway-daemon/daemon.json")
+    return Path("/etc/unitygateway-daemon/daemon.json")
 
 
 def _default_socket_path() -> Path:
@@ -90,6 +96,9 @@ def validate_workspace_url(raw: object) -> str:
         raise DaemonConfigError("Config 'workspace' must use https://.")
     if not parsed.hostname or parsed.username is not None or parsed.password is not None:
         raise DaemonConfigError("Config 'workspace' must have a valid hostname and no credentials.")
+    hostname = parsed.hostname.lower()
+    if len(hostname) > 253 or not _HOSTNAME_RE.match(hostname):
+        raise DaemonConfigError("Config 'workspace' hostname contains disallowed characters.")
     if parsed.path not in ("", "/") or parsed.query or parsed.fragment or parsed.params:
         raise DaemonConfigError("Config 'workspace' must be an origin URL without path or query.")
     try:
@@ -97,8 +106,8 @@ def validate_workspace_url(raw: object) -> str:
     except ValueError as exc:
         raise DaemonConfigError("Config 'workspace' contains an invalid port.") from exc
     if port is not None:
-        return f"https://{parsed.hostname}:{port}"
-    return f"https://{parsed.hostname}"
+        return f"https://{hostname}:{port}"
+    return f"https://{hostname}"
 
 
 def verify_secure_path(

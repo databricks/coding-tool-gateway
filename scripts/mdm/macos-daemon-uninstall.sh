@@ -1,0 +1,109 @@
+#!/bin/bash
+#
+# Clean uninstall or machine-reassignment reset for the macOS Unity Gateway daemon.
+#
+# Usage:
+#   sudo ./macos-daemon-uninstall.sh                  # Uninstall daemon, plists, ACLs, and _ugwriter
+#   sudo ./macos-daemon-uninstall.sh --purge-policies # Also remove managed agent settings & marker
+#   sudo ./macos-daemon-uninstall.sh --reset-user     # Clear bound user & restore pre-login baselines
+
+set -euo pipefail
+umask 022
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "macos-daemon-uninstall.sh must be run as root." >&2
+  exit 1
+fi
+
+MODE="${1:-uninstall}"
+WRITER_USER="_ugwriter"
+WRITER_LABEL="com.databricks.ugwriter"
+AGENT_LABEL="com.databricks.ugagent"
+WRITER_PLIST="/Library/LaunchDaemons/${WRITER_LABEL}.plist"
+AGENT_PLIST="/Library/LaunchAgents/${AGENT_LABEL}.plist"
+UG_PYTHON="/usr/local/unity-gateway/tools/unity-gateway/bin/python"
+STATE_FILE="/Library/Application Support/UnityGateway/writer-state.json"
+RUN_DIR="/private/var/run/unitygateway"
+DAEMON_CONFIG_DIR="/private/etc/unitygateway-daemon"
+LOG_DIR="/Library/Logs/UnityGateway"
+CLAUDE_DIR="/Library/Application Support/ClaudeCode"
+CODEX_DIR="/private/etc/codex"
+POLICY_DIR="/private/etc/unitygateway"
+
+TMP_STAGE="$(/usr/bin/mktemp -d /private/tmp/ug-daemon-uninstall.XXXXXX)"
+trap 'rm -rf "${TMP_STAGE}"' EXIT
+chmod 0700 "${TMP_STAGE}"
+
+if [ -x "${UG_PYTHON}" ]; then
+  "${UG_PYTHON}" -I -m ucode.daemon.macos_install --out-dir "${TMP_STAGE}" --baselines-only || true
+fi
+
+if [ "${MODE}" = "--reset-user" ]; then
+  /bin/launchctl bootout "system/${WRITER_LABEL}" 2>/dev/null || true
+  if [ -f "${STATE_FILE}" ] && [ ! -L "${STATE_FILE}" ]; then
+    rm -f "${STATE_FILE}"
+  fi
+  # Restore secret-free pre-login baselines so the previous user's policy is cleared.
+  if [ -f "${TMP_STAGE}/baselines/claude_code_managed_settings.json" ] && [ -d "${CLAUDE_DIR}" ] && [ ! -L "${CLAUDE_DIR}" ]; then
+    install -o root -g wheel -m 0644 \
+      "${TMP_STAGE}/baselines/claude_code_managed_settings.json" \
+      "${CLAUDE_DIR}/managed-settings.json"
+  fi
+  if [ -f "${TMP_STAGE}/baselines/codex_requirements.toml" ] && [ -d "${CODEX_DIR}" ] && [ ! -L "${CODEX_DIR}" ]; then
+    install -o root -g wheel -m 0644 \
+      "${TMP_STAGE}/baselines/codex_requirements.toml" \
+      "${CODEX_DIR}/requirements.toml"
+  fi
+  rm -f "${POLICY_DIR}/managed-settings.json" "${POLICY_DIR}/agents-state.json"
+  if [ -f "${WRITER_PLIST}" ]; then
+    /bin/launchctl bootstrap system "${WRITER_PLIST}" || true
+    /bin/launchctl kickstart -k "system/${WRITER_LABEL}" || true
+  fi
+  echo "Cleared daemon user binding and restored pre-login baselines."
+  exit 0
+fi
+
+# Unload active GUI LaunchAgent if a user is logged in.
+CONSOLE_USER="$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)"
+if [ -n "${CONSOLE_USER}" ] && [ "${CONSOLE_USER}" != "root" ] && [ "${CONSOLE_USER}" != "loginwindow" ]; then
+  CONSOLE_UID="$(/usr/bin/id -u "${CONSOLE_USER}" 2>/dev/null || true)"
+  if [ -n "${CONSOLE_UID}" ]; then
+    /bin/launchctl bootout "gui/${CONSOLE_UID}/${AGENT_LABEL}" 2>/dev/null || true
+  fi
+fi
+
+/bin/launchctl bootout "system/${WRITER_LABEL}" 2>/dev/null || true
+
+# Strip _ugwriter ACL entries from every provisioned policy directory.
+if [ -f "${TMP_STAGE}/policy_dirs.txt" ]; then
+  while IFS= read -r dir; do
+    [ -z "${dir}" ] && continue
+    if [ -d "${dir}" ] && [ ! -L "${dir}" ]; then
+      /bin/chmod -a "user:${WRITER_USER} allow list,search,readattr,add_file,delete_child" "${dir}" 2>/dev/null || true
+    fi
+  done < "${TMP_STAGE}/policy_dirs.txt"
+fi
+
+rm -f "${WRITER_PLIST}" "${AGENT_PLIST}" "${STATE_FILE}"
+rm -rf "${RUN_DIR}" "${LOG_DIR}" "${DAEMON_CONFIG_DIR}"
+
+if [ "${MODE}" = "--purge-policies" ]; then
+  rm -f "${CLAUDE_DIR}/managed-settings.json" \
+        "${CODEX_DIR}/requirements.toml" \
+        "${CODEX_DIR}/config.toml" \
+        "${CODEX_DIR}/managed_config.toml" \
+        "${CODEX_DIR}/ug-model-catalog.json" \
+        "${POLICY_DIR}/managed-settings.json" \
+        "${POLICY_DIR}/agents-state.json"
+  rm -rf "${CLAUDE_DIR}/ucode-plugins"
+fi
+
+if id "${WRITER_USER}" >/dev/null 2>&1; then
+  /usr/bin/dscl . -delete "/Users/${WRITER_USER}" || true
+fi
+if /usr/bin/dscl . -read "/Groups/${WRITER_USER}" >/dev/null 2>&1; then
+  /usr/bin/dscl . -delete "/Groups/${WRITER_USER}" || true
+fi
+
+echo "Unity Gateway daemon uninstalled (mode: ${MODE})."
