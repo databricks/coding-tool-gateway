@@ -4865,7 +4865,8 @@ def test_unit_timing_audit_detects_materially_stale_weights():
     assert stale_file_weights(recorded, measured) == {"tests/test_stale.py": (90, 135)}
 
 
-def test_unit_test_times_rejects_materially_stale_weights(tmp_path):
+def test_unit_test_times_warns_on_materially_stale_weights(tmp_path):
+    """Case-count drift only skews shard balancing, so it warns without failing the job."""
     from tests import shard
 
     files = shard.test_files()
@@ -4879,6 +4880,8 @@ def test_unit_test_times_rejects_materially_stale_weights(tmp_path):
             tmp_path / "shards", system, first_file_cases=cases, first_file_collected=count
         )
     result, output = _audit_unit_shards(tmp_path)
-    assert result.returncode != 0
-    assert f"{files[0]}: recorded" in result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "::warning::Unit test weights are stale" in result.stdout
+    assert f"{files[0]}: recorded" in result.stdout
+    assert f"measured {count}" in result.stdout
     assert output.is_file()
