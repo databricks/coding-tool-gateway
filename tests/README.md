@@ -821,21 +821,33 @@ OpenCode or Kilo behavior.
 
 `test_opencode_family_models.py` covers how both agents resolve an explicit model, pick a default
 model and check the installed version: the exact error messages, Kilo's configure hint and Kilo
-ignoring `opencode_default_model`. The installed version is patched on each wrapper module, so these
-are component checks and do not establish live OpenCode or Kilo behavior.
+ignoring `opencode_default_model`. The default is the first model of the first non-empty bucket in
+the order anthropic, gemini, oss, openai, so a workspace with only GPT models still gets a
+default. The installed version is patched on each wrapper module, so these are component checks
+and do not establish live OpenCode or Kilo behavior.
 
 `test_opencode_family_write.py` covers how both agents write their config file and `mcp` table:
 the tool name and keys recorded as managed, the one state save, when a token is fetched, the
-backup, the stale provider list (OpenCode also removes `databricks-openai`, Kilo does not), and
+backup, the stale provider list (both agents remove every managed provider id), and
 the MCP writers' return values and untouched files. The version, token, state and path names are
 patched on each wrapper module, so these are component checks and do not establish live
 OpenCode or Kilo behavior.
 
 `test_opencode_family_overlay.py` covers the overlay both agents render into their config file: the
-whole output for all three providers, the User-Agent and request-tag headers on every model, the
+whole output for all four providers, the User-Agent and request-tag headers on every model, the
 workspace selector taken from the first base URL, and token limits only on OSS models. The version
 and base URL inputs are patched or passed in, so these are component checks and do not establish
 live OpenCode or Kilo behavior.
+
+The `openai` bucket holds the discovered Codex-family models minus ids whose name contains
+`gpt-oss` (`openai_models` in `agents/opencode_family.py`); `codex_models` itself keeps them.
+`test_cli.py` covers this on discovery: an opencode-only or kilo-only configure stores
+`codex_models` and the filtered `openai` bucket
+(`test_opencode_or_kilo_only_configure_persists_gpt_models`), and the state built for live
+`ug status` has the bucket, with the buckets in the order anthropic, gemini, oss, openai
+(`TestStatusLiveModels`). `test_managed_resolve.py` covers the managed path: OpenCode's buckets
+include GPT models, a GPT-only config is servable and a gpt-oss-only config is unservable. These
+are component checks.
 
 `ug configure --global` (machine-wide settings only) is covered by unit/component checks:
 `TestConfigureScopeFlags` in `test_cli.py` (the flag lasts one run, per-user-only agents are
@@ -2102,6 +2114,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_vscode_copilot_chat_reads_a_file_on_a_provider_service_model` | `ug configure --agents copilot --provider` with the OpenAI MPS, then in the real window: first launch as above, pick the service's GPT model, read a file | The extension lists the service's model id; the answer contains the file value; every request hits `/ai-gateway/openai/v1/responses` with the provider service header, for that model, with a non-empty 200; the gateway's backend is not asserted (blocking CI lane on Linux; the Windows leg runs in the scheduled advisory workflow) |
 | `test_vscode_copilot_chat_lists_the_new_models_after_reconfigure` | Claude turn, quit VS Code from the keyboard, `ug configure --agents copilot --provider` with the OpenAI MPS, reopen the same profile | After reconfigure the extension lists only the service's models; a turn on the service's model hits `/ai-gateway/openai/v1/responses` with the provider header and a non-empty 200; then the picker's search finds no workspace Claude model (blocking CI lane on Linux; the Windows leg runs in the scheduled advisory workflow) |
 | `test_ug_opencode_headless_prompt_argument` | Run OpenCode from a script (`run --format json --auto`) with an argument prompt | Completed Read tool call; final text answer contains the file value; exit zero (blocking CI lane) |
+| `test_ug_opencode_headless_gpt_model` | Configure OpenCode through a recording proxy, then run the same headless task with `ug opencode --model <GPT model>` from the configured `openai` bucket | Completed Read tool call and final answer as above; every request on `/ai-gateway/codex/v1/responses` gets a non-empty 200; at least one request for the chosen model carries a `function_call_output` input item; other models on that route only from the `openai` bucket; no request counts (blocking CI lane) |
 | `test_ug_agents_self_managed_opencode_journey` | Under the injected `managed_workspace_default` config (enables Claude/Codex, not OpenCode): bare configure, `ug agents list`, refused OpenCode launch, `ug agents add opencode`, real headless task, `ug agents remove opencode` (marker `managed_fixture and opencode`, blocking CI lane) | OpenCode absent from the list and launch fails with "doesn't enable OpenCode" / `ug agents add opencode`; after add it is listed self-managed and the headless Read task returns the fixture value; after remove it is hidden and refused again |
 | `test_ug_agents_admin_managed_guardrails` | `ug agents add` / `remove` on an agent the admin config enables | Add is a no-op noting the admin manages it; remove is rejected with nonzero exit |
 | `test_ug_claude_headless_fresh_workspace`, `test_ug_codex_headless_fresh_workspace` | From fresh state, launch an agent with `--workspace` against a workspace with no managed config | Claude Haiku 4.5 and Codex GPT-5.4 Nano read an unpredictable file value through the gateway and return it in a structured completed answer; exit zero; no routing |
@@ -2598,8 +2611,8 @@ verify that neither a sudo capability probe nor a prompting worker is started.
 | Full allow/deny tool-permission matrix | Not covered; onboarding/trust uses actual TUI choices |
 | Desktop Codex app, Isaac itself, auto-upgrades | Not covered by command forwarding or pinned-version tests. Codex desktop's shared-config catalog pointer (repeat configure and a user-owned pointer) is covered by `integration/test_ug_configure_codex_desktop.py`; GUI inference, local skill execution and MCP web-search invocation on macOS and Windows by `integration/test_ug_codex_desktop_macos.py` and `integration/test_ug_codex_desktop_windows.py`; UC skill downloads through the desktop, connector browser sign-in, desktop tracing and Linux GUI are not |
 | Native macOS/Windows live TUI, managed settings, resize/signals | Windows fresh-install, CLI, local helpers, and the Claude headless gateway journey run in required lanes; Codex Windows CI is blocked on npm proxy access. Live PTY/TUI, managed settings, and signal behavior still need separate platform implementation and coverage |
-| Other agents | Live scope is Claude Code and Codex, plus a required OpenCode headless case |
-| OpenCode `--model` / `-m` | Unit/component tests cover raw CLI forwarding, configured model selection, launch arguments, rejection of unknown models before starting the native process, and the existing failure when no default model is available; no dedicated live integration journey |
+| Other agents | Live scope is Claude Code and Codex, plus two required OpenCode headless cases. OpenCode and Kilo provider journey via TUI: not covered. Kilo has no live journey |
+| OpenCode `--model` / `-m` | Unit/component tests cover raw CLI forwarding, configured model selection, launch arguments, rejection of unknown models before starting the native process, and the existing failure when no default model is available. Live: `test_ug_opencode_headless_gpt_model` passes `--model` with a GPT model; `-m` and other providers have no live journey |
 
 See [integration/README.md](integration/README.md) for commands, CI, artifacts,
 and reproduction. Follow [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md) when

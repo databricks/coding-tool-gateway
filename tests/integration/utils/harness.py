@@ -475,7 +475,15 @@ class UserSession:
         if not model:
             state = self.state()
             workspace = state["workspaces"][state["current_workspace"]]
-            models = workspace[f"{agent}_models"]
+            if agent == "opencode":
+                # OpenCode keeps one model list per provider; its GPT models are the openai one.
+                models = (workspace.get("opencode_models") or {}).get("openai")
+                assert models, (
+                    "ug configure stored no GPT models for OpenCode (opencode_models has no "
+                    "non-empty 'openai' bucket); use --opencode-model to reproduce a specific model."
+                )
+            else:
+                models = workspace[f"{agent}_models"]
             values = models.values() if isinstance(models, dict) else models
             prefix = "system.ai.claude-" if agent == "claude" else "system.ai.gpt-"
             usable = [
