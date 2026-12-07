@@ -299,6 +299,25 @@ def test_session_controls_reply_with_the_session_state(tmp_path, agent):
     ]
 
 
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_session_command_toggles_routing(tmp_path, agent):
+    session_file = tmp_path / "env.json"
+    session_file.write_text("{}")
+    env = {session_env.SESSION_ENV_VAR: str(session_file), "ISAAC_SMART_ROUTER_FEEDBACK": "0"}
+
+    for action, expected in [("off", False), ("on", True)]:
+        result = runner.invoke(cli.app, ["smart-router-session", agent, action], env=env)
+        assert result.exit_code == 0, result.output
+        assert session_env.session_routing_enabled(session_file) is expected
+
+
+@pytest.mark.parametrize("args", [["claude", "on"], ["other", "on"], ["codex", "maybe"]])
+def test_session_command_rejects_missing_or_invalid_session(monkeypatch, args):
+    monkeypatch.delenv(session_env.SESSION_ENV_VAR, raising=False)
+    result = runner.invoke(cli.app, ["smart-router-session", *args])
+    assert result.exit_code != 0
+
+
 def test_subagent_router_failure_reports_safe_http_status(caplog):
     from ucode.smart_routing import routing
 

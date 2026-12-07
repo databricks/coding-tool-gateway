@@ -4354,6 +4354,30 @@ def _toggle_current_smart_routing_session(
     return True
 
 
+@app.command("smart-router-session", hidden=True)
+def smart_router_session_cmd(
+    agent: str,
+    action: str,
+    smart_router_feedback: Annotated[
+        str | None,
+        typer.Option("--smart-router-feedback", hidden=True),
+    ] = None,
+    feedback_collected: Annotated[
+        bool,
+        typer.Option("--feedback-collected", hidden=True),
+    ] = False,
+) -> None:
+    """Change Smart Router controls in the current agent session."""
+    if agent not in (AGENT_CLAUDE, AGENT_CODEX) or action not in ("on", "off"):
+        print_err("Specify claude or codex and on or off.")
+        raise typer.Exit(2)
+    if not _toggle_current_smart_routing_session(
+        action == "on", smart_router_feedback, agent=agent, feedback_collected=feedback_collected
+    ):
+        print_err("Smart Router controls are available only inside an agent session.")
+        raise typer.Exit(1)
+
+
 @contextmanager
 def _disable_smart_routing_for_subcommand(tool: str, ctx: Any) -> Iterator[None]:
     """Keep native agent subcommands out of every smart-routing path.
