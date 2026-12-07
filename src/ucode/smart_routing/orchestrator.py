@@ -80,7 +80,9 @@ _SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _SKILL_STATE_SUFFIX = ".installed-skills.json"
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
 # Byte markers for the entries that can activate a skill; only these lines are parsed.
-_SKILL_MARKERS = (b'"Skill"', b'"invoked_skills"', b'"invokedSkill"')
+_SKILL_MARKERS = (b'"Skill"', b'"invoked_skills"', b'"invokedSkill"', b"<command-name>/")
+# The user message Claude Code writes for a slash command; invokedSkill metadata is optional.
+_SLASH_COMMAND = re.compile(r"<command-name>/([^<\s]+)</command-name>")
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -280,6 +282,21 @@ def _activates_installed_skill(entry: object, cwd: str) -> bool:
         return True
     message = entry.get("message")
     content = message.get("content") if isinstance(message, dict) else None
+    if entry.get("type") == "user":
+        blocks = content if isinstance(content, list) else ()
+        texts = (
+            [content]
+            if isinstance(content, str)
+            else [
+                block.get("text")
+                for block in blocks
+                if isinstance(block, dict) and block.get("type") == "text"
+            ]
+        )
+        for text in texts:
+            command = _SLASH_COMMAND.search(text) if isinstance(text, str) else None
+            if command and _installed_skill(command.group(1), None, cwd):
+                return True
     for block in content if isinstance(content, list) else ():
         if (
             isinstance(block, dict)

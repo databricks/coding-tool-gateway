@@ -3204,6 +3204,13 @@ def _slash_invocation(name: str, path: str) -> dict:
     }
 
 
+def _slash_command(name: str) -> dict:
+    # The user message a slash command writes when Claude Code omits invokedSkill.
+    return _user_line(
+        f"<command-message>{name}</command-message>\n<command-name>/{name}</command-name>"
+    )
+
+
 def _user_line(text: str) -> dict:
     return {"type": "user", "message": {"role": "user", "content": text}}
 
@@ -3466,6 +3473,15 @@ class TestInstalledSkillYield:
             _slash_invocation("claude-api", "bundled:claude-api"),
         )
         assert _context(_prompt_payload(transcript)) == _todays_context()
+
+    def test_slash_command_without_invoked_skill_metadata_supersedes(self, skill_session):
+        transcript = _write_lines(skill_session / "t.jsonl", _slash_command(_INSTALLED_SKILL))
+        assert _context(_prompt_payload(transcript)) == orchestrator.INSTALLED_SKILL_CONTEXT
+
+    @pytest.mark.parametrize("name", ["model", "claude-api", "ug:unity-gateway-connectors"])
+    def test_slash_command_of_a_builtin_or_own_skill_does_not_count(self, skill_session, name):
+        transcript = _write_lines(skill_session / "t.jsonl", _slash_command(name))
+        assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False
 
     @pytest.mark.parametrize("kind", ["tool_use", "attachment", "slash"])
     def test_ug_connector_skill_is_exempt_in_both_representations(self, skill_session, kind):
