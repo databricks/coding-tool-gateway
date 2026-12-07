@@ -1,0 +1,41 @@
+name: Remove ready-to-approve on push
+
+# A new commit invalidates the recommendation the label records; the next
+# review re-adds it. In-repo PRs only: the label is only ever added by the
+# UG Review job, which also runs on in-repo PRs, and fork PR events carry a
+# read-only token that cannot remove labels.
+on:
+  pull_request:
+    types: [synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: remove-ready-to-approve-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  remove-label:
+    name: Remove the stale ready-to-approve label
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Remove the stale recommendation label
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        env:
+          LABEL_NAME: ready-to-approve
+        with:
+          script: |
+            const label = process.env.LABEL_NAME;
+            const args = { ...context.repo, issue_number: context.payload.pull_request.number };
+            const { data: labels } = await github.rest.issues.listLabelsOnIssue(
+              { ...args, per_page: 100 });
+            if (labels.some((item) => item.name === label)) {
+              await github.rest.issues.removeLabel({ ...args, name: label });
+            }
