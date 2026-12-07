@@ -3398,3 +3398,39 @@ class TestInstalledSkillYield:
             is None
         )
         resolve.assert_called_once()
+
+    def test_native_mod_request_resolves_the_transcript_by_session_id(
+        self, skill_session, monkeypatch
+    ):
+        config_dir = skill_session / "claude-config"
+        transcript = config_dir / "projects" / "example-project" / "sess-1.jsonl"
+        transcript.parent.mkdir(parents=True)
+        _write_lines(transcript, _skill_call(_INSTALLED_SKILL))
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+        resolve = Mock(return_value=None)
+        monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
+        spawn = {
+            "session_id": "sess-1",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+        }
+        output = v2.route_claude_subagent(
+            spawn,
+            workspace="https://workspace.invalid",
+            token="t",
+            available_models=[],
+        )
+        assert output == {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
+        resolve.assert_not_called()
+
+        traversal = {**spawn, "session_id": "../sess-1"}
+        assert (
+            v2.route_claude_subagent(
+                traversal,
+                workspace="https://workspace.invalid",
+                token="t",
+                available_models=[],
+            )
+            is None
+        )
+        resolve.assert_called_once()

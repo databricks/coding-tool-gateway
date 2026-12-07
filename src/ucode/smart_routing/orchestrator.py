@@ -72,6 +72,7 @@ _OWN_SKILL_NAMES = frozenset({skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORC
 _OWN_PLUGIN_PREFIX = "ug-smart-router:"
 _SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _SKILL_STATE_SUFFIX = ".installed-skills.json"
+_SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -312,6 +313,21 @@ def _read_skill_state(path: Path) -> dict[str, Any]:
     return state if isinstance(state, dict) else {}
 
 
+def _session_transcript(session_id: object) -> str | None:
+    """The main transcript Claude Code writes for a session, found by its id.
+
+    The native mod's routing request carries the session id but no transcript path.
+    """
+    if not isinstance(session_id, str) or _SESSION_ID.fullmatch(session_id) is None:
+        return None
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
+    try:
+        matches = sorted((Path(config_dir) / "projects").glob(f"*/{session_id}.jsonl"))
+    except OSError:
+        return None
+    return str(matches[0]) if matches else None
+
+
 def installed_skill_active(payload: Mapping[str, Any]) -> bool:
     """Whether this session's transcript has invoked an installed skill.
 
@@ -320,6 +336,8 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
     """
     transcript = payload.get("transcript_path")
     if not isinstance(transcript, str) or not transcript:
+        transcript = _session_transcript(payload.get("session_id"))
+    if transcript is None:
         return False
     try:
         controls = session_env_path()

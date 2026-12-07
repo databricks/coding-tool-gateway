@@ -168,6 +168,10 @@ existing bounded prompt preview, task digest and length. The service must descri
 decision and offered alternatives, including reasons for excluded models, without
 running another classifier or changing its selection policy.
 
+While an installed skill is directing the session, the routing hooks record it beside the
+session controls, and `tool.describe` keeps the routing guidance without the orchestrator advice.
+A spawn of a routed agent is refused with the reason in the same way.
+
 In eligible Smart Router Orchestrator launches, `tool.describe` replaces the native
 Agent/Task delegation advice with the orchestrator's instructions. It changes only the
 description, preserving the native input schema and execution. The host's `Usage notes`

@@ -281,10 +281,25 @@ async function refreshRoutingLogsPane($: EngineInterface, options: PluginOptions
   if (note) $.ui.log(note, { to: 'debug' });
 }
 
+// The routing hooks record an installed skill beside the session controls, since the mod
+// cannot read the transcript itself. The name mirrors Python's Path.with_suffix.
+async function installedSkillActive($: EngineInterface): Promise<boolean> {
+  const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
+  if (!sessionFile) return false;
+  try {
+    const record = JSON.parse(await $.fs.read(sessionFile.replace(/(\.[^./\\]*)?$/, '.installed-skills.json')));
+    return record?.installed === true;
+  } catch {
+    return false;
+  }
+}
+
 async function readOrchestratorState($: EngineInterface, options: PluginOptions, snapshot?: Environment): Promise<boolean> {
   if (!options.orchestratorInstructions) return false;
   const current = snapshot ?? await readSessionEnvironment($);
-  return isRoutingEnabled(current) && current.ENABLE_SMART_ROUTER_ORCHESTRATOR === '1';
+  // An installed skill supersedes the orchestrator workflow, so its advice steps aside.
+  return isRoutingEnabled(current) && current.ENABLE_SMART_ROUTER_ORCHESTRATOR === '1'
+    && !await installedSkillActive($);
 }
 
 async function writeEnvironment($: EngineInterface, env: Environment): Promise<void> {

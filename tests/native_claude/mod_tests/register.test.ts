@@ -483,3 +483,16 @@ for (const skip of [undefined, '0', '1', 'true']) {
     }
   });
 }
+
+test('an installed skill replaces the orchestrator advice with the routing guidance', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  let installed = false;
+  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed }) : '{}' }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  installed = true;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+});

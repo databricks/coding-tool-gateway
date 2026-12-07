@@ -303,6 +303,9 @@ const grouped = new Set<string>()
 const records = new Map<string, RoutingRecord>()
 // Calls the router has already been asked about, so a failed answer is not asked for again.
 const attempted = new Set<string>()
+// Spawns the router refuses, by tool_use_id. A stream rewrite may route a call before tool.call
+// sees it, so the refusal is kept here rather than returned from routeCall.
+const denials = new Map<string, string>()
 // The reply each batch is drawn above.
 const anchors = new Map<string, string[]>()
 // Replies already drawn before a batch was routed are never its anchor.
@@ -369,6 +372,10 @@ async function routeCall($: any, e: any): Promise<void> {
     if (result.exitCode !== 0) throw new Error('Router command failed')
     // An empty response means routing is disabled or no model could be selected.
     route = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+    if (typeof route?.deny === 'string' && route.deny) {
+      if (tool_use_id) denials.set(tool_use_id, route.deny)
+      route = undefined
+    }
     if (!route) {
       const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
       if (warning) $.ui.log(warning[0])
@@ -473,6 +480,7 @@ export const registerSubagentRouting = (
   routing.autoModels = autoModels
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
+  denials.clear()
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
@@ -487,6 +495,7 @@ export const registerSubagentRouting = (
       ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
     }, e)
     const { tool_use_id } = e
+    if (tool_use_id && denials.has(tool_use_id)) return { deny: denials.get(tool_use_id)! }
     // Auto mode reviewed this input; model identity belongs in the result, not its arguments.
     const result = await next(e)
     const record = tool_use_id ? records.get(tool_use_id) : undefined

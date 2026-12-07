@@ -1417,3 +1417,16 @@ test('a consumer that stops reading closes the reply stream beneath', async ($, 
   await stream.return(undefined);
   expect(closed).toBe(true);
 });
+
+test('a router refusal denies the spawn without running it', async ($, on) => {
+  const reason = 'an installed skill is directing this session; use its own agents or general-purpose';
+  const calls: any[] = [];
+  on('session.id', () => ({ value: 'session-1' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ deny: reason }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['original Agent row'] }));
+  on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
+  const answer = await $.tool.call({ tool: 'Agent', tool_use_id: 'call-refused', ...originalInput, subagent_type: 'ug-smart-router:sonnet' });
+  expect(answer).toEqual({ deny: reason });
+  expect(calls.length).toBe(0);
+});

@@ -909,7 +909,10 @@ def route_claude_subagent(
     ``hook_output`` returns the legacy PreToolUse hook response instead, with its plain-text
     notice, for hooks that earlier UG versions persisted in settings files.
     """
-    if hook_output and _denied_by_installed_skill(payload):
+    if _denied_by_installed_skill(payload):
+        # The native mod takes a refusal as its deny field; the PreToolUse hook as its decision.
+        if not hook_output:
+            return {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
         return {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
