@@ -306,14 +306,18 @@ test('routing changes the matching spawn model while preserving the task and its
   expect(logs).toEqual(['Could not persist the subagent display label; native labels remain where unavailable.']);
 });
 
-for (const [selected, launched, warns] of [
-  ['catalog.schema.claude-opus-5-5[1m]', 'catalog.schema.claude-opus-5-5', false],
-  ['catalog.schema.claude-opus-5-5', 'catalog.schema.claude-opus-5-5[1m]', true],
+const opus = 'catalog.schema.claude-opus-5-5';
+for (const [selected, launched, offered, warns] of [
+  [`${opus}[1m]`, opus, [`${opus}[1m]`, 'catalog.schema.other'], false],
+  [opus, `${opus}[1m]`, [opus], true],
+  // A literal [1m] service beside the bare one: the bare launch reached the other service.
+  [`${opus}[1m]`, opus, [`anthropic-aigw-c442a48-${opus}`, `${opus}[1m]`], true],
 ] as const) {
-  test(`a catalog launch of ${launched} for ${selected} ${warns ? 'differs' : 'matches'}`, async ($, on) => {
+  test(`a catalog launch of ${launched} for ${selected} among ${offered.length} offered ${
+    warns ? 'differs' : 'matches'}`, async ($, on) => {
     on('session.id', () => ({ value: 'session-1' }));
     on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: selected, rationale: 'Selected for the task',
+      model: selected, rationale: 'Selected for the task', offered,
     }) } }));
     on('tool.call', () => ({ result: 'ok' }));
     on('agent.spawn', () => ({ model: launched, agentId: 'child-1m' }));

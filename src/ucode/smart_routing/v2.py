@@ -959,10 +959,17 @@ def route_claude_subagent(
                 "permissionDecisionReason": routing_message,
             },
         }
-    return {
+    output = {
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
     }
+    offered = [model for model, _ in route.decision.route_options]
+    names = {routing.unwrap_anthropic_gateway_model(model, hosted_only=False) for model in offered}
+    # Claude Code drops a trailing [1m] as a context tag, so the mod checks launches against
+    # the offered names only when a literal `<name>[1m]` sits beside `<name>`.
+    if any(name.endswith("[1m]") and name.removesuffix("[1m]") in names for name in names):
+        output["offered"] = offered
+    return output
 
 
 def _is_claude_target_model(value: object) -> bool:

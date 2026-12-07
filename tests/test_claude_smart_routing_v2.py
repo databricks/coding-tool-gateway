@@ -732,7 +732,12 @@ def test_custom_twenty_model_menu_keeps_preselector_filtered_rows(tmp_path, monk
         audit_decision=True,
     )
 
-    assert result == {"model": selected_model, "rationale": "Selected from the custom catalog."}
+    # Literal [1m] twins are offered, so the mod receives the names to check the launch.
+    assert result == {
+        "model": selected_model,
+        "rationale": "Selected from the custom catalog.",
+        "offered": offered_models,
+    }
     assert len(calls) == 1
     assert calls[0]["route_options"] == [
         {"model": model_id, "harness": "claude"} for model_id in offered_models

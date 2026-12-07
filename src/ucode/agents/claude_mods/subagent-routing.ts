@@ -55,7 +55,7 @@ const explanationModelId = (model: string): string => {
 }
 
 const canonicalModel = (model: string): string => {
-  const original = model.replace(/^anthropic-aigw-[0-9a-fA-F]{8}-/, '')
+  const original = unwrapGatewayModel(model)
   if (original.startsWith('system.ai.')) return original.slice('system.ai.'.length).replace(/\[1m\]$/, '')
   return original.split('.').length === 3 ? original : original.replace(/\[1m\]$/, '')
 }
@@ -72,11 +72,22 @@ const explanationAliases = (models: readonly string[]): Map<string, string> => {
   return aliases
 }
 
-// Claude Code treats a trailing [1m] as a context-size tag, not part of the model name, so the
-// launch receipt names the selection without it; the receipt never adds one, so exact names win.
+// Bare catalog names offered beside a literal `<name>[1m]`: Claude Code drops the trailing [1m]
+// as a context-size tag, so launching that selection reaches the bare service instead.
+const offeredBareTwins = new Set<string>()
+const recordOffered = (offered: unknown): void => {
+  if (!Array.isArray(offered)) return
+  const names = new Set(offered.filter((model) => typeof model === 'string').map(canonicalModel))
+  for (const name of names) {
+    const bare = name.replace(/\[1m\]$/, '')
+    if (bare !== name && names.has(bare)) offeredBareTwins.add(bare)
+  }
+}
+
+// The receipt names the selection without its [1m] tag and never adds one, so exact names win.
 const launchedSelected = (selected: string, launched: string): boolean => {
   const [want, got] = [canonicalModel(selected), canonicalModel(launched)]
-  return got === want || got === want.replace(/\[1m\]$/, '')
+  return got === want || (got === want.replace(/\[1m\]$/, '') && !offeredBareTwins.has(got))
 }
 
 function matchesIdentityFields(value: Record<string, any>, sessionId?: string, toolUseId?: string): boolean {
@@ -409,6 +420,7 @@ async function routeCall($: any, e: any): Promise<void> {
   if (tool_use_id) {
     pending.delete(tool_use_id)
     if (route) {
+      recordOffered(route.offered)
       records.set(tool_use_id, {
         name: names.get(tool_use_id)!,
         title: taskTitle(input),
