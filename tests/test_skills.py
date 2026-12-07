@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from ucode import skills
+from ucode import claude_answer_delivery, skills
+from ucode.claude_transcript import NIL_UUID
 from ucode.smart_routing import orchestrator, session_env
 
 
@@ -81,17 +82,21 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 @pytest.fixture
 def orchestrator_session(bundled_skill, monkeypatch):
-    """An orchestrator-on session with the skill installed for both agents; returns the home."""
+    """An orchestrator-on session with the skill installed for both agents.
+
+    Returns each agent's installed skill directory.
+    """
     source_skill, home = bundled_skill
     source = _write_skill(source_skill.parent, skills.SMART_ROUTER_ORCHESTRATOR_SKILL)
     source.joinpath("SKILL.md").unlink()
+    installed = {}
     for name in ("claude", "codex"):
         source.joinpath(f"SKILL.{name}.md").write_text(f"{name} instructions")
-        skills.install_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, name, home)
+        installed[name] = skills.install_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, name, home)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
     session_env.start_session()
-    return home
+    return installed
 
 
 @pytest.mark.parametrize("isaac_launch_mode", [None, "omni"])
@@ -110,7 +115,7 @@ def test_orchestrator_injects_the_installed_agent_instructions(
         monkeypatch.delenv("ISAAC_LAUNCH_MODE", raising=False)
     else:
         monkeypatch.setenv("ISAAC_LAUNCH_MODE", isaac_launch_mode)
-    installed = orchestrator_session / f".{agent}/skills" / skills.SMART_ROUTER_ORCHESTRATOR_SKILL
+    installed = orchestrator_session[agent]
 
     settings = {}
     orchestrator.sync_hooks(settings, agent=agent)
@@ -138,16 +143,25 @@ def _submit(transcript: Path, agent: str = "claude") -> str | None:
     return None if output is None else output["hookSpecificOutput"]["additionalContext"]
 
 
-def _record(transcript: Path, *entries: dict) -> None:
+def _record(transcript: Path, *entries: dict) -> list[str]:
     """Append entries, each a child of the previous one unless it names its own parent."""
     lines = transcript.read_text().splitlines() if transcript.exists() else []
-    parent = json.loads(lines[-1])["uuid"] if lines else None
+    linked = [entry for entry in map(json.loads, lines) if "uuid" in entry]
+    parent = linked[-1]["uuid"] if linked else None
+    uuids = []
     with transcript.open("a", encoding="utf-8") as file:
         for entry in entries:
-            uuid = f"entry-{len(lines)}"
-            lines.append(uuid)
+            uuid = f"entry-{len(lines) + len(uuids)}"
+            uuids.append(uuid)
             file.write(json.dumps({"parentUuid": parent, **entry, "uuid": uuid}) + "\n")
             parent = uuid
+    return uuids
+
+
+def _record_leaf(transcript: Path, leaf: str) -> None:
+    """Append the uuid-less active-leaf record Claude writes, for example after a rewind."""
+    with transcript.open("a", encoding="utf-8") as file:
+        file.write(json.dumps({"type": "last-prompt", "leafUuid": leaf}) + "\n")
 
 
 def _injected(context: str, *, preview: bool = False, event: str = "UserPromptSubmit") -> dict:
@@ -166,6 +180,11 @@ def _injected(context: str, *, preview: bool = False, event: str = "UserPromptSu
 REPLY = {"type": "assistant", "message": {"content": []}}
 
 
+def _reminder(context: str) -> str:
+    context_id = orchestrator._CONTEXT_ID_PATTERN.match(context).group(1)
+    return f"{orchestrator.REMINDER_ID_PREFIX}{context_id}] {orchestrator.CLAUDE_REMINDER}"
+
+
 @pytest.mark.parametrize("preview", [False, True])
 def test_orchestrator_context_is_not_repeated_once_delivered(
     orchestrator_session, tmp_path, preview
@@ -174,7 +193,7 @@ def test_orchestrator_context_is_not_repeated_once_delivered(
     first = _submit(transcript)
     _record(transcript, _injected(first, preview=preview), REPLY)
 
-    assert _submit(transcript) is None
+    assert _submit(transcript) == _reminder(first)
 
 
 def test_orchestrator_context_repeats_when_no_reply_followed(orchestrator_session, tmp_path):
@@ -230,7 +249,7 @@ def test_orchestrator_context_from_compaction_counts_without_a_reply(
         _injected(context, event="SessionStart"),
     )
 
-    assert _submit(transcript) is None
+    assert _submit(transcript) == _reminder(context)
 
 
 def test_orchestrator_context_repeats_after_a_rewind(orchestrator_session, tmp_path):
@@ -251,6 +270,83 @@ def test_orchestrator_context_repeats_when_delivery_is_beyond_the_tail(
     _record(transcript, _injected(first), REPLY)
     monkeypatch.setattr(orchestrator, "TRANSCRIPT_TAIL_BYTES", 4096)
     _record(transcript, *[{**REPLY, "message": {"content": ["x" * 100]}}] * 60)
+
+    assert _submit(transcript) == first
+
+
+def test_orchestrator_reminder_does_not_count_as_a_delivery(orchestrator_session, tmp_path):
+    transcript = tmp_path / "transcript.jsonl"
+    first = _submit(transcript)
+    _record(transcript, _injected(_reminder(first)), REPLY)
+
+    assert _submit(transcript) == first
+
+
+def test_orchestrator_context_repeats_when_the_skill_changes(orchestrator_session, tmp_path):
+    transcript = tmp_path / "transcript.jsonl"
+    _record(transcript, _injected(_submit(transcript)), REPLY)
+
+    orchestrator.skill_directory().joinpath("SKILL.claude.md").write_text("updated instructions")
+    updated = _submit(transcript)
+
+    assert updated.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert updated.endswith("updated instructions")
+
+
+def test_orchestrator_context_repeats_when_answer_delivery_changes(orchestrator_session, tmp_path):
+    transcript = tmp_path / "transcript.jsonl"
+    _record(transcript, _injected(_submit(transcript)), REPLY)
+
+    session_env.session_env_path().parent.joinpath(
+        claude_answer_delivery.CAPABILITY_FILE
+    ).write_text("")
+    updated = _submit(transcript)
+
+    assert updated.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert claude_answer_delivery.AVAILABLE_CONTEXT in updated
+
+
+def test_orchestrator_context_repeats_after_a_rewind_recorded_as_leaf_metadata(
+    orchestrator_session, tmp_path
+):
+    transcript = tmp_path / "transcript.jsonl"
+    (root,) = _record(transcript, {"type": "user"})
+    first = _submit(transcript)
+    _record(transcript, _injected(first), REPLY)
+    # Before the new branch's first entry, Claude records only the rewound leaf.
+    _record_leaf(transcript, root)
+
+    assert _submit(transcript) == first
+
+
+@pytest.mark.parametrize("leaf", ["newest", "reply", "nil"])
+def test_orchestrator_context_is_not_repeated_with_a_recorded_leaf(
+    orchestrator_session, tmp_path, leaf
+):
+    transcript = tmp_path / "transcript.jsonl"
+    first = _submit(transcript)
+    _injected_uuid, reply, newest = _record(transcript, _injected(first), REPLY, {"type": "user"})
+    # Claude records the newest entry, a leaf trailing at the reply, or a nil leaf after an
+    # interrupted prompt.
+    _record_leaf(transcript, {"newest": newest, "reply": reply, "nil": NIL_UUID}[leaf])
+
+    assert _submit(transcript) == _reminder(first)
+
+
+def test_orchestrator_reminder_repeats_on_every_later_prompt(orchestrator_session, tmp_path):
+    transcript = tmp_path / "transcript.jsonl"
+    first = _submit(transcript)
+    _record(transcript, _injected(first), REPLY)
+    reminder = _submit(transcript)
+    _record(transcript, _injected(reminder), REPLY)
+
+    assert _submit(transcript) == reminder == _reminder(first)
+
+
+def test_orchestrator_context_is_injected_after_a_malformed_parent(orchestrator_session, tmp_path):
+    transcript = tmp_path / "transcript.jsonl"
+    first = _submit(transcript)
+    _record(transcript, _injected(first), REPLY, {"type": "user", "parentUuid": []})
 
     assert _submit(transcript) == first
 

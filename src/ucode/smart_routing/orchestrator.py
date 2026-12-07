@@ -58,6 +58,8 @@ DISABLED_CONTEXT = (
     "Collect results from children already running."
 )
 CONTEXT_ID_PREFIX = "[ug-orchestrator-context "
+REMINDER_ID_PREFIX = "[ug-orchestrator-reminder "
+CLAUDE_REMINDER = "Smart Router Orchestrator is still on; follow the workflow delivered earlier."
 # Large enough that one long turn of tool output does not push the previous prompt out of the tail.
 TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024
 _CONTEXT_ID_PATTERN = re.compile(re.escape(CONTEXT_ID_PREFIX) + r"([0-9a-f]{12})\]")
@@ -556,7 +558,8 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
     ):
         return None
     context = DISABLED_CONTEXT
-    if enabled(agent=agent):
+    on = enabled(agent=agent)
+    if on:
         context = active_context(agent)
         if context is None:
             return None
@@ -575,42 +578,36 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             )
             context = f"{delivery}\n\n{context}"
     if agent == AGENT_CLAUDE:
-        return claude_hook_output(payload, context)
+        return claude_hook_output(payload, context, remind=on)
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
 
 
-def claude_hook_output(payload: dict, context: str) -> dict | None:
-    """Claude hook output for ``context``; None on a prompt when the model already has it.
+def claude_hook_output(payload: dict, context: str, *, remind: bool = False) -> dict | None:
+    """Claude hook output for ``context``; a reminder or None when the model already has it.
 
     Each copy stays in the conversation until compaction, so a prompt repeats the context only
     when the transcript shows this exact context was not delivered since the last compaction.
-    The id line survives the 2K preview Claude keeps of hook output over its 10,000-character
-    cap.
+    With ``remind``, the prompt gets a one-line reminder instead, which keeps nudging the root
+    to delegate. The id line survives the 2K preview Claude keeps of hook output over its
+    10,000-character cap; the reminder's marker never counts as a delivery.
     """
     event = payload.get("hook_event_name")
     context_id = hashlib.sha256(context.encode("utf-8")).hexdigest()[:12]
     if event == "UserPromptSubmit" and context_id == _delivered_context_id(
         payload.get("transcript_path")
     ):
-        return None
-    context = f"{CONTEXT_ID_PREFIX}{context_id}]\n{context}"
+        if not remind:
+            return None
+        context = f"{REMINDER_ID_PREFIX}{context_id}] {CLAUDE_REMINDER}"
+    else:
+        context = f"{CONTEXT_ID_PREFIX}{context_id}]\n{context}"
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
 
 
 def _delivered_context_id(transcript_path: object) -> str | None:
     """Id of the newest delivered context on the active branch since the last compaction."""
-    entries = [
-        entry
-        for entry in claude_transcript.recent_entries(transcript_path, TRANSCRIPT_TAIL_BYTES)
-        if isinstance(entry.get("uuid"), str)
-    ]
-    by_uuid = {entry["uuid"]: entry for entry in entries}
-    # Walk parent links from the newest entry: a rewind leaves the abandoned branch in the file.
-    entry = entries[0] if entries else None
-    seen: set[str] = set()
     replied = False
-    while entry is not None and entry["uuid"] not in seen:
-        seen.add(entry["uuid"])
+    for entry in claude_transcript.active_branch(transcript_path, TRANSCRIPT_TAIL_BYTES):
         kind = entry.get("type")
         if kind == "assistant" and not entry.get("isSidechain"):
             replied = True
@@ -624,7 +621,6 @@ def _delivered_context_id(transcript_path: object) -> str | None:
                 replied or attachment.get("hookEvent") == "SessionStart"
             ):
                 return context_id
-        entry = by_uuid.get(entry.get("parentUuid"))
     return None
 
 
