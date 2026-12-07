@@ -507,6 +507,8 @@ test('an unreadable or foreign installed-skill record keeps the orchestrator adv
   on('tool.describe', ($, e) => ({ description: e.description }));
   const host = 'Native tool instructions and permissions.';
   const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  // The malformed record is read before it is replaced, so the parse failure is what this checks.
+  expect(await describe()).toContain('Delegate under the orchestrator.');
   record = new Error('record unreadable');
   expect(await describe()).toContain('Delegate under the orchestrator.');
   record = JSON.stringify({ installed: true, transcript: '/projects/p/earlier-session.jsonl' });
@@ -528,21 +530,17 @@ test('Windows-style record paths are read as given', { options: { ...ORCHESTRATE
   expect(reads.some(path => path.endsWith('C:\\sessions\\session-1\\env.installed-skills.json'))).toBe(true);
 });
 
-test('a positive installed-skill result is kept for the session and not re-read', { options: RECORDED }, async ($, on) => {
+test('a record reset to not installed restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
   setup(on);
   let installed = true;
-  let reads = 0;
   on('fs.read', ($, e) => {
     if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
-    reads += 1;
     return { value: JSON.stringify({ installed, transcript: '/projects/p/session-1.jsonl' }) };
   });
   on('tool.describe', ($, e) => ({ description: e.description }));
   const host = 'Native tool instructions and permissions.';
   const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
   expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
-  const readsAfterFirst = reads;
   installed = false;
-  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
-  expect(reads).toBe(readsAfterFirst);
+  expect(await describe()).toContain('Delegate under the orchestrator.');
 });

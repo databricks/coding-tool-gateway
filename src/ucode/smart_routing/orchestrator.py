@@ -12,7 +12,6 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Iterator, Mapping
-from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -68,7 +67,13 @@ INSTALLED_SKILL_CONTEXT = (
 INSTALLED_SKILL_SPAWN_DENIAL = (
     "an installed skill is directing this session; use its own agents or general-purpose"
 )
-_OWN_SKILL_NAMES = frozenset({skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL})
+# The connector guidance this package installs; it names a plugin skill, so it is exempt by name.
+_UG_CONNECTOR_SKILL = "ug:unity-gateway-connectors"
+_OWN_SKILL_NAMES = frozenset(
+    {skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL, _UG_CONNECTOR_SKILL}
+)
+# The record also names the head bytes it scanned, so a replaced file is rescanned.
+_TRANSCRIPT_HEAD_BYTES = 4096
 _OWN_PLUGIN_PREFIX = "ug-smart-router:"
 _SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _SKILL_STATE_SUFFIX = ".installed-skills.json"
@@ -337,11 +342,18 @@ def _session_transcript(session_id: object) -> str | None:
     return str(matches[0]) if matches else None
 
 
+def _transcript_identity(path: Path, status: os.stat_result) -> list[Any]:
+    with path.open("rb") as handle:
+        head = handle.read(_TRANSCRIPT_HEAD_BYTES)
+    return [status.st_dev, status.st_ino, hashlib.sha256(head).hexdigest()]
+
+
 def installed_skill_active(payload: Mapping[str, Any]) -> bool:
     """Whether this session's transcript has invoked an installed skill.
 
     Only bytes appended since the last call are read, and reading stops once a skill is
-    found. A missing, unreadable or replaced transcript reads as no installed skill.
+    found. A missing, unreadable or replaced transcript reads as no installed skill, and a
+    replaced transcript is scanned from its start. A failed record write reads as no skill.
     """
     transcript = payload.get("transcript_path")
     if not isinstance(transcript, str) or not transcript:
@@ -360,11 +372,12 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
         # Resolve once so the same transcript reached by two spellings shares one offset.
         path = Path(transcript).resolve()
         key = str(path)
+        identity = _transcript_identity(path, path.stat())
         state = _read_skill_state(state_path)
-        same_transcript = state.get("transcript") == key
-        if same_transcript and state.get("installed") is True:
+        same = state.get("transcript") == key and state.get("identity") == identity
+        if same and state.get("installed") is True:
             return True
-        start = state.get("offset") if same_transcript else 0
+        start = state.get("offset") if same else 0
         if not isinstance(start, int) or start < 0:
             start = 0
         if path.stat().st_size < start:
@@ -372,13 +385,21 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
         offset, installed = _scan_transcript(path, start, cwd)
     except (OSError, RuntimeError):
         return False
-    if not (same_transcript and state.get("offset") == offset):
-        with suppress(OSError, RuntimeError):
+    if not (same and state.get("offset") == offset):
+        try:
             atomic_write_json(
                 state_path,
-                {"transcript": key, "offset": offset, "installed": installed},
+                {
+                    "transcript": key,
+                    "identity": identity,
+                    "offset": offset,
+                    "installed": installed,
+                },
                 create_parent=False,
             )
+        except (OSError, RuntimeError):
+            # Without the record the native mod keeps its advice, so the prompt must match it.
+            return False
     return installed
 
 

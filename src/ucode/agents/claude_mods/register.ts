@@ -281,22 +281,19 @@ async function refreshRoutingLogsPane($: EngineInterface, options: PluginOptions
   if (note) $.ui.log(note, { to: 'debug' });
 }
 
-// Once a session's transcript invoked an installed skill, the result stays true for that session.
-let installedSkillSession: string | undefined;
 // The routing hooks record an installed skill at the path the launch passes in, since the mod
 // cannot read the transcript itself. A record for another transcript belongs to an earlier
-// session, such as one before /clear or a resume, and says nothing about this one.
+// session, such as one before /clear or a resume, and says nothing about this one. The record
+// is read on each check rather than cached: a transcript replaced in place can rewrite it to
+// not installed, and a cached positive would outlive that reset.
 async function installedSkillActive($: EngineInterface, options: PluginOptions): Promise<boolean> {
   const recordPath = options.installedSkillRecord as string | undefined;
   if (!recordPath) return false;
   const sessionId = await $.session.id();
-  if (installedSkillSession === sessionId) return true;
   try {
     const record = JSON.parse(await $.fs.read(recordPath));
     const transcript = typeof record?.transcript === 'string' ? record.transcript : '';
-    const active = record?.installed === true && transcript.split(/[\\/]/).pop() === `${sessionId}.jsonl`;
-    if (active) installedSkillSession = sessionId;
-    return active;
+    return record?.installed === true && transcript.split(/[\\/]/).pop() === `${sessionId}.jsonl`;
   } catch {
     return false;
   }
@@ -604,7 +601,6 @@ export function register(on: On, options: PluginOptions): void {
   const launchedEnabled = isRoutingEnabled(options);
   if (options.startupValidation !== '1') skipStartupValidation();
   let orchestratorActive = Boolean(options.orchestratorInstructions);
-  installedSkillSession = undefined;
 
   function clearAutoSave(): void {
     autoSave = undefined;
@@ -1409,7 +1405,7 @@ export function register(on: On, options: PluginOptions): void {
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
     if (auto && !e.agentId) routingSync.turnActive = false;
-    endSubagentRoutingTurn(e.isAborted);
+    endSubagentRoutingTurn(e.isAborted, e.agentId);
     if (endStatusBandTurn()) $.ui.invalidate('ui.render');
     const result = await next(e);
     if (auto && !e.agentId && modelRequest && !manualOffRequest && !autoSave && !switchingAuto) {

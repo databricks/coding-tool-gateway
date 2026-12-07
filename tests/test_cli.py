@@ -13455,7 +13455,23 @@ class TestSpeculativePickerCatalogJoin:
         ]
 
 
-def test_claude_hook_refuses_an_installed_skill_spawn_without_a_router_token():
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        ("route-subagent-mod", {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}),
+        (
+            "route-subagent",
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL,
+                }
+            },
+        ),
+    ],
+)
+def test_claude_hook_refuses_an_installed_skill_spawn_without_a_router_token(event, expected):
     spawn = json.dumps(
         {
             "session_id": "s1",
@@ -13471,9 +13487,9 @@ def test_claude_hook_refuses_an_installed_skill_spawn_without_a_router_token():
     ):
         result = runner.invoke(
             app,
-            ["claude-router-hook", "route-subagent-mod", "--host", "https://example.com"],
+            ["claude-router-hook", event, "--host", "https://example.com"],
             input=spawn,
         )
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output) == {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
+    assert json.loads(result.output) == expected
     token.assert_not_called()

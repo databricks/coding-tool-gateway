@@ -3441,6 +3441,61 @@ class TestInstalledSkillYield:
         assert len(writes) == 1
         assert writes[0]["transcript"] == str(transcript.resolve())
 
+    @pytest.mark.parametrize("kind", ["tool_use", "attachment"])
+    def test_ug_connector_skill_is_exempt_in_both_representations(self, skill_session, kind):
+        name = "ug:unity-gateway-connectors"
+        entry = (
+            _skill_call(name)
+            if kind == "tool_use"
+            else _invoked_skills((name, "plugin:ug:unity-gateway-connectors"))
+        )
+        transcript = _write_lines(skill_session / "t.jsonl", entry)
+        assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False
+
+    def test_replaced_transcript_is_scanned_from_its_start(self, skill_session):
+        transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
+        payload = _prompt_payload(transcript)
+        assert orchestrator.installed_skill_active(payload) is False
+        replacement = _write_lines(
+            skill_session / "replacement.jsonl",
+            _skill_call(_INSTALLED_SKILL),
+            _user_line("x" * 5000),
+        )
+        os.replace(replacement, transcript)
+        assert orchestrator.installed_skill_active(payload) is True
+
+    def test_deleted_transcript_is_not_installed(self, skill_session):
+        transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
+        payload = _prompt_payload(transcript)
+        assert orchestrator.installed_skill_active(payload) is True
+        transcript.unlink()
+        assert orchestrator.installed_skill_active(payload) is False
+
+    def test_failed_record_write_fails_open(self, skill_session, monkeypatch):
+        transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
+
+        def full_disk(*args, **kwargs):
+            raise OSError("no space left on device")
+
+        monkeypatch.setattr(orchestrator, "atomic_write_json", full_disk)
+        assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False
+
+    def test_permitted_spawn_refreshes_the_record(self, skill_session):
+        transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
+        spawn = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Agent",
+            "session_id": "s1",
+            "cwd": str(skill_session),
+            "transcript_path": str(transcript),
+            "tool_input": {"subagent_type": "general-purpose", "prompt": "do it"},
+        }
+        assert v2.installed_skill_refusal(spawn, hook_output=False) is None
+        record = json.loads(
+            orchestrator.installed_skill_record_path(session_env.session_env_path()).read_text()
+        )
+        assert record["installed"] is True
+
     def test_record_path_follows_the_suffix_rule_for_dot_led_names(self):
         assert orchestrator.installed_skill_record_path(Path("/s/env.json")) == Path(
             "/s/env.installed-skills.json"

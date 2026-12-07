@@ -303,9 +303,11 @@ const grouped = new Set<string>()
 const records = new Map<string, RoutingRecord>()
 // Calls the router has already been asked about, so a failed answer is not asked for again.
 const attempted = new Set<string>()
-// Spawns the router refuses, by tool_use_id. A stream rewrite may route a call before tool.call
-// sees it, so the refusal is kept here rather than returned from routeCall.
-const denials = new Map<string, string>()
+// Spawns the router refuses, by tool_use_id, with the agent that made the call. A stream rewrite
+// may route a call before tool.call sees it, so the refusal is kept here rather than returned
+// from routeCall. It lives as long as the call's `attempted` mark, which is what keeps a repeated
+// tool.call refused.
+const denials = new Map<string, { reason: string; owner: string }>()
 // The reply each batch is drawn above.
 const anchors = new Map<string, string[]>()
 // Replies already drawn before a batch was routed are never its anchor.
@@ -318,11 +320,17 @@ const cards = { unplaced: [] as string[] }
 
 // An aborted turn draws no reply, so its calls must not reach a later turn. A turn that
 // merely ends, as when the reply waits on a background agent, keeps them.
-export function endSubagentRoutingTurn(aborted: boolean): void {
+export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void {
   if (!aborted) return
   cards.unplaced = []
-  // A refusal whose call never ran must not outlive the aborted turn.
-  denials.clear()
+  // Only refusals made by the aborted agent go, together with their attempted marks, so the
+  // call is routed again if it is retried.
+  const owner = agentId ?? ''
+  for (const [id, denial] of denials) {
+    if (denial.owner !== owner) continue
+    denials.delete(id)
+    attempted.delete(id)
+  }
 }
 
 // Route each call once without altering the input auto mode may have reviewed.
@@ -378,7 +386,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
     route = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
     if (typeof route?.deny === 'string' && route.deny) {
       refusal = route.deny
-      if (tool_use_id) denials.set(tool_use_id, route.deny)
+      if (tool_use_id) denials.set(tool_use_id, { reason: route.deny, owner: agentId ?? '' })
       route = undefined
     }
     if (!route) {
@@ -502,8 +510,7 @@ export const registerSubagentRouting = (
     }, e)
     const { tool_use_id } = e
     // The stream rewrite may have routed this call and recorded the refusal already.
-    const denied = refusal ?? (tool_use_id ? denials.get(tool_use_id) : undefined)
-    if (tool_use_id) denials.delete(tool_use_id)
+    const denied = refusal ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
     if (denied !== undefined) return { deny: denied }
     // Auto mode reviewed this input; model identity belongs in the result, not its arguments.
     const result = await next(e)

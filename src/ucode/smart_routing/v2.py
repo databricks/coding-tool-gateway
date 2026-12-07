@@ -915,16 +915,18 @@ def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
 
 def _denied_by_installed_skill(payload: dict) -> bool:
     """Whether a spawn names a UG routed agent while an installed skill directs the session."""
+    if not claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
+        return False
+    # Every spawn refreshes the record, so the native description follows a skill invoked
+    # earlier; only the UG-role check below decides the refusal.
+    # Only an orchestrated session has its delegation superseded; routing alone keeps its spawns.
+    installed = orchestrator.enabled(agent=AGENT_CLAUDE) and orchestrator.installed_skill_active(
+        payload
+    )
     tool_input = payload.get("tool_input")
     subagent = tool_input.get("subagent_type") if isinstance(tool_input, dict) else None
-    if not isinstance(subagent, str) or not subagent.startswith(f"{CLAUDE_ROUTING_PLUGIN_NAME}:"):
-        return False
-    # Only an orchestrated session has its delegation superseded; routing alone keeps its spawns.
-    return (
-        claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
-        and orchestrator.enabled(agent=AGENT_CLAUDE)
-        and orchestrator.installed_skill_active(payload)
-    )
+    routed = isinstance(subagent, str) and subagent.startswith(f"{CLAUDE_ROUTING_PLUGIN_NAME}:")
+    return installed and routed
 
 
 def route_claude_subagent(
