@@ -883,6 +883,24 @@ def validate_claude_model_list(
     )
 
 
+def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
+    """The refusal for a spawn of a UG routed agent that an installed skill directs, or None.
+
+    The native mod takes a refusal as its deny field; the PreToolUse hook as its decision.
+    """
+    if not _denied_by_installed_skill(payload):
+        return None
+    if not hook_output:
+        return {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL,
+        }
+    }
+
+
 def _denied_by_installed_skill(payload: dict) -> bool:
     """Whether a spawn names a UG routed agent while an installed skill directs the session."""
     tool_input = payload.get("tool_input")
@@ -912,17 +930,6 @@ def route_claude_subagent(
     ``hook_output`` returns the legacy PreToolUse hook response instead, with its plain-text
     notice, for hooks that earlier UG versions persisted in settings files.
     """
-    if _denied_by_installed_skill(payload):
-        # The native mod takes a refusal as its deny field; the PreToolUse hook as its decision.
-        if not hook_output:
-            return {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL,
-            }
-        }
     started = time.monotonic()
     attribution = routing.attribution_headers(
         "claude",

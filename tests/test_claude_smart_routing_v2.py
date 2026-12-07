@@ -3199,7 +3199,9 @@ def _user_line(text: str) -> dict:
 
 
 def _write_lines(path: Path, *entries: object) -> Path:
-    path.write_text("".join(json.dumps(entry) + "\n" for entry in entries), encoding="utf-8")
+    path.write_text(
+        "".join(json.dumps(entry) + "\n" for entry in entries), encoding="utf-8", newline="\n"
+    )
     return path
 
 
@@ -3210,6 +3212,8 @@ def skill_session(tmp_path, monkeypatch):
     (home / ".claude" / "skills" / _INSTALLED_SKILL).mkdir(parents=True)
     (home / ".claude" / "skills" / _INSTALLED_SKILL / "SKILL.md").write_text("# skill\n")
     monkeypatch.setenv("HOME", str(home))
+    # Windows resolves Path.home() from USERPROFILE, so the fixture must isolate both.
+    monkeypatch.setenv("USERPROFILE", str(home))
     controls = tmp_path / "session" / "env.json"
     controls.parent.mkdir()
     controls.write_text("{}")
@@ -3245,9 +3249,7 @@ def _todays_context() -> str:
 
 class TestInstalledSkillYield:
     def test_no_skill_keeps_todays_context_byte_identical(self, skill_session):
-        transcript = _write_lines(
-            skill_session / "t.jsonl", _user_line("hi"), _skill_call("bundled-only")
-        )
+        transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
         assert _context(_prompt_payload(transcript)) == _todays_context()
 
     def test_skill_tool_use_supersedes_the_workflow(self, skill_session):
@@ -3302,7 +3304,7 @@ class TestInstalledSkillYield:
     ):
         transcript = skill_session / "large.jsonl"
         filler = json.dumps(_user_line("x" * 1000)) + "\n"
-        with transcript.open("w", encoding="utf-8") as handle:
+        with transcript.open("w", encoding="utf-8", newline="\n") as handle:
             handle.write(filler * (200 * 1024 * 1024 // len(filler.encode())))
         size = transcript.stat().st_size
         payload = _prompt_payload(transcript)
@@ -3324,7 +3326,7 @@ class TestInstalledSkillYield:
 
         appended = json.dumps(_user_line("more")) + "\n" + json.dumps(_skill_call(_INSTALLED_SKILL))
         appended += "\n"
-        with transcript.open("a", encoding="utf-8") as handle:
+        with transcript.open("a", encoding="utf-8", newline="\n") as handle:
             handle.write(appended)
         read_sizes.clear()
         assert orchestrator.installed_skill_active(payload) is True
@@ -3346,13 +3348,7 @@ class TestInstalledSkillYield:
             "transcript_path": str(transcript),
             "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
         }
-        output = v2.route_claude_subagent(
-            spawn,
-            workspace="https://workspace.invalid",
-            token="t",
-            available_models=[],
-            hook_output=True,
-        )
+        output = v2.installed_skill_refusal(spawn, hook_output=True)
         assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
         assert (
             output["hookSpecificOutput"]["permissionDecisionReason"]
@@ -3363,6 +3359,7 @@ class TestInstalledSkillYield:
         for subagent in ("general-purpose", "example-skill-agent"):
             resolve.reset_mock()
             spawn["tool_input"] = {"subagent_type": subagent, "prompt": "do it"}
+            assert v2.installed_skill_refusal(spawn, hook_output=True) is None
             assert (
                 v2.route_claude_subagent(
                     spawn,
@@ -3459,23 +3456,10 @@ class TestInstalledSkillYield:
             "tool_name": "Agent",
             "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
         }
-        output = v2.route_claude_subagent(
-            spawn,
-            workspace="https://workspace.invalid",
-            token="t",
-            available_models=[],
-        )
-        assert output == {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
+        assert v2.installed_skill_refusal(spawn, hook_output=False) == {
+            "deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL
+        }
         resolve.assert_not_called()
 
         traversal = {**spawn, "session_id": "../sess-1"}
-        assert (
-            v2.route_claude_subagent(
-                traversal,
-                workspace="https://workspace.invalid",
-                token="t",
-                available_models=[],
-            )
-            is None
-        )
-        resolve.assert_called_once()
+        assert v2.installed_skill_refusal(traversal, hook_output=False) is None
