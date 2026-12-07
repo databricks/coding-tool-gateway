@@ -86,8 +86,8 @@
     96
    ],
    "tests/test_claude_answer_delivery.py": [
-    0.56,
-    36
+    2.39,
+    59
    ],
    "tests/test_claude_auto_cleanup.py": [
     0.11,
@@ -736,6 +736,10 @@
    "tests/test_workspace_selection.py": [
     5.43,
     73
+   ],
+   "tests/test_claude_poll_hold.py": [
+    2.13,
+    85
    ]
   },
   "slow": {
@@ -744,6 +748,7 @@
    "tests/test_ci_time_budgets.py::test_powershell_clock_preserves_native_exit_and_error_semantics[native-issue_comment]": 4.09,
    "tests/test_ci_time_budgets.py::test_powershell_clock_preserves_native_exit_and_error_semantics[native-pull_request]": 2.38,
    "tests/test_ci_time_budgets.py::test_powershell_clock_preserves_native_exit_and_error_semantics[throw-pull_request]": 5.36,
+   "tests/test_claude_poll_hold.py::test_replay_poll_loop_cuts_poll_turns_and_keeps_the_final_result": 2.0,
    "tests/test_claude_pty_replay.py::TestLongBlockedPrompt::test_model_switch_waits_for_a_stalled_claude_to_read_the_clear": 2.83,
    "tests/test_claude_smart_routing_v2.py::TestPtyFlow::test_direct_switch_restore_and_replay": 2.26,
    "tests/test_codex_savings.py::test_footer_write_failure_recovers_without_losing_valid_usage[legacy]": 3.01,
@@ -901,8 +906,8 @@
     96
    ],
    "tests/test_claude_answer_delivery.py": [
-    1.71,
-    36
+    4.92,
+    59
    ],
    "tests/test_claude_auto_cleanup.py": [
     0.46,
@@ -1551,6 +1556,10 @@
    "tests/test_workspace_selection.py": [
     13.04,
     73
+   ],
+   "tests/test_claude_poll_hold.py": [
+    11.28,
+    85
    ]
   },
   "slow": {
@@ -1563,6 +1572,7 @@
    "tests/test_agent_vscode.py::test_configure_saves_copilots_model_location_for_its_launches[mixed]": 3.34,
    "tests/test_agents_commands.py::TestUnmanagedConfigureRecordsSelfManaged::test_managed_configure_records_nothing": 5.69,
    "tests/test_claude_header_mod.py::test_launch_keeps_cache_base_for_plain_launch_and_routing_fallback[True]": 2.72,
+   "tests/test_claude_poll_hold.py::test_replay_poll_loop_cuts_poll_turns_and_keeps_the_final_result": 4.29,
    "tests/test_claude_search_provider.py::test_only_verified_override_suppresses_marked_helpers[alias-external]": 2.34,
    "tests/test_cli.py::TestConfigureAgentsSelection::test_configures_available_subset_by_default": 15.2,
    "tests/test_cli.py::TestConfigureAgentsSelection::test_managed_claude_source_configures_without_global_models[mps]": 5.07,

@@ -908,6 +908,12 @@ fake API with both shell variables set: the blanks make it send the `apiKeyHelpe
 path its own OAuth token, with no empty header; without them the shell's values win (control cases). It
 skips on a machine with Claude managed settings, which would replace the fixture's.
 
+`native_claude/test_poll_hold.py` runs the installed poll-hold PreToolUse and PostToolUse commands inside a real
+Claude session. A scripted model has a subagent start a 20 s background build and poll its output file. With
+routing on, the second poll is held until the harness appends the exit marker, and the finished read lifts the
+subagent's counters; after routing is switched off through the session controls, the next poll of the still-running
+task returns at once and the poll-hold state is left untouched. Component cases are in `test_claude_poll_hold.py`.
+
 `test_claude_header_mod.py` covers installing the Claude header mod's files and managed entries
 (no rewrite when unchanged), keeping an admin's `prependPlugins`, a failed install never enabling
 the plugin, revert removing the files and keeping the guard, the sudo allowlist, `header_mod_active`
