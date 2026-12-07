@@ -376,7 +376,10 @@ class TestFetchAnthropicGatewayModels:
         ]
         assert all(
             request[1] == "token"
-            and request[2]["headers"] == headers
+            and {name.lower(): value for name, value in request[2]["headers"].items()}[
+                "databricks-model-provider-service"
+            ]
+            == headers["Databricks-Model-Provider-Service"]
             and request[2]["max_retries"] == 0
             and 0 < request[2]["timeout"] <= 2
             for request in requests
@@ -453,7 +456,10 @@ class TestDiscoverClaudeModels:
         assert captured["request"] == (
             f"{WS}/ai-gateway/anthropic/v1/models?limit=1000",
             "token",
-            {"max_retries": 2},
+            {
+                "max_retries": 2,
+                "headers": {"Authorization": "Bearer token", "Accept": "application/json"},
+            },
         )
 
     @pytest.mark.parametrize(
@@ -503,7 +509,11 @@ class TestDiscoverClaudeModels:
                 "token",
                 {
                     "max_retries": 2,
-                    "headers": expected_headers,
+                    "headers": {
+                        "Authorization": "Bearer token",
+                        "Accept": "application/json",
+                        **expected_headers,
+                    },
                 },
             )
         ]

@@ -3328,7 +3328,9 @@ def _rewrite_relayed_port(state: dict, port: int) -> None:
         write_json_file(CLAUDE_SETTINGS_PATH, settings)
 
 
-def _refresh_gateway_models_cache(state: dict) -> AnthropicModelCatalog | None:
+def _refresh_gateway_models_cache(
+    state: dict, catalog: AnthropicModelCatalog | None = None
+) -> AnthropicModelCatalog | None:
     if os.environ.get(GATEWAY_MODEL_DISCOVERY_ENV_VAR) != "1" or not state.get("workspace"):
         return None
     workspace = state["workspace"]
@@ -3367,7 +3369,9 @@ def _refresh_gateway_models_cache(state: dict) -> AnthropicModelCatalog | None:
             }
         }
         headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
-    models, reason = fetch_anthropic_gateway_models(workspace, token, headers=headers)
+    models, reason = fetch_anthropic_gateway_models(
+        workspace, token, headers=headers, catalog=catalog
+    )
     if models is None:
         # Claude's own startup discovery still refreshes the cache, as it does without this step.
         print_warning(f"Couldn't refresh Claude's model list before launch: {reason}.")
@@ -3539,7 +3543,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     ):
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
-    discovery_catalog = _refresh_gateway_models_cache(state)
+    discovery_catalog = _refresh_gateway_models_cache(state, options.claude_gateway_catalog)
     if relayed and not options.launch_smart_routing:
         # The relayed settings don't pin a picked or launch-only model, so pass it the way the
         # gateway path does: Claude Code's own `--model`, unless the caller forwarded one.

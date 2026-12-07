@@ -1957,6 +1957,12 @@ name; the suite does not delete it, inject a null config, or bypass admin policy
 A code/collection pass does not establish that the live workspace meets this
 prerequisite; the live check must pass on each run.
 
+See [Claude gateway catalog component coverage](../README.md#claude-gateway-catalog-coverage)
+for loopback, fallback, and relay persistence checks. These do not establish a live gateway or
+native agent pass.
+The component checks also verify header precedence on the wire and a live refresh when ambient
+headers change while the loopback server returns the captured catalog.
+
 Current main enables discovery automatically; it has no `UG_ENABLE_MODEL_DISCOVERY`
 switch or configure-time `--model-location`. Cases 7/9 cover configured/fresh
 Claude default discovery, including its real gateway cache and picker. Claude's
