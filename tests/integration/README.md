@@ -3002,6 +3002,10 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
+The `/usage` savings summary has native component coverage for command forwarding,
+freshness and failure isolation; its placement above Claude's Usage tab requires a
+separate native TUI recording. It is not asserted by the live suite.
+
 The live Claude cost-line UI is not covered by this suite. It requires a native
 recording with a compatible status-line command to establish live UI behavior.
 Post-turn main-thread side requests and changed background estimates are covered

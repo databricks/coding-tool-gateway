@@ -378,6 +378,14 @@ Session off/on hides/restores the row and excludes disabled turns from its total
 Re-enabling starts a new introduction and requires a new reader acknowledgement
 before the explanation can collapse again.
 
+`/usage` also prints the current session's estimated savings or extra cost immediately
+above Claude's native Usage tab. Claude does not expose a render hook inside that tab;
+its cost report, plan limits and navigation remain native. The summary uses the same
+cached estimate as the savings row, including after the row collapses into a compatible
+status line. It is omitted when savings are off, usage is incomplete, prices have expired,
+or accepted work is still waiting to be saved or priced. Opening `/usage` makes no model
+or price-refresh request and does not wait for an in-progress calculation.
+
 The first savings row above the prompt shows the estimated amount and percentage saved,
 or the extra cost, using cached endpoint rates. It replaces the ordinary routing status band.
 When a status-line command appends the savings helper's output, the next prompt

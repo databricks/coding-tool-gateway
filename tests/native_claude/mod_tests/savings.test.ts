@@ -61,6 +61,8 @@ test('a denied savings read preserves orchestration, startup and model requests'
 
 type SavedUsageFile = 'missing' | 'unreadable' | 'unreadable_metadata' | 'unknown_mtime' | 'malformed' | 'unsupported' | 'invalid_entry' | 'mismatched_session' | 'invalid_routed_agents';
 type SavingsFixture = {
+  saved?: boolean;
+  validForMs?: number;
   incompleteUsage?: boolean;
   pendingSteps?: number;
   legacyBaseline?: boolean;
@@ -91,10 +93,11 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     writeBarrier: null as Promise<void> | null,
     stepBarrier: null as Promise<void> | null,
     stepStarted: null as (() => void) | null,
-    controlReads: 0, savingsFlagReads: 0, failModelRead: false, showEstimate: true, validForMs: 24 * 60 * 60 * 1000,
+    controlReads: 0, savingsFlagReads: 0, failModelRead: false, showEstimate: true, validForMs: fixture.validForMs ?? 24 * 60 * 60 * 1000,
     routeModel: null as string | null, routeExitCode: 0,
     stepError: null as Error | null, emitPartial: false, responseAnswer: 'done',
-    saved: true, requestModel: undefined as string | undefined,
+    saved: fixture.saved ?? true, requestModel: undefined as string | undefined,
+    logs: [] as string[], denyLogs: false,
   };
   const files = new Map<string, string>();
   const initialPath = `${options.savings_usage_dir}/session.json`;
@@ -183,7 +186,11 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
   on('tool.call', () => ({ result: 'ok' }));
   on('agent.spawn', (_, e) => ({ agentId: e.tool_use_id, model: e.model ?? e.parentModel }));
   on('fs.write', () => ({ value: undefined }));
-  on('ui.log', () => ({ value: undefined }));
+  on('ui.log', (_, e) => {
+    if (state.denyLogs) return { deny: 'logging unavailable' };
+    state.logs.push(e.text);
+    return { value: undefined };
+  });
   async function priceResult(usage: any) {
     state.prices += 1;
     if (state.priceBarrier) await state.priceBarrier;
@@ -239,6 +246,87 @@ const costLineOptions = {
   ...options, savings_statusline_receipt: '/session/env.savings-rendered.json',
   savings_publication_ttl_ms: 2500,
 };
+
+for (const saved of [true, false]) {
+  test(`/usage reports cached ${saved ? 'savings' : 'extra cost'} and preserves the native command`, { options: costLineOptions }, async ($, on) => {
+    const native = { ref: 1, text: 'native usage', context: ['native context'] };
+    on('command.run', { command: 'usage' }, (_, e) => {
+      expect(e.args).toBe('details');
+      expect(state.logs.join('\n')).toContain(saved ? 'est. saved' : 'est. extra cost');
+      return native;
+    });
+    const { state, clock, env, files } = await savingsRow($, on, { saved, launchOptions: costLineOptions });
+    await $.prompt.submit({ text: 'next' });
+    files.set(costLineOptions.savings_statusline_receipt, costLineReceipt(env, clock.now()));
+    await clock.advance(1000);
+    state.logs.length = 0;
+    const prices = state.prices;
+    const writes = state.writes;
+    expect(await $.command.run({ command: 'usage', args: 'details' })).toEqual(native);
+    expect(state.logs.join('\n')).toContain('$0.18 (60%)');
+    expect(state.prices).toBe(prices);
+    expect(state.writes).toBe(writes);
+  });
+}
+
+for (const fixture of [{ incompleteUsage: true }, { usageFile: 'missing' }, { validForMs: 5 }] as const) {
+  test(`/usage omits unavailable estimates: ${JSON.stringify(fixture)}`, { options }, async ($, on) => {
+    on('command.run', { command: 'usage' }, () => ({ text: 'native usage' }));
+    const { state, clock } = await savingsRow($, on, fixture);
+    if ('validForMs' in fixture) await clock.advance(10);
+    state.logs.length = 0;
+    expect((await $.command.run({ command: 'usage' })).text).toBe('native usage');
+    expect(state.logs).toEqual([]);
+  });
+}
+
+test('/usage excludes disabled and unreadable controls, and survives a denied log', { options }, async ($, on) => {
+  let nativeCalls = 0;
+  on('command.run', { command: 'usage' }, () => { nativeCalls++; return { text: 'native usage' }; });
+  const { state } = await savingsRow($, on);
+  state.logs.length = 0;
+  state.controls.ENABLE_SMART_ROUTING_SAVINGS = '0';
+  await $.command.run({ command: 'usage' });
+  state.controls = {};
+  state.denySavingsRead = true;
+  await $.command.run({ command: 'usage' });
+  state.denySavingsRead = false;
+  state.denyLogs = true;
+  await $.command.run({ command: 'usage' });
+  expect(nativeCalls).toBe(3);
+  expect(state.logs).toEqual([]);
+});
+
+test('/usage never waits for pending pricing or reports the previous session', { options }, async ($, on) => {
+  on('command.run', { command: 'usage' }, () => ({ text: 'native usage' }));
+  const { state, clock } = await savingsRow($, on);
+  state.logs.length = 0;
+  let finishPricing!: () => void;
+  state.priceBarrier = new Promise<void>(resolve => { finishPricing = resolve; });
+  state.amount = '$0.25';
+  await $.prompt.submit({ text: 'next' });
+  await $.turn.step({ turnId: 'next', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.command.run({ command: 'usage' });
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  await $.command.run({ command: 'usage' });
+  expect(state.logs).toEqual([]);
+  finishPricing();
+  await clock.advance(1);
+  await $.command.run({ command: 'usage' });
+  expect(state.logs.join('\n')).toContain('$0.25');
+  state.logs.length = 0;
+  await $.session.end({ reason: 'clear' });
+  state.sessionId = 'new-session';
+  await $.command.run({ command: 'usage' });
+  expect(state.logs).toEqual([]);
+});
+
+test('/usage remains native when savings were not enabled at launch', { options: { ...options, ENABLE_SMART_ROUTING_SAVINGS: '0' } }, async ($, on) => {
+  on('command.run', { command: 'usage' }, () => ({ text: 'native usage' }));
+  on('ui.log', () => { throw new Error('disabled savings must not log'); });
+  expect((await $.command.run({ command: 'usage' })).text).toBe('native usage');
+});
 
 test('ordinary tool-loop steps save and price only at the turn boundary', { options }, async ($, on) => {
   const { state, clock } = await savingsRow($, on);

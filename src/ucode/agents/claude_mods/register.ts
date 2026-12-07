@@ -2027,6 +2027,27 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
   savingsConfigured = pricer.length > 0 && usageDirectory !== null;
   version = str(raw.orchestrator_version);
 
+  // The native Usage tab has no render hook. Log beside it before opening it,
+  // keeping Claude's own cost, plan limits, navigation and command result intact.
+  on('command.run', { command: 'usage' }, async ($, e, next) => {
+    try {
+      if (await ready($)) {
+        await expireEstimate($);
+        const state = sessionUsage;
+        const current = estimate;
+        // An explicit report must not quote an older total while a save or price
+        // calculation is pending. Opening /usage never starts or waits for one.
+        if (savingsDisplayable() && state && current && !state.dirty
+          && state.pendingSteps === 0 && current.revision === state.writeRevision) {
+          $.ui.log(`Smart Routing: est. ${current.saved ? 'saved' : 'extra cost'} ${current.amount} (${current.percent}) this session.`);
+        }
+      }
+    } catch {
+      // Optional savings must never prevent the native command from opening.
+    }
+    return next(e);
+  });
+
   // Native confirmations retain switches away and back between model requests.
   on('session.append', { door: 'command' }, async ($, e, next) => {
     const content = e.message?.content;
