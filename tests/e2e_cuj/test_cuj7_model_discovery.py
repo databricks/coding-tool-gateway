@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from databricks.sdk.errors import DatabricksError, NotFound
 
-from tests.integration.utils.agents.claude import parent_tool_calls
+from tests.integration.utils.agents.claude import is_child_session, parent_tool_calls
 from tests.integration.utils.evidence import (
     FileTask,
     agent_sessions,
@@ -18,11 +18,6 @@ from tests.integration.utils.managed import MANAGED_CONFIGS_PATH, assert_no_mana
 from tests.integration.utils.model_discovery import (
     assert_claude_system_models_in_picker,
     assert_codex_default_models,
-    claude_discovery_model_id,
-)
-from tests.integration.utils.provider_catalog import (
-    MODEL_SERVICE_PARENT_SCHEMA_HEADER,
-    parse_anthropic_provider_page,
 )
 from tests.integration.utils.terminal import TerminalProcess
 from ucode.smart_routing.config import SUBAGENT_AUTO_V0_CLAUDE_ONLY
@@ -362,37 +357,14 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             tui.exit_normally()
 
     @pytest.mark.claude
+    @pytest.mark.tui
     def test_ug_claude_gemini_messages_completes_file_task(self, live_session, request_recorder):
         """Scenario: discover a Messages-compatible Gemini and run a Claude Code file task.
 
-        Expected: discovery must offer Gemini; the selected native model reads the hidden
-        file value and returns it, with paired successful Messages inference and no routing.
-        The unsupported scoped Gemini fixture in CUJ3 remains excluded.
+        Expected: Claude's native discovery offers Gemini; that model reads the hidden
+        file value in print mode, with paired successful Messages inference and no routing.
         """
         session = live_session
-        payload = self.workspace.api_client.do(
-            "GET",
-            "/ai-gateway/anthropic/v1/models",
-            headers={
-                "Anthropic-Version": "2023-06-01",
-                MODEL_SERVICE_PARENT_SCHEMA_HEADER: "system.ai",
-            },
-            query={"limit": 1000},
-        )
-        catalog = parse_anthropic_provider_page(payload)
-        assert not catalog.has_more, "Messages catalog exceeded the test page size"
-        gemini_models = {
-            canonical_model(model): model
-            for model, _ in catalog.models
-            if canonical_model(model).startswith("system.ai.gemini-")
-        }
-        assert gemini_models, "The system.ai Messages catalog must advertise an eligible Gemini"
-        model = sorted(gemini_models)[-1]
-        native_model = claude_discovery_model_id(gemini_models[model])
-        session.record(
-            "gemini-messages-model.json",
-            {"model": model, "catalog_id": gemini_models[model], "native_model": native_model},
-        )
         request_recorder.configure_session(
             session,
             [
@@ -404,6 +376,24 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                 "--skip-upgrade",
                 "--disable-databricks-ai-tools",
             ],
+        )
+        with Terminal(session, "gemini-messages-discovery", [CLAUDE]) as tui:
+            tui.boot()
+            tui.open_model_picker(
+                model_visible=lambda _screen: session.claude_gateway_cache_ready()
+            )
+            tui.exit_normally()
+        models = session.claude_gateway_models("gemini-messages-discovery")
+        gemini_models = [
+            model["id"]
+            for model in models
+            if canonical_model(model["id"]).startswith("system.ai.gemini-")
+        ]
+        assert gemini_models, "Claude's system.ai Messages discovery must advertise Gemini"
+        native_model = min(gemini_models, key=canonical_model)
+        session.record(
+            "gemini-messages-model.json",
+            {"model": canonical_model(native_model), "native_model": native_model},
         )
         task = claude_file_task(session)
         evidence = SessionEvidence(session.home, CLAUDE)
@@ -440,7 +430,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             and not part.get("is_error")
             and task.value in message_text(part.get("content"))
             for path, records in sessions.items()
-            if "/subagents/" not in path
+            if not is_child_session(path, records)
             for record in records
             if record.get("type") == "user"
             and isinstance(record.get("message", {}).get("content"), list)
