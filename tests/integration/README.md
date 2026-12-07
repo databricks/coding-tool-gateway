@@ -106,11 +106,12 @@ results retain child transcript paths and routing history for timeout artifacts.
 capture tolerates partial transcript records. The disabled phase requires the same completed task
 with no routing decision or UG routing role
 in either the call or native receipt. Artifacts retain parent/child transcripts,
-decision details, UI snapshots and configuration output. The macOS hosted-model file leg
-runs the same on-then-off journey through `macos/terminal.py --capability routing-on`
-followed by `routing-off`, selecting Sonnet 4.6 in the native picker. Both platforms restart
-Desktop between baseline workspace-control phases and retain separate evidence. The macOS
-routing-on leg additionally verifies off/on within the same task without a restart.
+decision details, UI snapshots and configuration output. The macOS hosted-model routing-on
+and routing-off legs each bootstrap a native account, configure routing, then restart Desktop
+and select Sonnet 4.6. The off leg runs the on then off configuration commands before its
+second launch; the live on and off checks are on separate runners. The routing-on leg also
+verifies off/on within the same task without a restart. Each new leg retains the existing
+per-job budget, so splitting adds bootstrap work and increases aggregate permitted CI time.
 Wait conditions, elapsed time and redacted observations appear in CI logs and
 `wait-state.json`; pending session details and failed toggle-phase results remain in evidence.
 Recent Desktop logs are captured for routing failures too; unreadable logs do not fail a task.
@@ -395,6 +396,10 @@ PAT revocation, and the existing blocking source budget. PAT creation retries on
 resolution failures, at most three attempts; ambiguous request/response failures remain
 fatal. Component checks cover recovery/exhaustion, not a live resolver outage. Workflow contracts are local
 checks, not live macOS validation.
+The file and MCP legs keep Desktop open between inference and the capability task, with
+separate results and evidence. The MCP leg applies its temporary search policy before
+the first launch and restores it after Desktop exits. Skill and global routing checks
+still need a native account before their plugin changes, then start Desktop afresh.
 The file/skill assertions require real native tool results and completed answers;
 UC skill downloads remain uncovered. All capability checks remain blocking. The job
 budget includes task timeouts and artifact collection; CLI stderr is logged separately
@@ -1673,6 +1678,7 @@ plus normal TUI exit. Codex evidence requires its task-complete event.
 Interactive first-prompt routing through `first_prompt_and_subagent_no_orch_v0` is covered by
 the managed_fixture smart-routing banner journeys below for both agents. The subagent routing command journeys drive the real
 installed Claude mod command and Codex hook with native payloads against the live router. The
+Codex hook checks the offered model slugs against ug's dashed-to-dotted native slug mapping. The
 subagent-only TUI journeys additionally spawn three native children in one real session,
 invoke the installed Smart Router skill to turn routing off and back on, and require the
 native model/rationale row (Claude) or subagent banner (Codex), plus a correlated
@@ -2055,6 +2061,9 @@ agents are outside this focused revision.
 Custom OAuth search dispatch and refresh are covered by component tests in
 `../test_mcp_web_search.py`; no live search request, delegated search, or classifier
 permission decision is asserted by those tests or this integration suite.
+`../test_agent_claude.py::TestRegisterWebSearchMcp` checks absent-entry removal
+skipping, stale generated-entry replacement, and registration after removal errors
+with replaced Claude MCP helpers; these are component checks, not live CLI evidence.
 `../test_mcp_web_search_concurrency.py` separately covers stdio search concurrency,
 the four-worker limit, cancellation, worker errors, EOF draining, and interrupted
 input cleanup with controlled auth/HTTP boundaries. It does not establish live
