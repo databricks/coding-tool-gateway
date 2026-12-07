@@ -4471,8 +4471,7 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     # then one terminal session per remaining check.
     for capability in ("inference-file", "skill", "mcp", "routing-on", "routing-off"):
         assert job.count(f"--capability {capability}\n") == 1
-    assert "cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}" not in job
-    assert "name: cowork-inference-macos-${{ matrix.source.id }}\n" in job
+    # The artifact name is pinned by test_cowork_ci_covers_each_claude_model_source.
     restore = job.split("      - name: Restore Cowork MCP policy\n", 1)[1].split(
         "      - name: ", 1
     )[0]
