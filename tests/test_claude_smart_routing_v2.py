@@ -3501,6 +3501,18 @@ class TestInstalledSkillYield:
         expected = orchestrator.INSTALLED_SKILL_CONTEXT if installed else _todays_context()
         assert _context(_prompt_payload(transcript, prompt=prompt)) == expected
 
+    @pytest.mark.parametrize(
+        ("name", "installed"), [("tools:review", True), ("tools:deploy", False)]
+    )
+    def test_skill_tool_counts_a_plugin_name_only_when_its_skill_is_installed(
+        self, skill_session, name, installed
+    ):
+        skill = skill_session / "home" / ".claude" / "plugins" / "cache" / "market" / "tools"
+        (skill / "1.0.0" / "skills" / "review").mkdir(parents=True)
+        (skill / "1.0.0" / "skills" / "review" / "SKILL.md").write_text("# review\n")
+        transcript = _write_lines(skill_session / "t.jsonl", _skill_call(name))
+        assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is installed
+
     def test_plain_plugin_command_does_not_count(self, skill_session):
         transcript = _write_lines(
             skill_session / "t.jsonl", *_slash_command("tools:deploy", skill=False)

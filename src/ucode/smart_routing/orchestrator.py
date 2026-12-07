@@ -275,15 +275,17 @@ def _installed_skill(name: object, path: object, cwd: str) -> bool:
     return any((root / name / "SKILL.md").is_file() for root in roots)
 
 
-def _prompt_invokes_installed_skill(prompt: object, cwd: str) -> bool:
-    """Whether a submitted prompt is a slash invocation of an installed skill."""
-    match = _SLASH_PROMPT.match(prompt.lstrip()) if isinstance(prompt, str) else None
-    if match is None or not _installed_skill(match.group(1), None, cwd):
+def _installed_skill_by_name(name: object, cwd: str) -> bool:
+    """Whether a bare invocation name, with no native path metadata, is an installed skill.
+
+    A plugin command shares the qualified form, so a plugin name counts only when that skill
+    is in the installed plugin cache.
+    """
+    if not isinstance(name, str) or not _installed_skill(name, None, cwd):
         return False
-    plugin, _, skill = match.group(1).partition(":")
+    plugin, _, skill = name.partition(":")
     if not skill:
         return True
-    # A plugin command shares the slash form, so only a skill installed in the plugin cache counts.
     if _SKILL_NAME.fullmatch(plugin) is None or _SKILL_NAME.fullmatch(skill) is None:
         return False
     try:
@@ -291,6 +293,12 @@ def _prompt_invokes_installed_skill(prompt: object, cwd: str) -> bool:
         return any(cache.glob(f"*/{plugin}/*/skills/{skill}/SKILL.md"))
     except (OSError, RuntimeError):
         return False
+
+
+def _prompt_invokes_installed_skill(prompt: object, cwd: str) -> bool:
+    """Whether a submitted prompt is a slash invocation of an installed skill."""
+    match = _SLASH_PROMPT.match(prompt.lstrip()) if isinstance(prompt, str) else None
+    return match is not None and _installed_skill_by_name(match.group(1), cwd)
 
 
 def _activates_installed_skill(entry: object, cwd: str) -> bool:
@@ -310,7 +318,7 @@ def _activates_installed_skill(entry: object, cwd: str) -> bool:
             and block.get("type") == "tool_use"
             and block.get("name") == "Skill"
             and isinstance(block.get("input"), dict)
-            and _installed_skill(block["input"].get("skill"), None, cwd)
+            and _installed_skill_by_name(block["input"].get("skill"), cwd)
         ):
             return True
     attachment = entry.get("attachment")
