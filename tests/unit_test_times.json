@@ -426,8 +426,8 @@
     16
    ],
    "tests/test_macos_cowork_harness.py": [
-    11.15,
-    373
+    18.66,
+    382
    ],
    "tests/test_macos_provision.py": [
     1.08,
@@ -1249,8 +1249,8 @@
     16
    ],
    "tests/test_macos_cowork_harness.py": [
-    14.96,
-    373
+    15.12,
+    382
    ],
    "tests/test_macos_provision.py": [
     0.0,
