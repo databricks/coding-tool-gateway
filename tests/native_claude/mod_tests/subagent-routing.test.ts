@@ -306,15 +306,11 @@ test('routing changes the matching spawn model while preserving the task and its
   expect(logs).toEqual(['Could not persist the subagent display label; native labels remain where unavailable.']);
 });
 
-const bothOffered = { routeCommand: [...command, '--model', 'catalog.schema.claude-opus-5-5[1m]',
-  '--model', 'catalog.schema.claude-opus-5-5'] };
-for (const [selected, launched, warns, options] of [
-  ['catalog.schema.claude-opus-5-5[1m]', 'catalog.schema.claude-opus-5-5', false, undefined],
-  ['catalog.schema.claude-opus-5-5', 'catalog.schema.claude-opus-5-5[1m]', true, undefined],
-  ['catalog.schema.claude-opus-5-5[1m]', 'catalog.schema.claude-opus-5-5', true, bothOffered],
+for (const [selected, launched, warns] of [
+  ['catalog.schema.claude-opus-5-5[1m]', 'catalog.schema.claude-opus-5-5', false],
+  ['catalog.schema.claude-opus-5-5', 'catalog.schema.claude-opus-5-5[1m]', true],
 ] as const) {
-  test(`a catalog launch of ${launched} for ${selected} ${warns ? 'differs' : 'matches'}${
-    options ? ' when both are offered' : ''}`, { options }, async ($, on) => {
+  test(`a catalog launch of ${launched} for ${selected} ${warns ? 'differs' : 'matches'}`, async ($, on) => {
     on('session.id', () => ({ value: 'session-1' }));
     on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
       model: selected, rationale: 'Selected for the task',

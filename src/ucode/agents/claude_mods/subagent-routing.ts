@@ -72,15 +72,11 @@ const explanationAliases = (models: readonly string[]): Map<string, string> => {
   return aliases
 }
 
-// The launch receipt drops the selected name's [1m] hint, never adds one. Exact names win, and
-// the bare name stands for the selection only when it is not itself an offered model (the
-// route command lists each offered model after --model).
+// Claude Code treats a trailing [1m] as a context-size tag, not part of the model name, so the
+// launch receipt names the selection without it; the receipt never adds one, so exact names win.
 const launchedSelected = (selected: string, launched: string): boolean => {
   const [want, got] = [canonicalModel(selected), canonicalModel(launched)]
-  if (got === want) return true
-  const argv = (routing.options?.routeCommand ?? []) as readonly string[]
-  return got === want.replace(/\[1m\]$/, '')
-    && !argv.some((arg, index) => argv[index - 1] === '--model' && canonicalModel(arg) === got)
+  return got === want || got === want.replace(/\[1m\]$/, '')
 }
 
 function matchesIdentityFields(value: Record<string, any>, sessionId?: string, toolUseId?: string): boolean {
