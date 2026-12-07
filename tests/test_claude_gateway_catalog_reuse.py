@@ -282,7 +282,7 @@ def test_cli_launch_threads_catalog_to_claude(
     assert "x-databricks-use-coding-agent-mode: true" in settings["env"]["ANTHROPIC_CUSTOM_HEADERS"]
     assert {"model-a", "model-b"} <= set(picker_catalogs[0].model_ids)
     assert picker_catalogs[0].model_id_to_display_name["model-a"] == "A"
-    assert "_claude_launch_catalog" not in launched_states[0]
+    assert "duplicate remains in cache" not in json.dumps(launched_states[0])
     assert len(metric_observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)) == 1
     [(_, labels)] = metric_observations(
         metrics_recorder, metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS

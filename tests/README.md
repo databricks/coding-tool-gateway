@@ -1773,6 +1773,7 @@ Windows command limits and child lifecycle are otherwise simulated; the native
 Bedrock integration journey still supplies live Windows/Claude coverage.
 These are actual argv/configuration assertions, not native classifier acceptance
 coverage.
+<a id="claude-gateway-catalog-coverage"></a>
 `test_databricks.py` checks bounded Anthropic catalog requests with `limit=1000`, including
 scoped routing headers, model display metadata, skipped malformed entries, and rejection of an
 incomplete catalog after 100 pages.
@@ -1787,8 +1788,9 @@ unmanaged, managed MPS and managed UC-location catalogs. It checks one models GE
 cached model dictionaries when requests match, live fallback with the changed headers, credentials
 or workspace selector on the wire, pagination after a truncated first page, and missing or failed
 speculation.
-The picker request retains its original headers. Reuse ignores the coding-agent-mode header for
-the models endpoint; other header mismatches still trigger a live refresh. The tests check HTTP and refresh metric
+The picker request retains its original headers. For the models endpoint, reuse excludes the
+coding-agent-mode header from request identity comparison; it does not remove it from requests.
+Other header mismatches still trigger a live refresh. The tests check HTTP and refresh metric
 counts and `cache_hit` labels for reuse and fallback, including 401/200 recovery. A real loopback
 request between discovery and launch verifies an unrelated HTTP call cannot replace the catalog
 identity, whose digest contains no raw authorization header. The

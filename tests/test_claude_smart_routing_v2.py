@@ -1288,9 +1288,10 @@ class TestV2Launch:
                 persisted["workspaces"][state["workspace"]]["relayed_proxy_port"]
                 == (servers[0].server_address[1])
             )
-            assert "_claude_launch_catalog" not in persisted_text
+            assert "catalog-model" not in persisted_text
             assert "test-secret" not in persisted_text
-            assert "_claude_launch_catalog" not in state
+            assert "catalog-model" not in json.dumps(state)
+            assert "test-secret" not in json.dumps(state)
             cache = json.loads((tmp_path / "claude/cache/gateway-models.json").read_text())
             assert cache["models"] == [{"id": "catalog-model"}]
             assert servers[0].socket.fileno() == -1

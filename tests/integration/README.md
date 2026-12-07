@@ -1946,16 +1946,9 @@ name; the suite does not delete it, inject a null config, or bypass admin policy
 A code/collection pass does not establish that the live workspace meets this
 prerequisite; the live check must pass on each run.
 
-Loopback component coverage in `../test_claude_gateway_catalog_reuse.py` checks one Claude
-models request when the picker catalog matches the cache refresh, full model dictionaries,
-and live-fetch fallback with changed headers, credentials and workspace selectors on the wire,
-plus pagination, 401/200 recovery and an unrelated HTTP request between discovery and launch.
-The catalog stores a digest of the request identity. Reuse ignores coding-agent-mode for this
-models endpoint. `../test_claude_smart_routing_v2.py::TestV2Launch::test_relayed_setup_fallback_reuses_listener_and_releases_port`
-checks relay port reassignment and state persistence without invocation-only catalog credentials.
-A CLI component case checks persistence during and after a normal handoff. These checks use
-isolated settings and stubbed authentication and agent handoff; they do not establish a live gateway
-or native agent pass.
+See [Claude gateway catalog component coverage](../README.md#claude-gateway-catalog-coverage)
+for loopback, fallback, and relay persistence checks. These do not establish a live gateway or
+native agent pass.
 
 Current main enables discovery automatically; it has no `UG_ENABLE_MODEL_DISCOVERY`
 switch or configure-time `--model-location`. Cases 7/9 cover configured/fresh
