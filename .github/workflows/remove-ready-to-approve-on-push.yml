@@ -41,8 +41,9 @@ jobs:
               await github.rest.issues.removeLabel({ ...args, name: label });
             }
 
-      # Separate step so a dismissal failure never blocks the label removal above.
+      # Separate step, run even if the label removal fails, so neither blocks the other.
       - name: Dismiss factory approvals on a ci-factory-approval PR
+        if: ${{ !cancelled() }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
         env:
           FACTORY_LABEL: ci-factory-approval
@@ -59,11 +60,12 @@ jobs:
             if (!labels.some((item) => item.name === label)) return;
             const reviews = await github.paginate(github.rest.pulls.listReviews,
               { ...args, per_page: 100 });
-            // A reviewer's effective verdict is their latest review; earlier
-            // APPROVED entries are already superseded and need no dismissal.
+            // A reviewer's effective verdict is their latest non-comment review;
+            // COMMENTED reviews do not supersede an approval on GitHub.
             const latest = new Map();
             for (const review of reviews) {
-              if (review.user && logins.has(review.user.login)) {
+              if (review.user && logins.has(review.user.login) &&
+                  review.state !== 'COMMENTED' && review.state !== 'PENDING') {
                 latest.set(review.user.login, review);
               }
             }
