@@ -42,6 +42,123 @@ def test_claude_unavailable_details(error, details):
     assert claude_unavailable_details(error) == details
 
 
+@pytest.mark.skipif(os.name != "posix", reason="macOS setup uses POSIX shell")
+@pytest.mark.parametrize("cache_hit", ["true", "false"])
+def test_macos_install_uses_cached_dependencies_but_always_installs_checkout(tmp_path, cache_hit):
+    # Stand-ins record dependency installer calls; the shell script is the subject.
+    tools = tmp_path / "tools"
+    runtime = tmp_path / "macos-desktop-runtime/bin"
+    cli = tmp_path / "cowork-claude-2.1.290/node_modules/.bin"
+    for directory in (tools, runtime, cli):
+        directory.mkdir(parents=True)
+    log = tmp_path / "commands"
+    for path, body in (
+        (tools / "uname", "echo Darwin"),
+        (runtime / "uv", 'echo uv "$@" >> "$LOG"'),
+        (runtime / "python", 'echo python "$@" >> "$LOG"'),
+        (cli / "claude", 'echo claude "$@" >> "$LOG"'),
+    ):
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{tools}:/usr/bin:/bin",
+        "GITHUB_ACTIONS": "true",
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_PATH": str(tmp_path / "github-path"),
+        "GITHUB_ENV": str(tmp_path / "github-env"),
+        "LOG": str(log),
+        "COWORK_RUNTIME_CACHE_HIT": cache_hit,
+    }
+    subprocess.run(["/bin/bash", str(SCRIPTS / "install-dependencies.sh")], env=env, check=True)
+    calls = log.read_text()
+    assert ("uv export" in calls) is (cache_hit != "true")
+    assert ("--require-hashes" in calls) is (cache_hit != "true")
+    assert "--no-deps ." in calls
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS native driver uses POSIX executables")
+@pytest.mark.parametrize(
+    ("entrypoint", "label", "error", "role", "enabled", "passes"),
+    [
+        ("ui", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "1", True),
+        ("onboarding", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "1", True),
+        ("new-task", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "1", True),
+        ("ui", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "0", False),
+        ("ui", "Show sidebar", "Control disabled: Show sidebar", "AXStaticText", "1", False),
+        ("ui", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "", False),
+        ("ui", "Start task", "Control disabled: Start task", "AXButton", "1", False),
+    ],
+)
+def test_sidebar_transition_through_native_process(
+    tmp_path, entrypoint, label, error, role, enabled, passes
+):
+    ready = [
+        [role, "", "Hide sidebar", "", "", enabled, "0"],
+        ["AXButton", "New", "", "", "", "1", "0"],
+        ["AXButton", "Scheduled", "", "", "", "1", "0"],
+        ["AXWebArea", "New task - Claude", "", "", "", "1", "0"],
+        ["AXTextArea", "", "Write your prompt to Claude", "", "", "1", "0"],
+        ["AXButton", "", "Start task", "", "", "0", "0"],
+    ]
+    driver = tmp_path / "desktop-ui"
+    initial_snapshots = {"ui": 0, "onboarding": 1, "new-task": 2}[entrypoint]
+    # Only the external AX driver is controlled; the imported harness and waits stay real.
+    driver.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "attempts = Path(__file__).with_name('attempts')\n"
+        "if sys.argv[1] == 'snapshot':\n"
+        "    state = Path(__file__).with_name('snapshots')\n"
+        "    count = int(state.read_text()) if state.exists() else 0\n"
+        "    state.write_text(str(count + 1))\n"
+        f"    ready = {ready!r}\n"
+        "    initial = [['AXButton', '', 'Show sidebar', '', '', '1', '0']]\n"
+        f"    print(json.dumps(ready if count >= {initial_snapshots} else initial))\n"
+        "else:\n"
+        "    with attempts.open('a') as output: output.write(sys.argv[2] + '\\n')\n"
+        "    if sys.argv[2] != 'New':\n"
+        f"        print({error!r}, file=sys.stderr)\n"
+        "        sys.exit(1)\n"
+        "    print('clicked')\n"
+    )
+    driver.chmod(0o755)
+    (tmp_path / "macos-cowork-evidence").mkdir()
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import json, sys\n"
+            f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+            "import probe, tasks\n"
+            f"entrypoint = {entrypoint!r}\n"
+            "try:\n"
+            "    if entrypoint == 'onboarding': result = probe.open_cowork()\n"
+            "    elif entrypoint == 'new-task': result = tasks.new_task(probe)\n"
+            f"    else: result = probe.ui('click', {label!r}, wait_until_enabled=False, timeout=1)\n"
+            "    print(json.dumps({'passed': True, 'snapshot': result}))\n"
+            "except RuntimeError as error:\n"
+            "    print(json.dumps({'passed': False, 'error': str(error)}))\n",
+        ],
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "HOME": str(tmp_path)},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+    )
+    outcome = json.loads(result.stdout.splitlines()[-1])
+    assert outcome["passed"] is passes, outcome
+    if not passes:
+        assert outcome["error"] == error
+    elif entrypoint != "ui":
+        assert json.loads(outcome["snapshot"]) == ready
+    assert (tmp_path / "attempts").read_text().splitlines() == (
+        ["Show sidebar", "New"] if entrypoint == "new-task" else [label]
+    )
+
+
 def test_desktop_evidence_redacts_credentials_and_preserves_diagnostics(monkeypatch):
     monkeypatch.setenv("DATABRICKS_BEARER", "ci-secret")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-secret")
@@ -2472,6 +2589,92 @@ def test_wait_diagnostics_redact_ui_and_console(harness, capsys):
     saved_snapshot = (harness.probe.EVIDENCE / "last-ui.json").read_text()
     assert json.loads(saved_snapshot) == observation
     assert "fake-value" not in saved_snapshot and "quoted-value" not in saved_snapshot
+
+
+@pytest.mark.parametrize("native_format", ["system", "assistant"])
+@pytest.mark.parametrize(
+    ("display_model", "selected_model", "rendered_model", "passes"),
+    [
+        ("GLM 5.3 Flash", "encoded", "GLM 5.3 Flash", True),
+        ("GLM 5.3 Flash", "encoded", "", False),
+        ("GLM 5.3 Flash", "encoded", "GLM 5.2", False),
+        (None, "encoded", "glm-5-3-flash", True),
+        (None, "system.ai.claude-haiku-5-5", "claude-haiku-5-5", True),
+    ],
+)
+def test_toggle_logs_validate_readable_model_labels(
+    harness,
+    tasks,
+    monkeypatch,
+    native_format,
+    display_model,
+    selected_model,
+    rendered_model,
+    passes,
+):
+    if selected_model == "encoded":
+        selected_model = (
+            "anthropic-aigw-115121115116101109.097105.103108109045053045051045102108097115104"
+        )
+    decision = {"decision_id": "abcd1234", "selected_model": selected_model}
+    if display_model is not None:
+        decision["display_model"] = display_model
+    transcript = harness.root / "parent.jsonl"
+    transcript.write_text(json.dumps({"uuid": "checkpoint"}) + "\n")
+    current_command = []
+    output = [""]
+
+    def type_followup(desktop, prompt, **kwargs):
+        current_command[:] = [prompt.removeprefix("/smart-router ")]
+
+    def submit(*args):
+        action = current_command[0]
+        if action in {"off", "on"}:
+            output[0] = f"Smart Router is {action}"
+        elif action == "logs":
+            output[0] = "1 routed subagents this session abcd1234"
+        else:
+            assert action == "logs --id abcd1234"
+            output[0] = f"### Routing decision abcd1234\n\n| Selected | {rendered_model} |"
+        command = {"commandRun": {"command": "ug:smart-router", "args": action}}
+        if native_format == "system":
+            command.update(
+                type="system",
+                subtype="local_command",
+                content=f"<local-command-stdout>{output[0]}</local-command-stdout>",
+            )
+        else:
+            command.update(type="assistant", message={"model": "<synthetic>", "content": output[0]})
+        with transcript.open("a") as stream:
+            stream.write(json.dumps(command) + "\n")
+
+    # Native UI and follow-up inference are unavailable; keep command parsing and validation real.
+    monkeypatch.setattr(tasks, "type_followup", type_followup)
+    monkeypatch.setattr(tasks, "pointer_click", submit)
+    monkeypatch.setattr(tasks, "run_task", lambda desktop, task, report: report.update(passed=True))
+    monkeypatch.setattr(tasks, "capture_sessions", lambda *args: None)
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        save=harness.probe.save,
+        ui=lambda *args: json.dumps([["AXStaticText", output[0], "", "", ""]]),
+    )
+    report = {
+        "taskPage": "Greeting - Claude",
+        "session": {"transcript": str(transcript), "routingDecisions": [decision]},
+    }
+    task = {"routerLogDirectory": str(harness.root), "prompt": "Ask a child to greet"}
+    if not passes:
+        with pytest.raises(RuntimeError, match="did not complete locally"):
+            tasks.run_session_toggles(desktop, task, report)
+        assert not report["togglePhases"][0]["passed"]
+        assert "logsDisplayVerified" not in report["togglePhases"][0]
+        return
+    tasks.run_session_toggles(desktop, task, report)
+    assert [phase["action"] for phase in report["togglePhases"]] == ["off", "on"]
+    assert all(
+        phase["passed"] and phase["nativeCommandVerified"] and phase["logsDisplayVerified"]
+        for phase in report["togglePhases"]
+    )
 
 
 def test_unreadable_desktop_log_does_not_fail_successful_toggles(harness, tasks, monkeypatch):
