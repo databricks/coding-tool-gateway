@@ -22,7 +22,8 @@ jobs:
     permissions:
       contents: read
       issues: write
-      pull-requests: read
+      # Dismissing reviews on synchronize needs pull-requests: write.
+      pull-requests: write
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -38,4 +39,37 @@ jobs:
               { ...args, per_page: 100 });
             if (labels.some((item) => item.name === label)) {
               await github.rest.issues.removeLabel({ ...args, name: label });
+            }
+
+      # Separate step so a dismissal failure never blocks the label removal above.
+      - name: Dismiss factory approvals on a ci-factory-approval PR
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        env:
+          FACTORY_LABEL: ci-factory-approval
+          APPROVER_LOGINS: lilly-luo rohita5l
+          DISMISS_MESSAGE: New commits pushed to a ci-factory-approval PR; re-approval required.
+        with:
+          script: |
+            const label = process.env.FACTORY_LABEL;
+            const logins = new Set(process.env.APPROVER_LOGINS.split(/\s+/).filter(Boolean));
+            const args = { ...context.repo, pull_number: context.payload.pull_request.number };
+            // Read the label live: the payload snapshot can predate a just-applied label.
+            const { data: labels } = await github.rest.issues.listLabelsOnIssue(
+              { ...context.repo, issue_number: args.pull_number, per_page: 100 });
+            if (!labels.some((item) => item.name === label)) return;
+            const reviews = await github.paginate(github.rest.pulls.listReviews,
+              { ...args, per_page: 100 });
+            // A reviewer's effective verdict is their latest review; earlier
+            // APPROVED entries are already superseded and need no dismissal.
+            const latest = new Map();
+            for (const review of reviews) {
+              if (review.user && logins.has(review.user.login)) {
+                latest.set(review.user.login, review);
+              }
+            }
+            for (const review of latest.values()) {
+              if (review.state === 'APPROVED') {
+                await github.rest.pulls.dismissReview(
+                  { ...args, review_id: review.id, message: process.env.DISMISS_MESSAGE });
+              }
             }
