@@ -393,7 +393,7 @@ def _decide(
     waited = False
     # A task's first poll is never held or denied: there is no observation yet.
     if isinstance(prior, dict):
-        reason = _backstop_reason(agent, prior, path)
+        reason = _backstop_reason(agent, poll_key, prior, path)
         if reason is not None:
             # Denials wait out the hold ceiling first: an instant denial would let a
             # looping subagent make model calls faster than the hold it replaces.
@@ -407,7 +407,7 @@ def _decide(
                 return None
             # Recheck against the output seen after the wait; growth that cleared an
             # unchanged-output denial lets the poll through and is recorded below.
-            reason = _backstop_reason(agent, prior, path)
+            reason = _backstop_reason(agent, poll_key, prior, path)
             if reason is not None:
                 return deny_output(reason)
             waited = True
@@ -433,13 +433,17 @@ def _decide(
     return None
 
 
-def _backstop_reason(agent: dict, prior: dict, path: Path) -> str | None:
+def _backstop_reason(agent: dict, poll_key: str, prior: dict, path: Path) -> str | None:
     """Why a running task's poll is denied, or None when the backstop does not trip.
 
-    Identical results trip on their own. Repeated polls trip only while the output
-    is still the one the last release saw, so a chatty log that keeps growing is
-    never denied for showing new output.
+    The subagent's counters describe its latest read, so they trip only a repeat of
+    that read: a stuck task's polls never deny a poll of another task. Identical
+    results trip on their own. Repeated polls trip only while the output is still
+    the one the last release saw, so a chatty log that keeps growing is never denied
+    for showing new output.
     """
+    if agent.get("last_read") != poll_key:
+        return None
     if agent.get("identical", 0) >= IDENTICAL_DENY_THRESHOLD:
         return DENY_REASON
     if agent.get("poll_turns", 0) >= POLL_TURN_LIMIT and (

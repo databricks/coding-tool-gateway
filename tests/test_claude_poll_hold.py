@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import builtins
 import json
+import math
 import os
 import shlex
 import subprocess
@@ -67,6 +68,9 @@ class TaskClock(FakeClock):
             with open(self._task_file, "a", encoding="utf-8") as handle:
                 handle.write("\n[exited with code 0]\n")
 
+
+# The poll key the backstop counters record for a Read of the bench1 task output.
+BENCH1_READ = "bench1#-"
 
 # The completion trailers the harness writes: a stopped task, and an exit code that
 # is either a number or "unknown".
@@ -555,7 +559,43 @@ def test_hold_ceiling_counts_time_spent_outside_the_sleeps(tmp_path, monkeypatch
     output = hold.decide(_payload(path), now=lambda: 0.0, sleep=sleep, state_path=state_path)
 
     assert output is None
-    assert sum(sleeps) == hold.MAX_HOLD_SECONDS / 2
+    interval = hold.CHECK_INTERVAL_SECONDS
+    checks = math.ceil(hold.MAX_HOLD_SECONDS / (interval + 1.0))
+    assert sum(sleeps) == pytest.approx(checks * interval)
+    assert sum(sleeps) < hold.MAX_HOLD_SECONDS
+
+
+def test_a_stuck_tasks_counters_never_deny_a_poll_of_another_task(tmp_path):
+    other = _task_file(tmp_path, task_id="bench2")
+    path = _task_file(tmp_path)
+    state_path = tmp_path / "env.poll-holds.json"
+    # The subagent's latest read is a different task, whose polls exhausted the backstop.
+    _seed_state(
+        state_path,
+        tasks={
+            f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(path),
+            f"{SESSION_ID}/{AGENT_ID}/bench2#-": _observed(other),
+        },
+        agents={
+            f"{SESSION_ID}/{AGENT_ID}": {
+                "last_read": "bench2#-",
+                "identical": hold.IDENTICAL_DENY_THRESHOLD,
+                "poll_turns": hold.POLL_TURN_LIMIT,
+            }
+        },
+    )
+    clock = FakeClock(start=1000.0)
+
+    output = hold.decide(
+        _payload(path),
+        now=clock.now,
+        sleep=_growing_sleep(path, clock, seconds=5),
+        state_path=state_path,
+    )
+
+    # bench1 is held as an ordinary poll and released once its output grows past the minimum hold.
+    assert output is None
+    assert clock.slept < hold.MAX_HOLD_SECONDS
 
 
 def test_turn_limit_never_denies_a_task_whose_output_grew(tmp_path):
@@ -566,7 +606,13 @@ def test_turn_limit_never_denies_a_task_whose_output_grew(tmp_path):
     _seed_state(
         state_path,
         tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": prior},
-        agents={f"{SESSION_ID}/{AGENT_ID}": {"identical": 0, "poll_turns": hold.POLL_TURN_LIMIT}},
+        agents={
+            f"{SESSION_ID}/{AGENT_ID}": {
+                "last_read": BENCH1_READ,
+                "identical": 0,
+                "poll_turns": hold.POLL_TURN_LIMIT,
+            }
+        },
     )
     path.write_text("build started\nmore output\n", encoding="utf-8")
     clock = FakeClock(start=1000.0)
@@ -584,6 +630,7 @@ def test_tripped_backstop_never_denies_a_tasks_first_poll(tmp_path):
         state_path,
         agents={
             f"{SESSION_ID}/{AGENT_ID}": {
+                "last_read": BENCH1_READ,
                 "identical": hold.IDENTICAL_DENY_THRESHOLD,
                 "poll_turns": hold.POLL_TURN_LIMIT,
             }
@@ -646,6 +693,7 @@ def test_reading_a_finished_task_lifts_the_backstop_lockout(tmp_path):
         tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(running)},
         agents={
             f"{SESSION_ID}/{AGENT_ID}": {
+                "last_read": BENCH1_READ,
                 "identical": hold.IDENTICAL_DENY_THRESHOLD,
                 "poll_turns": hold.POLL_TURN_LIMIT,
                 "last_digest": "abc",
@@ -680,6 +728,7 @@ def _exhausted_backstop_state(state_path: Path, path: Path, last_release: float)
         },
         agents={
             f"{SESSION_ID}/{AGENT_ID}": {
+                "last_read": BENCH1_READ,
                 "identical": 0,
                 "poll_turns": hold.POLL_TURN_LIMIT,
             }
@@ -746,6 +795,7 @@ def test_identical_denial_keeps_its_full_wait_when_output_grows(tmp_path):
         tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(path)},
         agents={
             f"{SESSION_ID}/{AGENT_ID}": {
+                "last_read": BENCH1_READ,
                 "identical": hold.IDENTICAL_DENY_THRESHOLD,
                 "poll_turns": 0,
             }
@@ -809,6 +859,7 @@ def test_marker_text_in_a_running_output_is_still_denied_when_exhausted(tmp_path
         tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(path)},
         agents={
             f"{SESSION_ID}/{AGENT_ID}": {
+                "last_read": BENCH1_READ,
                 "identical": hold.IDENTICAL_DENY_THRESHOLD,
                 "poll_turns": 0,
             }
@@ -831,6 +882,7 @@ def test_marker_text_in_a_running_output_keeps_the_backstop_counters(tmp_path, c
         state_path,
         agents={
             f"{SESSION_ID}/{AGENT_ID}": {
+                "last_read": BENCH1_READ,
                 "identical": hold.IDENTICAL_DENY_THRESHOLD,
                 "poll_turns": 0,
             }
@@ -862,6 +914,7 @@ def test_backstop_never_denies_a_finished_tasks_output(tmp_path, trailer, output
         tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(finished)},
         agents={
             f"{SESSION_ID}/{AGENT_ID}": {
+                "last_read": BENCH1_READ,
                 "identical": hold.IDENTICAL_DENY_THRESHOLD,
                 "poll_turns": hold.POLL_TURN_LIMIT,
             }
@@ -929,6 +982,7 @@ def test_task_id_poll_past_the_backstop_with_unknown_output_fails_open(tmp_path)
         state_path,
         agents={
             f"{SESSION_ID}/{AGENT_ID}": {
+                "last_read": BENCH1_READ,
                 "identical": hold.IDENTICAL_DENY_THRESHOLD,
                 "poll_turns": hold.POLL_TURN_LIMIT,
             }
@@ -1110,7 +1164,13 @@ def test_backstop_denies_past_the_threshold_not_before(tmp_path, identical, poll
     _seed_state(
         state_path,
         tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(path)},
-        agents={f"{SESSION_ID}/{AGENT_ID}": {"identical": identical, "poll_turns": poll_turns}},
+        agents={
+            f"{SESSION_ID}/{AGENT_ID}": {
+                "last_read": BENCH1_READ,
+                "identical": identical,
+                "poll_turns": poll_turns,
+            }
+        },
     )
     clock = FakeClock()
 
@@ -1143,6 +1203,7 @@ def test_exhausted_backstop_allows_when_controls_become_unreadable(tmp_path, mon
         tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(path)},
         agents={
             f"{SESSION_ID}/{AGENT_ID}": {
+                "last_read": BENCH1_READ,
                 "identical": hold.IDENTICAL_DENY_THRESHOLD,
                 "poll_turns": hold.POLL_TURN_LIMIT,
             }

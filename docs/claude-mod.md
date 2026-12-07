@@ -227,8 +227,8 @@ The recorder runs after each completed poll. It counts consecutive byte-identica
 results (timestamps and durations stripped) per subagent, and consecutive polls of the same
 read as turns: paging through a log, which reads a new window each time, never adds turns. A
 denied call skips `PostToolUse`, so it is not counted. After 20 identical results, or 300
-turns while the output is still the one the last release saw, the next poll of an
-already-observed running task is held for the hold ceiling and then denied with a reason
+turns while the output is still the one the last release saw, the next repeat of that same
+read of an already-observed running task is held for the hold ceiling and then denied with a reason
 pointing at the completion notification, so a denied loop is paced like held polls. A log
 that keeps growing is never denied on the turn limit. Reading a finished task's output clears that subagent's counters, so
 the denial lasts until the subagent reads a completed task, which is what the completion
