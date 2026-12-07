@@ -2915,6 +2915,13 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
+Request-log tests check per-response endpoint prices against cumulative totals, including
+sub-cent GLM costs, cache TTL splits, unrouted children and negative savings. Native
+component tests cover completion ages, precise amounts, history retention through resume,
+the 200-row limit without reducing totals, and fresh history after clear. Missing older
+history is labeled rather than reconstructed from totals. These are component checks,
+not a live request-log demonstration.
+
 Native savings component tests cover the on-demand `/usage` pane, its savings and
 extra-cost colors, total and per-model gateway costs and token counts, explicit enabled-work
 scope, and Claude's cached context figures without token-count requests. Session elapsed
@@ -2935,6 +2942,9 @@ suppress its routing content even if closing is denied. Re-enabling routing rest
 the pane on the next `/usage` when its estimate remains valid.
 If closing is denied while opening native Usage, the pane keeps watching for routing
 off after its estimate expires, even with the prompt hidden.
+The same behavior is covered after a denied close on clear, resume, routing toggles
+or an unplaced pane. Savings launch options no longer read or send the unused
+orchestrator version.
 
 The automatic banner and cost-line amount have been removed. Fixtures assert that
 accepted estimates and legacy reader acknowledgements cannot show an amount above

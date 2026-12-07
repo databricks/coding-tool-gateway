@@ -44,7 +44,6 @@ def _savings_options(root: Path, *, first_prompt: bool = False) -> dict:
             baseline_session_start=first_prompt,
         ),
         "savings_usage_dir": str(root / "savings-usage"),
-        "orchestrator_version": "1.2.0",
     }
 
 

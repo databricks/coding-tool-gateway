@@ -3032,6 +3032,10 @@ This live suite does not assert the on-demand Claude `/usage` pane. A separate n
 TUI recording must establish placement, keyboard navigation and routing-off behavior
 after real routed work. See the [component and native coverage](../README.md#smart-routing-savings),
 including denied closes followed by price expiry and routing off.
+Those component cases include clear, resume, routing toggles and unplaced panes.
+The request log's endpoint pricing, sub-cent amounts, history limit and resume/clear
+behavior have component coverage. Its current layout still needs the separate native
+recording with live model calls; the earlier savings-pane video does not cover the log.
 Codex savings accounting and footer component coverage includes
 stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
 server-request IDs, invalid startup requests, exact response usage, hosted GPT base

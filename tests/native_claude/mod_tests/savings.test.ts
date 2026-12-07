@@ -81,6 +81,8 @@ type SavingsFixture = {
   nativeStartedAt?: unknown;
   clockNow?: number;
   denyNativeUsage?: boolean;
+  storedUsage?: Record<string, unknown>;
+  requestRows?: unknown[];
 };
 
 async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
@@ -164,6 +166,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
       routed: legacyChild ? undefined : true,
       usage: invalidSavedUsage ?? { input_tokens: usageFile === 'invalid_entry' ? 'unknown' : 100, output_tokens: 10 },
     }],
+    ...fixture.storedUsage,
   }) };
   });
   on('session.end', () => ({ sessionId: state.sessionId }));
@@ -217,6 +220,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
         actual: state.saved ? '0.12' : '0.48', baseline: '0.30',
         models: [{ model: 'claude-sonnet-4-6', cost: state.saved ? '0.12' : '0.48',
           tokens: { input: 100, output: 10, cache_read: 2000, cache_write_5m: 0, cache_write_1h: 5000 } }],
+        requests: fixture.requestRows ?? [], request_history_complete: usage.request_history_complete,
       },
     }) } };
   }
@@ -269,6 +273,59 @@ const publicationOptions = {
   ...options, savings_statusline_receipt: '/session/env.savings-rendered.json',
   savings_publication_ttl_ms: 2500,
 };
+
+test('/usage shows request prices, baselines, completion ages and signed sub-cent savings', { options }, async ($, on) => {
+  const { row, state } = await savingsFixture($, on, {
+    clockNow: 3_600_000,
+    requestRows: [
+      { at: 3000, model: 'glm-5-3-flash', baseline_model: 'claude-opus-4-8',
+        actual: '0.000118', baseline: '0.006', saved: '0.005882' },
+      { at: null, model: 'claude-opus-4-8', baseline_model: 'claude-sonnet-5',
+        actual: '0.305', baseline: '0.122', saved: '-0.183' },
+    ],
+  });
+  const prices = state.prices;
+  expect(await $.command.run({ command: 'usage' })).toEqual({});
+  const tree = JSON.stringify(await row.drawn());
+  for (const text of ['Requests', 'Would cost', 'Actual', 'Saved', 'glm-5-3-flash',
+    'claude-sonnet-5', '10m ago', 'Unknown', '$0.000118', '$0.005882', '-$0.1830', 'yellow',
+    'their retained totals are included above']) expect(tree).toContain(text);
+  expect(state.prices).toBe(prices);
+});
+
+test('request history stays bounded across resume without reducing totals, and clear isolates it', { options }, async ($, on) => {
+  const entry = { agent: 'child', baseline: 'claude-opus-4-8', served: 'claude-sonnet-4-6',
+    before_user_switch: true, routed: true, usage: { input_tokens: 1, output_tokens: 1 } };
+  const history = Array.from({ length: 200 }, (_, i) => ({ entry, at: i + 1 }));
+  const { state, clock, files } = await savingsFixture($, on, {
+    clockNow: 201_000,
+    storedUsage: { requests: history, request_history_complete: true,
+      entries: [{ ...entry, usage: { input_tokens: 200, output_tokens: 200 } }] },
+  });
+  await $.turn.step({ turnId: 'new', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.requests.length).toBe(200);
+  expect(state.usage.requests[0].at).toBe(2);
+  expect(state.usage.requests[199].entry.agent).toBe('main');
+  expect(state.usage.request_history_complete).toBe(false);
+  expect(state.usage.entries.find((item: any) => item.agent === 'child').usage.output_tokens).toBe(200);
+  const saved = files.get(`${options.savings_usage_dir}/session.json`);
+  await $.session.end({ reason: 'resume', sessionId: state.sessionId });
+  await $.prompt.submit({ text: 'resume' });
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.requests).toEqual(JSON.parse(saved!).requests);
+  await $.session.end({ reason: 'clear', sessionId: state.sessionId });
+  state.sessionId = 'new-session';
+  await $.prompt.submit({ text: 'new task' });
+  await $.turn.step({ turnId: 'cleared', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.requests.length).toBe(1);
+  expect(state.usage.requests[0].entry.agent).toBe('main');
+  expect(state.usage.request_history_complete).toBe(true);
+});
 
 for (const saved of [true, false]) {
   test(`/usage shows priced tokens and ${saved ? 'savings' : 'extra cost'} with access to native usage`, { options: publicationOptions }, async ($, on) => {
@@ -367,20 +424,31 @@ test('/usage opens native usage even if closing its pane is denied', { options }
   expect(nativeCalls).toBe(1);
 });
 
-for (const action of ['native button', 'native fallback'] as const) {
+for (const action of ['native button', 'native fallback', 'unplaced pane', 'clear', 'resume', 'routing toggle'] as const) {
   test(`/usage observes routing off after a denied close and expired estimate: ${action}`, { options }, async ($, on) => {
     let nativeCalls = 0;
     on('command.run', { command: 'usage' }, () => { nativeCalls++; return { text: 'native usage' }; });
     const { state, row, clock, banner } = await savingsFixture($, on, { validForMs: 5 });
-    expect(await $.command.run({ command: 'usage', args: '' })).toEqual({});
+    if (action === 'unplaced pane') {
+      state.placePane = false;
+      state.denyPaneClose = true;
+      expect((await $.command.run({ command: 'usage', args: '' })).text).toBe('native usage');
+    } else expect(await $.command.run({ command: 'usage', args: '' })).toEqual({});
     await banner.unmount();
     state.denyPaneClose = true;
     if (action === 'native button') await row.press({ key: 'native-usage' });
-    else {
+    else if (action === 'native fallback') {
       state.denyPane = true;
       expect((await $.command.run({ command: 'usage', args: '' })).text).toBe('native usage');
+    } else if (action === 'clear' || action === 'resume') {
+      await $.session.end({ reason: action, sessionId: state.sessionId });
+    } else if (action === 'routing toggle') {
+      state.controls = { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' };
+      await clock.advance(1000);
+      state.controls = {};
+      await clock.advance(1000);
     }
-    expect(nativeCalls).toBe(1);
+    expect(nativeCalls).toBe(['native button', 'native fallback', 'unplaced pane'].includes(action) ? 1 : 0);
     expect(state.closedPanes).toBeGreaterThan(0);
     state.denyPaneClose = false;
     const closedPanes = state.closedPanes;
@@ -1018,6 +1086,7 @@ test('a saved off toggle during a request prevents later accounting', { options 
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
   expect(state.usage.entries.some((entry: any) => entry.agent === 'off-child')).toBe(false);
+  expect(state.usage.requests.some((request: any) => request.entry.agent === 'off-child')).toBe(false);
   expect(state.usage.pending_steps).toBe(0);
   expect(state.usage.incomplete_usage).toBe(false);
 });
@@ -1205,11 +1274,13 @@ for (const reason of ['clear', 'resume'] as const) {
     state.selectedModel = 'claude-haiku-4-5';
     await $.prompt.submit({ text: 'Next session task.' });
     await clock.advance(1);
-    expect(state.usage).toEqual({
+    const expected = {
       version: 2, session_id: 'new-session', start_model: state.selectedModel,
       main_model: null, first_main_model: null, first_prompt_seen: true,
       user_switched: false, incomplete_usage: false, pending_steps: 0, routed_agents: [], entries: [],
-    });
+      requests: [], request_history_complete: true,
+    };
+    for (const [field, value] of Object.entries(expected)) expect(state.usage[field]).toEqual(value);
     expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
     await $.turn.step({ turnId: 'new', index: 0, messageCount: 1, model: state.selectedModel }).next();
     await $.turn.complete({ answer: 'done', isAborted: false });
@@ -1685,6 +1756,7 @@ test('cache-write totals survive a split-only response and reload', { options },
   expect(recorded.incomplete_usage).toBe(false);
   expect(recorded.entries[0].usage.cache_creation_input_tokens).toBe(5);
   expect(recorded.entries[0].usage.cache_creation).toEqual(state.responseUsage.cache_creation);
+  expect(recorded.requests[0].entry.usage).toEqual(recorded.entries[0].usage);
 
   const loads = state.usageReads;
   await $.session.end({ reason: 'resume', sessionId: state.sessionId });
@@ -1693,6 +1765,7 @@ test('cache-write totals survive a split-only response and reload', { options },
   await clock.advance(1);
   expect(state.usageReads - loads).toBe(1);
   expect(state.usage.entries).toEqual(recorded.entries);
+  expect(state.usage.requests).toEqual(recorded.requests);
   state.responseUsage = {
     cache_creation_input_tokens: 9,
     cache_creation: { ephemeral_1h_input_tokens: 4, ephemeral_5m_input_tokens: 1 },
@@ -1703,6 +1776,8 @@ test('cache-write totals survive a split-only response and reload', { options },
   expect(state.usage.incomplete_usage).toBe(false);
   expect(state.usage.entries[0].usage.cache_creation_input_tokens).toBe(14);
   expect(state.usage.entries[0].usage.cache_creation).toEqual({ ephemeral_1h_input_tokens: 7, ephemeral_5m_input_tokens: 3 });
+  expect(state.usage.requests.length).toBe(2);
+  expect(state.usage.requests.map((request: any) => request.entry.usage.cache_creation_input_tokens)).toEqual([5, 9]);
 });
 
 // Both paths share the token validator; these cases protect saved-file handling.

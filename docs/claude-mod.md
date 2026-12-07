@@ -375,12 +375,22 @@ Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing f
 `--enable-smart-routing` and managed routing default to `subagent_orch_v0_blind_subagent_model`
 unless another known version is selected.
 Savings amounts appear on demand. `/usage` opens a UG pane with the total estimated
-gateway cost, per-model costs and input, output and cache tokens. A green row shows savings;
+gateway cost and a request log. Each completed response shows its completion age, served
+model, baseline model, would-cost, actual cost and savings. Positive savings use green;
+negative savings use yellow. Sub-cent request costs keep six decimal places (amounts
+below one millionth of a dollar are labeled). The table wraps model names and uses
+labeled rows in narrow terminals. A green summary row shows savings;
 extra cost uses yellow. These figures cover completed work while Smart Routing
 and savings were enabled. A separate context row shows Claude's cached token count,
 window size and percentage used when available; it describes the current context,
 not cumulative usage. **Session elapsed** uses Claude's session start time, including
 time away before a resume; `/clear` resets it. It is not active time or API duration.
+The per-model cost and input, output and cache-token breakdown follows the request log.
+The log retains the latest 200 responses, oldest first. Older totals are preserved and
+the pane labels missing history, including sessions created before request recording.
+Requests that use their baseline model still appear with zero savings. Would-cost uses
+the same accepted tokens at the baseline model's cached endpoint rates, not an estimate
+of how many tokens that model would have generated. There is no separate `/smart-router usage` command.
 The pane omits the baseline cost total. Press **U** or select **Open Claude's Usage screen**
 to see Claude's full Usage screen, including its API and wall durations, code-change
 counts, plan limits and own price estimates. Esc closes the pane. Claude exposes no
