@@ -285,6 +285,14 @@ def _explanation_model_id(model: str) -> str:
     return model if len(model.split(".")) >= 3 else model.removesuffix("[1m]")
 
 
+def launches_as_bare_twin(model: str, offered: list[str]) -> bool:
+    """Whether ``model`` is a literal catalog ``<name>[1m]`` offered beside ``<name>``, which
+    Claude Code launches as ``<name>`` because it drops a trailing [1m] as a context tag."""
+    model_id = _explanation_model_id(model)
+    bare = model_id.removesuffix("[1m]")
+    return bare != model_id and bare in {_explanation_model_id(name) for name in offered}
+
+
 def _explanation_model_aliases(models: list[str]) -> dict[str, str]:
     """Map explanation IDs to offered IDs; a catalog name's trailing [1m] is Claude Code's
     1M-context hint, which the gateway omits, but an exact name always wins."""
