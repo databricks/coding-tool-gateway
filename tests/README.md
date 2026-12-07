@@ -45,6 +45,10 @@ has component/native-host coverage and awaits a fresh Desktop UI run. macOS comm
 decode HTML entities before comparing transcript output with visible model names. Component
 regressions cover context hints, underscores and ampersands in both native transcript formats,
 while still rejecting wrong model output and inference during local commands.
+The macOS toggle journey checks recorded readable model labels in detail output, with
+decoded model IDs for older records without labels. Component regressions cover both
+native transcript formats and reject missing or incorrect labels; live Desktop verification
+of this assertion change remains pending.
 The after-off reader journey checks that long multiline assignments use the same
 bounded preview in list and detail views. JSON detail coverage across Claude Code,
 Codex and Cowork verifies that history stores only the preview, digest and length,

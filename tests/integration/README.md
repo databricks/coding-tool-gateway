@@ -40,6 +40,10 @@ fresh Desktop UI verification of the new presentation is pending. macOS local-co
 decode HTML entities in the Markdown transcript before comparing visible text. Component
 regressions cover escaped context hints and model punctuation in both native transcript formats,
 including rejection of wrong models and unexpected inference; they are not live Desktop tests.
+The macOS toggle journey expects recorded readable labels in detail output and falls back
+to decoded model IDs for older records. Component regressions accept these labels in both
+native transcript formats and reject missing or wrong labels. Live Desktop verification
+of this assertion change remains pending.
 Component coverage verifies bounded prompt previews in Cowork list and detail views,
 with the same preview-only history and JSON details as Claude Code and Codex.
 

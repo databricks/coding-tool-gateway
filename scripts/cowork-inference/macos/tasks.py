@@ -17,6 +17,7 @@ from controls import NEW_TASK_PAGE, claude_unavailable_details, matches_labels
 from diagnostics import ProbeStopped
 
 from ucode.os_compatibility import subprocess_cross_os as process
+from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 
 session_evidence = runpy.run_path(str(Path(__file__).parents[1] / "session-evidence.py"))
 inspect_sessions = session_evidence["inspect_sessions"]
@@ -734,6 +735,13 @@ def run_session_toggles(desktop, task, report):
             capture_sessions(desktop, phase)
             decision = session["routingDecisions"][0]
             prefix = decision["decision_id"][:8]
+            model = decision.get("display_model")
+            if not model:
+                model = unwrap_anthropic_gateway_model(
+                    decision["selected_model"], hosted_only=False
+                )
+                for model_prefix in ("system.ai.", "databricks-"):
+                    model = model.removeprefix(model_prefix)
             run_session_command(
                 desktop,
                 transcript,
@@ -748,7 +756,7 @@ def run_session_toggles(desktop, task, report):
                 f"logs --id {prefix}",
                 [
                     f"Routing decision {prefix}",
-                    decision["selected_model"].removeprefix("system.ai."),
+                    model.removeprefix("system.ai."),
                 ],
                 "logs-detail",
                 task_page=task_page,
