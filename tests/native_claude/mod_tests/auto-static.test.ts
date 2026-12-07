@@ -148,8 +148,8 @@ test('the static catalog Auto row activates routing and reuses its own alias as 
   // Selecting the Auto row routes: the flags stay on and the session controls are
   // initialized for the process.
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-  expect(runs.some((argv) => argv.includes('--enable-smart-routing'))).toBe(true);
-  expect(JSON.stringify(runs)).toContain('"--enable-smart-routing"');
+  expect(runs.some((argv) => argv.includes('on'))).toBe(true);
+  expect(JSON.stringify(runs)).toContain('"on"');
 });
 
 test('/model auto opens a focused Select with the current model first', { options: OPTIONS }, async ($, on) => {
@@ -226,7 +226,7 @@ test('a per-model Auto alias saved by an earlier version still starts Auto', { o
 
   await step($, OTHER_ALIAS);
   expect(sent).toEqual([OTHER]);
-  expect(session.runs.some((argv) => argv.includes('--enable-smart-routing'))).toBe(true);
+  expect(session.runs.some((argv) => argv.includes('on'))).toBe(true);
   // Reselecting Auto from /model moves native onto the static row and keeps the main model.
   await $.command.run({ command: 'model', args: 'auto' });
   expect(session.selected()).toBe(DEFAULT_ALIAS);

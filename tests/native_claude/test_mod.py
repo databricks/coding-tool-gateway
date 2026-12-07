@@ -709,12 +709,9 @@ def test_orchestrator_instructions_follow_native_toggles(native_binary, tmp_path
                     assert saved == {}
                 else:
                     assert saved["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "0"
-            for action, flag in (
-                ("off", "--disable-smart-routing"),
-                ("on", "--enable-smart-routing"),
-            ):
+            for action in ("off", "on"):
                 result = subprocess.run(
-                    [sys.executable, "-m", "ucode.cli", "claude", flag],
+                    [sys.executable, "-m", "ucode.cli", "smart-router-session", "claude", action],
                     env=env,
                     capture_output=True,
                     text=True,

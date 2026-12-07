@@ -19,8 +19,7 @@ import {
   MODEL_SET_PREFIX,
   MODEL_KEPT_PREFIX,
   CLI_MODULE,
-  DISABLE_ROUTING_FLAG,
-  ENABLE_ROUTING_FLAG,
+  SESSION_CONTROL_COMMAND,
   envBool,
   SMART_ROUTER_OFF_REPLY,
   SMART_ROUTER_ON_REPLY,
@@ -314,8 +313,7 @@ async function writeSessionControls(
   if (!python || !sessionFile) {
     throw new Error('Smart Router session controls are unavailable for this session.');
   }
-  const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
-  const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
+  const args = [python, '-m', CLI_MODULE, SESSION_CONTROL_COMMAND, CLI_AGENT, enabled ? 'on' : 'off', ...sessionControlArgs];
   const result = await $.process.run(args, syncSessionControls === 'automatic'
     ? {env:{ISAAC_SMART_ROUTER_FEEDBACK:'0'}} : undefined);
   if (result.exitCode !== 0) {

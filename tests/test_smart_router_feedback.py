@@ -560,14 +560,14 @@ def test_native_invalid_calls_return_errors_without_mutation(
 def test_codex_skill_falls_back_to_exact_cli_toggles_without_the_native_tool():
     text = (Path(__file__).parents[1] / "skills/smart-router/SKILL.md").read_text()
     commands = [
-        '"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing',
-        '"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing',
+        '"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-session codex on',
+        '"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-session codex off',
     ]
     assert "ug_smart_router" in text
     for command in commands:
         assert f"`{command}`" in text
         assert f"Bash({command})" in text
-    assert "-m ucode.cli codex --disable-smart-routing --" not in text
+    assert "-m ucode.cli smart-router-session codex off --" not in text
     assert "sandbox_permissions" not in text
 
 

@@ -134,10 +134,10 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
 
     session_path = v2._prepare_smart_router_session(agent)
     skill = config_io.APP_DIR.parent / f".{agent}/skills/{SMART_ROUTER_SKILL}/SKILL.md"
-    commands = re.findall(r"`([^`\n]*--(?:enable|disable)-smart-routing)`", skill.read_text())
+    commands = re.findall(r"`([^`\n]*smart-router-session claude (?:on|off))`", skill.read_text())
 
-    for action in ("disable", "enable"):
-        command = next(cmd for cmd in commands if f" {agent} --{action}-" in cmd)
+    for action in ("off", "on"):
+        command = next(cmd for cmd in commands if f" {agent} {action}" in cmd)
         result = subprocess.run(
             ["/bin/sh", "-c", command],
             cwd=tmp_path,
@@ -148,8 +148,8 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
             timeout=20,
         )
         assert result.returncode == 0, result.stdout + result.stderr
-        assert f"Smart Router is {'off' if action == 'disable' else 'on'}" in result.stdout
-        expected = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if action == "disable" else {}
+        assert f"Smart Router is {action}" in result.stdout
+        expected = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if action == "off" else {}
         assert json.loads(session_path.read_text()) == expected
 
 

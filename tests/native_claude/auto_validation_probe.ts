@@ -68,7 +68,7 @@ export const register: Register = (on) => {
     return next(event);
   });
   on('process.run', async ($, event, next) => {
-    if (event.argv.includes('--disable-smart-routing')) await gate($, 'off');
+    if (event.argv.includes('off')) await gate($, 'off');
     return next(event);
   });
   on('ui.open', async ($, event, next) => {
