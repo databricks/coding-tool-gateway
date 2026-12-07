@@ -12,13 +12,10 @@ keys on, so the platform suffix must stay last. A machine set up with
 `(macos 15.1; arm64; mdm)`; the gateway's attribution parser ignores comments with
 more than two fields, and its usage logs keep the raw User-Agent.
 
-A launch that knows how the wrapped agent was started may add one
-`entrypoint/<value>` token after the agent tokens and before the platform comment, e.g.
-`ucode/0.2.1 claude/2.1.300 entrypoint/sdk-cli (macos 15.1; arm64)`. `<value>` uses only
-`[A-Za-z0-9._-]` and is the agent's own entrypoint name, so for Claude Code the gateway's existing
-`cli` / `sdk-*` sets apply. The token is omitted when unknown. It is per launch, so it is never
-persisted: ``ug`` passes it to Claude as `UG_CLAUDE_ENTRYPOINT` and the Claude header mod
-inserts it into the User-Agent that the settings carry.
+Claude Code requests may carry one `entrypoint/<value>` token after the agent tokens and before
+the platform comment, e.g. `ucode/0.2.1 claude/2.1.300 entrypoint/sdk-cli (macos 15.1; arm64)`.
+It is per process, so this module never emits it: ug's managed Claude mods insert Claude's own
+`CLAUDE_CODE_ENTRYPOINT` before each request (`agents/claude_header_mod/user-agent.ts`).
 
 The helpers fall back to "unknown" rather than raising — telemetry must
 never block a launch.
@@ -40,7 +37,6 @@ from ucode.os_compatibility import subprocess_cross_os
 
 _SEMVER_RE = re.compile(r"\d+\.\d+\.\d+[-+0-9A-Za-z.]*")
 _UNSAFE_TOKEN_CHARS = re.compile(r"[^a-z0-9_.-]+")
-ENTRYPOINT_VALUE_RE = re.compile(r"[A-Za-z0-9._-]+")
 _ARCH_ALIASES = {
     "amd64": "x86_64",
     "x86_64": "x86_64",

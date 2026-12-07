@@ -2,6 +2,7 @@ import type { EngineInterface, On } from 'claude-code';
 import { DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD } from './constants.ts';
 import { mergeExtraBody } from './extra-body.ts';
 import { isRoutingEnabled } from './routing-state.ts';
+import { withEntrypoint } from './user-agent.ts';
 
 // Writes the launch's smart-router recipe into `CLAUDE_CODE_EXTRA_BODY`, which Claude's security
 // default reserves to policy-tier mods and denies to the user-tier session mod. ug installs it
@@ -9,7 +10,8 @@ import { isRoutingEnabled } from './routing-state.ts';
 // A `/smart-router` toggle lands in the environment during its command, and this mod re-reads
 // the flags on every turn step, so the next request carries it whatever the order of the mods.
 // Only the recipe field is managed: every other request field is preserved, and a session ug did
-// not route is left untouched.
+// not route is left untouched. It also adds the entrypoint token to the ucode User-Agent, the same
+// way ug-headers does, since a published-config managed run enables this mod alone.
 
 async function routingFlags($: EngineInterface): Promise<Record<string, unknown> | null> {
   // Claude's capability scanner requires literal environment-variable names.
@@ -46,6 +48,14 @@ async function isCowork($: EngineInterface): Promise<boolean> {
 
 async function childStateKey($: EngineInterface, agentId: string): Promise<string> {
   return `cowork:${await $.session.id()}:${agentId}`;
+}
+
+// Only the User-Agent's entrypoint token: a managed run doesn't forward per-launch headers.
+async function tagUserAgent($: EngineInterface): Promise<void> {
+  // Claude's capability scanner requires literal environment-variable names.
+  const current = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
+  const tagged = withEntrypoint(current, await $.env.get('CLAUDE_CODE_ENTRYPOINT'));
+  if (tagged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged);
 }
 
 async function apply($: EngineInterface, flags?: Record<string, unknown> | null, recordDisabledRecipe = false): Promise<void> {
@@ -110,12 +120,14 @@ export function register(on: On): void {
   });
 
   on('session.start', async ($, e, next) => {
+    await tagUserAgent($);
     await apply($);
     return next(e);
   });
   // Claude rebuilds its client per request and a settings reload resets the variable, so add the
   // recipe again before each one.
   on('turn.step', async function* ($, e, next) {
+    await tagUserAgent($);
     if (!e.agentId) currentMainTurn = e.turnId;
     if (await isCowork($)) {
       coworkInitialized = true;

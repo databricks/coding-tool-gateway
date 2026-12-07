@@ -1,9 +1,11 @@
 import type { EngineInterface, On } from 'claude-code';
+import { withEntrypoint } from './user-agent.ts';
 
 // Adds the launch's `UG_HEADERS` lines (`ug --header`) to `ANTHROPIC_CUSTOM_HEADERS` for this
 // process only. ug installs it as the organization's mod, the one tier allowed to change a variable
 // managed settings set. A header whose name is already present is left alone, so neither ug's nor an
-// admin's header can be replaced from a launch. It also supplies language context for routed sessions.
+// admin's header can be replaced from a launch. It also adds the entrypoint token to the ucode
+// User-Agent (see `user-agent.ts`) and supplies language context for routed sessions.
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
@@ -32,31 +34,11 @@ export function headerLines(base: string | undefined, extra: string | undefined)
   return merged.length === lines.length ? undefined : merged.join('\n');
 }
 
-// Adds `entrypoint/<value>` to the ucode User-Agent, after its agent tokens and before the platform
-// comment, so the gateway can tell interactive from headless use. The entrypoint is per launch, so
-// ug passes it in `UG_CLAUDE_ENTRYPOINT` instead of persisting it in the managed User-Agent.
-// A User-Agent that isn't ucode's, or already has the token, is left alone.
-export function withEntrypoint(base: string | undefined, entrypoint: string | undefined): string | undefined {
-  if (base === undefined || entrypoint === undefined || !/^[A-Za-z0-9._-]+$/.test(entrypoint)) return undefined;
-  let changed = false;
-  const lines = base.split(/\r?\n/).map((line) => {
-    const colon = line.indexOf(':');
-    const value = line.slice(colon + 1).trim();
-    if (colon <= 0 || line.slice(0, colon).trim().toLowerCase() !== 'user-agent' ||
-        !value.startsWith('ucode/') || /(^| )entrypoint\//.test(value)) return line;
-    changed = true;
-    const comment = /^(.*?)( \([^()]*\))$/.exec(value);
-    const token = `entrypoint/${entrypoint}`;
-    return `${line.slice(0, colon + 1)} ${comment ? `${comment[1]} ${token}${comment[2]}` : `${value} ${token}`}`;
-  });
-  return changed ? lines.join('\n') : undefined;
-}
-
 async function apply($: EngineInterface): Promise<void> {
   // Claude's capability scanner requires literal environment-variable names.
   const current = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
   const merged = headerLines(current, await $.env.get('UG_HEADERS')) ?? current;
-  const tagged = withEntrypoint(merged, await $.env.get('UG_CLAUDE_ENTRYPOINT')) ?? merged;
+  const tagged = withEntrypoint(merged, await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? merged;
   if (tagged !== current) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged as string);
 }
 

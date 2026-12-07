@@ -13,6 +13,16 @@ function setup(on: On, env: Record<string, string | undefined>) {
   return env;
 }
 
+test('a run without the header mod still gets the entrypoint token, and no launch headers', async ($, on) => {
+  const env = setup(on, {
+    ANTHROPIC_CUSTOM_HEADERS: 'x-a: 1\nUser-Agent: ucode/1 claude/2 (macos 15.1; arm64)',
+    UG_HEADERS: 'x-launch: 1',
+    CLAUDE_CODE_ENTRYPOINT: 'sdk-cli',
+  });
+  await $.session.start(start);
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe('x-a: 1\nUser-Agent: ucode/1 claude/2 entrypoint/sdk-cli (macos 15.1; arm64)');
+});
+
 test('a non-ug launch keeps its request body', async ($, on) => {
   const env = setup(on, { SMART_ROUTER_NAME: 'task_v3', CLAUDE_CODE_EXTRA_BODY: body });
   await $.session.start(start);

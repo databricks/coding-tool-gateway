@@ -160,6 +160,8 @@ def test_header_mod_validation_and_merge(native_binary, tmp_path):
             assert "ANTHROPIC_CUSTOM_HEADERS" in writes
             assert "ANTHROPIC_BASE_URL" not in writes
             assert "CLAUDE_CODE_GATEWAY_HINT_HEADERS" not in writes
+            reads = next(line for line in result.stdout.splitlines() if "env reads:" in line)
+            assert "CLAUDE_CODE_ENTRYPOINT" in reads
 
 
 def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
@@ -178,7 +180,118 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
         if command == "validate":
             writes = next(line for line in result.stdout.splitlines() if "env writes:" in line)
             assert "CLAUDE_CODE_EXTRA_BODY" in writes
+            # The entrypoint token only: a published-config managed run enables this mod alone.
+            assert "ANTHROPIC_CUSTOM_HEADERS" in writes
             assert "ANTHROPIC_BASE_URL" not in writes
+            reads = next(line for line in result.stdout.splitlines() if "env reads:" in line)
+            assert "CLAUDE_CODE_ENTRYPOINT" in reads
+            assert "UG_HEADERS" not in reads
+
+
+_PLATFORM = "(linux ubuntu-24.04; x86_64)"
+
+
+@pytest.mark.parametrize(
+    ("mods", "user_agent", "environ", "expected"),
+    [
+        # `ug configure` (bare or --global) enables both mods.
+        (BOTH_MODS := ("header", "recipe"), "ucode/1 claude/2", {}, "entrypoint/sdk-cli"),
+        # Claude settles an inherited `cli` to `sdk-cli` for `-p`, as for `claude -p` run from an
+        # interactive session, before the mod reads it.
+        (BOTH_MODS, "ucode/1 claude/2", {"CLAUDE_CODE_ENTRYPOINT": "cli"}, "entrypoint/sdk-cli"),
+        # An Agent SDK child.
+        (BOTH_MODS, "ucode/1 claude/2", {"CLAUDE_CODE_ENTRYPOINT": "sdk-py"}, "entrypoint/sdk-py"),
+        (
+            BOTH_MODS,
+            "ucode/1 claude/2",
+            {"CLAUDE_CODE_ENTRYPOINT": "local_agent"},
+            "entrypoint/local-agent",
+        ),
+        # A stale token in the managed User-Agent never wins.
+        (BOTH_MODS, "ucode/1 claude/2 entrypoint/cli", {}, "entrypoint/sdk-cli"),
+        # A published-config managed run enables the recipe mod alone.
+        (("recipe",), "ucode/1 claude/2", {}, "entrypoint/sdk-cli"),
+        # `ug configure --user` installs no mod, so the token is absent.
+        ((), "ucode/1 claude/2", {}, None),
+    ],
+    ids=["print", "inherited-cli", "sdk-child", "renamed", "stale-token", "recipe-only", "no-mods"],
+)
+def test_user_agent_carries_the_settled_entrypoint(
+    native_binary, tmp_path, mods, user_agent, environ, expected
+):
+    from ucode.agents.claude import (
+        CLAUDE_HEADER_MOD_ID,
+        CLAUDE_ROUTER_MOD_ID,
+        enable_managed_mods,
+    )
+
+    ids = {"header": CLAUDE_HEADER_MOD_ID, "recipe": CLAUDE_ROUTER_MOD_ID}
+    managed = {"env": {"ANTHROPIC_CUSTOM_HEADERS": f"x-a: 1\nUser-Agent: {user_agent} {_PLATFORM}"}}
+    if mods:
+        enable_managed_mods(
+            managed, install_header_mod(tmp_path / "managed-mod"), tuple(ids[m] for m in mods)
+        )
+    policy = tmp_path / "managed-settings"
+    policy.mkdir()
+    (policy / "managed-settings.json").write_text(json.dumps(managed))
+    agents = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            is_turn = self.path.split("?")[0] == "/v1/messages"
+            if is_turn:
+                agents.append(self.headers.get("user-agent"))
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream" if is_turn else "application/json")
+            self.end_headers()
+            self.wfile.write(_STREAM if is_turn else b"{}")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        result = subprocess.run(
+            [
+                # Give only this process a managed policy; never write the host's /etc settings.
+                *("bwrap", "--die-with-parent", "--unshare-user", "--unshare-pid"),
+                *(
+                    "--bind",
+                    "/",
+                    "/",
+                    "--dev",
+                    "/dev",
+                    "--ro-bind",
+                    str(policy),
+                    "/etc/claude-code",
+                ),
+                *("--", native_binary, "-p", "hi", "--setting-sources", "user"),
+                *("--model", "claude-sonnet-4-6"),
+            ],
+            cwd=tmp_path,
+            env={
+                "PATH": os.environ["PATH"],
+                "HOME": str(tmp_path),
+                "CLAUDE_CONFIG_DIR": str(tmp_path / "config"),
+                "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}",
+                "ANTHROPIC_API_KEY": "fixture-dummy-key",
+                "DISABLE_AUTOUPDATER": "1",
+                **environ,
+            },
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert agents, "Claude sent no /v1/messages request"
+    token = f"{expected} " if expected else ""
+    assert agents[0] == f"ucode/1 claude/2 {token}{_PLATFORM}"
 
 
 def test_native_options_are_launch_local(native_binary, tmp_path):
