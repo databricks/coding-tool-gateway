@@ -1,7 +1,7 @@
 - date: 2026-12-07
 - test: `Unit test times`
 - kind: test bug
-- PR: https://github.com/databricks/unity-gateway/pull/2173
+- PR: #2173
 
 The startup-gate component cases increased the macOS harness collection by 18,
 which tripped the stale-weight check on Linux and Windows. After merging current
