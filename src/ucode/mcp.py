@@ -38,6 +38,7 @@ from ucode.databricks import (
     list_all_mcp_services,
     list_databricks_apps,
     list_mcp_services,
+    mcp_service_connection_problem,
     mcp_service_needs_connection_login,
     raise_for_invalid_access_token,
     workspace_hostname,
@@ -2588,6 +2589,50 @@ def setup_mcp_clients(
     return workspace, profile, clients
 
 
+def _warn_broken_mcp_service_connections(
+    workspace: str, profile: str | None, servers: list[dict], original_servers: list[dict]
+) -> None:
+    """Warn about newly added mcp-services whose source connection is deleted or broken.
+
+    Advisory only: the services stay registered, since the user asked for them and the
+    connection can be fixed later."""
+    already_registered = {server.get("url") for server in original_servers}
+    connections = sorted(
+        {
+            connection
+            for server in servers
+            if isinstance(url := server.get("url"), str)
+            and url not in already_registered
+            and (connection := connection_from_url(url))
+        }
+    )
+    if not connections:
+        return
+    try:
+        token = get_databricks_token(workspace, profile)
+    except RuntimeError:
+        print_note(f"Couldn't check the connection status of: {', '.join(connections)}.")
+        return
+
+    def lookup(name: str) -> tuple[str, tuple[str | None, str | None]]:
+        return name, mcp_service_connection_problem(workspace, token, name)
+
+    with spinner("Checking MCP service connections..."):
+        with ThreadPoolExecutor(max_workers=min(8, len(connections))) as pool:
+            results = list(pool.map(lookup, connections))
+    unchecked: list[str] = []
+    for name, (problem, reason) in results:
+        if problem:
+            print_warning(
+                f"MCP service `{name}`: {problem}; its tools may fail until the connection "
+                "is fixed."
+            )
+        elif reason:
+            unchecked.append(name)
+    if unchecked:
+        print_note(f"Couldn't check the connection status of: {', '.join(unchecked)}.")
+
+
 def _union_missing(base: list[dict], selected: list[dict]) -> list[dict]:
     """Return ``selected`` followed by every ``base`` server whose name isn't
     already in it. Used by ``ucode mcp add`` so registering new servers never
@@ -2786,6 +2831,12 @@ def configure_mcp_command(
             state["mcp_servers"] = working_mcp_servers
             save_state(state)
             print_success("Saved")
+        _warn_broken_mcp_service_connections(
+            workspace,
+            profile,
+            working_mcp_servers,
+            original_mcp_servers_for_location,
+        )
         return 0
 
     excluded_sources = exclude_sources or set()
@@ -2892,6 +2943,9 @@ def configure_mcp_command(
     elif not selections and not original_mcp_servers:
         # User submitted the picker without toggling anything --> make it clear nothing was selected
         print_note("No MCP servers selected. Press space to toggle an item, then enter to save.")
+    _warn_broken_mcp_service_connections(
+        workspace, profile, working_mcp_servers, original_mcp_servers
+    )
     return 0
 
 

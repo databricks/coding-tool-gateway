@@ -3438,15 +3438,12 @@ _MCP_SERVICE_NAME_PREFIX = "mcp-services/"
 
 def _mcp_service_full_name(service: dict, required_prefix: str | None) -> str | None:
     """Extract the full UC name from one mcp-service entry, or None if it
-    doesn't live under ``required_prefix`` or isn't ACTIVE."""
+    doesn't live under ``required_prefix``."""
     name = service.get("name")
     if not isinstance(name, str):
         return None
     name = name.strip().removeprefix(_MCP_SERVICE_NAME_PREFIX)
     if required_prefix is not None and not name.startswith(required_prefix):
-        return None
-    status = ((service.get("config") or {}).get("connection") or {}).get("status")
-    if status is not None and status != "ACTIVE":
         return None
     return name
 
@@ -3622,6 +3619,34 @@ def mcp_service_needs_connection_login(workspace: str, token: str, full_name: st
         return False
     kind = ((details.get("config") or {}).get("source_connection") or {}).get("securable_kind")
     return kind in OAUTH_U2M_CONNECTION_KINDS
+
+
+# PROVISIONING and UPDATING are transient, so only these states mean tool calls will fail.
+_BROKEN_MCP_CONNECTION_STATES = frozenset({"FAILED", "DEGRADED", "DELETING"})
+
+
+def mcp_service_connection_problem(
+    workspace: str, token: str, full_name: str
+) -> tuple[str | None, str | None]:
+    """Check an mcp-service's source connection via a per-service GET (the ``BASIC`` listing
+    omits it).
+
+    Returns ``(problem, None)``, where ``problem`` describes a deleted or broken connection and is
+    ``None`` when the connection is usable or the service has none (e.g. ``system.ai.web_search``).
+    Returns ``(None, reason)`` when the lookup itself failed."""
+    details, reason = get_mcp_service(workspace, token, full_name)
+    if not isinstance(details, dict):
+        return None, reason or "unexpected MCP service response"
+    config = details.get("config")
+    source = config.get("source_connection") if isinstance(config, dict) else None
+    if not isinstance(source, dict):
+        return None, None
+    if source.get("is_deleted"):
+        return "its connection was deleted", None
+    status = source.get("status")
+    if status in _BROKEN_MCP_CONNECTION_STATES:
+        return f"its connection is in state {status}", None
+    return None, None
 
 
 def build_skills_mcp_url(workspace: str, locations: list[str]) -> str:

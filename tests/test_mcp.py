@@ -19,6 +19,12 @@ CLAUDE_STATE = {"workspace": WS, "available_tools": ["claude"]}
 ALL_MCP_CLIENTS = ["claude", "codex", "gemini", "opencode", "copilot"]
 
 
+@pytest.fixture(autouse=True)
+def _healthy_mcp_service_connections(monkeypatch):
+    # Adding an mcp-service GETs its connection status; keep that lookup off the network.
+    monkeypatch.setattr(mcp, "mcp_service_connection_problem", lambda *a, **k: (None, None))
+
+
 class TestMcpChangeSummary:
     def test_added_and_removed_with_clients(self):
         summary = mcp._mcp_change_summary(["a", "b"], ["c"], ["claude", "codex"])
@@ -2213,6 +2219,152 @@ class TestConfigureMcpFromLocation:
                 "clients": ["claude", "codex"],
             }
         ]
+
+
+class TestAddWarnsAboutBrokenConnections:
+    """`ucode mcp add` still registers a service whose connection is broken, but says so."""
+
+    def _run(self, monkeypatch, problems, *, existing=(), **kwargs):
+        checked: list[str] = []
+        registered: list[str] = []
+        warnings: list[str] = []
+        notes: list[str] = []
+        saved: list[dict] = []
+
+        def fake_problem(workspace, token, full_name):
+            checked.append(full_name)
+            return problems.get(full_name, (None, None))
+
+        _stub_location_base(
+            monkeypatch,
+            {
+                **CLAUDE_STATE,
+                "mcp_servers": [
+                    {
+                        "name": name.replace(".", "-"),
+                        "url": f"{WS}/ai-gateway/mcp-services/{name}",
+                        "auth": "proxy",
+                        "clients": ["claude"],
+                    }
+                    for name in existing
+                ],
+            },
+        )
+        monkeypatch.setattr(
+            mcp,
+            "list_mcp_services",
+            lambda *a, **kw: (["main.tools.broken", "main.tools.linear"], None),
+        )
+        monkeypatch.setattr(mcp, "mcp_service_connection_problem", fake_problem)
+        monkeypatch.setattr(
+            mcp,
+            "configure_client_mcp_server",
+            lambda client, name, *a, **kw: registered.append(name) or [],
+        )
+        monkeypatch.setattr(mcp, "save_state", lambda state: saved.append(state.copy()))
+        monkeypatch.setattr(mcp, "print_warning", warnings.append)
+        monkeypatch.setattr(mcp, "print_note", notes.append)
+
+        assert mcp.add_mcp_command(**kwargs) == 0
+        return checked, registered, warnings, notes, saved
+
+    def test_warns_for_broken_connection_and_still_registers(self, monkeypatch):
+        checked, registered, warnings, _notes, saved = self._run(
+            monkeypatch,
+            {"main.tools.broken": ("its connection was deleted", None)},
+            location="main.tools",
+        )
+
+        assert sorted(checked) == ["main.tools.broken", "main.tools.linear"]
+        assert sorted(registered) == ["main-tools-broken", "main-tools-linear"]
+        assert [s["name"] for s in saved[-1]["mcp_servers"]] == [
+            "main-tools-broken",
+            "main-tools-linear",
+        ]
+        assert len(warnings) == 1
+        assert "main.tools.broken" in warnings[0] and "deleted" in warnings[0]
+
+    def test_names_selection_checks_only_the_named_service(self, monkeypatch):
+        checked, registered, warnings, _notes, _saved = self._run(
+            monkeypatch,
+            {"main.tools.broken": ("its connection is FAILED", None)},
+            services={"main.tools.broken"},
+        )
+
+        assert checked == ["main.tools.broken"]
+        assert registered == ["main-tools-broken"]
+        assert len(warnings) == 1 and "FAILED" in warnings[0]
+
+    def test_healthy_connections_print_no_warning(self, monkeypatch):
+        checked, registered, warnings, notes, _saved = self._run(
+            monkeypatch, {}, location="main.tools"
+        )
+
+        assert sorted(checked) == ["main.tools.broken", "main.tools.linear"]
+        assert sorted(registered) == ["main-tools-broken", "main-tools-linear"]
+        assert warnings == []
+        assert not any("connection status" in note for note in notes)
+
+    def test_already_registered_services_are_not_rechecked(self, monkeypatch):
+        checked, _registered, warnings, _notes, _saved = self._run(
+            monkeypatch,
+            {"main.tools.broken": ("its connection was deleted", None)},
+            existing=("main.tools.broken",),
+            location="main.tools",
+        )
+
+        assert checked == ["main.tools.linear"]
+        assert warnings == []
+
+    @pytest.mark.parametrize("append", [True, False])
+    def test_picker_checks_only_newly_selected_services(self, monkeypatch, append):
+        checked: list[str] = []
+        warnings: list[str] = []
+        saved: list[dict] = []
+        existing = {
+            "name": "system-ai-github",
+            "url": f"{WS}/ai-gateway/mcp-services/system.ai.github",
+            "auth": "proxy",
+            "clients": ["claude"],
+        }
+        _stub_location_base(monkeypatch, {**CLAUDE_STATE, "mcp_servers": [existing]})
+        monkeypatch.setattr(mcp, "discover_app_mcp_servers", lambda workspace, profile=None: [])
+        _patch_mcp_choices(
+            monkeypatch,
+            "system-ai-github",
+            f"{mcp.MCP_ADD_PREFIX}{mcp.MCP_SERVICE_SELECTION_PREFIX}main.tools.broken",
+        )
+
+        def fake_problem(workspace, token, full_name):
+            checked.append(full_name)
+            return "its connection was deleted", None
+
+        monkeypatch.setattr(mcp, "mcp_service_connection_problem", fake_problem)
+        monkeypatch.setattr(mcp, "configure_client_mcp_server", lambda *a, **kw: [])
+        monkeypatch.setattr(mcp, "remove_client_mcp_server", lambda *a, **kw: [])
+        monkeypatch.setattr(mcp, "save_state", lambda state: saved.append(state.copy()))
+        monkeypatch.setattr(mcp, "print_warning", warnings.append)
+
+        assert mcp.configure_mcp_command(append=append) == 0
+
+        assert checked == ["main.tools.broken"]
+        assert {s["name"] for s in saved[-1]["mcp_servers"]} == {
+            "system-ai-github",
+            "main-tools-broken",
+        }
+        assert len(warnings) == 1 and "main.tools.broken" in warnings[0]
+
+    def test_status_lookup_failure_still_registers(self, monkeypatch):
+        checked, registered, warnings, notes, _saved = self._run(
+            monkeypatch,
+            {"main.tools.broken": (None, "HTTP 500 Server Error")},
+            location="main.tools",
+        )
+
+        assert sorted(checked) == ["main.tools.broken", "main.tools.linear"]
+        assert sorted(registered) == ["main-tools-broken", "main-tools-linear"]
+        assert warnings == []
+        assert any("connection status" in note and "main.tools.broken" in note for note in notes)
 
 
 class TestAddMcpCommand:
