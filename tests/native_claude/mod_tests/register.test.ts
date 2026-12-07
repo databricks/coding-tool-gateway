@@ -488,7 +488,7 @@ for (const skip of [undefined, '0', '1', 'true']) {
 test('an installed skill replaces the orchestrator advice with the routing guidance', { options: RECORDED }, async ($, on) => {
   setup(on);
   let installed = false;
-  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, transcript: '/projects/p/session-1.jsonl' }) : '{}' }));
+  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) : '{}' }));
   on('tool.describe', ($, e) => ({ description: e.description }));
   const host = 'Native tool instructions and permissions.';
   const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
@@ -511,7 +511,7 @@ test('an unreadable or foreign installed-skill record keeps the orchestrator adv
   expect(await describe()).toContain('Delegate under the orchestrator.');
   record = new Error('record unreadable');
   expect(await describe()).toContain('Delegate under the orchestrator.');
-  record = JSON.stringify({ installed: true, transcript: '/projects/p/earlier-session.jsonl' });
+  record = JSON.stringify({ installed: true, session_id: 'earlier-session', transcript: '/projects/p/earlier-session.jsonl' });
   expect(await describe()).toContain('Delegate under the orchestrator.');
 });
 
@@ -521,7 +521,7 @@ test('Windows-style record paths are read as given', { options: { ...ORCHESTRATE
   const reads: string[] = [];
   on('fs.read', ($, e) => {
     reads.push(e.path);
-    return { value: JSON.stringify({ installed: true, transcript: 'C:\\Users\\me\\.claude\\projects\\p\\session-1.jsonl' }) };
+    return { value: JSON.stringify({ installed: true, session_id: 'session-1', transcript: 'C:\\Users\\me\\.claude\\projects\\p\\session-1.jsonl' }) };
   });
   on('tool.describe', ($, e) => ({ description: e.description }));
   const host = 'Native tool instructions and permissions.';
@@ -535,7 +535,7 @@ test('a record reset to not installed restores the orchestrator advice', { optio
   let installed = true;
   on('fs.read', ($, e) => {
     if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
-    return { value: JSON.stringify({ installed, transcript: '/projects/p/session-1.jsonl' }) };
+    return { value: JSON.stringify({ installed, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) };
   });
   on('tool.describe', ($, e) => ({ description: e.description }));
   const host = 'Native tool instructions and permissions.';
@@ -551,7 +551,7 @@ test('a removed installed-skill record restores the orchestrator advice', { opti
   on('fs.read', ($, e) => {
     if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
     if (!present) throw new Error('no such record');
-    return { value: JSON.stringify({ installed: true, transcript: '/projects/p/session-1.jsonl' }) };
+    return { value: JSON.stringify({ installed: true, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) };
   });
   on('tool.describe', ($, e) => ({ description: e.description }));
   const host = 'Native tool instructions and permissions.';

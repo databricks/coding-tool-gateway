@@ -79,6 +79,8 @@ _OWN_PLUGIN_PREFIX = "ug-smart-router:"
 _SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _SKILL_STATE_SUFFIX = ".installed-skills.json"
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
+# Byte markers for the entries that can activate a skill; only these lines are parsed.
+_SKILL_MARKERS = (b'"Skill"', b'"invoked_skills"', b'"invokedSkill"')
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -270,6 +272,12 @@ def _installed_skill(name: object, path: object, cwd: str) -> bool:
 def _activates_installed_skill(entry: object, cwd: str) -> bool:
     if not isinstance(entry, dict):
         return False
+    # A slash command writes this metadata on the user message it produces, before compaction.
+    invoked = entry.get("invokedSkill")
+    if isinstance(invoked, dict) and _installed_skill(
+        invoked.get("name"), invoked.get("path"), cwd
+    ):
+        return True
     message = entry.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     for block in content if isinstance(content, list) else ():
@@ -305,7 +313,7 @@ def _scan_transcript(transcript: Path, start: int, cwd: str) -> tuple[int, bool]
     offset = start
     for line in _complete_lines(transcript, start):
         offset += len(line)
-        if b'"Skill"' not in line and b'"invoked_skills"' not in line:
+        if not any(marker in line for marker in _SKILL_MARKERS):
             continue
         try:
             entry = json.loads(line)
@@ -349,33 +357,44 @@ def _transcript_identity(path: Path, status: os.stat_result) -> list[Any]:
     return [status.st_dev, status.st_ino, hashlib.sha256(head).hexdigest()]
 
 
-def _remove_skill_record(state_path: Path) -> bool:
-    """Drop a record that no longer describes a readable transcript, so the mod agrees."""
-    with suppress(OSError):
-        state_path.unlink(missing_ok=True)
-    return False
+def _record_installs(state: dict[str, Any], session: str | None) -> bool:
+    """Whether a record installs a skill for this session. The native reader applies the same rule."""
+    return (
+        session is not None
+        and state.get("installed") is True
+        and state.get("session_id") == session
+    )
 
 
-def _settle_skill_record(state_path: Path) -> bool:
-    """Answer with what is on disk after a record that could not be rewritten.
+def _settle_skill_record(state_path: Path, session: str | None) -> bool:
+    """Answer with what the native reader will see after a record could not be rewritten.
 
-    The native mod reads the record, so the answer must match it. The stale record is removed;
-    if it cannot be removed, the answer is the installed flag it still carries.
+    The stale record is removed. If it cannot be removed, the answer is whether the record
+    still installs a skill for this session; a record from another session is ignored by both
+    readers.
     """
     with suppress(OSError):
         state_path.unlink(missing_ok=True)
         return False
-    return _read_skill_state(state_path).get("installed") is True
+    return _record_installs(_read_skill_state(state_path), session)
+
+
+def _session_identity(payload: Mapping[str, Any], transcript: str | None) -> str | None:
+    session = payload.get("session_id")
+    if isinstance(session, str) and _SESSION_ID.fullmatch(session) is not None:
+        return session
+    # Claude Code names each transcript after its session.
+    return Path(transcript).stem if transcript else None
 
 
 def installed_skill_active(payload: Mapping[str, Any]) -> bool:
     """Whether this session's transcript has invoked an installed skill.
 
     Only bytes appended since the last call are read, and reading stops once a skill is
-    found. A record is trusted only while its transcript keeps the same identity and is no
-    shorter than the scanned offset; otherwise the transcript is scanned from its start. A
-    missing, unreadable or unlocatable transcript removes the record and reads as no skill,
-    and a failed record write reads as no skill too.
+    found. A record is trusted only while its transcript keeps the same identity, is no
+    shorter than the scanned offset, and belongs to this session; otherwise the transcript is
+    scanned from its start. When the transcript cannot be read or found, or the record cannot
+    be written, the answer is what the record on disk gives the native reader.
     """
     try:
         controls = session_env_path()
@@ -385,8 +404,9 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
     transcript = payload.get("transcript_path")
     if not isinstance(transcript, str) or not transcript:
         transcript = _session_transcript(payload.get("session_id"))
+    session = _session_identity(payload, transcript)
     if transcript is None:
-        return _remove_skill_record(state_path)
+        return _settle_skill_record(state_path, session)
     cwd = payload.get("cwd")
     if not isinstance(cwd, str) or not cwd:
         cwd = os.getcwd()
@@ -401,6 +421,7 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
         same = (
             state.get("transcript") == key
             and state.get("identity") == identity
+            and state.get("session_id") == session
             and isinstance(recorded, int)
             and 0 <= recorded <= status.st_size
         )
@@ -408,12 +429,13 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
             return True
         offset, installed = _scan_transcript(path, recorded if same else 0, cwd)
     except (OSError, RuntimeError):
-        return _remove_skill_record(state_path)
+        return _settle_skill_record(state_path, session)
     if not (same and recorded == offset):
         try:
             atomic_write_json(
                 state_path,
                 {
+                    "session_id": session,
                     "transcript": key,
                     "identity": identity,
                     "offset": offset,
@@ -422,7 +444,7 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
                 create_parent=False,
             )
         except (OSError, RuntimeError):
-            return _settle_skill_record(state_path)
+            return _settle_skill_record(state_path, session)
     return installed
 
 

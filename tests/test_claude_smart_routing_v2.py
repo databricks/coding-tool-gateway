@@ -3194,6 +3194,16 @@ def _invoked_skills(*skills: tuple[str, str]) -> dict:
     }
 
 
+def _slash_invocation(name: str, path: str) -> dict:
+    # The user message a slash command writes, carrying the invokedSkill metadata.
+    return {
+        "type": "user",
+        "isMeta": True,
+        "message": {"role": "user", "content": f"/{name}"},
+        "invokedSkill": {"name": name, "path": path},
+    }
+
+
 def _user_line(text: str) -> dict:
     return {"type": "user", "message": {"role": "user", "content": text}}
 
@@ -3443,14 +3453,28 @@ class TestInstalledSkillYield:
         assert len(writes) == 1
         assert writes[0]["transcript"] == str(transcript.resolve())
 
-    @pytest.mark.parametrize("kind", ["tool_use", "attachment"])
+    def test_direct_slash_invocation_before_compaction_supersedes(self, skill_session):
+        transcript = _write_lines(
+            skill_session / "t.jsonl",
+            _slash_invocation(_INSTALLED_SKILL, f"userSettings:{_INSTALLED_SKILL}"),
+        )
+        assert _context(_prompt_payload(transcript)) == orchestrator.INSTALLED_SKILL_CONTEXT
+
+    def test_direct_slash_invocation_of_a_bundled_skill_does_not_count(self, skill_session):
+        transcript = _write_lines(
+            skill_session / "t.jsonl",
+            _slash_invocation("claude-api", "bundled:claude-api"),
+        )
+        assert _context(_prompt_payload(transcript)) == _todays_context()
+
+    @pytest.mark.parametrize("kind", ["tool_use", "attachment", "slash"])
     def test_ug_connector_skill_is_exempt_in_both_representations(self, skill_session, kind):
         name = "ug:unity-gateway-connectors"
-        entry = (
-            _skill_call(name)
-            if kind == "tool_use"
-            else _invoked_skills((name, "plugin:ug:unity-gateway-connectors"))
-        )
+        entry = {
+            "tool_use": lambda: _skill_call(name),
+            "attachment": lambda: _invoked_skills((name, "plugin:ug:unity-gateway-connectors")),
+            "slash": lambda: _slash_invocation(name, "plugin:ug:unity-gateway-connectors"),
+        }[kind]()
         transcript = _write_lines(skill_session / "t.jsonl", entry)
         assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False
 
@@ -3539,6 +3563,50 @@ class TestInstalledSkillYield:
         # The record still says installed, so the answer matches the mod's reading of it.
         assert orchestrator.installed_skill_active(payload) is True
         assert json.loads(record.read_text())["installed"] is True
+
+    def test_deleted_transcript_agrees_with_the_native_reader_when_unlink_fails(
+        self, skill_session, monkeypatch
+    ):
+        transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
+        payload = _prompt_payload(transcript)
+        record = orchestrator.installed_skill_record_path(session_env.session_env_path())
+        assert orchestrator.installed_skill_active(payload) is True
+        transcript.unlink()
+        real_unlink = Path.unlink
+
+        def stuck(self, *args, **kwargs):
+            if self == record:
+                raise OSError(13, "permission denied")
+            return real_unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", stuck)
+        # The record stays readable and names this session, so the native reader keeps its answer.
+        assert orchestrator.installed_skill_active(payload) is True
+        assert json.loads(record.read_text())["session_id"] == payload["session_id"]
+
+    def test_foreign_session_record_is_ignored_when_publication_fails(
+        self, skill_session, monkeypatch
+    ):
+        first = _write_lines(skill_session / "a.jsonl", _skill_call(_INSTALLED_SKILL))
+        assert orchestrator.installed_skill_active(_prompt_payload(first)) is True
+        second = _write_lines(skill_session / "b.jsonl", _user_line("hi"))
+        record = orchestrator.installed_skill_record_path(session_env.session_env_path())
+        real_unlink = Path.unlink
+
+        def full_disk(*args, **kwargs):
+            raise OSError(28, "no space left on device")
+
+        def stuck(self, *args, **kwargs):
+            if self == record:
+                raise OSError(16, "device busy")
+            return real_unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(orchestrator, "atomic_write_json", full_disk)
+        monkeypatch.setattr(Path, "unlink", stuck)
+        # The record belongs to session s1, so session s2 must not inherit its installed skill.
+        assert (
+            orchestrator.installed_skill_active(_prompt_payload(second, session_id="s2")) is False
+        )
 
     def test_permitted_spawn_refreshes_the_record(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
