@@ -384,7 +384,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             def gemini_visible(screen):
                 if not session.claude_gateway_cache_ready():
                     return False
-                models = session.claude_gateway_models("gemini-messages-discovery")
+                models = session.claude_gateway_models("gemini-messages-catalog")
                 gemini = [
                     model
                     for model in models
@@ -397,7 +397,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                 )
 
             screen = tui.open_model_picker(model_visible=gemini_visible)
-            models = session.claude_gateway_models("gemini-messages-discovery")
+            models = session.claude_gateway_models("gemini-messages-catalog")
             gemini_models = [
                 model["id"]
                 for model in models

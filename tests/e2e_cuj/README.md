@@ -73,7 +73,8 @@ visible canonical Gemini ID alphabetically and runs a print-mode file task.
 Success requires the hidden answer, a matched
 successful native Read/result, selected-model output tokens, paired Messages HTTP
 200 responses, and no routing. Discovery, selection, native records, and HTTP
-protocol/timing artifacts are retained, including on failure. CUJ3's unsupported
+protocol/timing artifacts are retained, including on failure. The catalog uses
+`gemini-messages-catalog.json`, separate from the terminal discovery record. CUJ3's unsupported
 `ug_e2e.models.gemini_flash` remains excluded. Collection and offline checks do
 not establish a live pass.
 
