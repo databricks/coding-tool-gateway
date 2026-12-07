@@ -90,7 +90,9 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         },
         "router_name": routing.configured_router_name(),
         # Cowork hooks run under Desktop, not a ug launch, so the policy layer is
-        # captured here at configure time like router_name instead of read from env.
+        # captured here at configure time like router_name instead of read from
+        # env; a preset change needs a reconfigure to reach Desktop, as with
+        # router_name.
         "policy_version": routing.configured_policy_version(),
         "headers": {
             name: value

@@ -39,7 +39,7 @@ SUBAGENT_ORCH_V1 = "subagent_orch_v1"
 
 # subagent_orch_v0 with the router-policies-v1 policy layer attached to
 # routes:select. ENABLE_SMART_ROUTING stays off, so only subagent selects carry
-# the policy; the first-prompt path is gated on the same env var too.
+# the policy.
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1 = "subagent_orch_v0_router_policies_v1"
 
 # The blind variant of subagent_orch_v0_router_policies_v1, hiding subagent model
@@ -89,7 +89,9 @@ FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY = "first_prompt_and_subagent_orch_
 DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL
 
 _RESTORE_KEYS = (*SMART_ROUTING_ENV_KEYS, SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
-_POLICY_VERSION_RE = re.compile(r"[a-z0-9][a-z0-9._-]*")
+# A version token is at least two characters so a stray flag value ("0"/"1")
+# from the wholesale clears cannot pass as a policy name.
+_POLICY_VERSION_RE = re.compile(r"[a-z0-9][a-z0-9._-]{1,}")
 
 _BASE_VERSIONS = {
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0: {
@@ -292,10 +294,11 @@ def _validate_versions(versions: Mapping[str, Mapping[str, Mapping[str, str]]]) 
                 )
             for key, value in values.items():
                 if key == ROUTER_POLICIES_VERSION_ENV_VAR:
-                    # The policy layer carries a version string, not a 0/1 flag. The
-                    # value passes through so new server-side policy versions need no
-                    # client change; this format check catches paste and typo bugs
-                    # (whitespace, stray flags) at import time instead of as a 400.
+                    # The policy layer carries a version string, not a 0/1 flag.
+                    # The value passes through so new server-side policy versions
+                    # need no client change; this format check catches paste and
+                    # typo bugs (including flag-like single characters) at import
+                    # time instead of as a 400.
                     if value and not _POLICY_VERSION_RE.fullmatch(value):
                         raise ValueError(
                             f"Invalid smart-routing version {version!r} for {agent!r}: "
@@ -363,6 +366,16 @@ def apply_config(
     version = target.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
     preset = _VERSIONS.get(version, {}).get(agent)
     if preset is None:
+        # The policy layer is preset-scoped: without a selected preset, a shell
+        # export cannot enable it on a legacy-flag launch, so drop it here —
+        # apply_config runs on every launch. A version already consumed by an
+        # earlier apply_config still owns the value (visible through the launch's
+        # version scope), and the wholesale clears' "0" stays untouched.
+        if selected_version() not in _VERSIONS:
+            value = target.get(ROUTER_POLICIES_VERSION_ENV_VAR, "")
+            if value not in ("", "0"):
+                target.pop(ROUTER_POLICIES_VERSION_ENV_VAR, None)
+                return {ROUTER_POLICIES_VERSION_ENV_VAR: value}
         return {}
     previous = {key: target.get(key) for key in _RESTORE_KEYS}
     target.update(preset)

@@ -46,6 +46,7 @@ from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     LOOPBACK_HOST,
+    ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
 )
@@ -1235,6 +1236,9 @@ def launch_claude(
         "1" if orchestrator.feature_enabled(agent=AGENT_CLAUDE) else "0"
     )
     env[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] = "1" if savings_enabled() else "0"
+    # The mod's routing command inherits Claude's settings env, not ug's process
+    # env, so the preset's policy version must ride along for the hook to see it.
+    env[ROUTER_POLICIES_VERSION_ENV_VAR] = routing.configured_policy_version()
     if route_first_prompt:
         env[ENABLE_SMART_ROUTING_ENV_VAR] = "1"
     else:
