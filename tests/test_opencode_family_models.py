@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from ucode.agents import kilo, opencode
+from ucode.agents import kilo, opencode, opencode_family
 
 AGENTS = [pytest.param(opencode, "OpenCode", id="opencode"), pytest.param(kilo, "Kilo", id="kilo")]
 MODELS = {
@@ -189,3 +189,17 @@ class TestDefaultModel:
             module._configure_launch({})
 
         assert str(error.value) == f"No {display} model is configured."
+
+
+class TestOpenaiBucket:
+    def test_gpt_oss_is_left_out_whether_or_not_it_is_qualified(self):
+        listed = ["system.ai.gpt-oss-120b", "gpt-oss-20b", "system.ai.gpt-5-6-sol", "gpt-6-luna"]
+
+        assert opencode_family.openai_models(listed) == ["system.ai.gpt-5-6-sol", "gpt-6-luna"]
+
+    def test_discovery_leaves_out_an_empty_openai_bucket(self):
+        buckets = opencode_family.discovered_models(
+            {"opus": "claude-opus"}, ["system.ai.gpt-oss-120b"], ["gemini-2"], ["kimi-k2"]
+        )
+
+        assert list(buckets) == ["anthropic", "gemini", "oss"]
