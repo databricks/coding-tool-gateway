@@ -950,6 +950,26 @@ def test_enabling_installs_marker_hooks_and_disabling_removes_only_them():
     assert "SubagentStart" not in doc["hooks"]
 
 
+def test_resync_from_another_interpreter_replaces_the_pinned_command(monkeypatch):
+    # Each routed launch rewrites these hooks, so the command names the interpreter
+    # that launched the session, including after a reinstall moves it.
+    state = {"workspace": "https://example.com"}
+    doc: dict = {}
+    monkeypatch.setattr(sys, "executable", "/opt/first/bin/python")
+    claude_hooks.sync_smart_routing_hooks(doc, state, enabled=True)
+    monkeypatch.setattr(sys, "executable", "/opt/second/bin/python")
+    claude_hooks.sync_smart_routing_hooks(doc, state, enabled=True)
+
+    commands = [
+        handler["command"]
+        for event in ("PreToolUse", "PostToolUse")
+        for group in doc["hooks"][event]
+        for handler in group["hooks"]
+    ]
+    assert len(commands) == 2
+    assert all(command.startswith("/opt/second/bin/python -m ") for command in commands)
+
+
 def test_resync_is_idempotent():
     doc = {}
 

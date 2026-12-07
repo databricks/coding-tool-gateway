@@ -283,12 +283,13 @@ def _task_done(path: Path) -> bool:
         return _TASK_DONE_MARKER.search(handle.read() or b"") is not None
 
 
-def _session_routing_enabled() -> bool:
-    """Whether the session's controls still enable smart routing, read live.
+def _routing_enabled(*, strict: bool) -> bool:
+    """Whether the session's controls enable smart routing, read live.
 
-    The CLI gate checks the same controls once per hook call; a hold lasts up to
-    minutes, so it rechecks them each tick. Unreadable controls raise, which
-    releases the hold.
+    The entrypoint gate and each tick of a running hold use this one check, so
+    they cannot disagree. Without a controls file the launch-time settings still
+    stand, so routing counts as on. A strict read raises on unreadable controls,
+    which releases a hold; a lenient read falls back to the process environment.
     """
     from ucode.constants import AGENT_CLAUDE
     from ucode.smart_routing.session_env import effective_environment, session_env_path
@@ -298,7 +299,7 @@ def _session_routing_enabled() -> bool:
         session_env_path()
     except RuntimeError:
         return True
-    environment = effective_environment(agent=AGENT_CLAUDE, strict=True)
+    environment = effective_environment(agent=AGENT_CLAUDE, strict=strict)
     return smart_routing_enabled(environment, default=False, agent=AGENT_CLAUDE)
 
 
@@ -373,7 +374,7 @@ def _decide(
         # Denials wait out the hold ceiling first: an instant denial would let a
         # looping subagent make model calls faster than the hold it replaces.
         _wait(path, baseline=None, min_deadline=0.0, now=now, sleep=sleep)
-        if _task_done(path) or not _session_routing_enabled():
+        if _task_done(path) or not _routing_enabled(strict=True):
             return None
         return deny_output()
     key = _task_key(session_id, agent_id, poll_key)
@@ -425,7 +426,7 @@ def _wait(
     """
     started = now()
     while True:
-        if _task_done(path) or not _session_routing_enabled():
+        if _task_done(path) or not _routing_enabled(strict=True):
             return
         current = _stat(path)
         if current is None:
@@ -483,22 +484,14 @@ def _result_digest(tool_response: object) -> str | None:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _routing_gate_open() -> bool:
-    """Whether the session's controls enable routing, the same gate the ug CLI applies."""
-    from ucode.constants import AGENT_CLAUDE
-    from ucode.smart_routing.session_env import effective_environment
-    from ucode.smart_routing.v2 import smart_routing_enabled
-
-    environment = effective_environment(agent=AGENT_CLAUDE)
-    return smart_routing_enabled(environment, default=False, agent=AGENT_CLAUDE)
-
-
 def main(argv: list[str]) -> None:
     """Run one installed poll hook; its event is the last argument.
 
     Hooks run this module directly rather than through the ug CLI, whose import
     costs far more than a tool call should wait. Any call that is not a subagent
-    poll exits before the routing gate loads.
+    poll exits before the routing gate loads. No HTTP request is made here, so the
+    trust store is not selected: ``tls.apply()`` would add about 80 ms to every
+    Read and Bash call in a routed session.
     """
     event = argv[-1] if argv else ""
     if event not in (HOLD_EVENT, RECORD_EVENT):
@@ -515,7 +508,7 @@ def main(argv: list[str]) -> None:
         return
     if match_poll(payload.get("tool_name"), payload.get("tool_input"), session_id) is None:
         return
-    if not _routing_gate_open():
+    if not _routing_enabled(strict=False):
         return
     if event == HOLD_EVENT:
         output = decide(payload)

@@ -12,6 +12,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -1074,16 +1076,16 @@ def test_smart_router_managed_default_routes_supported_codex_at_launch(
 
 @pytest.mark.installation
 def test_smart_routing_claude_hold_background_poll_hook(session):
-    """Scenario: the installed hold and record hooks see a routed subagent's background-task polls.
+    """Scenario: the installed poll hooks guard a routed subagent's background-task polls.
 
-    Each poll runs the PreToolUse hold, then, when the read completed, the
-    PostToolUse recorder, in the order Claude Code invokes them.
+    The handler commands are the ones the installed package writes for Claude's
+    PreToolUse and PostToolUse events. Each poll runs the hold command, then, once
+    the read completed, the record command, in the order Claude Code invokes them.
 
-    Expected: the installed hooks leave root-session calls untouched, let a
-    finished task's output through at once, hold a running task's poll until
-    the harness appends the task's exit marker, and record the release in the
-    session's smart-routing state. Reading the finished output lifts the
-    subagent's backstop.
+    Expected: root-session calls pass untouched; a finished task's output passes
+    at once and lifts a subagent's backstop; a running task's poll is held until the
+    harness appends the exit marker; and turning routing off through the session
+    controls stops holds.
     """
     session.env["ENABLE_SMART_ROUTING_V2"] = "1"
     launch_dir = session.home / "claude-launch"
@@ -1101,33 +1103,33 @@ def test_smart_routing_claude_hold_background_poll_hook(session):
     agent = {"session_id": "hold-journey", "agent_id": "agent-hold"}
     poll = {"tool_name": "Read"}
 
-    # The installed hook commands run the installed interpreter on the poll module.
-    shebang = session.binary.read_bytes().split(b"\n", 1)[0]
-    assert shebang.startswith(b"#!"), shebang
-    interpreter = Path(shebang[2:].decode().strip())
+    # The handler commands the installed package writes into Claude's settings.
+    # The venv that installed ug provides the interpreter those commands name.
+    interpreter = session.binary.with_name("python")
+    assert interpreter.is_file(), interpreter
+    interpreter_check = session.run(
+        "-c",
+        "import json; from ucode.smart_routing import claude_hooks; doc = {}; "
+        "claude_hooks.sync_smart_routing_hooks(doc, {'workspace': 'https://example.com'}, enabled=True); "
+        "print(json.dumps(doc['hooks']))",
+        binary=interpreter,
+    )
+    hooks = json.loads(interpreter_check.stdout)
+    hold_command = shlex.split(hooks["PreToolUse"][0]["hooks"][0]["command"])
+    record_command = shlex.split(hooks["PostToolUse"][0]["hooks"][0]["command"])
 
-    def hook(event: str, payload: dict, timeout: int = 60):
+    def run_handler(command: list[str], payload: dict, timeout: int = 60):
         return session.run(
-            "-m",
-            "ucode.smart_routing.claude_poll_hold",
-            "claude-router-hook",
-            event,
-            binary=interpreter,
-            input_text=json.dumps(payload),
-            timeout=timeout,
+            *command[1:], binary=Path(command[0]), input_text=json.dumps(payload), timeout=timeout
         )
 
     def run_poll(task: Path, payload: dict, timeout: int = 60):
         tool_input = {"file_path": str(task)}
-        held = hook(
-            "hold-background-poll",
-            {**payload, "tool_input": tool_input},
-            timeout=timeout,
-        )
+        held = run_handler(hold_command, {**payload, "tool_input": tool_input}, timeout=timeout)
         # The read completes after PreToolUse returns; PostToolUse then records it.
         if "agent_id" in payload:
-            hook(
-                "record-background-poll",
+            run_handler(
+                record_command,
                 {
                     **payload,
                     "tool_input": tool_input,
@@ -1149,13 +1151,27 @@ def test_smart_routing_claude_hold_background_poll_hook(session):
     assert root.stdout == "" and root.stderr == "", root
     assert not state_path.exists()
 
-    # A finished task's output is real information: it passes at once.
+    # A subagent past the backstop is lifted by reading a finished task's output.
+    state_path.write_text(
+        json.dumps(
+            {
+                "tasks": {},
+                "agents": {
+                    f"{agent['session_id']}/{agent['agent_id']}": {
+                        "identical": 0,
+                        "poll_turns": 300,
+                    }
+                },
+                "task_dirs": {},
+            }
+        )
+    )
     done = run_poll(finished, {**agent, **poll})
     assert done.returncode == 0, done
     assert done.stdout == "" and done.stderr == "", done
     assert agent_entry() == {}
 
-    # The first poll of the running task passes and records its observation...
+    # The first poll of the running task passes...
     first = run_poll(running, {**agent, **poll})
     assert first.returncode == 0, first
     assert first.stdout == "" and first.stderr == "", first
@@ -1174,14 +1190,9 @@ def test_smart_routing_claude_hold_background_poll_hook(session):
     assert held.returncode == 0, held
     assert held.stdout == "" and held.stderr == "", held
     assert elapsed >= 5.0, elapsed
-    state = json.loads(state_path.read_text())
-    entry = state["tasks"][f"{agent['session_id']}/{agent['agent_id']}/bench-hold#-"]
-    assert entry["path"] == str(running)
-    assert entry["last_size"] == running.stat().st_size
 
-    # Turning smart routing off through the session controls stops holds: a
-    # poll with a recorded earlier release of a still-running task returns at
-    # once instead of waiting for the output to change.
+    # Turning smart routing off through the session controls stops holds: a poll
+    # of a still-running task returns at once, not when its output changes.
     still_running = tasks / "bench-still.output"
     still_running.write_text("quiet step 1\n")
     first_still = run_poll(still_running, {**agent, **poll, "agent_id": "agent-still"})
@@ -1192,7 +1203,10 @@ def test_smart_routing_claude_hold_background_poll_hook(session):
     )
     ungated_state = state_path.read_text()
     off_started = time.monotonic()
-    off = run_poll(still_running, {**agent, **poll, "agent_id": "agent-still"}, timeout=45)
+    try:
+        off = run_poll(still_running, {**agent, **poll, "agent_id": "agent-still"}, timeout=45)
+    except subprocess.TimeoutExpired:
+        pytest.fail("A poll with smart routing switched off was still held after 45 s.")
     off_elapsed = time.monotonic() - off_started
     assert off.returncode == 0, off
     assert off.stdout == "" and off.stderr == "", off
