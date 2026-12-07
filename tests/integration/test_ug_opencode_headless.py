@@ -44,6 +44,11 @@ def test_ug_opencode_headless_prompt_argument(live_session, workspace):
     task.assert_headless_answer("opencode", result)
 
 
+def _input_types(request):
+    items = request.payload.get("input")
+    return [item.get("type") for item in items if isinstance(item, dict)] if items else []
+
+
 def test_ug_opencode_headless_gpt_model(live_session, workspace):
     """Scenario: configure opencode through a recording proxy in front of the workspace, then
     submit a headless prompt with a GPT model that configure listed for OpenCode.
@@ -72,42 +77,47 @@ def test_ug_opencode_headless_gpt_model(live_session, workspace):
         model = session.model_for_explicit_case("opencode")
         listed = (session.workspace_state().get("opencode_models") or {}).get("openai") or []
         checkpoint = recorder.checkpoint()
-        result = session.run(
-            "opencode",
-            "--model",
-            model,
-            "--",
-            "run",
-            "--format",
-            "json",
-            "--auto",
-            task.prompt,
-            timeout=180,
-        )
-        requests = [
-            request
-            for request in recorder.requests_after(checkpoint)
-            if request.method == "POST" and request.path == CODEX_RESPONSES_PATH
-        ]
+        result = None
+        try:
+            result = session.run(
+                "opencode",
+                "--model",
+                model,
+                "--",
+                "run",
+                "--format",
+                "json",
+                "--auto",
+                task.prompt,
+                timeout=180,
+            )
+        finally:
+            requests = [
+                request
+                for request in recorder.requests_after(checkpoint)
+                if request.method == "POST" and request.path == CODEX_RESPONSES_PATH
+            ]
+            # After a timeout or a nonzero exit, record what was sent without waiting for
+            # responses, so the wait cannot hide the failure.
+            responses = [
+                recorder.response_for(request, timeout=60) if result is not None else None
+                for request in requests
+            ]
+            session.record(
+                "opencode-responses-requests.json",
+                [
+                    {
+                        "sequence": request.sequence,
+                        "model": request.payload.get("model"),
+                        "input_types": _input_types(request),
+                        "status": response.status_code if response is not None else None,
+                        "response_bytes": len(response.body) if response is not None else None,
+                    }
+                    for request, response in zip(requests, responses, strict=True)
+                ],
+            )
         exchanges = [(request, recorder.response_for(request, timeout=60)) for request in requests]
 
-    def input_types(request):
-        items = request.payload.get("input")
-        return [item.get("type") for item in items if isinstance(item, dict)] if items else []
-
-    session.record(
-        "opencode-responses-requests.json",
-        [
-            {
-                "sequence": request.sequence,
-                "model": request.payload.get("model"),
-                "input_types": input_types(request),
-                "status": response.status_code,
-                "response_bytes": len(response.body),
-            }
-            for request, response in exchanges
-        ],
-    )
     task.assert_headless_answer("opencode", result)
     assert exchanges, "OpenCode sent no request to the gateway's Responses route"
     for request, response in exchanges:
@@ -124,6 +134,6 @@ def test_ug_opencode_headless_gpt_model(live_session, workspace):
     # https://github.com/databricks/unity-gateway/issues/85
     # https://github.com/databricks/unity-gateway/issues/99
     assert any(
-        request.payload.get("model") == model and "function_call_output" in input_types(request)
+        request.payload.get("model") == model and "function_call_output" in _input_types(request)
         for request, _ in exchanges
     ), "No request for the chosen model returned the Read result to the model"
