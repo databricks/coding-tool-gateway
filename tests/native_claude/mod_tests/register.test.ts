@@ -515,7 +515,6 @@ test('an unreadable or foreign installed-skill record keeps the orchestrator adv
   expect(await describe()).toContain('Delegate under the orchestrator.');
 });
 
-
 test('a record reset to not installed restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
   setup(on);
   let installed = true;

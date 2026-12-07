@@ -555,7 +555,8 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             )
         ):
             context = INSTALLED_SKILL_CONTEXT
-        elif agent == AGENT_CLAUDE:
+        if agent == AGENT_CLAUDE:
+            # Answer delivery concerns the output surface, so it applies under a skill too.
             marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
             delivery = (
                 claude_answer_delivery.AVAILABLE_CONTEXT

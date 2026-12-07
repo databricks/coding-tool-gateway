@@ -3269,6 +3269,12 @@ def _todays_context() -> str:
     )
 
 
+def _skill_context() -> str:
+    return (
+        claude_answer_delivery.UNAVAILABLE_CONTEXT + "\n\n" + orchestrator.INSTALLED_SKILL_CONTEXT
+    )
+
+
 class TestInstalledSkillYield:
     def test_no_skill_keeps_todays_context_byte_identical(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
@@ -3276,7 +3282,7 @@ class TestInstalledSkillYield:
 
     def test_skill_tool_use_supersedes_the_workflow(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
-        assert _context(_prompt_payload(transcript)) == orchestrator.INSTALLED_SKILL_CONTEXT
+        assert _context(_prompt_payload(transcript)) == _skill_context()
 
     def test_invoked_skills_attachment_after_compaction_supersedes(self, skill_session):
         transcript = _write_lines(
@@ -3290,7 +3296,7 @@ class TestInstalledSkillYield:
             "cwd": str(skill_session),
             "transcript_path": str(transcript),
         }
-        assert _context(payload) == orchestrator.INSTALLED_SKILL_CONTEXT
+        assert _context(payload) == _skill_context()
 
     def test_builtin_skills_do_not_count(self, skill_session):
         transcript = _write_lines(
@@ -3465,7 +3471,7 @@ class TestInstalledSkillYield:
             skill_session / "t.jsonl",
             _slash_invocation(_INSTALLED_SKILL, f"userSettings:{_INSTALLED_SKILL}"),
         )
-        assert _context(_prompt_payload(transcript)) == orchestrator.INSTALLED_SKILL_CONTEXT
+        assert _context(_prompt_payload(transcript)) == _skill_context()
 
     def test_direct_slash_invocation_of_a_bundled_skill_does_not_count(self, skill_session):
         transcript = _write_lines(
@@ -3476,7 +3482,7 @@ class TestInstalledSkillYield:
 
     def test_slash_command_without_invoked_skill_metadata_supersedes(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", *_slash_command(_INSTALLED_SKILL))
-        assert _context(_prompt_payload(transcript)) == orchestrator.INSTALLED_SKILL_CONTEXT
+        assert _context(_prompt_payload(transcript)) == _skill_context()
 
     @pytest.mark.parametrize("name", ["model", "claude-api", "ug:unity-gateway-connectors"])
     def test_slash_command_of_a_builtin_or_own_skill_does_not_count(self, skill_session, name):
@@ -3487,7 +3493,7 @@ class TestInstalledSkillYield:
         # UserPromptSubmit fires before the transcript records the command.
         transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
         payload = _prompt_payload(transcript, prompt=f"/{_INSTALLED_SKILL} go")
-        assert _context(payload) == orchestrator.INSTALLED_SKILL_CONTEXT
+        assert _context(payload) == _skill_context()
 
     @pytest.mark.parametrize(
         ("prompt", "installed"),
@@ -3498,7 +3504,7 @@ class TestInstalledSkillYield:
         (skill / "1.0.0" / "skills" / "review").mkdir(parents=True)
         (skill / "1.0.0" / "skills" / "review" / "SKILL.md").write_text("# review\n")
         transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
-        expected = orchestrator.INSTALLED_SKILL_CONTEXT if installed else _todays_context()
+        expected = _skill_context() if installed else _todays_context()
         assert _context(_prompt_payload(transcript, prompt=prompt)) == expected
 
     @pytest.mark.parametrize(
