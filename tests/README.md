@@ -2897,6 +2897,10 @@ built-in command; denied or unplaced panes also fall back. Clear closes the pane
 cannot show the previous session's total. Opening the command does not save or reprice
 usage; missing or malformed breakdowns preserve native Usage. Native placement and
 keyboard navigation need separate TUI validation.
+Routing-off launches retain native Usage even when the savings flag is on. Native
+and file-based off toggles close an open pane, including after prices expire, and
+suppress its routing content even if closing is denied. Re-enabling routing restores
+the pane on the next `/usage` when its estimate remains valid.
 
 The automatic banner and cost-line amount have been removed. Fixtures assert that
 accepted estimates and legacy reader acknowledgements cannot show an amount above

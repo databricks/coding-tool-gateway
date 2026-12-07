@@ -3019,6 +3019,9 @@ savings/extra-cost formatting, access to Claude's built-in Usage screen even whe
 closing the pane is denied, freshness and failure isolation. Python components
 check that the model totals and savings share the same accounting, including
 unrouted children. Missing or malformed breakdowns retain the native command.
+Component cases also cover routing-off launches and native/file-based off toggles:
+the pane closes and loses its routing content, including with expired prices or a
+denied close. These cases do not establish live toggle rendering.
 Native `savings.test.ts` fixtures also check removal of the automatic banner, and
 `test_claude_statusline.py` checks compatibility with existing status-line consumers.
 A separate native TUI recording must establish placement and

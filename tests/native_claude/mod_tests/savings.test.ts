@@ -258,7 +258,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   const row = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'Pane', requestId: 'smart-routing-usage', props: {} });
   await clock.advance(1);
   expect(JSON.stringify(await banner.drawn())).not.toContain('$0.18');
-  expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe(fixture.launchOptions?.ENABLE_SMART_ROUTING_SAVINGS !== '0' && fixture.usageSummary === undefined && !incompleteUsage && !pendingSteps && !legacyBaseline && !legacyChild && !legacySession && usageFile === undefined && invalidSavedUsage === undefined && (fixture.usageAgeMs ?? 0) < 30 * 24 * 60 * 60 * 1000);
+  expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe((env.ENABLE_SMART_ROUTING_V2 === '1' || env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '1') && fixture.launchOptions?.ENABLE_SMART_ROUTING_SAVINGS !== '0' && fixture.usageSummary === undefined && !incompleteUsage && !pendingSteps && !legacyBaseline && !legacyChild && !legacySession && usageFile === undefined && invalidSavedUsage === undefined && (fixture.usageAgeMs ?? 0) < 30 * 24 * 60 * 60 * 1000);
   return { state, clock, row, banner, env, files };
 }
 
@@ -411,6 +411,64 @@ test('/usage remains native when savings were not enabled at launch', { options:
   expect(state.openedPanes).toBe(0);
   expect(state.logs).toEqual([]);
 });
+
+const disabledRoutingOptions = { ...options, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' };
+test('/usage remains native when routing is off even with savings enabled', { options: disabledRoutingOptions }, async ($, on) => {
+  const native = { text: 'native usage' };
+  on('command.run', { command: 'usage' }, (_, e) => {
+    expect(e.args).toBe('details');
+    return native;
+  });
+  const { state, row } = await savingsFixture($, on, { launchOptions: disabledRoutingOptions });
+  expect(await $.command.run({ command: 'usage', args: 'details' })).toEqual(native);
+  expect(state.openedPanes).toBe(0);
+  expect(JSON.stringify(await row.drawn())).not.toContain('Smart Routing');
+  expect(state.prices).toBe(0);
+  expect(state.logs).toEqual([]);
+});
+
+for (const change of ['command', 'session controls', 'denied close', 'expired estimate'] as const) {
+  test(`/usage removes routing content after routing is disabled: ${change}`, { options }, async ($, on) => {
+    const native = { text: 'native usage' };
+    on('command.run', { command: 'usage' }, (_, e) => {
+      expect(e.args).toBe('details');
+      return native;
+    });
+    const { state, row, clock } = await savingsFixture($, on, {
+      validForMs: change === 'expired estimate' ? 5 : undefined,
+    });
+    expect(await $.command.run({ command: 'usage', args: 'details' })).toEqual({});
+    expect(JSON.stringify(await row.drawn())).toContain('Smart Routing');
+    if (change === 'expired estimate') {
+      await clock.advance(1000);
+      expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+    }
+    state.denyPaneClose = change === 'denied close';
+    const prices = state.prices;
+    const writes = state.writes;
+    if (change === 'command') {
+      await $.command.run({ command: 'smart-router', args: 'off' });
+    } else {
+      // Routing OFF wins even if the optional savings flag remains ON.
+      state.controls = { ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' };
+    }
+    await clock.advance(1000);
+    expect(state.closedPanes).toBeGreaterThan(0);
+    expect(JSON.stringify(await row.drawn())).not.toContain('Smart Routing');
+    expect(await $.command.run({ command: 'usage', args: 'details' })).toEqual(native);
+    expect(state.prices).toBe(prices);
+    expect(state.writes).toBe(writes);
+    expect(state.logs).toEqual([]);
+    if (change !== 'expired estimate') {
+      state.denyPaneClose = false;
+      if (change === 'command') await $.command.run({ command: 'smart-router', args: 'on' });
+      else state.controls = {};
+      await clock.advance(1000);
+      expect(await $.command.run({ command: 'usage', args: 'details' })).toEqual({});
+      expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+    }
+  });
+}
 
 test('ordinary tool-loop steps save and price only at the turn boundary', { options }, async ($, on) => {
   const { state, clock } = await savingsFixture($, on);

@@ -383,9 +383,11 @@ not cumulative usage. The pane omits the actual and baseline cost totals. Its
 **Claude usage and limits** button (or `u`) opens Claude's full Usage screen;
 Esc closes the pane. Native-only API and wall durations, code-change counts, plan
 limits and Claude's own price estimates remain in that screen. Claude exposes no
-render site inside that tab, so the UG pane is separate. When savings are disabled
-or no reliable estimate and matching usage breakdown are available,
-`/usage` opens the built-in screen directly. A pane that cannot be placed also falls
+render site inside that tab, so the UG pane is separate. When routing or savings are
+disabled, `/usage` opens the built-in screen without Smart Routing content. Turning
+routing off closes an open UG pane, including after its estimate has expired.
+Without a reliable estimate and matching usage breakdown, `/usage` also opens the
+built-in screen directly. A pane that cannot be placed also falls
 back to the built-in command. Full-window placement is verified on Claude 2.1.337;
 2.1.325 uses the native scrollable inline pane instead.
 

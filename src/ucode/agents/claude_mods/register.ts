@@ -1682,6 +1682,10 @@ function setSavingsActive($: EngineInterface, active: boolean): void {
     savingsActive = active;
     if (active) {
       savingsActivation = crypto.randomUUID();
+    } else if (usagePaneOpen) {
+      usagePaneOpen = false;
+      // Do not leave routing UI open after a native or file-based OFF toggle.
+      void $.ui.close({ id: SAVINGS_PANE }).catch(() => undefined);
     }
     void publishSavingsStatusline($);
     $.ui.invalidate('ui.render');
@@ -2014,7 +2018,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
             // Let native scrolling handle smaller windows and wrapped model rows.
             rows: USAGE_PANE_FIXED_ROWS + USAGE_PANE_MODEL_ROWS * usage.models.length,
           });
-          if (pane.isPlaced) {
+          if (pane.isPlaced && currentSavingsEstimate()?.usage === usage) {
             usagePaneOpen = true;
             return {};
           }
@@ -2055,6 +2059,8 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     const current = currentSavingsEstimate();
     const usage = current?.usage;
     const { Box, Text, Button } = $.ui.resolve(e);
+    // A close can be denied or a toggle can finish during the native context read.
+    if (!savingsSessionActive || !savingsActive) return Box({ children: [] });
     return Box({ flexDirection: 'column', gap: 1, children: [
       ...(context ? [Text({ children: [context] })] : []),
       Text({ dimColor: true, children: ['Completed work while Smart Routing was enabled.'] }),
@@ -2114,14 +2120,14 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       return next(e);
     }
     await expireEstimate($);
-    // Only an existing estimate needs refreshes for expiry and file-based off/on toggles.
-    if (!savingsSessionActive || estimate === null) {
+    // Keep checking file-based OFF while the pane is open, even after prices expire.
+    if (!savingsSessionActive || (estimate === null && !usagePaneOpen)) {
       stopSavingsRefresh();
     } else if (!savingsRefresh) {
       try {
         savingsRefresh = $.clock.every(1000, async () => {
           await expireEstimate($);
-          if (!savingsSessionActive || estimate === null) {
+          if (!savingsSessionActive || (estimate === null && !usagePaneOpen)) {
             stopSavingsRefresh();
             return;
           }
