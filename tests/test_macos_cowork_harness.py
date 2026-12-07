@@ -77,6 +77,88 @@ def test_macos_install_uses_cached_dependencies_but_always_installs_checkout(tmp
     assert "--no-deps ." in calls
 
 
+@pytest.mark.skipif(os.name != "posix", reason="macOS native driver uses POSIX executables")
+@pytest.mark.parametrize(
+    ("entrypoint", "label", "error", "role", "enabled", "passes"),
+    [
+        ("ui", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "1", True),
+        ("onboarding", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "1", True),
+        ("new-task", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "1", True),
+        ("ui", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "0", False),
+        ("ui", "Show sidebar", "Control disabled: Show sidebar", "AXStaticText", "1", False),
+        ("ui", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "", False),
+        ("ui", "Start task", "Control disabled: Start task", "AXButton", "1", False),
+    ],
+)
+def test_sidebar_transition_through_native_process(
+    tmp_path, entrypoint, label, error, role, enabled, passes
+):
+    ready = [
+        [role, "", "Hide sidebar", "", "", enabled, "0"],
+        ["AXButton", "New", "", "", "", "1", "0"],
+        ["AXButton", "Scheduled", "", "", "", "1", "0"],
+        ["AXWebArea", "New task - Claude", "", "", "", "1", "0"],
+        ["AXTextArea", "", "Write your prompt to Claude", "", "", "1", "0"],
+        ["AXButton", "", "Start task", "", "", "0", "0"],
+    ]
+    driver = tmp_path / "desktop-ui"
+    initial_snapshots = {"ui": 0, "onboarding": 1, "new-task": 2}[entrypoint]
+    # Only the external AX driver is controlled; the imported harness and waits stay real.
+    driver.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "attempts = Path(__file__).with_name('attempts')\n"
+        "if sys.argv[1] == 'snapshot':\n"
+        "    state = Path(__file__).with_name('snapshots')\n"
+        "    count = int(state.read_text()) if state.exists() else 0\n"
+        "    state.write_text(str(count + 1))\n"
+        f"    ready = {ready!r}\n"
+        "    initial = [['AXButton', '', 'Show sidebar', '', '', '1', '0']]\n"
+        f"    print(json.dumps(ready if count >= {initial_snapshots} else initial))\n"
+        "else:\n"
+        "    with attempts.open('a') as output: output.write(sys.argv[2] + '\\n')\n"
+        "    if sys.argv[2] != 'New':\n"
+        f"        print({error!r}, file=sys.stderr)\n"
+        "        sys.exit(1)\n"
+        "    print('clicked')\n"
+    )
+    driver.chmod(0o755)
+    (tmp_path / "macos-cowork-evidence").mkdir()
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import json, sys\n"
+            f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+            "import probe, tasks\n"
+            f"entrypoint = {entrypoint!r}\n"
+            "try:\n"
+            "    if entrypoint == 'onboarding': result = probe.open_cowork()\n"
+            "    elif entrypoint == 'new-task': result = tasks.new_task(probe)\n"
+            f"    else: result = probe.ui('click', {label!r}, wait_until_enabled=False, timeout=1)\n"
+            "    print(json.dumps({'passed': True, 'snapshot': result}))\n"
+            "except RuntimeError as error:\n"
+            "    print(json.dumps({'passed': False, 'error': str(error)}))\n",
+        ],
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "HOME": str(tmp_path)},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+    )
+    outcome = json.loads(result.stdout.splitlines()[-1])
+    assert outcome["passed"] is passes, outcome
+    if not passes:
+        assert outcome["error"] == error
+    elif entrypoint != "ui":
+        assert json.loads(outcome["snapshot"]) == ready
+    assert (tmp_path / "attempts").read_text().splitlines() == (
+        ["Show sidebar", "New"] if entrypoint == "new-task" else [label]
+    )
+
+
 def test_desktop_evidence_redacts_credentials_and_preserves_diagnostics(monkeypatch):
     monkeypatch.setenv("DATABRICKS_BEARER", "ci-secret")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-secret")

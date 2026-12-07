@@ -143,7 +143,7 @@ Pending-session checks retain child transcripts and history for timeout capture.
 component checks cover partial/BOM transcripts and preservation of the original task error.
 The Windows PowerShell preparation check covers model-label ambiguity and verifies that both
 routing modes use the shared prompt without a file or expected value. These component tests do not
-establish native execution. Windows Desktop and the macOS hosted-model file leg run one routing-on
+establish native execution. Windows Desktop and the macOS hosted-model leg run one routing-on
 then routing-off journey with delegated inference, correlated classifier decisions and child model
 identity; no reply value or file Read is required. Desktop restarts between phases; each keeps its
 own evidence.
@@ -540,10 +540,16 @@ Native macOS Cowork inference is covered by `cowork-inference-macos` in
 installed UG through its CLI, and asserts a completed exact-answer task through macOS
 Accessibility for each model source: Databricks Hosted, the Anthropic MPS, and the
 Anthropic relay MPS (see `scripts/cowork-inference/README.md`). Both jobs block the
-integration gate. Each macOS model source has three parallel matrix legs: inference then
-file read, inference then skill execution, and inference then MCP web search. First-launch
-onboarding and the skill task's account directory stay on the same runner; each leg uploads
-separate evidence and retains its source's blocking time budget. Contract coverage in
+integration gate. Each macOS model source is one matrix leg that completes first-launch
+onboarding and the folded-in file read in one owned Desktop session, then runs that
+source's remaining capability checks sequentially: skill execution, the separate Smart
+Routing on and off checks for Databricks Hosted, and MCP web search last so the desktop
+policy it applies cannot color another check's evidence. The hosted GPT and OSS sources
+keep their file-read-only coverage, mirroring the Windows job's per-source legs, and
+each source keeps its own blocking time budget and job ceiling. The skill task's account
+directory stays on the same runner; every check is its own step, so one failure does not
+hide the others, and each check keeps its own evidence under the leg's single artifact.
+Contract coverage in
 `test_integration_contract.py` checks the capability matrix and inference prerequisite;
 these local contracts do not establish a live macOS pass. Apple Silicon, Code-tab, MCP
 services other than `system.ai.web_search`, and file writes remain uncovered.
@@ -1572,6 +1578,10 @@ selection, and errors without browser consent through the MCP handler. These
 component checks replace external auth/network boundaries; they do not establish
 live search, parent/child discovery, or classifier permission behavior.
 
+`TestRegisterWebSearchMcp` also checks that an absent user entry skips removal,
+a stale generated entry is removed before replacement, and removal errors still
+allow registration. These component tests replace the Claude MCP helpers.
+
 `test_databricks.py` also covers process-local CLI token memoization, expiry
 margins on both wall and monotonic clocks (including suspend and clock rollback),
 short-lived failure entries only for confirmed invalid/missing credentials,
@@ -2310,7 +2320,7 @@ locally; it does not establish live inference or in-session model switching.
 Check names describe the coverage: `Unit tests`, `Gateway API tests`,
 `Agent launch tests · Claude`, `Smoke journeys · Claude`, and
 `Full journeys · Claude` (with the other agents named likewise).
-Unit tests run as 24 Linux and 64 Windows shards (`Unit tests · <OS> · <n>/<total>`). `tests/shard.py` assigns each test slower than 2 s on its own, plus every file's remaining tests in interleaved 4-second chunks, slowest first to the least-loaded shard using `tests/unit_test_times.json` (measured per OS on hosted runners); each shard receives only its files, so it imports and collects only what it runs. `Unit test times` runs wherever the shards do, pull requests included, and fails unless, for each OS, every unit ran exactly once, every test ran exactly once and both OSes' shards are present; `test` requires it, so every run proves shard coverage before merge. Each run records fresh per-file timings as an artifact; the audit fails when a recorded file gains more than ten cases, so commit that artifact to refresh stale weights while allowing small test additions. `Checks` runs ruff check, ruff format and ty and lists every failing one. All of them restore one Python environment keyed on `uv.lock` and `pyproject.toml`, saved by main, and run its tools directly; uv is installed only when that cache misses. `E2E CUJs · CUJ <N> · <topic>` runs one runner per
+Unit tests run as 24 Linux and 64 Windows shards (`Unit tests · <OS> · <n>/<total>`). `tests/shard.py` assigns each test slower than 2 s on its own, plus every file's remaining tests in interleaved 4-second chunks, slowest first to the least-loaded shard using `tests/unit_test_times.json` (measured per OS on hosted runners); each shard receives only its files, so it imports and collects only what it runs. `Unit test times` runs wherever the shards do, pull requests included, and fails unless, for each OS, every unit ran exactly once, every test ran exactly once and both OSes' shards are present; `test` requires it, so every run proves shard coverage before merge. Each run records fresh per-file timings as an artifact; the audit warns when a recorded file gains more than ten cases, so commit that artifact to refresh stale weights while allowing small test additions. `Checks` runs ruff check, ruff format and ty and lists every failing one. All of them restore one Python environment keyed on `uv.lock` and `pyproject.toml`, saved by main, and run its tools directly; uv is installed only when that cache misses. `E2E CUJs · CUJ <N> · <topic>` runs one runner per
 `tests/e2e_cuj/test_cuj<N>_*.py` file, because CUJs share machine-wide `/etc` agent
 settings — except a file recorded with several shards in `tests/live_test_times.json`
 (`CUJ 4` runs five), which runs that many runners, each keeping only its cases.
