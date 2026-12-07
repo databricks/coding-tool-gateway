@@ -53,7 +53,9 @@ DENY_REASON_UNCHANGED_OUTPUT = (
 
 # The harness ends a task's output with "[killed]" for a stopped task, or with
 # "[exited with code N]" where N is "unknown" when no exit code is recorded.
-_TASK_DONE_MARKER = re.compile(rb"\[(?:killed|exited with code (?:-?\d+|unknown))\]")
+# The trailer is the output's final line: the harness writes it after a newline, and
+# nothing but whitespace follows. Text that merely contains a marker is task output.
+_TASK_DONE_MARKER = re.compile(rb"\n\[(?:killed|exited with code (?:-?\d+|unknown))\]\s*\Z")
 _TASK_DONE_BYTES = 256
 _READ_COMMANDS = frozenset({"cat", "head", "tail", "wc"})
 # Options whose next token is a value, not a file: "tail -n 20" reads the last 20 lines.

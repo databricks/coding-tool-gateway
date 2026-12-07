@@ -766,6 +766,61 @@ def test_growth_that_clears_a_turn_denial_is_recorded_so_the_repeat_is_held(tmp_
     assert clock.slept - before_repeat >= hold.MAX_HOLD_SECONDS
 
 
+RUNNING_WITH_MARKER_TEXT = [
+    # The marker is ordinary text in the middle of a line.
+    "build step 1\nchild [exited with code 0], starting next stage\n",
+    # A marker line is followed by more output, so the task has not finished.
+    "build step 1\n\n[exited with code 0]\nstage two started\n",
+]
+
+
+@pytest.mark.parametrize("content", RUNNING_WITH_MARKER_TEXT)
+def test_marker_text_in_a_running_output_is_still_denied_when_exhausted(tmp_path, content):
+    path = _task_file(tmp_path, content=content)
+    state_path = tmp_path / "env.poll-holds.json"
+    _seed_state(
+        state_path,
+        tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(path)},
+        agents={
+            f"{SESSION_ID}/{AGENT_ID}": {
+                "identical": hold.IDENTICAL_DENY_THRESHOLD,
+                "poll_turns": 0,
+            }
+        },
+    )
+    clock = FakeClock()
+
+    output = hold.decide(_payload(path), now=clock.now, sleep=clock.sleep, state_path=state_path)
+
+    # The output is still running, so the exhausted backstop waits and denies.
+    assert output == hold.deny_output(hold.DENY_REASON)
+    assert clock.slept >= hold.MAX_HOLD_SECONDS
+
+
+@pytest.mark.parametrize("content", RUNNING_WITH_MARKER_TEXT)
+def test_marker_text_in_a_running_output_keeps_the_backstop_counters(tmp_path, content):
+    path = _task_file(tmp_path, content=content)
+    state_path = tmp_path / "env.poll-holds.json"
+    _seed_state(
+        state_path,
+        agents={
+            f"{SESSION_ID}/{AGENT_ID}": {
+                "identical": hold.IDENTICAL_DENY_THRESHOLD,
+                "poll_turns": 0,
+            }
+        },
+    )
+
+    hold.record(
+        _payload(path, hook_event_name="PostToolUse", tool_response={"stdout": "build step 1"}),
+        state_path=state_path,
+    )
+
+    # A running task's read is recorded as an ordinary read, not as a finished one.
+    agents = _read_state(state_path)["agents"]
+    assert f"{SESSION_ID}/{AGENT_ID}" in agents
+
+
 @pytest.mark.parametrize("trailer", TASK_TRAILERS)
 def test_backstop_never_denies_a_finished_tasks_output(tmp_path, trailer):
     tasks = tmp_path / SESSION_ID / "tasks"
