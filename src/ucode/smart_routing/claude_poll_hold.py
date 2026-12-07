@@ -318,10 +318,14 @@ def _routing_enabled(*, strict: bool) -> bool:
     stand, so routing counts as on. A strict read raises on unreadable controls,
     which releases a hold; a lenient read falls back to the process environment.
     """
-    # The flag check comes from config, not v2: v2's import chain costs most of a
-    # second, which every matched poll would pay.
-    from ucode.constants import AGENT_CLAUDE
-    from ucode.smart_routing.config import smart_routing_enabled
+    # The flags are read through config, not v2's smart_routing_enabled: v2's import
+    # chain costs most of a second, which every matched poll would pay.
+    from ucode.constants import (
+        AGENT_CLAUDE,
+        ENABLE_SMART_ROUTING_ENV_VAR,
+        ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+    )
+    from ucode.smart_routing.config import resolve_environment
     from ucode.smart_routing.session_env import effective_environment, session_env_path
 
     try:
@@ -329,7 +333,11 @@ def _routing_enabled(*, strict: bool) -> bool:
     except RuntimeError:
         return True
     environment = effective_environment(agent=AGENT_CLAUDE, strict=strict)
-    return smart_routing_enabled(environment, default=False, agent=AGENT_CLAUDE)
+    source = resolve_environment(environment, agent=AGENT_CLAUDE)
+    return "1" in (
+        source.get(ENABLE_SMART_ROUTING_ENV_VAR),
+        source.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR),
+    )
 
 
 def _stat(path: Path) -> tuple[int, float] | None:
