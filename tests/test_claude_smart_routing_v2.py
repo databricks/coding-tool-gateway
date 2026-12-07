@@ -3234,6 +3234,8 @@ def skill_session(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     # Windows resolves Path.home() from USERPROFILE, so the fixture must isolate both.
     monkeypatch.setenv("USERPROFILE", str(home))
+    # A configured Claude directory takes precedence over HOME.
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     controls = tmp_path / "session" / "env.json"
     controls.parent.mkdir()
     controls.write_text("{}")
@@ -3484,6 +3486,26 @@ class TestInstalledSkillYield:
     def test_plain_plugin_command_does_not_count(self, skill_session):
         transcript = _write_lines(
             skill_session / "t.jsonl", *_slash_command("tools:deploy", skill=False)
+        )
+        assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False
+
+    def test_a_command_body_quoting_the_skill_header_does_not_count(self, skill_session):
+        command, _ = _slash_command("tools:deploy", skill=False)
+        quoted = {
+            "type": "user",
+            "isMeta": True,
+            "message": {"role": "user", "content": "# deploy\nBase directory for this skill: /x"},
+        }
+        transcript = _write_lines(skill_session / "t.jsonl", command, quoted)
+        assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False
+
+    def test_a_malformed_line_with_the_skill_header_does_not_count(self, skill_session):
+        command, _ = _slash_command("tools:deploy", skill=False)
+        transcript = skill_session / "t.jsonl"
+        transcript.write_text(
+            json.dumps(command) + '\n{"isMeta": true, "Base directory for this skill: /x"\n',
+            encoding="utf-8",
+            newline="\n",
         )
         assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False
 

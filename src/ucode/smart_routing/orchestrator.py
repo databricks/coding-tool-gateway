@@ -84,7 +84,7 @@ _SKILL_MARKERS = (b'"Skill"', b'"invoked_skills"', b'"invokedSkill"', b"<command
 # The user message Claude Code writes for a slash command; invokedSkill metadata is optional.
 _SLASH_COMMAND = re.compile(r"<command-name>/([^<\s]+)</command-name>")
 # Claude Code prefixes a skill's body with this line; a plain command's body lacks it.
-_SKILL_BODY_MARKER = b"Base directory for this skill: "
+_SKILL_BODY_MARKER = "Base directory for this skill: "
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -303,23 +303,42 @@ def _activates_installed_skill(entry: object, cwd: str) -> bool:
     )
 
 
+def _user_texts(entry: object) -> list[str]:
+    """The text blocks of a user message, in order."""
+    if not isinstance(entry, dict) or entry.get("type") != "user":
+        return []
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return [content]
+    blocks = content if isinstance(content, list) else []
+    return [
+        block["text"]
+        for block in blocks
+        if isinstance(block, dict)
+        and block.get("type") == "text"
+        and isinstance(block.get("text"), str)
+    ]
+
+
 def _slash_command(entry: object) -> str | None:
     """The command a user slash invocation names, read from its message text."""
-    if not isinstance(entry, dict) or entry.get("type") != "user":
-        return None
-    message = entry.get("message")
-    if not isinstance(message, dict):
-        return None
-    content = message.get("content")
-    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
-    for block in blocks if isinstance(blocks, list) else ():
-        text = (
-            block.get("text") if isinstance(block, dict) and block.get("type") == "text" else None
-        )
-        command = _SLASH_COMMAND.search(text) if isinstance(text, str) else None
+    for text in _user_texts(entry):
+        command = _SLASH_COMMAND.search(text)
         if command:
             return command.group(1)
     return None
+
+
+def _is_skill_body(entry: object) -> bool:
+    """Whether an entry is the meta message Claude Code writes with a skill's body."""
+    texts = _user_texts(entry)
+    return (
+        isinstance(entry, dict)
+        and entry.get("isMeta") is True
+        and bool(texts)
+        and texts[0].startswith(_SKILL_BODY_MARKER)
+    )
 
 
 def _complete_lines(transcript: Path, start: int) -> Iterator[bytes]:
@@ -339,19 +358,19 @@ def _scan_transcript(transcript: Path, start: int, cwd: str) -> tuple[int, bool]
     slash: tuple[str, int] | None = None
     for line in _complete_lines(transcript, start):
         line_start, offset = offset, offset + len(line)
-        if (
-            slash is not None
-            and _SKILL_BODY_MARKER in line
-            and _installed_skill(slash[0], None, cwd)
-        ):
-            return offset, True
-        slash = None
-        if not any(marker in line for marker in _SKILL_MARKERS):
+        pending, slash = slash, None
+        if pending is None and not any(marker in line for marker in _SKILL_MARKERS):
             continue
         try:
             entry = json.loads(line)
         except ValueError:
             continue
+        if (
+            pending is not None
+            and _is_skill_body(entry)
+            and _installed_skill(pending[0], None, cwd)
+        ):
+            return offset, True
         if _activates_installed_skill(entry, cwd):
             return offset, True
         command = _slash_command(entry)

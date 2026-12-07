@@ -103,6 +103,7 @@ from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
+    session_env_path,
     start_session,
     validation_result_path,
 )
@@ -445,8 +446,8 @@ def _claude_mod_launch_options(
         ),
         # The native mod cannot read the transcript, so it reads this record the hooks keep.
         "installedSkillRecord": (
-            str(orchestrator.installed_skill_record_path(Path(source[SESSION_ENV_VAR])))
-            if source.get(SESSION_ENV_VAR)
+            str(orchestrator.installed_skill_record_path(session_env_path(source)))
+            if source.get(SESSION_ENV_VAR, "").strip()
             else ""
         ),
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
