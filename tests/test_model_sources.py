@@ -65,7 +65,7 @@ class TestSchemaWildcardOutcomes:
     @pytest.fixture
     def listing(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_get_anthropic_models_json", lambda *_a, **_k: ({"data": []}, None)
+            db_mod, "_get_anthropic_models_json", lambda *_a, **_k: ({"data": []}, None, (WS, ()))
         )
 
         def codex_empty(*_a, **_k):
