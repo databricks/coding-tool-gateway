@@ -58,6 +58,11 @@ test('the current entrypoint replaces an inherited token, and reapplying changes
   expect(withEntrypoint(ua, 'sdk-cli')).toBe('x-a: 1\nUser-Agent: ucode/1 claude/2 entrypoint/sdk-cli (macos 15.1; arm64)');
 });
 
+test('a tab-separated stale token leaves exactly one current token', () => {
+  const ua = 'User-Agent: ucode/1 claude/2\tentrypoint/cli (macos 15.1; arm64)';
+  expect(withEntrypoint(ua, 'sdk-cli')).toBe('User-Agent: ucode/1 claude/2 entrypoint/sdk-cli (macos 15.1; arm64)');
+});
+
 test('an unknown, invalid or over-64-character entrypoint omits the token', () => {
   const ua = 'User-Agent: ucode/1 claude/2 (macos 15.1; arm64)';
   const stale = 'User-Agent: ucode/1 claude/2 entrypoint/cli (macos 15.1; arm64)';

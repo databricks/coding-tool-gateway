@@ -380,6 +380,9 @@ ug's `User-Agent` is `ucode/<v> <agent>/<v> (<os> <os_ver>; <arch>[; mdm])`. ug'
 Code mods also add Claude's own entrypoint before the platform comment, e.g.
 `ucode/0.2.1 claude/2.1.325 entrypoint/sdk-cli (macos 15.1; arm64)`, so the gateway can tell
 interactive (`cli`) from headless (`sdk-*`) use; without the mods, as under `--user`, it is omitted.
+When another tool's copy of the header mod is the active one, no token is sent. The token is the
+process entrypoint: Claude Desktop's per-request `CLAUDE_CODE_ENTRYPOINT_ON_REQUESTS` isn't
+reflected.
 
 Available coding agents are `codex`, `claude`, `gemini`, `opencode`,
 `kilo`, `copilot`, `pi`, and `antigravity`. `cursor` can be included in `--agents` for MCP-only setup;
