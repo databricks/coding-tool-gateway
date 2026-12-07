@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import signal
@@ -486,11 +487,14 @@ def _stream_live(stdout: IO[bytes], captured: IO[bytes]) -> int:
 
 
 def _write_stdin(pipe: IO[bytes], prompt: bytes) -> None:
-    with pipe:
-        try:
+    try:
+        with pipe:
             pipe.write(prompt)
-        except BrokenPipeError:
-            pass
+    except BrokenPipeError:
+        pass
+    except OSError as exc:
+        if exc.errno != errno.EINVAL:
+            raise
 
 
 def _relay_live(proc: Any, stdin_prompt: bytes | None, captured: IO[bytes]) -> int:
@@ -537,6 +541,9 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
                     proc.communicate(input=stdin_prompt)
             except KeyboardInterrupt:
                 proc.send_signal(signal.SIGINT)
+                if live and proc.stdout is not None:
+                    # Nothing reads the pipe any more; a child writing during shutdown must not block.
+                    proc.stdout.close()
                 proc.wait()
                 return _exit_status(proc.returncode) or 130
             if not buffered:

@@ -466,20 +466,19 @@ _RESULT = _event("result", result=_FREE, usage={"output_tokens": 3}, total_cost_
         "rejected-directive-after-tools",
     ],
 )
-def test_stream_json_bytes_match_buffered_output_and_receipts(tmp_path, capfd, monkeypatch, events):
+def test_stream_json_bytes_match_buffered_output_and_receipts(tmp_path, capfd, events):
     rc = output.run(
         _argv(tmp_path, _lines(events), "--output-format", "stream-json"),
         session_path=tmp_path / "env.json",
         stdin_prompt=None,
     )
     captured = capfd.readouterr()
-    expected_events, expected_receipts, _ = _reference(events)
+    _, expected_receipts, _ = _reference(events)
     assert rc == (1 if expected_receipts and expected_receipts[0]["status"] == "rejected" else 0)
     assert captured.out == _buffered_stdout(events)
     receipts = json.loads((tmp_path / "claude-answer-delivery-receipts.json").read_text())
     assert receipts == expected_receipts
     assert captured.err == ""
-    assert len(captured.out.splitlines()) == len(expected_events)
 
 
 @pytest.mark.parametrize(
@@ -504,7 +503,7 @@ def test_text_and_json_output_stay_buffered_until_the_child_exits(tmp_path, monk
     assert sink.getvalue() == ""
     (tmp_path / "gate").touch()
     thread.join(30)
-    assert outcome["rc"] == 0
+    assert "exc" not in outcome and outcome["rc"] == 0
     if "text" in flags:
         assert sink.getvalue() == _FREE + "\n"
     elif "--verbose" in flags:
@@ -658,6 +657,9 @@ def test_rejected_selection_emits_remaining_events_from_the_returned_list(tmp_pa
     assert out_lines[-1]["ug_answer_delivery"]["status"] == "rejected"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="os.kill(SIGINT) terminates the process on Windows"
+)
 def test_sigint_during_a_held_event_keeps_the_interrupt_status(tmp_path, monkeypatch):
     _sink(monkeypatch)
     steps = (
@@ -682,6 +684,63 @@ def test_sigint_during_a_held_event_keeps_the_interrupt_status(tmp_path, monkeyp
         signal.signal(signal.SIGINT, previous)
     assert rc == 130
     assert not (tmp_path / output.CAPABILITY_FILE).exists()
+
+
+def _raise_timeout(signum, frame):
+    raise TimeoutError("run() did not return after the interrupt")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX signals")
+def test_interrupt_does_not_block_on_child_output_written_during_shutdown(tmp_path, monkeypatch):
+    _sink(monkeypatch)
+    plan = tmp_path / "plan.json"
+    plan.write_text(
+        json.dumps(_lines([_init(), _root_text("held when interrupted")])), encoding="utf-8"
+    )
+    script = """
+import json, os, signal, sys, time
+from pathlib import Path
+def on_interrupt(signum, frame):
+    try:
+        sys.stdout.write("x" * (1 << 20))
+        sys.stdout.flush()
+    except BrokenPipeError:
+        pass
+    os._exit(0)
+signal.signal(signal.SIGINT, on_interrupt)
+for line in json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")):
+    print(line, flush=True)
+Path(sys.argv[2]).with_name("paused").touch()
+time.sleep(60)
+"""
+
+    def interrupt_once_paused():
+        _wait_until(lambda: (tmp_path / "paused").exists())
+        os.kill(os.getpid(), signal.SIGINT)
+
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    previous_alarm = signal.signal(signal.SIGALRM, _raise_timeout)
+    signal.alarm(60)
+    try:
+        threading.Thread(target=interrupt_once_paused, daemon=True).start()
+        rc = output.run(
+            [
+                sys.executable,
+                "-c",
+                script,
+                str(plan),
+                str(tmp_path / "gate"),
+                "--output-format",
+                "stream-json",
+            ],
+            session_path=tmp_path / "env.json",
+            stdin_prompt=None,
+        )
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous_alarm)
+        signal.signal(signal.SIGINT, previous)
+    assert rc == 130
 
 
 def test_large_prompt_with_chatty_child_does_not_deadlock(tmp_path, capfd):

@@ -2837,21 +2837,24 @@ class TestV2HeadlessClaude:
     def test_answer_delivery_handles_only_orchestrated_print_launches(
         self, tmp_path, monkeypatch, orchestrator_enabled
     ):
-        session_file = tmp_path / "env.json"
-        session_file.write_text("{}")
-        monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(session_file))
         monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", orchestrator_enabled)
         delivery = Mock(return_value=0)
         monkeypatch.setattr(v2.claude_answer_delivery, "run", delivery)
 
-        launched, _ = self._launch(monkeypatch, tmp_path, ["-p", "fix the parser"])
+        launched, _ = self._launch(
+            monkeypatch, tmp_path, ["-p", "--output-format", "json"], stdin=b"fix the parser\n"
+        )
 
         if orchestrator_enabled == "1":
             delivery.assert_called_once()
-            assert "-p" in delivery.call_args.args[0] and "argv" not in launched
+            argv = delivery.call_args.args[0]
+            assert "argv" not in launched
+            assert argv[argv.index("--model") + 1] == "system.ai.claude-sonnet-5[1m]"
+            assert delivery.call_args.kwargs["stdin_prompt"] == b"fix the parser\n"
+            assert delivery.call_args.kwargs["session_path"].name == "env.json"
         else:
             delivery.assert_not_called()
-            assert launched["argv"][-2:] == ["-p", "fix the parser"]
+            assert launched["stdin_bytes"] == b"fix the parser\n"
 
 
 def test_routing_hook_command_keeps_posix_quoting_on_windows(monkeypatch):
