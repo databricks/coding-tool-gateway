@@ -67,13 +67,9 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
             {
                 "matcher": claude_poll_hold.POLL_TOOL_MATCHER,
                 "hooks": [
-                    _routing_command_hook(
-                        hold_argv,
-                        timeout=claude_poll_hold.HOOK_TIMEOUT_SECONDS,
-                        # Every Read and Bash call runs this hook: most exit at once, while
-                        # a subagent's poll of a running task can wait minutes.
-                        status="Checking for a background task poll; a poll may wait for its task",
-                    )
+                    # No status message: every Read and Bash call runs this hook and
+                    # nearly all exit at once, so any text would flash on ordinary calls.
+                    _routing_command_hook(hold_argv, timeout=claude_poll_hold.HOOK_TIMEOUT_SECONDS)
                 ],
             }
         ],

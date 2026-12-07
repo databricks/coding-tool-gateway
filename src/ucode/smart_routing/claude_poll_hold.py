@@ -19,7 +19,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from ucode.config_io import atomic_write_json
 from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 
@@ -116,6 +115,14 @@ def _locked_state(path: Path, *, timeout: float = 10.0) -> Iterator[dict]:
             yield _load_state(path)
         finally:
             release_file_lock(lock)
+
+
+def _write_state(path: Path, state: dict) -> None:
+    # Imported on write: config_io loads tomlkit, which calls that never record state
+    # (most Read and Bash calls in a routed session) should not pay for.
+    from ucode.config_io import atomic_write_json
+
+    atomic_write_json(path, state)
 
 
 def _task_key(session_id: str, agent_id: str, task_id: str) -> str:
@@ -430,7 +437,7 @@ def _decide(
             while len(tasks) > TASK_ENTRY_LIMIT:
                 del tasks[next(iter(tasks))]
             fresh.setdefault("task_dirs", {})[session_id] = str(path.parent)
-        atomic_write_json(_state_path(state_path), fresh)
+        _write_state(_state_path(state_path), fresh)
     return None
 
 
@@ -537,7 +544,7 @@ def record(payload: object, *, state_path: Path | None = None) -> None:
                 same_read = agent.get("last_read") == poll[0]
                 agent["poll_turns"] = agent.get("poll_turns", 0) + 1 if same_read else 1
                 agent["last_read"] = poll[0]
-            atomic_write_json(_state_path(state_path), state)
+            _write_state(_state_path(state_path), state)
     except Exception:
         # ponytail: recording is best-effort; the backstop must never break a run.
         return

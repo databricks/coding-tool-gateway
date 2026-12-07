@@ -513,11 +513,13 @@ def test_paging_through_a_running_task_is_not_held(tmp_path):
     )
 
 
-def test_routing_gate_does_not_load_the_cli_routing_module(tmp_path):
-    # Every matched poll pays the gate's imports, so it must stay off v2's import chain.
+def test_hook_imports_stay_off_the_cli_import_chains(tmp_path):
+    # Every subagent Read and Bash call imports the module, and every matched poll pays
+    # the routing gate's imports, so neither may load config_io's TOML stack or v2.
     script = (
         "import sys\n"
         "from ucode.smart_routing import claude_poll_hold as hold\n"
+        "print('ucode.config_io' in sys.modules)\n"
         "hold._routing_enabled(strict=False)\n"
         "print('ucode.smart_routing.v2' in sys.modules)\n"
     )
@@ -527,7 +529,7 @@ def test_routing_gate_does_not_load_the_cli_routing_module(tmp_path):
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "False"
+    assert result.stdout.split() == ["False", "False"]
 
 
 def test_hold_ceiling_ends_the_hold_when_the_clock_steps_backwards(tmp_path):
@@ -557,7 +559,9 @@ def test_marker_at_the_start_of_a_long_outputs_tail_is_still_task_output(tmp_pat
     # Only the file's own start begins a line; the tail window of a longer output does not.
     marker = "[exited with code 0]"
     tail = marker + " " * (hold._TASK_DONE_BYTES - len(marker) - 1) + "\n"
-    path = _task_file(tmp_path, content="x" * 100 + tail)
+    path = _task_file(tmp_path)
+    # Bytes, not text: newline translation on Windows would shift the window.
+    path.write_bytes(("x" * 100 + tail).encode())
     assert path.read_bytes()[-hold._TASK_DONE_BYTES :].startswith(marker.encode())
 
     assert not hold._task_done(path)
@@ -1399,8 +1403,8 @@ def test_installed_hook_commands_run_the_poll_entrypoint(tmp_path):
     assert record_argv[-1] == hold.RECORD_EVENT
     groups = claude_hooks._routing_hook_groups({"workspace": "https://example.com"})
     assert groups["PreToolUse"][0]["hooks"][0]["timeout"] == hold.HOOK_TIMEOUT_SECONDS
-    # A held call says why it waits, so the subagent's wait is visible on screen.
-    assert groups["PreToolUse"][0]["hooks"][0]["statusMessage"]
+    # Ordinary Read and Bash calls run this hook too, so it shows no status message.
+    assert "statusMessage" not in groups["PreToolUse"][0]["hooks"][0]
 
     env = {**os.environ, "UCODE_SESSION_ENV_FILE": str(controls)}
 
