@@ -2330,6 +2330,47 @@ class TestPolicyVersion:
         # The spawn's task text stays the routing task, never the user's instruction.
         assert captured["body"]["task"] == {"prompt": "find all entry points"}
 
+    def test_subagent_route_derives_the_transcript_from_the_mod_payload(
+        self, monkeypatch, tmp_path
+    ):
+        # The native mod's spawn payload carries session_id but no transcript_path.
+        captured = self._select_body(monkeypatch)
+        session_id = "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6"
+        project = tmp_path / "projects" / "home-user-universe-gateway"
+        project.mkdir(parents=True)
+        (project / f"{session_id}.jsonl").write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "message": {"role": "user", "content": "Use Opus for this"},
+                    "isMeta": False,
+                    "isSidechain": False,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+
+        v2.route_claude_subagent(
+            {
+                "session_id": session_id,
+                "agent_id": "agent-1",
+                "tool_use_id": "call-1",
+                "tool_name": "Agent",
+                "tool_input": {"subagent_type": "Explore", "prompt": "find all entry points"},
+            },
+            workspace="https://example.com",
+            token="token",
+            available_models=["system.ai.claude-opus-4-8"],
+        )
+
+        assert captured["body"]["route_selector"]["config"]["smart_router"] == {
+            "policy_version": "router-policies-v1",
+            "latest_user_instruction": "Use Opus for this",
+        }
+        assert captured["body"]["task"] == {"prompt": "find all entry points"}
+
     def test_subagent_route_keeps_the_shape_of_today_without_the_policy_env(
         self, monkeypatch, tmp_path
     ):

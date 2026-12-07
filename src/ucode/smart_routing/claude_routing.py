@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from pathlib import Path
 from typing import Any
 
 from ucode.config_io import APP_DIR
@@ -90,6 +91,33 @@ _HARNESS_PREFIXES = (
 )
 
 
+# session_id arrives from outside this module; only a UUID-like run of hex digits
+# and dashes may become a path, so separators and glob metacharacters never do.
+_SESSION_ID_RE = re.compile(r"[0-9a-fA-F-]{1,128}")
+
+
+def _session_transcript_path(session_id: Any) -> str | None:
+    """The session transcript derived from its id, or None.
+
+    The native mod's spawn payload carries no ``transcript_path``, but Claude
+    stores transcripts at ``<config dir>/projects/<munged cwd>/<session id>.jsonl``.
+    The munged cwd is unknown, so the projects tree is globbed; session ids are
+    unique, so at most one file matches.
+    """
+    if not isinstance(session_id, str):
+        return None
+    session_id = session_id.strip()
+    if not _SESSION_ID_RE.fullmatch(session_id):
+        return None
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    try:
+        for match in (Path(config_dir) / "projects").glob(f"*/{session_id}.jsonl"):
+            return str(match)
+    except OSError:
+        return None
+    return None
+
+
 def latest_user_instruction(payload: dict[str, Any]) -> str | None:
     """The human's most recent message in the hook's session transcript, or None.
 
@@ -102,7 +130,9 @@ def latest_user_instruction(payload: dict[str, Any]) -> str | None:
     """
     path = payload.get("transcript_path")
     if not isinstance(path, str) or not path:
-        return None
+        path = _session_transcript_path(payload.get("session_id"))
+        if path is None:
+            return None
     try:
         with open(path, "rb") as handle:
             handle.seek(0, os.SEEK_END)

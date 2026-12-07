@@ -471,3 +471,49 @@ def test_latest_user_instruction_caps_the_length():
     long = "y" * (claude_routing.MAX_USER_INSTRUCTION_CHARS + 100)
     lines = [_user(long)]
     assert len(_latest_user_instruction(lines)) == claude_routing.MAX_USER_INSTRUCTION_CHARS
+
+
+def test_latest_user_instruction_derives_the_transcript_from_the_session_id(monkeypatch, tmp_path):
+    session_id = "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6"
+    # The munged project directory is unknown to the caller, so it is globbed.
+    project = tmp_path / "projects" / "home-user-universe-gateway"
+    project.mkdir(parents=True)
+    (project / f"{session_id}.jsonl").write_text(
+        _user("Review the parser") + "\n" + _user("Use Opus for this") + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+
+    assert claude_routing.latest_user_instruction({"session_id": session_id}) == (
+        "Use Opus for this"
+    )
+
+
+def test_latest_user_instruction_prefers_an_explicit_transcript_path(monkeypatch, tmp_path):
+    session_id = "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6"
+    project = tmp_path / "projects" / "home-user-universe-gateway"
+    project.mkdir(parents=True)
+    (project / f"{session_id}.jsonl").write_text(
+        _user("from the derived session transcript") + "\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    explicit = tmp_path / "explicit.jsonl"
+    explicit.write_text(_user("the explicit transcript") + "\n", encoding="utf-8")
+
+    result = claude_routing.latest_user_instruction(
+        {"session_id": session_id, "transcript_path": str(explicit)}
+    )
+
+    assert result == "the explicit transcript"
+
+
+@pytest.mark.parametrize(
+    "session_id",
+    ["../x", "..", "*", "a*b", "", "   ", 123, None, ["s"], {"id": 1}, "cafe.jsonl"],
+)
+def test_latest_user_instruction_omits_for_hostile_session_ids(monkeypatch, tmp_path, session_id):
+    # Derivation must not build a path or glob from anything but a strict id shape.
+    (tmp_path / "projects").mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+
+    assert claude_routing.latest_user_instruction({"session_id": session_id}) is None
