@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import struct
+import sys
 import threading
 import time
 from pathlib import Path
@@ -40,6 +41,10 @@ from ucode.daemon.writer_fs import (
     AllowlistedWriterFS,
     InstallIncompleteError,
     WriterFilesystemError,
+)
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="Unix domain socket daemon tests require POSIX."
 )
 
 
