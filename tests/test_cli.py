@@ -3614,6 +3614,8 @@ class TestMcpSubcommands:
     ):
         from ucode.agents import claude as claude_agent
 
+        secret = "timeout-secret-sentinel"
+
         def hang(args, **kwargs):
             raise subprocess.TimeoutExpired(args, kwargs["timeout"])
 
@@ -3621,7 +3623,9 @@ class TestMcpSubcommands:
             if operation == "remove":
                 claude_agent.remove_claude_mcp_server("exa", "local")
             else:
-                claude_agent.add_claude_mcp_server("exa", ["ug", "mcp-proxy"])
+                claude_agent.add_claude_mcp_server(
+                    "exa", {"command": "x", "env": {"API_KEY": secret}}
+                )
 
         monkeypatch.setattr(claude_agent.subprocess, "run", hang)
         monkeypatch.setattr(cli_mod, "add_mcp_command", register)
@@ -3630,6 +3634,8 @@ class TestMcpSubcommands:
         assert result.exit_code == 1, result.output
         assert message in " ".join(result.output.split())
         assert not isinstance(result.exception, subprocess.TimeoutExpired)
+        assert "Traceback" not in result.output
+        assert secret not in result.output
 
     def test_mcp_remove_syncs_claude_cowork(self):
         with (

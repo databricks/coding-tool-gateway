@@ -272,9 +272,12 @@ def test_silent_add_mcp_server_failure_reports_the_exit_code(monkeypatch, add):
     assert "code 3" in str(raised.value)
 
 
+_TIMEOUT_SECRET = "timeout-secret-sentinel"
 _MCP_SERVER_CLI_HELPERS = {
     **_ADD_MCP_SERVER_HELPERS,
-    "claude-add-json": lambda: claude.add_claude_mcp_server("exa", {"command": "x", "env": {}}),
+    "claude-add-json": lambda: claude.add_claude_mcp_server(
+        "exa", {"command": "x", "env": {"API_KEY": _TIMEOUT_SECRET}}
+    ),
     "claude-always-load": lambda: claude.add_claude_mcp_server(
         "exa", _proxy_argv(), always_load=True
     ),
@@ -300,6 +303,7 @@ def test_agent_cli_timeout_is_reported_as_an_error(monkeypatch, call):
     assert "'exa'" in str(raised.value)
     assert "mcp-proxy" not in str(raised.value)
     assert GH_URL not in str(raised.value)
+    assert _TIMEOUT_SECRET not in str(raised.value)
 
 
 def test_long_add_mcp_server_failure_output_is_bounded(monkeypatch):
