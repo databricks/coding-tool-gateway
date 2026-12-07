@@ -92,6 +92,36 @@ def test_configure_installs_and_enables_mod_then_stays_put(tmp_path, monkeypatch
     assert len(writes) == count  # unchanged files are never rewritten through sudo
 
 
+@pytest.mark.parametrize(
+    ("scope", "machine_wide_only", "mods_installed"),
+    [("global", False, True), ("global", True, True), ("user", False, False)],
+    ids=["bare", "--global", "--user"],
+)
+def test_entrypoint_token_rides_on_the_managed_mods_in_each_configure_mode(
+    tmp_path, monkeypatch, scope, machine_wide_only, mods_installed
+):
+    """The token is per process, so no settings file carries it: the installed mods add it, and
+    `--user` installs none, so its launches send no token."""
+    managed_path, root, _writes = _managed_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(managed_files, "CLAUDE_HEADER_MOD_ROOTS", {OS.LINUX: root})
+    monkeypatch.setattr(claude, "claude_header_mod_root", managed_files.claude_header_mod_root)
+    monkeypatch.setattr(managed_files, "_config_scope", scope)
+    monkeypatch.setattr(managed_files, "_machine_wide_only", machine_wide_only)
+
+    claude.write_tool_config({"workspace": WS, "codex_models": []}, "databricks-claude-sonnet-4")
+
+    for mod in ("ug-headers", claude.CLAUDE_ROUTER_MOD_NAME):
+        module = root / mod / "hooks/user-agent.ts"
+        assert module.is_file() is mods_installed
+        if mods_installed:
+            assert "CLAUDE_CODE_ENTRYPOINT" in (root / mod / "hooks/register.ts").read_text()
+    assert claude.header_mod_active(require_current=True) is mods_installed
+    assert claude.recipe_mod_active() is mods_installed
+    written = [path for path in tmp_path.rglob("*.json") if path.is_file()]
+    assert written
+    assert not any("entrypoint/" in path.read_text() for path in written)
+
+
 def test_launch_never_installs_or_enables_the_mod(tmp_path, monkeypatch):
     managed_path, root, writes = _managed_env(tmp_path, monkeypatch)
     monkeypatch.setattr(claude, "_explicit_configure", False)

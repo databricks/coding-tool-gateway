@@ -376,6 +376,11 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
   tool's copy of the mod, such as Isaac's, also counts. When none is enabled, or ug's is out of
   date, the launch warns and Claude doesn't send them.
 
+ug's `User-Agent` is `ucode/<v> <agent>/<v> (<os> <os_ver>; <arch>[; mdm])`. ug's managed Claude
+Code mods also add Claude's own entrypoint before the platform comment, e.g.
+`ucode/0.2.1 claude/2.1.325 entrypoint/sdk-cli (macos 15.1; arm64)`, so the gateway can tell
+interactive (`cli`) from headless (`sdk-*`) use; without the mods, as under `--user`, it is omitted.
+
 Available coding agents are `codex`, `claude`, `gemini`, `opencode`,
 `kilo`, `copilot`, `pi`, and `antigravity`. `cursor` can be included in `--agents` for MCP-only setup;
 Cursor models still run through your Cursor account. `vscode` can be included in `--agents` to
