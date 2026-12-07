@@ -718,8 +718,8 @@ Claude 2.1.314+; description-only component checks do not prove continuation.
 
 CUJ7's `test_ug_claude_gemini_messages_completes_file_task` configures Claude Code
 through the public CLI, opens its native picker, and requires `system.ai.gemini-*`
-in its discovery cache. It selects the first canonical Gemini ID alphabetically
-and runs a print-mode file task. Success requires the hidden answer, a matched
+in its discovery cache and a numbered native picker row. It selects the first
+visible canonical Gemini ID alphabetically and runs a print-mode file task. Success requires the hidden answer, a matched
 successful native Read/result, selected-model output tokens, paired Messages HTTP
 200 responses, and no routing. Discovery, selection, native records, and HTTP
 protocol/timing artifacts are retained, including on failure. CUJ3's unsupported

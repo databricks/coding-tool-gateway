@@ -18,6 +18,7 @@ from tests.integration.utils.managed import MANAGED_CONFIGS_PATH, assert_no_mana
 from tests.integration.utils.model_discovery import (
     assert_claude_system_models_in_picker,
     assert_codex_default_models,
+    claude_model_in_picker,
 )
 from tests.integration.utils.terminal import TerminalProcess
 from ucode.smart_routing.config import SUBAGENT_AUTO_V0_CLAUDE_ONLY
@@ -361,7 +362,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
     def test_ug_claude_gemini_messages_completes_file_task(self, live_session, request_recorder):
         """Scenario: discover a Messages-compatible Gemini and run a Claude Code file task.
 
-        Expected: Claude's native discovery offers Gemini; that model reads the hidden
+        Expected: Claude's native picker offers Gemini; that model reads the hidden
         file value in print mode, with paired successful Messages inference and no routing.
         """
         session = live_session
@@ -379,22 +380,37 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         )
         with Terminal(session, "gemini-messages-discovery", [CLAUDE]) as tui:
             tui.boot()
-            tui.open_model_picker(
-                model_visible=lambda _screen: session.claude_gateway_cache_ready()
+
+            def gemini_visible(screen):
+                if not session.claude_gateway_cache_ready():
+                    return False
+                models = session.claude_gateway_models("gemini-messages-discovery")
+                gemini = [
+                    model
+                    for model in models
+                    if canonical_model(model["id"]).startswith("system.ai.gemini-")
+                ]
+                assert gemini, "Claude's system.ai Messages discovery must advertise Gemini"
+                return any(
+                    claude_model_in_picker(screen, model["id"], model.get("display_name"))
+                    for model in gemini
+                )
+
+            screen = tui.open_model_picker(model_visible=gemini_visible)
+            models = session.claude_gateway_models("gemini-messages-discovery")
+            gemini_models = [
+                model["id"]
+                for model in models
+                if canonical_model(model["id"]).startswith("system.ai.gemini-")
+                and claude_model_in_picker(screen, model["id"], model.get("display_name"))
+            ]
+            assert gemini_models, "Claude's native model picker must show a discovered Gemini"
+            native_model = min(gemini_models, key=canonical_model)
+            session.record(
+                "gemini-messages-model.json",
+                {"model": canonical_model(native_model), "native_model": native_model},
             )
             tui.exit_normally()
-        models = session.claude_gateway_models("gemini-messages-discovery")
-        gemini_models = [
-            model["id"]
-            for model in models
-            if canonical_model(model["id"]).startswith("system.ai.gemini-")
-        ]
-        assert gemini_models, "Claude's system.ai Messages discovery must advertise Gemini"
-        native_model = min(gemini_models, key=canonical_model)
-        session.record(
-            "gemini-messages-model.json",
-            {"model": canonical_model(native_model), "native_model": native_model},
-        )
         task = claude_file_task(session)
         evidence = SessionEvidence(session.home, CLAUDE)
         checkpoint = request_recorder.checkpoint()
