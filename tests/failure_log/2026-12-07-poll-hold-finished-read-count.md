@@ -1,5 +1,5 @@
 - date: 2026-12-07
-- test: `tests/test_claude_poll_hold.py::test_hook_command_line_and_timeout_match_the_cli_handler`
+- test: `tests/test_claude_poll_hold.py::test_installed_hook_commands_run_the_poll_entrypoint`
 - kind: change detector
 - PR: #2106
 

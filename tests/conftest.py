@@ -768,5 +768,6 @@ def assert_poll_hold_hook(group: dict) -> None:
     assert len(group["hooks"]) == 1
     handler = group["hooks"][0]
     assert handler["command"].endswith(f"claude-router-hook {claude_poll_hold.HOLD_EVENT}")
+    assert f"-P -m {claude_poll_hold.__name__} " in handler["command"]
     assert handler["timeout"] == claude_poll_hold.HOOK_TIMEOUT_SECONDS
     assert claude_poll_hold.MAX_HOLD_SECONDS < handler["timeout"]

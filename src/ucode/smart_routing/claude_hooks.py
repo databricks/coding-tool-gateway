@@ -98,10 +98,17 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
 def _poll_hook_argv(event: str) -> list[str]:
     """The poll hook command: the hold module run directly, not through the ug CLI.
 
-    Every Read and Bash call in a routed session runs this hook, and importing the
-    CLI costs most of a second per call, so the hook starts only the module.
+    Run directly to avoid per-call CLI import overhead. ``-P`` keeps a ``ucode``
+    package in the project's working directory from shadowing the installed one.
     """
-    return [sys.executable, "-m", claude_poll_hold.__name__, ROUTING_HOOK_COMMAND_MARKER, event]
+    return [
+        sys.executable,
+        "-P",
+        "-m",
+        claude_poll_hold.__name__,
+        ROUTING_HOOK_COMMAND_MARKER,
+        event,
+    ]
 
 
 def routing_hook_argv(state: dict, event: str) -> list[str]:

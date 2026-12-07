@@ -1,24 +1,9 @@
-"""Hold routed-subagent polls of running background tasks until they change.
+"""Hold routed-subagent polls of running background tasks, failing open on every error.
 
-Subagents that smart routing sends to non-Claude models routinely wait on a
-long-running background command by re-reading its output every few seconds.
-Every re-read is a full model call that re-sends the subagent's context, so a
-quiet task can keep a subagent polling for hours. The tool descriptions and
-the orchestrator workflow already tell the model to wait for the completion
-notification; routed models keep polling anyway, so this is fixed
-mechanically instead of by prompt: a PreToolUse hook holds a poll of a
-*running* task until the task exits, its output file changes, or a hold
-ceiling elapses. The model then receives exactly the tool result it would
-have received, only at a moment when there is something new to read. A
-per-subagent backstop denies polls of a running task whose recorded results stop
-changing, for loops the file matcher cannot follow to an output file.
-
-Every decision fails open: a root-session call (no ``agent_id``), an unknown
-tool shape, an unreadable state or output file, a missing task file, a session
-that has turned smart routing off, or any unexpected error lets the call through
-immediately, and no hold outlives
-``MAX_HOLD_SECONDS`` — which stays under the hook's configured timeout, so a
-stalled hook can never gate the tool call.
+A hold ends when the task exits, its output changes, or ``MAX_HOLD_SECONDS``
+elapses; that ceiling stays under ``HOOK_TIMEOUT_SECONDS``, so a hold never
+gates a tool call on a timeout. Any unknown shape, unreadable file, or
+unexpected error allows the call immediately.
 """
 
 from __future__ import annotations
@@ -35,6 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ucode.config_io import atomic_write_json
+from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 
 HOLD_EVENT = "hold-background-poll"
@@ -51,6 +37,9 @@ HOOK_TIMEOUT_SECONDS = 600
 MIN_HOLD_SECONDS = 60.0
 MAX_HOLD_SECONDS = 540.0
 CHECK_INTERVAL_SECONDS = 1.0
+# The ceiling counts checks rather than reading the clock, so a clock that steps
+# backwards cannot extend a hold past the hook timeout.
+MAX_HOLD_TICKS = round(MAX_HOLD_SECONDS / CHECK_INTERVAL_SECONDS)
 
 IDENTICAL_DENY_THRESHOLD = 20
 POLL_TURN_LIMIT = 300
@@ -94,7 +83,7 @@ def _empty_state() -> dict:
 
 def _load_state(path: Path) -> dict:
     try:
-        with open(path, encoding="utf-8") as handle:
+        with open_text_read_shared(path) as handle:
             state = json.load(handle)
     except FileNotFoundError:
         return _empty_state()
@@ -452,16 +441,13 @@ def _wait(
 
     A ``None`` baseline never releases early, so the call waits the full ceiling.
     """
-    started = now()
-    while True:
+    for _ in range(MAX_HOLD_TICKS):
         if _task_done(path) or not _routing_enabled(strict=True):
             return
         current = _stat(path)
         if current is None:
             return
         if baseline is not None and current != baseline and now() >= min_deadline:
-            return
-        if now() - started >= MAX_HOLD_SECONDS:
             return
         sleep(CHECK_INTERVAL_SECONDS)
 
@@ -521,8 +507,8 @@ def main(argv: list[str]) -> None:
     Hooks run this module directly rather than through the ug CLI, whose import
     costs far more than a tool call should wait. Any call that is not a subagent
     poll exits before the routing gate loads. No HTTP request is made here, so the
-    trust store is not selected: ``tls.apply()`` would add about 80 ms to every
-    Read and Bash call in a routed session.
+    trust store is not selected: ``tls.apply()`` would add to every Read and Bash
+    call in a routed session.
     """
     event = argv[-1] if argv else ""
     if event not in (HOLD_EVENT, RECORD_EVENT):

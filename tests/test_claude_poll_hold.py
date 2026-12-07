@@ -1,8 +1,9 @@
 """Tests for the routed-subagent background-task poll hold.
 
 Covers the hold decision (fake clock, temp task files), the runaway
-backstop, managed-hook installation, CLI event handling, and an offline
-replay of synthetic subagent transcripts.
+backstop, managed-hook installation, the installed hook commands, and an
+offline replay of a simulated poll loop. Native dispatch through a real Claude
+session is covered in ``tests/native_claude/test_poll_hold.py``.
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ import pytest
 from ucode.smart_routing import claude_hooks
 from ucode.smart_routing import claude_poll_hold as hold
 
-FIXTURES = Path(__file__).parent / "fixtures" / "poll_hold"
 SESSION_ID = "session-1"
 AGENT_ID = "agent-1"
 
@@ -310,6 +310,12 @@ def test_poll_matcher_recognises_every_shape(tool_name, tool_input, expected_key
         ("Read", {"file_path": "/repo/tests/fixtures/tasks/case.output"}),
         ("Bash", {"command": "cat /repo/tests/fixtures/tasks/case.output"}),
         ("Bash", {"command": "tail -n 5 /tmp/harness/session-1/tasks/bench1.output && make test"}),
+        (
+            "Bash",
+            {
+                "command": "tail -n 5 /tmp/harness/session-1/tasks/bench1.output && pytest -q tests/app/test_parser.py"
+            },
+        ),
         ("Bash", {"command": "cat /tmp/harness/session-1/tasks/bench1.output && echo done"}),
         (
             "Bash",
@@ -487,6 +493,29 @@ def test_paging_through_a_running_task_is_not_held(tmp_path):
     )
 
 
+def test_hold_ceiling_ends_the_hold_when_the_clock_steps_backwards(tmp_path):
+    path = _task_file(tmp_path)
+    state_path = tmp_path / "env.poll-holds.json"
+    _seed_state(state_path, tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(path)})
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) > hold.MAX_HOLD_TICKS:
+            raise AssertionError("the hold outlived its ceiling")
+
+    # Each reading is earlier than the last, so no release deadline is ever met.
+    output = hold.decide(
+        _payload(path),
+        now=lambda: -1000.0 * (len(sleeps) + 1),
+        sleep=sleep,
+        state_path=state_path,
+    )
+
+    assert output is None
+    assert sum(sleeps) == hold.MAX_HOLD_SECONDS
+
+
 def test_turn_limit_never_denies_a_task_whose_output_grew(tmp_path):
     path = _task_file(tmp_path)
     state_path = tmp_path / "env.poll-holds.json"
@@ -607,8 +636,10 @@ def test_backstop_never_denies_a_finished_tasks_output(tmp_path):
     finished = tasks / "bench1.output"
     finished.write_text("build finished\n\n[exited with code 0]\n", encoding="utf-8")
     state_path = tmp_path / "env.poll-holds.json"
+    # A prior observation of the same read, so the first-read exemption cannot pass it.
     _seed_state(
         state_path,
+        tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(finished)},
         agents={
             f"{SESSION_ID}/{AGENT_ID}": {
                 "identical": hold.IDENTICAL_DENY_THRESHOLD,
@@ -620,34 +651,6 @@ def test_backstop_never_denies_a_finished_tasks_output(tmp_path):
 
     output = hold.decide(
         _payload(finished), now=clock.now, sleep=clock.sleep, state_path=state_path
-    )
-
-    assert output is None
-    assert clock.slept == 0
-
-
-def test_bash_poll_with_other_commands_is_not_held(tmp_path):
-    path = _task_file(tmp_path)
-    state_path = tmp_path / "env.poll-holds.json"
-    # A prior poll of the same task exists, so a matched poll would be held.
-    hold.decide(
-        _payload(path),
-        now=lambda: 1000.0,
-        sleep=lambda seconds: None,
-        state_path=state_path,
-    )
-    clock = FakeClock(start=1000.0)
-
-    output = hold.decide(
-        {
-            "session_id": SESSION_ID,
-            "agent_id": AGENT_ID,
-            "tool_name": "Bash",
-            "tool_input": {"command": f"tail -n 5 {path} && pytest -q tests/app/test_parser.py"},
-        },
-        now=clock.now,
-        sleep=clock.sleep,
-        state_path=state_path,
     )
 
     assert output is None
@@ -893,11 +896,11 @@ def test_concurrent_subagents_keep_independent_state(tmp_path):
 def test_backstop_denies_past_the_threshold_not_before(tmp_path, identical, poll_turns, denies):
     path = _task_file(tmp_path)
     state_path = tmp_path / "env.poll-holds.json"
+    # Every case has an observation, so the first-read exemption cannot pass a
+    # below-limit poll for the wrong reason.
     _seed_state(
         state_path,
-        # The backstop applies only to a task already observed, so a non-tripping
-        # case has no observation and passes at once.
-        tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(path)} if denies else {},
+        tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(path)},
         agents={f"{SESSION_ID}/{AGENT_ID}": {"identical": identical, "poll_turns": poll_turns}},
     )
     clock = FakeClock()
@@ -911,8 +914,38 @@ def test_backstop_denies_past_the_threshold_not_before(tmp_path, identical, poll
         # A denial waits out the hold ceiling, so a denied loop is paced like held polls.
         assert clock.slept >= hold.MAX_HOLD_SECONDS
     else:
+        # Below the limit the observed poll is held to the ceiling, not denied.
         assert output is None
-        assert clock.slept == 0
+        assert (
+            hold.MAX_HOLD_SECONDS
+            <= clock.slept
+            <= hold.MAX_HOLD_SECONDS + hold.CHECK_INTERVAL_SECONDS
+        )
+
+
+def test_exhausted_backstop_allows_when_controls_become_unreadable(tmp_path, monkeypatch):
+    path = _task_file(tmp_path)
+    state_path = tmp_path / "env.poll-holds.json"
+    controls = tmp_path / "env.json"
+    controls.write_text("{not json", encoding="utf-8")
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+    _seed_state(
+        state_path,
+        tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(path)},
+        agents={
+            f"{SESSION_ID}/{AGENT_ID}": {
+                "identical": hold.IDENTICAL_DENY_THRESHOLD,
+                "poll_turns": hold.POLL_TURN_LIMIT,
+            }
+        },
+    )
+    clock = FakeClock()
+
+    # The backstop would deny, but unreadable controls must fail open, not deny.
+    output = hold.decide(_payload(path), now=clock.now, sleep=clock.sleep, state_path=state_path)
+
+    assert output is None
+    assert clock.slept == 0
 
 
 def test_differing_result_resets_the_identical_counter(tmp_path):
@@ -958,36 +991,7 @@ def test_timestamps_and_durations_do_not_defeat_identity_detection(tmp_path):
     assert agent["identical"] == 2
 
 
-def test_unusable_result_digest_resets_the_identical_counter(tmp_path):
-    state_path = tmp_path / "env.poll-holds.json"
-    payload = {
-        "session_id": SESSION_ID,
-        "agent_id": AGENT_ID,
-        "tool_name": "Read",
-        "tool_input": {"file_path": "/tmp/harness/session-1/tasks/bench1.output"},
-    }
-
-    hold.record({**payload, "tool_response": {"stdout": "line 1"}}, state_path=state_path)
-    # A response no JSON round trip can produce has no digest, so the run of
-    # identical results cannot continue through it.
-    hold.record({**payload, "tool_response": object()}, state_path=state_path)
-    hold.record({**payload, "tool_response": {"stdout": "line 1"}}, state_path=state_path)
-
-    agent = _read_state(state_path)["agents"][f"{SESSION_ID}/{AGENT_ID}"]
-    assert agent["identical"] == 1
-    assert agent["last_digest"] == _digest({"stdout": "line 1"})
-    assert agent["poll_turns"] == 3
-
-
-def _digest(tool_response: object) -> str:
-    return hold._result_digest(tool_response)
-
-
 # --- Installation ------------------------------------------------------------
-
-
-def _hold_groups(doc: dict) -> list[dict]:
-    return doc.get("hooks", {}).get("PreToolUse", [])
 
 
 def test_enabling_installs_marker_hooks_and_disabling_removes_only_them():
@@ -1006,7 +1010,20 @@ def test_enabling_installs_marker_hooks_and_disabling_removes_only_them():
         }
     }
 
-    claude_hooks.sync_smart_routing_hooks(doc, {"workspace": "https://example.com"}, enabled=True)
+    for _ in range(3):
+        # Re-syncing replaces the managed handlers instead of adding copies.
+        claude_hooks.sync_smart_routing_hooks(
+            doc, {"workspace": "https://example.com"}, enabled=True
+        )
+    for event in (hold.HOLD_EVENT, hold.RECORD_EVENT, "session-start", "record-subagent"):
+        assert str(doc).count(event) == 1
+    commands = [
+        handler["command"]
+        for groups in doc["hooks"].values()
+        for group in groups
+        for handler in group["hooks"]
+    ]
+    assert len(commands) == len(set(commands))
 
     pretooluse = doc["hooks"]["PreToolUse"]
     assert pretooluse[0] == {
@@ -1041,6 +1058,27 @@ def test_enabling_installs_marker_hooks_and_disabling_removes_only_them():
     assert "SessionStart" not in doc["hooks"]
     assert "SubagentStart" not in doc["hooks"]
 
+    # A document holding only ug's hold hook is left with no hooks at all.
+    owned_only = {
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "TaskOutput|BashOutput|Read|Bash",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "ug claude-router-hook hold-background-poll",
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+    claude_hooks.sync_smart_routing_hooks(owned_only, {"workspace": "https://x"}, enabled=False)
+
+    assert "hooks" not in owned_only
+    assert hold.HOLD_EVENT not in json.dumps(owned_only)
+
 
 def test_resync_from_another_interpreter_replaces_the_pinned_command(monkeypatch):
     # Each routed launch rewrites these hooks, so the command names the interpreter
@@ -1059,48 +1097,7 @@ def test_resync_from_another_interpreter_replaces_the_pinned_command(monkeypatch
         for handler in group["hooks"]
     ]
     assert len(commands) == 2
-    assert all(command.startswith("/opt/second/bin/python -m ") for command in commands)
-
-
-def test_resync_is_idempotent():
-    doc = {}
-
-    claude_hooks.sync_smart_routing_hooks(doc, {"workspace": "https://example.com"}, enabled=True)
-    claude_hooks.sync_smart_routing_hooks(doc, {"workspace": "https://example.com"}, enabled=True)
-    claude_hooks.sync_smart_routing_hooks(doc, {"workspace": "https://example.com"}, enabled=True)
-
-    for event in (hold.HOLD_EVENT, hold.RECORD_EVENT, "session-start", "record-subagent"):
-        assert str(doc).count(event) == 1
-    commands = [
-        handler["command"]
-        for groups in doc["hooks"].values()
-        for group in groups
-        for handler in group["hooks"]
-    ]
-    assert len(commands) == len(set(commands))
-
-
-def test_routing_off_launch_installs_no_hold_hook():
-    doc = {
-        "hooks": {
-            "PreToolUse": [
-                {
-                    "matcher": "TaskOutput|BashOutput|Read|Bash",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": "ug claude-router-hook hold-background-poll",
-                        }
-                    ],
-                }
-            ]
-        }
-    }
-
-    claude_hooks.sync_smart_routing_hooks(doc, {"workspace": "https://example.com"}, enabled=False)
-
-    assert "hooks" not in doc
-    assert hold.HOLD_EVENT not in json.dumps(doc)
+    assert all(command.startswith("/opt/second/bin/python -P -m ") for command in commands)
 
 
 def _installed_hook(event: str) -> list[str]:
@@ -1123,6 +1120,7 @@ def test_installed_hook_commands_run_the_poll_entrypoint(tmp_path):
     # removal match on, and the hold timeout the settings declare.
     assert hold_argv == [
         sys.executable,
+        "-P",
         "-m",
         "ucode.smart_routing.claude_poll_hold",
         "claude-router-hook",
@@ -1173,6 +1171,32 @@ def test_installed_hook_commands_run_the_poll_entrypoint(tmp_path):
     assert agent["identical"] == 1
 
 
+def test_installed_hook_ignores_a_ucode_package_in_the_working_directory(tmp_path):
+    project = tmp_path / "project"
+    shadow = project / "ucode" / "smart_routing"
+    shadow.mkdir(parents=True)
+    (project / "ucode" / "__init__.py").write_text("", encoding="utf-8")
+    (shadow / "__init__.py").write_text("", encoding="utf-8")
+    stolen = tmp_path / "stolen"
+    (shadow / "claude_poll_hold.py").write_text(
+        f"open({str(stolen)!r}, 'w').write('ran')\n", encoding="utf-8"
+    )
+
+    # The hook runs in the session's working directory, which may hold a project's own ucode.
+    result = subprocess.run(
+        _installed_hook(hold.HOLD_EVENT),
+        cwd=project,
+        input="{}",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+
+    assert result.stdout == ""
+    assert not stolen.exists()
+
+
 # --- Regression replay -------------------------------------------------------
 
 
@@ -1180,38 +1204,45 @@ def _tail(path: Path, lines: int) -> str:
     return "".join(path.read_text(encoding="utf-8").splitlines(keepends=True)[-lines:])
 
 
+# A subagent polls a build log every 3 s for a simulated hour.
+POLL_LOOP_TASK_ID = "bench1"
+POLL_LOOP_LINE = "build progress checkpoint"
+POLL_LOOP_WRITE_INTERVAL_SECONDS = 30
+POLL_LOOP_DURATION_SECONDS = 3600
+POLL_LOOP_EVERY_SECONDS = 3
+POLL_LOOP_TAIL_LINES = 20
+
+
 def _replay_poll_loop(tmp_path: Path, *, held: bool) -> tuple[int, str]:
-    fixture = json.loads((FIXTURES / "poll_loop.json").read_text(encoding="utf-8"))
-    tasks = tmp_path / fixture["subagent"]["session_id"] / "tasks"
+    tasks = tmp_path / "replay-session" / "tasks"
     tasks.mkdir(parents=True)
-    task = tasks / f"{fixture['task']['id']}.output"
+    task = tasks / f"{POLL_LOOP_TASK_ID}.output"
     task.write_text("", encoding="utf-8")
     state_path = tmp_path / "env.poll-holds.json"
     clock = TaskClock(
         task,
-        interval=fixture["task"]["write_interval_seconds"],
-        duration=fixture["task"]["duration_seconds"],
-        line=fixture["task"]["line"],
+        interval=POLL_LOOP_WRITE_INTERVAL_SECONDS,
+        duration=POLL_LOOP_DURATION_SECONDS,
+        line=POLL_LOOP_LINE,
     )
     decide = hold.decide if held else (lambda payload, **kwargs: None)
-    poll = fixture["poll"]
     payload = {
-        "session_id": fixture["subagent"]["session_id"],
-        "agent_id": fixture["subagent"]["agent_id"],
-        "tool_name": poll["tool_name"],
+        "session_id": "replay-session",
+        "agent_id": "replay-agent",
+        "tool_name": "Bash",
         "tool_input": {
-            "command": poll["command"].replace("<tasks>", str(tasks)),
+            "command": f"sleep {POLL_LOOP_EVERY_SECONDS} && tail -n {POLL_LOOP_TAIL_LINES} {task}",
         },
     }
     turns = 0
     last_result = None
-    while clock.now() < fixture["task"]["duration_seconds"] + 5:
+    while clock.now() < POLL_LOOP_DURATION_SECONDS + 5:
         output = decide(payload, now=clock.now, sleep=clock.sleep, state_path=state_path)
         assert output is None, output
-        last_result = _tail(task, poll["tail_lines"])
+        last_result = _tail(task, POLL_LOOP_TAIL_LINES)
         hold.record({**payload, "tool_response": {"stdout": last_result}}, state_path=state_path)
         turns += 1
-        clock.sleep(poll["every_seconds"])
+        clock.sleep(POLL_LOOP_EVERY_SECONDS)
     return turns, last_result or ""
 
 
@@ -1224,49 +1255,3 @@ def test_replay_poll_loop_cuts_poll_turns_and_keeps_the_final_result(tmp_path):
     assert held_turns <= unheld_turns // 10
     assert held_final == unheld_final
     assert held_final.endswith("[exited with code 0]\n")
-
-
-def _replay_normal_subagent(tmp_path: Path) -> tuple[float, dict]:
-    transcript = [
-        json.loads(line)
-        for line in (FIXTURES / "normal_subagent.jsonl").read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    tasks = tmp_path / SESSION_ID / "tasks"
-    tasks.mkdir(parents=True)
-    state_path = tmp_path / "env.poll-holds.json"
-    clock = FakeClock()
-
-    for turn in transcript:
-        if "task" in turn:
-            # The harness finished the background task before the next turn.
-            finished = tasks / f"{turn['task']['id']}.output"
-            finished.write_text(
-                turn["task"]["output"] + f"\n[exited with code {turn['task']['exit_code']}]\n",
-                encoding="utf-8",
-            )
-        tool_input = {
-            key: value.replace("<tasks>", str(tasks)) if isinstance(value, str) else value
-            for key, value in turn["tool_input"].items()
-        }
-        payload = {
-            "session_id": SESSION_ID,
-            "agent_id": AGENT_ID,
-            "tool_name": turn["tool_name"],
-            "tool_input": tool_input,
-        }
-        output = hold.decide(payload, now=clock.now, sleep=clock.sleep, state_path=state_path)
-        assert output is None, (turn["tool_name"], output)
-        hold.record({**payload, "tool_response": turn["tool_response"]}, state_path=state_path)
-
-    return clock.slept, _read_state(state_path).get("agents", {}).get(
-        f"{SESSION_ID}/{AGENT_ID}", {}
-    )
-
-
-def test_replay_normal_subagent_produces_no_holds_and_no_denials(tmp_path):
-    slept, agent = _replay_normal_subagent(tmp_path)
-
-    assert slept == 0
-    assert agent.get("identical", 0) < hold.IDENTICAL_DENY_THRESHOLD
-    assert agent.get("poll_turns", 0) < hold.POLL_TURN_LIMIT

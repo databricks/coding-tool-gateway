@@ -203,8 +203,8 @@ only the hold hook can add latency.
 
 The hold hook runs before every `Read` and `Bash` call in a routed session, root session
 included. It runs the poll module directly rather than the `ug` CLI, whose import alone took
-285-354 ms per call. On a development install, measured over six runs, a call that is not a
-subagent poll now costs 43-57 ms in the hook, and a subagent poll of a finished task costs
+about 230 ms per call. On a development install, measured over six runs, a call that is not a
+subagent poll now costs about 40 ms in the hook, and a subagent poll of a finished task costs
 about 200 ms because it also loads the routing gate.
 
 Inside a subagent, a poll of a *running* background task is held in the hook process
