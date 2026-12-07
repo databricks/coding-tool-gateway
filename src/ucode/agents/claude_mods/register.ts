@@ -1476,6 +1476,7 @@ const SAVINGS_PANE = 'smart-routing-usage';
 // Space for header/footer sections and wrapped model rows; native scrolls overflow.
 const USAGE_PANE_FIXED_ROWS = 17;
 const USAGE_PANE_MODEL_ROWS = 3;
+const USAGE_PANE_MAX_ROWS = 40;
 let savingsPublicationTtlMs = 0;
 let pricer: string[] = [];
 let usageDirectory: string | null = null;
@@ -1828,8 +1829,12 @@ function usageCost(amount: string): string {
 function requestCost(amount: string): string {
   const value = Number(amount);
   const magnitude = Math.abs(value);
-  const dollars = magnitude > 0 && magnitude < 0.000001 ? '<$0.000001'
-    : `$${magnitude.toFixed(magnitude > 0 && magnitude < 0.01 ? 6 : 4)}`;
+  let dollars: string;
+  if (magnitude > 0 && magnitude < 0.000001) dollars = '<$0.000001';
+  else {
+    const precision = magnitude > 0 && magnitude < 0.01 ? 6 : 4;
+    dollars = `$${magnitude.toFixed(precision)}`;
+  }
   return `${value < 0 ? '-' : ''}${dollars}`;
 }
 
@@ -2070,9 +2075,10 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
           usageArgs = e.args;
           const pane = await $.ui.open({
             id: SAVINGS_PANE, title: 'Usage', focus: true, closeOnEscape: true, placement: 'full',
-            // Let native scrolling handle smaller windows and wrapped model rows.
-            rows: USAGE_PANE_FIXED_ROWS + USAGE_PANE_MODEL_ROWS * usage.models.length
-              + 5 * (usage.requests?.length ?? 0) + 4,
+            // Bound the viewport; native scrolling retains long histories and wrapped rows.
+            rows: Math.min(USAGE_PANE_MAX_ROWS,
+              USAGE_PANE_FIXED_ROWS + USAGE_PANE_MODEL_ROWS * usage.models.length
+                + 5 * (usage.requests?.length ?? 0) + 4),
           });
           // Even an unplaced or superseded pane can reject its close. Keep tracking
           // it so a later OFF or session change can close it without exposing stale usage.
@@ -2145,7 +2151,9 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     const requestRow = (cells: string[], index: number) => {
       const heading = index < 0;
       const saving = heading ? 0 : Number(requests[index].saved);
-      const color = saving > 0 ? 'green' : saving < 0 ? 'yellow' : undefined;
+      let color: 'green' | 'yellow' | undefined;
+      if (saving > 0) color = 'green';
+      else if (saving < 0) color = 'yellow';
       if (modelWidth < 12 && !heading) return Box({ flexDirection: 'column', marginBottom: 1, children: [
         Text({ children: [`${cells[0]}  ${cells[1]}`] }),
         Text({ dimColor: true, children: [`Baseline: ${cells[2]}`] }),

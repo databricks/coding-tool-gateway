@@ -105,7 +105,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     stepError: null as Error | null, emitPartial: false, responseAnswer: 'done',
     saved: fixture.saved ?? true, requestModel: undefined as string | undefined,
     logs: [] as string[], denyLogs: false,
-    openedPanes: 0, closedPanes: 0, denyPane: false, placePane: true,
+    openedPanes: 0, paneRows: 0, closedPanes: 0, denyPane: false, placePane: true,
     denyPaneClose: false, denyNativeUsage: fixture.denyNativeUsage ?? false,
     nativeStartedAt: fixture.nativeStartedAt,
   };
@@ -193,7 +193,10 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   }
   on('ui.open', (_, e) => {
     if (state.denyPane) return { deny: 'pane unavailable' };
-    if (e.id === 'smart-routing-usage') state.openedPanes++;
+    if (e.id === 'smart-routing-usage') {
+      state.openedPanes++;
+      state.paneRows = e.rows ?? 0;
+    }
     return { value: { isPlaced: state.placePane } };
   });
   on('ui.close', (_, e) => {
@@ -265,7 +268,12 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   const row = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'Pane', requestId: 'smart-routing-usage', props: {} });
   await clock.advance(1);
   expect(JSON.stringify(await banner.drawn())).not.toContain('$0.18');
-  expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe((env.ENABLE_SMART_ROUTING_V2 === '1' || env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '1') && fixture.launchOptions?.ENABLE_SMART_ROUTING_SAVINGS !== '0' && fixture.usageSummary === undefined && !incompleteUsage && !pendingSteps && !legacyBaseline && !legacyChild && !legacySession && usageFile === undefined && invalidSavedUsage === undefined && (fixture.usageAgeMs ?? 0) < 30 * 24 * 60 * 60 * 1000);
+  const expectsEstimate = (env.ENABLE_SMART_ROUTING_V2 === '1' || env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '1')
+    && fixture.launchOptions?.ENABLE_SMART_ROUTING_SAVINGS !== '0' && fixture.usageSummary === undefined
+    && !incompleteUsage && !pendingSteps && !legacyBaseline && !legacyChild && !legacySession
+    && usageFile === undefined && invalidSavedUsage === undefined
+    && (fixture.usageAgeMs ?? 0) < 30 * 24 * 60 * 60 * 1000;
+  expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe(expectsEstimate);
   return { state, clock, row, banner, env, files };
 }
 
@@ -291,6 +299,19 @@ test('/usage shows request prices, baselines, completion ages and signed sub-cen
     'claude-sonnet-5', '10m ago', 'Unknown', '$0.000118', '$0.005882', '-$0.1830', 'yellow',
     'their retained totals are included above']) expect(tree).toContain(text);
   expect(state.prices).toBe(prices);
+});
+
+test('/usage keeps a full request log inside a bounded scrollable pane', { options }, async ($, on) => {
+  const requestRows = Array.from({ length: 200 }, (_, i) => ({
+    at: i, model: `served-model-${i}`, baseline_model: 'claude-opus-4-8',
+    actual: '0.001', baseline: '0.002', saved: '0.001',
+  }));
+  const { state, row } = await savingsFixture($, on, { requestRows });
+  expect(await $.command.run({ command: 'usage' })).toEqual({});
+  expect(state.paneRows).toBeGreaterThan(0);
+  expect(state.paneRows).toBeLessThan(requestRows.length);
+  const tree = JSON.stringify(await row.drawn());
+  for (const request of requestRows) expect(tree).toContain(request.model);
 });
 
 test('request history stays bounded across resume without reducing totals, and clear isolates it', { options }, async ($, on) => {
@@ -424,7 +445,9 @@ test('/usage opens native usage even if closing its pane is denied', { options }
   expect(nativeCalls).toBe(1);
 });
 
-for (const action of ['native button', 'native fallback', 'unplaced pane', 'clear', 'resume', 'routing toggle'] as const) {
+// Each action reaches a distinct close path. A hidden prompt and an expired estimate
+// ensure a redraw or a fresh estimate cannot mask lost pane tracking.
+for (const action of ['native button', 'native fallback', 'unplaced pane', 'clear', 'routing toggle'] as const) {
   test(`/usage observes routing off after a denied close and expired estimate: ${action}`, { options }, async ($, on) => {
     let nativeCalls = 0;
     on('command.run', { command: 'usage' }, () => { nativeCalls++; return { text: 'native usage' }; });
@@ -440,7 +463,7 @@ for (const action of ['native button', 'native fallback', 'unplaced pane', 'clea
     else if (action === 'native fallback') {
       state.denyPane = true;
       expect((await $.command.run({ command: 'usage', args: '' })).text).toBe('native usage');
-    } else if (action === 'clear' || action === 'resume') {
+    } else if (action === 'clear') {
       await $.session.end({ reason: action, sessionId: state.sessionId });
     } else if (action === 'routing toggle') {
       state.controls = { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' };

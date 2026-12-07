@@ -2923,6 +2923,7 @@ history is labeled rather than reconstructed from totals. These are component ch
 not a live request-log demonstration.
 Native startup checks verify resolved model aliases and an empty, complete request
 history without rejecting additive snapshot metadata.
+A full request log retains every row in a bounded, scrollable pane.
 
 Native savings component tests cover the on-demand `/usage` pane, its savings and
 extra-cost colors, total and per-model gateway costs and token counts, explicit enabled-work
@@ -2944,11 +2945,11 @@ suppress its routing content even if closing is denied. Re-enabling routing rest
 the pane on the next `/usage` when its estimate remains valid.
 If closing is denied while opening native Usage, the pane keeps watching for routing
 off after its estimate expires, even with the prompt hidden.
-The same behavior is covered after a denied close on clear, resume, routing toggles
-or an unplaced pane. Savings launch options no longer read or send the unused
-orchestrator version.
+Denied-close cases cover native Usage navigation, fallback and unplaced panes,
+session end and routing toggles with an expired estimate and hidden prompt.
+Launch options are checked against the native declared defaults.
 
-The automatic banner and cost-line amount have been removed. Fixtures assert that
+Fixtures assert that savings amounts appear only in the requested Usage pane:
 accepted estimates and legacy reader acknowledgements cannot show an amount above
 the prompt, and routing confirmations and warnings remain visible. The shared web
 publication keeps its expiry, session/activation identity, pending state and completed

@@ -399,8 +399,10 @@ disabled, `/usage` opens the built-in screen without Smart Routing content. Turn
 routing off closes an open UG pane, including after its estimate has expired.
 Without a reliable estimate and matching usage breakdown, `/usage` also opens the
 built-in screen directly. A pane that cannot be placed also falls
-back to the built-in command. Full-window placement is verified on Claude 2.1.337;
-2.1.325 uses the native scrollable inline pane instead.
+back to the built-in command. UG requests full-window placement; Claude chooses
+the supported layout and scrolls overflowing content. The request-log layout has
+been previewed on Claude 2.1.337 without model calls. Placement and keyboard
+navigation after live routed work remain unverified for the current request log.
 
 There is no automatic savings banner or cost-line amount. Routing confirmations,
 validation warnings and the prompt's routing indicator retain their native places.
@@ -421,6 +423,9 @@ with the existing pending, expiry and activation fields. It always sets `compact
 so an installed `ucode.smart_routing.claude_statusline` helper emits nothing. That helper
 is retained for compatibility with older launchers. UG never rewrites the user's
 configured status-line command.
+If you added a `ucode.smart_routing.claude_statusline` invocation for savings,
+remove it from your status-line command. You can also remove `refreshInterval: 2`
+if you added that polling only for savings; keep it if other segments need it.
 
 Routed children use the main model selected when they run as their baseline.
 Auto aliases resolve to their real model, including the saved static-catalog variant;
