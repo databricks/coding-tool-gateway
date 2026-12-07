@@ -28,7 +28,6 @@ from ucode.constants import (
 from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import (
     claude_hooks,
-    claude_poll_hold,
     config,
     orchestrator,
     pricing,
@@ -2482,11 +2481,7 @@ class TestSubagentRouting:
         assert pretooluse[0] == {"hooks": [{"command": "user-policy"}]}
         # The legacy routing hook is gone; the only ucode entry holds subagent polls.
         assert len(pretooluse) == 2
-        hold_group = pretooluse[1]
-        assert hold_group["matcher"] == claude_poll_hold.POLL_TOOL_MATCHER
-        hold = hold_group["hooks"][0]
-        assert hold["command"].endswith(f"claude-router-hook {claude_poll_hold.HOLD_EVENT}")
-        assert hold["timeout"] == claude_poll_hold.HOOK_TIMEOUT_SECONDS
+        assert_poll_hold_hook(pretooluse[1])
         assert "session-start" in str(settings["hooks"]["SessionStart"])
         assert "record-subagent" in str(settings["hooks"]["SubagentStart"])
 

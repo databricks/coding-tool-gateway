@@ -167,6 +167,8 @@ def test_unchanged_running_task_poll_held_to_max_hold(tmp_path):
     assert (
         hold.MAX_HOLD_SECONDS <= clock.slept <= hold.MAX_HOLD_SECONDS + hold.CHECK_INTERVAL_SECONDS
     )
+    # The hold ceiling stays under the hook timeout, so a hold never gates the call.
+    assert hold.MAX_HOLD_SECONDS < hold.HOOK_TIMEOUT_SECONDS
     entry = _single_task_entry(state_path)
     assert entry["last_size"] == path.stat().st_size
     assert entry["last_release"] == clock.now()
@@ -226,7 +228,7 @@ def test_changed_output_releases_at_min_hold(tmp_path):
 @pytest.mark.parametrize(
     ("tool_name", "tool_input", "expected_key"),
     [
-        ("TaskOutput", {"task_id": "bench1"}, "bench1"),
+        ("TaskOutput", {"task_id": "bench1", "block": False}, "bench1"),
         ("BashOutput", {"task_id": "bench1"}, "bench1"),
         ("BashOutput", {"bash_id": "bash-9"}, "bash-9"),
         ("BashOutput", {"shell_id": "shell-9"}, "shell-9"),
@@ -311,6 +313,9 @@ def test_poll_matcher_recognises_every_shape(tool_name, tool_input, expected_key
         ("Bash", {"command": "sleep 3"}),
         ("Read", {"file_path": "src/app/parser.py"}),
         ("TaskOutput", {}),
+        # A blocking TaskOutput waits inside the tool call; only block=false polls.
+        ("TaskOutput", {"task_id": "bench1"}),
+        ("TaskOutput", {"task_id": "bench1", "block": True}),
         ("Bash", None),
     ],
 )
@@ -354,7 +359,7 @@ def test_task_id_poll_holds_once_the_session_learned_the_task_dir(tmp_path):
             "session_id": SESSION_ID,
             "agent_id": AGENT_ID,
             "tool_name": "TaskOutput",
-            "tool_input": {"task_id": "bench1"},
+            "tool_input": {"task_id": "bench1", "block": False},
         }
 
     # A file poll teaches the session where its task outputs live, so the
@@ -397,7 +402,7 @@ def test_task_id_poll_ignores_another_sessions_recorded_path(tmp_path):
             "session_id": SESSION_ID,
             "agent_id": AGENT_ID,
             "tool_name": "TaskOutput",
-            "tool_input": {"task_id": "bench1"},
+            "tool_input": {"task_id": "bench1", "block": False},
         },
         now=clock.now,
         sleep=clock.sleep,
@@ -447,6 +452,42 @@ def test_paging_through_a_running_task_is_not_held(tmp_path):
     )
     assert (
         hold.MAX_HOLD_SECONDS <= clock.slept <= hold.MAX_HOLD_SECONDS + hold.CHECK_INTERVAL_SECONDS
+    )
+
+
+def test_reading_a_finished_task_lifts_the_backstop_lockout(tmp_path):
+    tasks = tmp_path / SESSION_ID / "tasks"
+    tasks.mkdir(parents=True)
+    running = tasks / "bench1.output"
+    running.write_text("build step 1\n", encoding="utf-8")
+    state_path = tmp_path / "env.poll-holds.json"
+    _seed_state(
+        state_path,
+        agents={
+            f"{SESSION_ID}/{AGENT_ID}": {
+                "identical": hold.IDENTICAL_DENY_THRESHOLD,
+                "poll_turns": hold.POLL_TURN_LIMIT,
+                "last_digest": "abc",
+            }
+        },
+    )
+    clock = FakeClock()
+
+    denied = hold.decide(_payload(running), now=clock.now, sleep=clock.sleep, state_path=state_path)
+    assert denied == hold.deny_output()
+
+    # The completion notification leads the subagent to read the finished output.
+    running.write_text("build step 1\n\n[exited with code 0]\n", encoding="utf-8")
+    finished_read = _payload(running, hook_event_name="PostToolUse")
+    finished_read["tool_response"] = {"stdout": "build step 1"}
+    hold.record(finished_read, state_path=state_path)
+    assert f"{SESSION_ID}/{AGENT_ID}" not in _read_state(state_path)["agents"]
+
+    # Later polls of a new running task are judged afresh.
+    other = _task_file(tmp_path, task_id="bench2", content="build step 1\n")
+    assert (
+        hold.decide(_payload(other), now=clock.now, sleep=clock.sleep, state_path=state_path)
+        is None
     )
 
 
@@ -567,7 +608,7 @@ def test_task_id_poll_past_the_backstop_with_unknown_output_fails_open(tmp_path)
             "session_id": SESSION_ID,
             "agent_id": AGENT_ID,
             "tool_name": "TaskOutput",
-            "tool_input": {"task_id": "bench1"},
+            "tool_input": {"task_id": "bench1", "block": False},
         },
         now=clock.now,
         sleep=clock.sleep,
@@ -725,23 +766,6 @@ def test_concurrent_subagents_keep_independent_state(tmp_path):
         f"{SESSION_ID}/agent-b/taskb#-",
         f"{SESSION_ID}/agent-c/taska#-",
     }
-
-
-def test_hold_never_exceeds_the_configured_hook_timeout(tmp_path):
-    path = _task_file(tmp_path)
-    state_path = tmp_path / "env.poll-holds.json"
-    hold.decide(
-        _payload(path),
-        now=lambda: 1000.0,
-        sleep=lambda seconds: None,
-        state_path=state_path,
-    )
-    clock = FakeClock(start=1000.0)
-
-    hold.decide(_payload(path), now=clock.now, sleep=clock.sleep, state_path=state_path)
-
-    assert clock.slept < hold.HOOK_TIMEOUT_SECONDS
-    assert hold.MAX_HOLD_SECONDS < hold.HOOK_TIMEOUT_SECONDS
 
 
 # --- Runaway backstop --------------------------------------------------------
@@ -979,11 +1003,14 @@ def test_hook_command_line_and_timeout_match_the_cli_handler(tmp_path, monkeypat
     assert result.exit_code == 0, result.output
     assert result.output == ""
 
-    # The recorder accepts its own command line and writes the backstop state.
+    # The recorder accepts its own command line and counts a completed poll of a
+    # running task in the backstop state.
     record_argv = claude_hooks.routing_hook_argv(
         {"workspace": "https://example.com"}, hold.RECORD_EVENT
     )
     assert record_argv[1:] == ["claude-router-hook", hold.RECORD_EVENT]
+    running_for_record = tasks / "bench3.output"
+    running_for_record.write_text("build step 1\n", encoding="utf-8")
     result = runner.invoke(
         app,
         record_argv[1:],
@@ -992,8 +1019,8 @@ def test_hook_command_line_and_timeout_match_the_cli_handler(tmp_path, monkeypat
                 "session_id": SESSION_ID,
                 "agent_id": AGENT_ID,
                 "tool_name": "Read",
-                "tool_input": {"file_path": str(task)},
-                "tool_response": {"stdout": "build finished"},
+                "tool_input": {"file_path": str(running_for_record)},
+                "tool_response": {"stdout": "build step 1"},
             }
         ),
     )

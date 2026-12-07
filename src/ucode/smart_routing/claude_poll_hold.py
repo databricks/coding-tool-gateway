@@ -210,6 +210,10 @@ def match_poll(
         return None
     name = tool_name.strip().lower()
     if name in ("taskoutput", "bashoutput"):
+        if name == "taskoutput" and tool_input.get("block") is not False:
+            # A blocking TaskOutput waits inside the tool call and returns once, so
+            # it is not a poll loop; only an explicit non-blocking read polls.
+            return None
         task_id = (
             tool_input.get("task_id") or tool_input.get("bash_id") or tool_input.get("shell_id")
         )
@@ -248,6 +252,12 @@ def _resolve_task_output_path(state: dict, session_id: str, task_id: str) -> Pat
     # Older harnesses wrote background-task output under the home directory.
     candidate = Path.home() / ".claude" / "tasks" / f"{task_id}.output"
     return candidate if candidate.is_file() else None
+
+
+def _poll_output_path(poll: tuple[str, Path | None], session_id: str, state: dict) -> Path | None:
+    """The poll's output file: its own path, or one resolved from the task id."""
+    key, path = poll
+    return path if path is not None else _resolve_task_output_path(state, session_id, key)
 
 
 def _task_done(path: Path) -> bool:
@@ -330,13 +340,11 @@ def _decide(
     poll = match_poll(payload.get("tool_name"), payload.get("tool_input"), session_id)
     if poll is None:
         return None
-    poll_key, path = poll
+    poll_key, _ = poll
     state = _load_state(_state_path(state_path))
-    if path is None:
-        # A task-id poll's file is resolved from this session's recorded paths.
-        # Without one, the task's status is unknown, so the call fails open: the
-        # backstop only ever denies a poll of a task known to be running.
-        path = _resolve_task_output_path(state, session_id, poll_key)
+    # A task-id poll with no resolvable output has an unknown status, so the call
+    # fails open below: the backstop only ever denies a poll of a known running task.
+    path = _poll_output_path(poll, session_id, state)
     if path is None or not path.is_file():
         return None
     if _task_done(path):
@@ -405,17 +413,26 @@ def record(payload: object, *, state_path: Path | None = None) -> None:
         session_id = payload.get("session_id")
         if not isinstance(agent_id, str) or not agent_id or not isinstance(session_id, str):
             return
-        if match_poll(payload.get("tool_name"), payload.get("tool_input"), session_id) is None:
+        poll = match_poll(payload.get("tool_name"), payload.get("tool_input"), session_id)
+        if poll is None:
             return
         digest = _result_digest(payload.get("tool_response"))
         with _locked_state(_state_path(state_path)) as state:
-            agent = state.setdefault("agents", {}).setdefault(_agent_key(session_id, agent_id), {})
-            if digest is not None and digest == agent.get("last_digest"):
-                agent["identical"] = agent.get("identical", 0) + 1
+            agent_key = _agent_key(session_id, agent_id)
+            output = _poll_output_path(poll, session_id, state)
+            if output is not None and output.is_file() and _task_done(output):
+                # Reading a finished task means the subagent stopped polling it, so
+                # its backstop starts over. Denied polls skip this hook, so the
+                # backstop lifts once the subagent reads the completed output.
+                state.setdefault("agents", {}).pop(agent_key, None)
             else:
-                agent["identical"] = 1
-            agent["last_digest"] = digest
-            agent["poll_turns"] = agent.get("poll_turns", 0) + 1
+                agent = state.setdefault("agents", {}).setdefault(agent_key, {})
+                if digest is not None and digest == agent.get("last_digest"):
+                    agent["identical"] = agent.get("identical", 0) + 1
+                else:
+                    agent["identical"] = 1
+                agent["last_digest"] = digest
+                agent["poll_turns"] = agent.get("poll_turns", 0) + 1
             atomic_write_json(_state_path(state_path), state)
     except Exception:
         # ponytail: recording is best-effort; the backstop must never break a run.

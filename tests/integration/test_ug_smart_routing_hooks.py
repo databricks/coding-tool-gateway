@@ -1072,23 +1072,26 @@ def test_smart_router_managed_default_routes_supported_codex_at_launch(
     assert "[ROUTE]" not in session.routing_log("codex")
 
 
-@pytest.mark.live
-@pytest.mark.claude
-def test_smart_routing_claude_hold_background_poll_hook(live_session):
-    """Scenario: a routed Claude subagent polls a running background task's output.
+@pytest.mark.installation
+def test_smart_routing_claude_hold_background_poll_hook(session):
+    """Scenario: the installed hold and record hooks see a routed subagent's background-task polls.
 
-    Expected: the installed hold hook leaves root-session calls untouched,
-    lets a finished task's output through at once, and holds a running task's
-    poll until the harness appends the task's exit marker, recording the
-    release in the session's smart-routing state.
+    Each poll runs the PreToolUse hold, then, when the read completed, the
+    PostToolUse recorder, in the order Claude Code invokes them.
+
+    Expected: the installed hooks leave root-session calls untouched, let a
+    finished task's output through at once, hold a running task's poll until
+    the harness appends the task's exit marker, and record the release in the
+    session's smart-routing state. Reading the finished output lifts the
+    subagent's backstop.
     """
-    session = live_session
     session.env["ENABLE_SMART_ROUTING_V2"] = "1"
     launch_dir = session.home / "claude-launch"
     launch_dir.mkdir()
     controls = launch_dir / "env.json"
     controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_V2": "1"}))
     session.env["UCODE_SESSION_ENV_FILE"] = str(controls)
+    state_path = controls.with_suffix(".poll-holds.json")
     tasks = session.home / "hold-journey" / "tasks"
     tasks.mkdir(parents=True)
     running = tasks / "bench-hold.output"
@@ -1098,26 +1101,51 @@ def test_smart_routing_claude_hold_background_poll_hook(live_session):
     agent = {"session_id": "hold-journey", "agent_id": "agent-hold"}
     poll = {"tool_name": "Read"}
 
-    def run_poll(task: Path, payload: dict, timeout: int = 60):
+    def hook(event: str, payload: dict, timeout: int = 60):
         return session.run(
             "claude-router-hook",
-            "hold-background-poll",
-            input_text=json.dumps({**payload, "tool_input": {"file_path": str(task)}}),
+            event,
+            input_text=json.dumps(payload),
             timeout=timeout,
+        )
+
+    def run_poll(task: Path, payload: dict, timeout: int = 60):
+        tool_input = {"file_path": str(task)}
+        held = hook(
+            "hold-background-poll",
+            {**payload, "tool_input": tool_input},
+            timeout=timeout,
+        )
+        # The read completes after PreToolUse returns; PostToolUse then records it.
+        if "agent_id" in payload:
+            hook(
+                "record-background-poll",
+                {
+                    **payload,
+                    "tool_input": tool_input,
+                    "tool_response": {"file": {"content": task.read_text()}},
+                },
+            )
+        return held
+
+    def agent_entry() -> dict:
+        if not state_path.exists():
+            return {}
+        return json.loads(state_path.read_text())["agents"].get(
+            f"{agent['session_id']}/{agent['agent_id']}", {}
         )
 
     # A root-session poll is never held and writes no state.
     root = run_poll(running, {"session_id": agent["session_id"], **poll})
     assert root.returncode == 0, root
     assert root.stdout == "" and root.stderr == "", root
-    assert not controls.with_suffix(".poll-holds.json").exists()
+    assert not state_path.exists()
 
-    # A finished task's output is real information: it passes at once and is
-    # not a poll of a running task, so it still writes no state.
+    # A finished task's output is real information: it passes at once.
     done = run_poll(finished, {**agent, **poll})
     assert done.returncode == 0, done
     assert done.stdout == "" and done.stderr == "", done
-    assert not controls.with_suffix(".poll-holds.json").exists()
+    assert agent_entry() == {}
 
     # The first poll of the running task passes and records its observation...
     first = run_poll(running, {**agent, **poll})
@@ -1138,7 +1166,7 @@ def test_smart_routing_claude_hold_background_poll_hook(live_session):
     assert held.returncode == 0, held
     assert held.stdout == "" and held.stderr == "", held
     assert elapsed >= 5.0, elapsed
-    state = json.loads(controls.with_suffix(".poll-holds.json").read_text())
+    state = json.loads(state_path.read_text())
     entry = state["tasks"][f"{agent['session_id']}/{agent['agent_id']}/bench-hold#-"]
     assert entry["path"] == str(running)
     assert entry["last_size"] == running.stat().st_size
@@ -1154,11 +1182,11 @@ def test_smart_routing_claude_hold_background_poll_hook(live_session):
     controls.write_text(
         json.dumps({"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"})
     )
-    ungated_state = controls.with_suffix(".poll-holds.json").read_text()
+    ungated_state = state_path.read_text()
     off_started = time.monotonic()
     off = run_poll(still_running, {**agent, **poll, "agent_id": "agent-still"}, timeout=45)
     off_elapsed = time.monotonic() - off_started
     assert off.returncode == 0, off
     assert off.stdout == "" and off.stderr == "", off
     assert off_elapsed < 20, off_elapsed
-    assert controls.with_suffix(".poll-holds.json").read_text() == ungated_state
+    assert state_path.read_text() == ungated_state

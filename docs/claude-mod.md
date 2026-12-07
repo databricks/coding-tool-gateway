@@ -199,22 +199,41 @@ response and plain-text notice.
 Routed launches install two managed settings hooks alongside that mod under the same
 `claude-router-hook` marker: a `PreToolUse` hold for `TaskOutput|BashOutput|Read|Bash`
 and a matching `PostToolUse` recorder that runs in the background (`async: true`), so
-only the hold hook can add latency. Inside a subagent, a poll of a *running* background
-task — a task-id poll, a read of the session's background-task output file `…/<session>/tasks/<id>.output`, or a Bash
-command built only from sleeps and `cat`/`tail`/`head`/`wc` of that path — is held in
-the hook process until the task exits, the file changes past `min_hold` (60 s), or a
-540 s ceiling, and then continues with its input unchanged. The first poll of a task is
-never held, a finished task's output passes at once even past the backstop below, and
-the poll key carries the read window or command, so paging through a running task's
-output is never held — only re-reading the same slice is. The recorder counts
-consecutive byte-identical poll results (timestamps and durations stripped) and total
-poll turns per subagent; after 20 identical results or 300 poll turns the next poll of
-a running task is denied with a reason pointing at the completion notification. A
-task-id poll whose output file cannot be resolved is never denied, since its status is
-unknown. Both hooks fail open on any error, unknown shape, or root-session call; a session
-that turns smart routing off through its controls, or whose controls become unreadable,
-stops holding immediately; and the hold ceiling
-stays below the hold hook's 600 s timeout, so a stalled hook can never gate a tool call.
+only the hold hook can add latency.
+
+The hold hook runs before every `Read` and `Bash` call in a routed session, root session
+included, so it has a fixed cost on each of those calls. Measured on a development install
+over six runs, one hook invocation takes 285-354 ms, and about 230 ms of that is importing
+the `ug` CLI; the poll check itself is a few milliseconds. Calls that are not a poll of a
+running task are allowed at once after that check.
+
+Inside a subagent, a poll of a *running* background task is held in the hook process
+until the task exits, the file changes past `min_hold` (60 s), or a 540 s ceiling, and
+then continues with its input unchanged. A poll is one of:
+
+- a `TaskOutput` call with `block: false` (a blocking `TaskOutput`, the default, waits
+  inside the tool call and is never held or counted);
+- a `BashOutput` call;
+- a read of the session's background-task output file `…/<session>/tasks/<id>.output`;
+- a Bash command built only from sleeps and `cat`/`tail`/`head`/`wc` of that path.
+
+The first poll of a task is never held, and a finished task's output passes at once even
+past the backstop below. The poll key carries the read window or command, so paging
+through a running task's output is never held; only re-reading the same slice is.
+
+The recorder runs after each completed poll and counts consecutive byte-identical poll
+results (timestamps and durations stripped) and total poll turns per subagent. A denied
+call skips `PostToolUse`, so it is not counted. After 20 identical results or 300 poll
+turns, the next poll of a running task is denied with a reason pointing at the completion
+notification. Reading a finished task's output clears that subagent's counters, so the
+denial lasts until the subagent reads a completed task, which is what the completion
+notification leads it to do. A task-id poll whose output file cannot be resolved is never
+denied, since its status is unknown.
+
+Both hooks fail open on any error, unknown shape, or root-session call. A session that
+turns smart routing off through its controls, or whose controls become unreadable, stops
+holding immediately. The hold ceiling stays below the hold hook's 600 s timeout, so a
+stalled hook can never gate a tool call.
 
 `constants.ts` holds the values the mod shares with UG's CLI and the gateway: the recipe
 body field, the disabled recipe, the CLI module, agent, and routing flags, and the
