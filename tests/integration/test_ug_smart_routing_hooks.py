@@ -1101,10 +1101,18 @@ def test_smart_routing_claude_hold_background_poll_hook(session):
     agent = {"session_id": "hold-journey", "agent_id": "agent-hold"}
     poll = {"tool_name": "Read"}
 
+    # The installed hook commands run the installed interpreter on the poll module.
+    shebang = session.binary.read_bytes().split(b"\n", 1)[0]
+    assert shebang.startswith(b"#!"), shebang
+    interpreter = Path(shebang[2:].decode().strip())
+
     def hook(event: str, payload: dict, timeout: int = 60):
         return session.run(
+            "-m",
+            "ucode.smart_routing.claude_poll_hold",
             "claude-router-hook",
             event,
+            binary=interpreter,
             input_text=json.dumps(payload),
             timeout=timeout,
         )

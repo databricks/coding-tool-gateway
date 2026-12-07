@@ -28,6 +28,7 @@ import json
 import os
 import re
 import shlex
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -154,9 +155,18 @@ def _is_positive_number(value: str) -> bool:
         return False
 
 
+def _is_follow_flag(token: str) -> bool:
+    """``-f``, ``-F``, ``--follow[=…]``, or a short-option cluster carrying either."""
+    if token.startswith("--"):
+        return token.startswith("--follow")
+    return token.startswith("-") and ("f" in token[1:] or "F" in token[1:])
+
+
 def _read_command_path(tokens: list[str], session_id: str) -> Path | None:
     """The task output path in a ``cat``/``tail``/``head``/``wc`` command, else None."""
-    if not tokens or tokens[0] not in _READ_COMMANDS or "-f" in tokens:
+    if not tokens or tokens[0] not in _READ_COMMANDS:
+        return None
+    if any(_is_follow_flag(token) for token in tokens[1:]):
         # `tail -f` blocks inside the tool call; it is waiting, not polling.
         return None
     operands = [token for token in tokens[1:] if not token.startswith("-")]
@@ -168,8 +178,8 @@ def _read_command_path(tokens: list[str], session_id: str) -> Path | None:
     return _task_output_path(paths[0], session_id)
 
 
-def _bash_poll_path(command: object, session_id: str) -> Path | None:
-    """The polled task path in a Bash command built only from sleeps and task reads."""
+def _bash_poll(command: object, session_id: str) -> tuple[Path, str] | None:
+    """The polled task path and its read commands, for a Bash command of only sleeps and task reads."""
     if not isinstance(command, str) or not command.strip():
         return None
     # Windows task paths arrive with backslashes, which shlex would eat as
@@ -177,6 +187,7 @@ def _bash_poll_path(command: object, session_id: str) -> Path | None:
     # never contain a backslash, so this cannot manufacture a match there.
     command = command.replace("\\", "/")
     path: Path | None = None
+    reads: list[str] = []
     for segment in _SEGMENT_SPLIT.split(command):
         if not segment.strip():
             continue
@@ -192,7 +203,8 @@ def _bash_poll_path(command: object, session_id: str) -> Path | None:
         if path is not None and path != segment_path:
             return None
         path = segment_path
-    return path
+        reads.append(segment.strip())
+    return (path, "; ".join(reads)) if path is not None else None
 
 
 def match_poll(
@@ -227,11 +239,11 @@ def match_poll(
         view = f"{offset if type(offset) is int else ''}-{limit if type(limit) is int else ''}"
         return (f"{path.stem}#{view}", path)
     if name == "bash":
-        command = tool_input.get("command")
-        path = _bash_poll_path(command, session_id)
-        if path is None:
+        poll = _bash_poll(tool_input.get("command"), session_id)
+        if poll is None:
             return None
-        return (f"{path.stem}#{command}", path)
+        path, reads = poll
+        return (f"{path.stem}#{reads}", path)
     return None
 
 
@@ -358,6 +370,11 @@ def _decide(
         agent.get("identical", 0) >= IDENTICAL_DENY_THRESHOLD
         or agent.get("poll_turns", 0) >= POLL_TURN_LIMIT
     ):
+        # Denials wait out the hold ceiling first: an instant denial would let a
+        # looping subagent make model calls faster than the hold it replaces.
+        _wait(path, baseline=None, min_deadline=0.0, now=now, sleep=sleep)
+        if _task_done(path) or not _session_routing_enabled():
+            return None
         return deny_output()
     key = _task_key(session_id, agent_id, poll_key)
     prior = state.get("tasks", {}).get(key)
@@ -389,7 +406,23 @@ def _hold(prior: dict | None, path: Path, *, now: Clock, sleep: Callable[[float]
     baseline = (prior.get("last_size"), prior.get("last_mtime"))
     if not isinstance(last_release, (int, float)) or not isinstance(baseline[0], int):
         return
-    min_deadline = last_release + MIN_HOLD_SECONDS
+    _wait(
+        path, baseline=baseline, min_deadline=last_release + MIN_HOLD_SECONDS, now=now, sleep=sleep
+    )
+
+
+def _wait(
+    path: Path,
+    *,
+    baseline: tuple | None,
+    min_deadline: float,
+    now: Clock,
+    sleep: Callable[[float], None],
+) -> None:
+    """Sleep until the task exits, or until its output changes after ``min_deadline``, within the ceiling.
+
+    A ``None`` baseline never releases early, so the call waits the full ceiling.
+    """
     started = now()
     while True:
         if _task_done(path) or not _session_routing_enabled():
@@ -397,7 +430,7 @@ def _hold(prior: dict | None, path: Path, *, now: Clock, sleep: Callable[[float]
         current = _stat(path)
         if current is None:
             return
-        if current != baseline and now() >= min_deadline:
+        if baseline is not None and current != baseline and now() >= min_deadline:
             return
         if now() - started >= MAX_HOLD_SECONDS:
             return
@@ -448,3 +481,49 @@ def _result_digest(tool_response: object) -> str | None:
     canonical = _TIMESTAMP_TEXT.sub("", canonical)
     canonical = _DURATION_TEXT.sub("", canonical)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _routing_gate_open() -> bool:
+    """Whether the session's controls enable routing, the same gate the ug CLI applies."""
+    from ucode.constants import AGENT_CLAUDE
+    from ucode.smart_routing.session_env import effective_environment
+    from ucode.smart_routing.v2 import smart_routing_enabled
+
+    environment = effective_environment(agent=AGENT_CLAUDE)
+    return smart_routing_enabled(environment, default=False, agent=AGENT_CLAUDE)
+
+
+def main(argv: list[str]) -> None:
+    """Run one installed poll hook; its event is the last argument.
+
+    Hooks run this module directly rather than through the ug CLI, whose import
+    costs far more than a tool call should wait. Any call that is not a subagent
+    poll exits before the routing gate loads.
+    """
+    event = argv[-1] if argv else ""
+    if event not in (HOLD_EVENT, RECORD_EVENT):
+        return
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return
+    if not isinstance(payload, dict):
+        return
+    agent_id = payload.get("agent_id")
+    session_id = payload.get("session_id")
+    if not isinstance(agent_id, str) or not agent_id or not isinstance(session_id, str):
+        return
+    if match_poll(payload.get("tool_name"), payload.get("tool_input"), session_id) is None:
+        return
+    if not _routing_gate_open():
+        return
+    if event == HOLD_EVENT:
+        output = decide(payload)
+        if output is not None:
+            sys.stdout.write(json.dumps(output))
+    else:
+        record(payload)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

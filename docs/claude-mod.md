@@ -202,10 +202,10 @@ and a matching `PostToolUse` recorder that runs in the background (`async: true`
 only the hold hook can add latency.
 
 The hold hook runs before every `Read` and `Bash` call in a routed session, root session
-included, so it has a fixed cost on each of those calls. Measured on a development install
-over six runs, one hook invocation takes 285-354 ms, and about 230 ms of that is importing
-the `ug` CLI; the poll check itself is a few milliseconds. Calls that are not a poll of a
-running task are allowed at once after that check.
+included. It runs the poll module directly rather than the `ug` CLI, whose import alone took
+285-354 ms per call. On a development install, measured over six runs, a call that is not a
+subagent poll now costs 43-57 ms in the hook, and a subagent poll of a finished task costs
+about 200 ms because it also loads the routing gate.
 
 Inside a subagent, a poll of a *running* background task is held in the hook process
 until the task exits, the file changes past `min_hold` (60 s), or a 540 s ceiling, and
@@ -224,10 +224,11 @@ through a running task's output is never held; only re-reading the same slice is
 The recorder runs after each completed poll and counts consecutive byte-identical poll
 results (timestamps and durations stripped) and total poll turns per subagent. A denied
 call skips `PostToolUse`, so it is not counted. After 20 identical results or 300 poll
-turns, the next poll of a running task is denied with a reason pointing at the completion
-notification. Reading a finished task's output clears that subagent's counters, so the
-denial lasts until the subagent reads a completed task, which is what the completion
-notification leads it to do. A task-id poll whose output file cannot be resolved is never
+turns, the next poll of a running task is held for the hold ceiling and then denied with a
+reason pointing at the completion notification, so a denied loop is paced like held polls.
+Reading a finished task's output clears that subagent's counters, so the denial lasts until
+the subagent reads a completed task, which is what the completion notification leads it to
+do. A task-id poll whose output file cannot be resolved is never
 denied, since its status is unknown.
 
 Both hooks fail open on any error, unknown shape, or root-session call. A session that

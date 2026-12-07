@@ -10,6 +10,7 @@ re-reading a running background task's output every few seconds.
 from __future__ import annotations
 
 import shlex
+import sys
 
 from ucode.databricks import build_auth_token_argv
 from ucode.smart_routing import claude_poll_hold, hooks
@@ -55,9 +56,8 @@ def sync_first_prompt_hook(doc: dict, executable: str) -> None:
 def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
     session_argv = routing_hook_argv(state, "session-start")
     subagent_argv = routing_hook_argv(state, "record-subagent")
-    hold_argv = routing_hook_argv(state, claude_poll_hold.HOLD_EVENT)
-    poll_record_argv = routing_hook_argv(state, claude_poll_hold.RECORD_EVENT)
-    recorder = _routing_command_hook(poll_record_argv)
+    hold_argv = _poll_hook_argv(claude_poll_hold.HOLD_EVENT)
+    recorder = _routing_command_hook(_poll_hook_argv(claude_poll_hold.RECORD_EVENT))
     # The recorder only writes state, so it runs in the background: a tool call
     # never waits on it. The hold hook must block, and exits fast for any call
     # that is not a subagent's poll of a running task.
@@ -89,6 +89,15 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
             }
         ],
     }
+
+
+def _poll_hook_argv(event: str) -> list[str]:
+    """The poll hook command: the hold module run directly, not through the ug CLI.
+
+    Every Read and Bash call in a routed session runs this hook, and importing the
+    CLI costs most of a second per call, so the hook starts only the module.
+    """
+    return [sys.executable, "-m", claude_poll_hold.__name__, ROUTING_HOOK_COMMAND_MARKER, event]
 
 
 def routing_hook_argv(state: dict, event: str) -> list[str]:

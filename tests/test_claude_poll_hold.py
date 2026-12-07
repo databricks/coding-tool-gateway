@@ -10,16 +10,15 @@ from __future__ import annotations
 import builtins
 import json
 import os
+import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
-from ucode.cli import app
 from ucode.smart_routing import claude_hooks
 from ucode.smart_routing import claude_poll_hold as hold
-
-runner = CliRunner()
 
 FIXTURES = Path(__file__).parent / "fixtures" / "poll_hold"
 SESSION_ID = "session-1"
@@ -261,23 +260,23 @@ def test_changed_output_releases_at_min_hold(tmp_path):
         (
             "Bash",
             {"command": "sleep 3 && tail -n 20 /tmp/harness/session-1/tasks/bench1.output"},
-            "bench1#sleep 3 && tail -n 20 /tmp/harness/session-1/tasks/bench1.output",
+            "bench1#tail -n 20 /tmp/harness/session-1/tasks/bench1.output",
         ),
         (
             "Bash",
             {"command": "sleep 3; cat /tmp/harness/session-1/tasks/bench1.output"},
-            "bench1#sleep 3; cat /tmp/harness/session-1/tasks/bench1.output",
+            "bench1#cat /tmp/harness/session-1/tasks/bench1.output",
         ),
         (
             "Bash",
             {"command": "sleep 2 && sleep 4 && cat /tmp/harness/session-1/tasks/bench1.output"},
-            "bench1#sleep 2 && sleep 4 && cat /tmp/harness/session-1/tasks/bench1.output",
+            "bench1#cat /tmp/harness/session-1/tasks/bench1.output",
         ),
         (
             "Bash",
             # Windows harness paths arrive with backslashes, which shlex eats as escapes.
             {"command": "sleep 3 && tail -n 20 C:\\harness\\session-1\\tasks\\bench1.output"},
-            "bench1#sleep 3 && tail -n 20 C:\\harness\\session-1\\tasks\\bench1.output",
+            "bench1#tail -n 20 C:/harness/session-1/tasks/bench1.output",
         ),
     ],
 )
@@ -313,6 +312,11 @@ def test_poll_matcher_recognises_every_shape(tool_name, tool_input, expected_key
         ("Bash", {"command": "sleep 3"}),
         ("Read", {"file_path": "src/app/parser.py"}),
         ("TaskOutput", {}),
+        ("Bash", {"command": "tail -F /tmp/harness/session-1/tasks/bench1.output"}),
+        ("Bash", {"command": "tail --follow /tmp/harness/session-1/tasks/bench1.output"}),
+        ("Bash", {"command": "tail --follow=name /tmp/harness/session-1/tasks/bench1.output"}),
+        ("Bash", {"command": "tail -fn 20 /tmp/harness/session-1/tasks/bench1.output"}),
+        ("Bash", {"command": "tail -n 20 -F /tmp/harness/session-1/tasks/bench1.output"}),
         # A blocking TaskOutput waits inside the tool call; only block=false polls.
         ("TaskOutput", {"task_id": "bench1"}),
         ("TaskOutput", {"task_id": "bench1", "block": True}),
@@ -321,6 +325,24 @@ def test_poll_matcher_recognises_every_shape(tool_name, tool_input, expected_key
 )
 def test_poll_matcher_ignores_calls_that_do_other_work(tool_name, tool_input):
     assert hold.match_poll(tool_name, tool_input, SESSION_ID) is None
+
+
+def test_sleeps_before_a_read_do_not_change_the_poll_key():
+    # Each sleep before the same read is a new delay, not a new poll, so the
+    # sleep lengths must not split one poll into first reads.
+    first = hold.match_poll(
+        "Bash",
+        {"command": "sleep 30 && tail -n 5 /tmp/harness/session-1/tasks/bench1.output"},
+        SESSION_ID,
+    )
+    second = hold.match_poll(
+        "Bash",
+        {"command": "sleep 60 && tail -n 5 /tmp/harness/session-1/tasks/bench1.output"},
+        SESSION_ID,
+    )
+
+    assert first is not None and second is not None
+    assert first[0] == second[0]
 
 
 def test_windows_style_backslash_paths_still_hold(tmp_path):
@@ -794,10 +816,11 @@ def test_backstop_denies_past_the_threshold_not_before(tmp_path, identical, poll
     if denies:
         assert output == hold.deny_output()
         assert output["hookSpecificOutput"]["permissionDecisionReason"] == hold.DENY_REASON
+        # A denial waits out the hold ceiling, so a denied loop is paced like held polls.
+        assert clock.slept >= hold.MAX_HOLD_SECONDS
     else:
         assert output is None
-    # The deny arrives before any hold.
-    assert clock.slept == 0
+        assert clock.slept == 0
 
 
 def test_differing_result_resets_the_identical_counter(tmp_path):
@@ -968,144 +991,72 @@ def test_routing_off_launch_installs_no_hold_hook():
     assert hold.HOLD_EVENT not in json.dumps(doc)
 
 
-def test_hook_command_line_and_timeout_match_the_cli_handler(tmp_path, monkeypatch):
-    argv = claude_hooks.routing_hook_argv({"workspace": "https://example.com"}, hold.HOLD_EVENT)
-    assert argv[1:] == ["claude-router-hook", hold.HOLD_EVENT]
+def _installed_hook(event: str) -> list[str]:
+    """The argv the installed settings run for one poll event."""
+    groups = claude_hooks._routing_hook_groups({"workspace": "https://example.com"})
+    if event == hold.HOLD_EVENT:
+        handler = groups["PreToolUse"][0]["hooks"][0]
+    else:
+        handler = groups["PostToolUse"][0]["hooks"][0]
+    return shlex.split(handler["command"])
 
+
+def test_installed_hook_commands_run_the_poll_entrypoint(tmp_path):
     controls = tmp_path / "env.json"
     controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_V2": "1"}), encoding="utf-8")
-    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+    hold_argv = _installed_hook(hold.HOLD_EVENT)
+    record_argv = _installed_hook(hold.RECORD_EVENT)
 
-    # The installed handler carries the documented hold timeout.
+    # The hooks run this interpreter on the module, with the marker that sync and
+    # removal match on, and the hold timeout the settings declare.
+    assert hold_argv == [
+        sys.executable,
+        "-m",
+        "ucode.smart_routing.claude_poll_hold",
+        "claude-router-hook",
+        hold.HOLD_EVENT,
+    ]
+    assert record_argv[-1] == hold.RECORD_EVENT
     groups = claude_hooks._routing_hook_groups({"workspace": "https://example.com"})
-    installed = groups["PreToolUse"][0]["hooks"][0]
-    assert installed["timeout"] == hold.HOOK_TIMEOUT_SECONDS
-    assert "statusMessage" not in installed
+    assert groups["PreToolUse"][0]["hooks"][0]["timeout"] == hold.HOOK_TIMEOUT_SECONDS
+
+    env = {**os.environ, "UCODE_SESSION_ENV_FILE": str(controls)}
+
+    def run(argv: list[str], payload: dict) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            argv,
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+            check=True,
+        )
 
     tasks = tmp_path / SESSION_ID / "tasks"
     tasks.mkdir(parents=True)
-    task = tasks / "bench1.output"
-    task.write_text("build finished\n\n[exited with code 0]\n", encoding="utf-8")
+    finished = tasks / "bench1.output"
+    finished.write_text("build finished\n\n[exited with code 0]\n", encoding="utf-8")
 
-    # A poll of a finished task passes through the real CLI silently.
-    result = runner.invoke(
-        app,
-        argv[1:],
-        input=json.dumps(
-            {
-                "session_id": SESSION_ID,
-                "agent_id": AGENT_ID,
-                "tool_name": "Read",
-                "tool_input": {"file_path": str(task)},
-            }
+    # A poll of a finished task passes through the installed command silently.
+    done = run(hold_argv, _payload(finished))
+    assert done.stdout == "" and done.stderr == ""
+
+    # The completed read is recorded through the installed recorder command.
+    running = tasks / "bench2.output"
+    running.write_text("build step 1\n", encoding="utf-8")
+    recorded = run(
+        record_argv,
+        _payload(
+            running,
+            hook_event_name="PostToolUse",
+            tool_response={"stdout": "build step 1"},
         ),
     )
-    assert result.exit_code == 0, result.output
-    assert result.output == ""
-
-    # The recorder accepts its own command line and counts a completed poll of a
-    # running task in the backstop state.
-    record_argv = claude_hooks.routing_hook_argv(
-        {"workspace": "https://example.com"}, hold.RECORD_EVENT
-    )
-    assert record_argv[1:] == ["claude-router-hook", hold.RECORD_EVENT]
-    running_for_record = tasks / "bench3.output"
-    running_for_record.write_text("build step 1\n", encoding="utf-8")
-    result = runner.invoke(
-        app,
-        record_argv[1:],
-        input=json.dumps(
-            {
-                "session_id": SESSION_ID,
-                "agent_id": AGENT_ID,
-                "tool_name": "Read",
-                "tool_input": {"file_path": str(running_for_record)},
-                "tool_response": {"stdout": "build step 1"},
-            }
-        ),
-    )
-    assert result.exit_code == 0, result.output
-    assert result.output == ""
+    assert recorded.stdout == "" and recorded.stderr == ""
     agent = _read_state(hold.hold_state_path(controls))["agents"][f"{SESSION_ID}/{AGENT_ID}"]
     assert agent["poll_turns"] == 1
     assert agent["identical"] == 1
-
-    # A tripped backstop denies a running task's poll through the same CLI
-    # surface; the finished task's read above stays allowed either way.
-    running = tasks / "bench2.output"
-    running.write_text("build step 1\n", encoding="utf-8")
-    state_path = hold.hold_state_path(controls)
-    state = _read_state(state_path)
-    state["agents"][f"{SESSION_ID}/{AGENT_ID}"]["identical"] = hold.IDENTICAL_DENY_THRESHOLD
-    state_path.write_text(json.dumps(state), encoding="utf-8")
-    result = runner.invoke(
-        app,
-        argv[1:],
-        input=json.dumps(
-            {
-                "session_id": SESSION_ID,
-                "agent_id": AGENT_ID,
-                "tool_name": "Read",
-                "tool_input": {"file_path": str(running)},
-            }
-        ),
-    )
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.output) == hold.deny_output()
-
-
-def test_session_controls_off_stop_holds_through_the_cli(tmp_path, monkeypatch):
-    argv = claude_hooks.routing_hook_argv({"workspace": "https://example.com"}, hold.HOLD_EVENT)
-    argv = argv[1:]
-    tasks = tmp_path / SESSION_ID / "tasks"
-    tasks.mkdir(parents=True)
-    running = tasks / "bench1.output"
-    running.write_text("build step 1\n", encoding="utf-8")
-    controls = tmp_path / "env.json"
-    controls.write_text(
-        json.dumps({"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
-    # A released poll exists, so an ungated hold would release on the changed
-    # file and rewrite the state; turning routing off must leave it untouched.
-    running.write_text("build step 1\nbuild step 2\n", encoding="utf-8")
-    state_path = hold.hold_state_path(controls)
-    state_path.write_text(
-        json.dumps(
-            {
-                "tasks": {
-                    f"{SESSION_ID}/{AGENT_ID}/bench1#-": {
-                        "last_release": 0.0,
-                        "last_size": 13,
-                        "last_mtime": 1.0,
-                        "path": str(running),
-                    }
-                },
-                "agents": {},
-                "task_dirs": {},
-            }
-        ),
-        encoding="utf-8",
-    )
-    before = state_path.read_text(encoding="utf-8")
-
-    result = runner.invoke(
-        app,
-        argv,
-        input=json.dumps(
-            {
-                "session_id": SESSION_ID,
-                "agent_id": AGENT_ID,
-                "tool_name": "Read",
-                "tool_input": {"file_path": str(running)},
-            }
-        ),
-    )
-
-    assert result.exit_code == 0, result.output
-    assert result.output == ""
-    assert state_path.read_text(encoding="utf-8") == before
 
 
 # --- Regression replay -------------------------------------------------------
