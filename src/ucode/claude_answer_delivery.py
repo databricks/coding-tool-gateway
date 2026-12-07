@@ -482,7 +482,10 @@ def _stream_live(stdout: IO[bytes], captured: IO[bytes]) -> int:
                 else:
                     _emit(event)
                     emitted += 1
-            except BrokenPipeError:
+            except OSError as exc:
+                # Windows reports a closed pipe as EINVAL, as _write_stdin also handles.
+                if not isinstance(exc, BrokenPipeError) and exc.errno != errno.EINVAL:
+                    raise
                 # The reader is gone; keep capturing so the child runs to completion and is reaped.
                 parsing = False
                 break
@@ -584,11 +587,12 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
         if output_format == "stream-json":
             if emitted:
                 # A released root text that delivery then rewrote, as when a rejected result
-                # replaces its text, is emitted again so the stream carries the delivered text.
+                # replaces its text, is emitted again carrying the receipt, so consumers can
+                # tell the replacement from a new message.
                 released = [json.loads(line) for line in transcript.splitlines() if line.strip()]
                 for event, original in zip(events[:emitted], released[:emitted], strict=True):
                     if event != original:
-                        _emit(event)
+                        _emit({**event, "ug_answer_delivery": {**receipts[0], "replaces": True}})
             for event in events[emitted:]:
                 _emit(event)
         elif output_format == "json":

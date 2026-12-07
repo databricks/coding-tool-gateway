@@ -652,9 +652,15 @@ def test_rejected_selection_emits_remaining_events_from_the_returned_list(tmp_pa
     out_lines = [json.loads(line) for line in capfd.readouterr().out.splitlines()]
     assert rc == 1
     assert out_lines[:3] == events[:3]
-    # The released draft is emitted again, rewritten to carry the rejection.
-    assert out_lines[3] == rewritten[1] and out_lines[3] != events[1]
-    assert "Answer delivery rejected" in json.dumps(out_lines[3])
+    # The released draft is emitted again, rewritten to carry the rejection and marked as a
+    # replacement of the event already emitted.
+    replacement = out_lines[3]
+    assert replacement.pop("ug_answer_delivery") == {
+        **out_lines[-1]["ug_answer_delivery"],
+        "replaces": True,
+    }
+    assert replacement == rewritten[1] and replacement != events[1]
+    assert "Answer delivery rejected" in json.dumps(replacement)
     assert len(out_lines) == 5
     assert out_lines[-1]["is_error"] is True and out_lines[-1]["errors"] == rewritten[-1]["errors"]
     assert out_lines[-1]["ug_answer_delivery"]["status"] == "rejected"
@@ -701,10 +707,15 @@ def test_stdin_write_error_fails_the_launch(tmp_path, monkeypatch):
     assert failure.value.errno == errno.EIO
 
 
-def test_broken_stdout_keeps_draining_so_the_child_finishes(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "closed",
+    [BrokenPipeError(), OSError(errno.EINVAL, "Invalid argument")],
+    ids=["broken-pipe", "windows-einval"],
+)
+def test_broken_stdout_keeps_draining_so_the_child_finishes(tmp_path, monkeypatch, closed):
     class _BrokenStdout:
         def write(self, text):
-            raise BrokenPipeError
+            raise closed
 
         def flush(self):
             pass
@@ -724,7 +735,7 @@ def test_broken_stdout_keeps_draining_so_the_child_finishes(tmp_path, monkeypatc
         "sys.stdout.flush()\n"
         f"Path({str(done)!r}).touch()\n"
     )
-    with pytest.raises(BrokenPipeError):
+    with pytest.raises(type(closed)):
         output.run(
             [sys.executable, "-c", script, str(plan), "--output-format", "stream-json"],
             session_path=tmp_path / "env.json",
