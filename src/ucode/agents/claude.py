@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,6 +46,7 @@ from ucode.constants import (
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
     SMART_ROUTER_RECIPE_HEADER,
+    UG_CLAUDE_ENTRYPOINT_ENV_VAR,
     UG_CLAUDE_SERVER_SIDE_WEB_SEARCH_ENV_VAR,
     UG_HEADERS_ENV_VAR,
 )
@@ -145,7 +146,7 @@ from ucode.state import (
     save_state,
 )
 from ucode.string_utils import model_picker_label
-from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.telemetry import ENTRYPOINT_VALUE_RE, agent_version, ucode_user_agent, ug_version
 from ucode.ug_headers import published_agent_config_headers_warning
 from ucode.ui import print_note, print_success, print_warning
 from ucode.workspace import (
@@ -3512,6 +3513,38 @@ def _configure_gpt_cache_boundary(state: dict) -> None:
     )
 
 
+def claude_entrypoint(
+    tool_args: Sequence[str], environ: Mapping[str, str], *, stdout_is_tty: bool
+) -> str | None:
+    """The ``CLAUDE_CODE_ENTRYPOINT`` value Claude Code will settle on for this launch.
+
+    Mirrors Claude Code's own resolution (2.1.325): an inherited value wins, except that ``cli``
+    in a non-interactive run becomes ``sdk-cli`` and ``local_agent`` is renamed ``local-agent``;
+    otherwise ``mcp serve`` is ``mcp``, ``CLAUDE_CODE_ACTION`` is ``claude-code-github-action``,
+    and a run is non-interactive (``sdk-cli``) with ``-p``/``--print``, ``--init-only``,
+    ``--sdk-url`` or a piped stdout, else ``cli``. None when the value isn't a valid token.
+    """
+    args = list(tool_args)
+    args = args[: args.index("--")] if "--" in args else args
+    non_interactive = (
+        not stdout_is_tty
+        or any(arg in ("-p", "--print", "--init-only") for arg in args)
+        or any(arg.startswith("--sdk-url") for arg in args)
+    )
+    inherited = environ.get("CLAUDE_CODE_ENTRYPOINT")
+    if inherited:
+        entrypoint = "local-agent" if inherited == "local_agent" else inherited
+        if entrypoint == "cli" and non_interactive:
+            entrypoint = "sdk-cli"
+    elif "mcp" in args and args[args.index("mcp") + 1 : args.index("mcp") + 2] == ["serve"]:
+        entrypoint = "mcp"
+    elif environ.get("CLAUDE_CODE_ACTION", "").lower() in ("1", "true"):
+        entrypoint = "claude-code-github-action"
+    else:
+        entrypoint = "sdk-cli" if non_interactive else "cli"
+    return entrypoint if ENTRYPOINT_VALUE_RE.fullmatch(entrypoint) else None
+
+
 def launch(
     state: dict,
     tool_args: list[str],
@@ -3519,6 +3552,12 @@ def launch(
     options: LaunchOptions,
 ) -> None:
     tool_args = _external_web_search_args(state, tool_args)
+    # Per launch, so never in the persisted User-Agent: the Claude header mod adds it to each request.
+    entrypoint = claude_entrypoint(tool_args, os.environ, stdout_is_tty=sys.stdout.isatty())
+    if entrypoint:
+        os.environ[UG_CLAUDE_ENTRYPOINT_ENV_VAR] = entrypoint
+    else:
+        os.environ.pop(UG_CLAUDE_ENTRYPOINT_ENV_VAR, None)
     workspace = state.get("workspace")
     ensure_hooks_modules_gate()
     _warn_if_launch_headers_dropped()

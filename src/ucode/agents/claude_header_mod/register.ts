@@ -32,13 +32,32 @@ export function headerLines(base: string | undefined, extra: string | undefined)
   return merged.length === lines.length ? undefined : merged.join('\n');
 }
 
+// Adds `entrypoint/<value>` to the ucode User-Agent, after its agent tokens and before the platform
+// comment, so the gateway can tell interactive from headless use. The entrypoint is per launch, so
+// ug passes it in `UG_CLAUDE_ENTRYPOINT` instead of persisting it in the managed User-Agent.
+// A User-Agent that isn't ucode's, or already has the token, is left alone.
+export function withEntrypoint(base: string | undefined, entrypoint: string | undefined): string | undefined {
+  if (base === undefined || entrypoint === undefined || !/^[A-Za-z0-9._-]+$/.test(entrypoint)) return undefined;
+  let changed = false;
+  const lines = base.split(/\r?\n/).map((line) => {
+    const colon = line.indexOf(':');
+    const value = line.slice(colon + 1).trim();
+    if (colon <= 0 || line.slice(0, colon).trim().toLowerCase() !== 'user-agent' ||
+        !value.startsWith('ucode/') || /(^| )entrypoint\//.test(value)) return line;
+    changed = true;
+    const comment = /^(.*?)( \([^()]*\))$/.exec(value);
+    const token = `entrypoint/${entrypoint}`;
+    return `${line.slice(0, colon + 1)} ${comment ? `${comment[1]} ${token}${comment[2]}` : `${value} ${token}`}`;
+  });
+  return changed ? lines.join('\n') : undefined;
+}
+
 async function apply($: EngineInterface): Promise<void> {
   // Claude's capability scanner requires literal environment-variable names.
-  const merged = headerLines(
-    await $.env.get('ANTHROPIC_CUSTOM_HEADERS'),
-    await $.env.get('UG_HEADERS'),
-  );
-  if (merged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', merged);
+  const current = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
+  const merged = headerLines(current, await $.env.get('UG_HEADERS')) ?? current;
+  const tagged = withEntrypoint(merged, await $.env.get('UG_CLAUDE_ENTRYPOINT')) ?? merged;
+  if (tagged !== current) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged as string);
 }
 
 async function routingEnabled($: EngineInterface): Promise<boolean> {

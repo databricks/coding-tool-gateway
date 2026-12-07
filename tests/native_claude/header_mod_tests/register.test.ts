@@ -1,6 +1,6 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
-import { headerLines, preserveGptCacheBoundary, register } from '../hooks/register.ts';
+import { headerLines, preserveGptCacheBoundary, register, withEntrypoint } from '../hooks/register.ts';
 
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 
@@ -26,6 +26,30 @@ test('session start adds the launch headers after the managed ones', async ($, o
   expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(
     'x-databricks-use-coding-agent-mode: true\nx-databricks-traffic-id: testenv://liteswap/pod-1',
   );
+});
+
+test('session start adds the launch entrypoint to the ucode User-Agent, before the platform comment', async ($, on) => {
+  const env = setup(on, {
+    ANTHROPIC_CUSTOM_HEADERS: 'x-a: 1\nUser-Agent: ucode/0.2.1 claude/2.1.300 (macos 15.1; arm64)',
+    UG_CLAUDE_ENTRYPOINT: 'sdk-cli',
+  });
+
+  await $.session.start(start);
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(
+    'x-a: 1\nUser-Agent: ucode/0.2.1 claude/2.1.300 entrypoint/sdk-cli (macos 15.1; arm64)',
+  );
+});
+
+test('the entrypoint token is only added once, to a ucode User-Agent, with a valid value', () => {
+  const ua = 'User-Agent: ucode/0.2.1 claude/2.1.300 (linux ubuntu-24.04; x86_64; mdm)';
+  const tagged = withEntrypoint(ua, 'cli');
+  expect(tagged).toBe('User-Agent: ucode/0.2.1 claude/2.1.300 entrypoint/cli (linux ubuntu-24.04; x86_64; mdm)');
+  expect(withEntrypoint(tagged, 'sdk-cli')).toBeUndefined();
+  expect(withEntrypoint(ua, undefined)).toBeUndefined();
+  expect(withEntrypoint(ua, 'a b')).toBeUndefined();
+  expect(withEntrypoint('User-Agent: claude-cli/2.1 (external, cli)', 'cli')).toBeUndefined();
+  expect(withEntrypoint('user-agent: ucode/1 claude/2', 'cli')).toBe('user-agent: ucode/1 claude/2 entrypoint/cli');
 });
 
 test('a header already sent keeps its value, and reapplying changes nothing', () => {
