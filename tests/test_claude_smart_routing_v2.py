@@ -3694,6 +3694,15 @@ class TestInstalledSkillYield:
         assert orchestrator.installed_skill_active({"transcript_path": str(configured)}) is True
         assert orchestrator.installed_skill_active({"transcript_path": str(home_only)}) is False
 
+    def test_a_missed_session_lookup_keeps_the_hook_record(self, skill_session):
+        transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
+        assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is True
+        record = orchestrator.installed_skill_record_path(session_env.session_env_path())
+        # The mod's request names only the session; its transcript is not under this config.
+        spawn = {"session_id": "s1", "tool_name": "Agent", "tool_input": {"prompt": "do it"}}
+        assert orchestrator.installed_skill_active(spawn) is True
+        assert json.loads(record.read_text())["installed"] is True
+
     def test_native_mod_request_resolves_the_transcript_by_session_id(
         self, skill_session, monkeypatch
     ):

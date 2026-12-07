@@ -531,6 +531,25 @@ test('a record reset to not installed restores the orchestrator advice', { optio
   expect(await describe()).toContain('Delegate under the orchestrator.');
 });
 
+test('a step after the record changes refreshes the Agent description', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let installed = false;
+  let invalidations = 0;
+  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, session_id: 'session-1' }) : '{}' }));
+  on('ui.invalidate', { event: 'tool.describe' }, () => { invalidations += 1; return { value: undefined }; });
+  on('turn.step', async function* ($, e) {
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], usage: null };
+  });
+  const step = async (turnId: string) => { await $.turn.step({ turnId, index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next(); };
+  await step('before');
+  const before = invalidations;
+  installed = true;
+  await step('after');
+  expect(invalidations).toBe(before + 1);
+  await step('unchanged');
+  expect(invalidations).toBe(before + 1);
+});
+
 test('a removed installed-skill record restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
   setup(on);
   let present = true;

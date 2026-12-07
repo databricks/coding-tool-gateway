@@ -286,8 +286,8 @@ async function refreshRoutingLogsPane($: EngineInterface, options: PluginOptions
 async function installedSkillActive($: EngineInterface, options: PluginOptions): Promise<boolean> {
   const recordPath = options.installedSkillRecord as string | undefined;
   if (!recordPath) return false;
-  const sessionId = await $.session.id();
   try {
+    const sessionId = await $.session.id();
     const record = JSON.parse(await $.fs.read(recordPath));
     // A record from another session (after /clear or a resume) installs nothing here.
     return record?.installed === true && record?.session_id === sessionId;

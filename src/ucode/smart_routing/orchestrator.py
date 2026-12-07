@@ -305,8 +305,10 @@ def _activates_installed_skill(entry: object, cwd: str) -> bool:
 
 def _slash_command(entry: object) -> str | None:
     """The command a user slash invocation names, read from its message text."""
-    message = entry.get("message") if isinstance(entry, dict) else None
-    if not isinstance(message, dict) or entry.get("type") != "user":
+    if not isinstance(entry, dict) or entry.get("type") != "user":
+        return None
+    message = entry.get("message")
+    if not isinstance(message, dict):
         return None
     content = message.get("content")
     blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
@@ -426,8 +428,9 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
     Only bytes appended since the last call are read, and reading stops once a skill is
     found. A record is trusted only while its transcript keeps the same identity, is no
     shorter than the scanned offset, and belongs to this session; otherwise the transcript is
-    scanned from its start. When the transcript cannot be read or found, or the record cannot
-    be written, the answer is what the record on disk gives the native reader.
+    scanned from its start. When the transcript is not found, the record keeps its answer;
+    when it cannot be read, or the record cannot be written, the answer is what the record on
+    disk gives the native reader.
     """
     try:
         controls = session_env_path()
@@ -439,7 +442,8 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
         transcript = _session_transcript(payload.get("session_id"))
     session = _session_identity(payload, transcript)
     if transcript is None:
-        return _settle_skill_record(state_path, session)
+        # The lookup can miss (another config directory), so the record keeps its answer.
+        return _record_installs(_read_skill_state(state_path), session)
     cwd = payload.get("cwd")
     if not isinstance(cwd, str) or not cwd:
         cwd = os.getcwd()
@@ -491,20 +495,19 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         return None
     context = DISABLED_CONTEXT
     if enabled(agent=agent):
+        context = active_context(agent)
+        if context is None:
+            return None
         if agent == AGENT_CLAUDE and installed_skill_active(payload):
             context = INSTALLED_SKILL_CONTEXT
-        else:
-            context = active_context(agent)
-            if context is None:
-                return None
-            if agent == AGENT_CLAUDE:
-                marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
-                delivery = (
-                    claude_answer_delivery.AVAILABLE_CONTEXT
-                    if marker.is_file()
-                    else claude_answer_delivery.UNAVAILABLE_CONTEXT
-                )
-                context = f"{delivery}\n\n{context}"
+        elif agent == AGENT_CLAUDE:
+            marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
+            delivery = (
+                claude_answer_delivery.AVAILABLE_CONTEXT
+                if marker.is_file()
+                else claude_answer_delivery.UNAVAILABLE_CONTEXT
+            )
+            context = f"{delivery}\n\n{context}"
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
 
 

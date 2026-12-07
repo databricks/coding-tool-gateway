@@ -306,7 +306,7 @@ const attempted = new Set<string>()
 // Spawns the router refuses, by tool_use_id, with the agent that made the call. A stream rewrite
 // may route a call before tool.call sees it, so the refusal is kept here rather than returned
 // from routeCall. It lives as long as the call's `attempted` mark, which is what keeps a repeated
-// tool.call refused.
+// tool.call refused, until the turn of the agent that made the call ends.
 const denials = new Map<string, { reason: string; owner: string }>()
 // The reply each batch is drawn above.
 const anchors = new Map<string, string[]>()
@@ -321,16 +321,16 @@ const cards = { unplaced: [] as string[] }
 // An aborted turn draws no reply, so its calls must not reach a later turn. A turn that
 // merely ends, as when the reply waits on a background agent, keeps them.
 export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void {
-  if (!aborted) return
-  cards.unplaced = []
-  // Only refusals made by the aborted agent go, together with their attempted marks, so the
-  // call is routed again if it is retried.
+  // A refused spawn never ran, so nothing waits on it after its agent's turn. Only that
+  // agent's refusals go, together with their attempted marks, so a retry is routed again.
   const owner = agentId ?? ''
   for (const [id, denial] of denials) {
     if (denial.owner !== owner) continue
     denials.delete(id)
     attempted.delete(id)
   }
+  if (!aborted) return
+  cards.unplaced = []
 }
 
 // Route each call once without altering the input auto mode may have reviewed.
