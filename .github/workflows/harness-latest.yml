@@ -4,6 +4,19 @@ on:
   schedule:
     - cron: '0 22 * * 1-5'
   workflow_dispatch:
+    inputs:
+      desktop_only:
+        description: Run only the macOS Codex Desktop suite
+        type: boolean
+        default: false
+      dependency_preflight:
+        description: Check macOS package proxy access without installing dependencies
+        type: boolean
+        default: false
+      notify:
+        description: Send the result to Slack
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -18,7 +31,24 @@ env:
   PACKAGE_INDEX: https://pypi.org/simple
 
 jobs:
+  macos-dependency-preflight:
+    if: ${{ inputs.dependency_preflight }}
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check internal package proxy connectivity
+        shell: bash
+        run: |
+          failed=0
+          for url in https://pypi-proxy.cloud.databricks.com/simple/ https://npm-proxy.cloud.databricks.com/; do
+            if ! curl --head --fail --silent --show-error --connect-timeout 10 --max-time 20 "$url"; then
+              failed=1
+            fi
+          done
+          exit "$failed"
+
   resolve-versions:
+    if: ${{ !inputs.dependency_preflight }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     outputs:
@@ -59,27 +89,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - suite: cujs
-            runner: ubuntu-22.04
-          - suite: live
-            runner: ubuntu-22.04
-            marker: harness_latest and not managed_fixture
-          - suite: managed
-            runner: ubuntu-22.04
-            managed: true
-            # Names `advisory` so the runner's central exclusion keeps the
-            # quarantined Smart Router toggles in this suite.
-            marker: harness_latest and (managed_fixture or advisory)
-          # The newest VS Code and its bundled Copilot Chat, ahead of the pin in integration.yml.
-          - suite: vscode
-            runner: ubuntu-22.04
-            marker: harness_latest and vscode
-          # The newest ChatGPT desktop build from OpenAI's appcast, ahead of the pin in integration.yml.
-          - suite: desktop
-            runner: macos-latest
-            managed: true
-            marker: managed_fixture and macos_desktop and codex
+        include: >-
+          ${{ fromJSON(inputs.desktop_only &&
+          '[{"suite":"desktop","runner":"macos-latest","managed":true,"marker":"managed_fixture and macos_desktop and codex"}]' ||
+          '[{"suite":"cujs","runner":"ubuntu-22.04"},
+          {"suite":"live","runner":"ubuntu-22.04","marker":"harness_latest and not managed_fixture"},
+          {"suite":"managed","runner":"ubuntu-22.04","managed":true,"marker":"harness_latest and (managed_fixture or advisory)"},
+          {"suite":"vscode","runner":"ubuntu-22.04","marker":"harness_latest and vscode"},
+          {"suite":"desktop","runner":"macos-latest","managed":true,"marker":"managed_fixture and macos_desktop and codex"}]') }}
     env:
       CLAUDE_VERSION: ${{ needs.resolve-versions.outputs.claude }}
       CODEX_VERSION: ${{ needs.resolve-versions.outputs.codex }}
@@ -178,7 +195,7 @@ jobs:
 
   notify:
     needs: [resolve-versions, harness-latest]
-    if: ${{ always() && (needs.harness-latest.result == 'success' || needs.harness-latest.result == 'failure' || needs.resolve-versions.result == 'failure') }}
+    if: ${{ always() && !inputs.dependency_preflight && (github.event_name != 'workflow_dispatch' || inputs.notify) && (needs.harness-latest.result == 'success' || needs.harness-latest.result == 'failure' || needs.resolve-versions.result == 'failure') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:
