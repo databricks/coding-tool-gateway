@@ -1,5 +1,6 @@
 """Tests for skills shipped with Unity Gateway."""
 
+import json
 import shlex
 from pathlib import Path
 
@@ -75,6 +76,24 @@ def test_reinstall_replaces_changed_bundle_and_skips_unchanged_bundle(
     assert installed_again == installed
 
 
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture
+def orchestrator_session(bundled_skill, monkeypatch):
+    """An orchestrator-on session with the skill installed for both agents; returns the home."""
+    source_skill, home = bundled_skill
+    source = _write_skill(source_skill.parent, skills.SMART_ROUTER_ORCHESTRATOR_SKILL)
+    source.joinpath("SKILL.md").unlink()
+    for name in ("claude", "codex"):
+        source.joinpath(f"SKILL.{name}.md").write_text(f"{name} instructions")
+        skills.install_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, name, home)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    session_env.start_session()
+    return home
+
+
 @pytest.mark.parametrize("isaac_launch_mode", [None, "omni"])
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize(
@@ -85,21 +104,13 @@ def test_reinstall_replaces_changed_bundle_and_skips_unchanged_bundle(
     ],
 )
 def test_orchestrator_injects_the_installed_agent_instructions(
-    bundled_skill, monkeypatch, agent, payload, isaac_launch_mode
+    orchestrator_session, monkeypatch, agent, payload, isaac_launch_mode
 ):
     if isaac_launch_mode is None:
         monkeypatch.delenv("ISAAC_LAUNCH_MODE", raising=False)
     else:
         monkeypatch.setenv("ISAAC_LAUNCH_MODE", isaac_launch_mode)
-    source_skill, home = bundled_skill
-    source = _write_skill(source_skill.parent, skills.SMART_ROUTER_ORCHESTRATOR_SKILL)
-    source.joinpath("SKILL.md").unlink()
-    for name in ("claude", "codex"):
-        source.joinpath(f"SKILL.{name}.md").write_text(f"{name} instructions")
-    installed = skills.install_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, agent, home)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
-    session_env.start_session()
+    installed = orchestrator_session / f".{agent}/skills" / skills.SMART_ROUTER_ORCHESTRATOR_SKILL
 
     settings = {}
     orchestrator.sync_hooks(settings, agent=agent)
@@ -114,10 +125,169 @@ def test_orchestrator_injects_the_installed_agent_instructions(
 
     session_env.set_session_environment({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"})
     output = orchestrator.hook_output(payload, agent=agent)
-    assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.DISABLED_CONTEXT
+    assert output["hookSpecificOutput"]["additionalContext"].endswith(orchestrator.DISABLED_CONTEXT)
     session_env.set_session_environment({})
     output = orchestrator.hook_output(payload, agent=agent)
     assert output["hookSpecificOutput"]["additionalContext"] == context
+
+
+def _submit(transcript: Path, agent: str = "claude") -> str | None:
+    """The context a prompt injects, or None when the hook skips it."""
+    payload = {"hook_event_name": "UserPromptSubmit", "transcript_path": str(transcript)}
+    output = orchestrator.hook_output(payload, agent=agent)
+    return None if output is None else output["hookSpecificOutput"]["additionalContext"]
+
+
+def _record(transcript: Path, *entries: dict) -> None:
+    """Append entries, each a child of the previous one unless it names its own parent."""
+    lines = transcript.read_text().splitlines() if transcript.exists() else []
+    parent = json.loads(lines[-1])["uuid"] if lines else None
+    with transcript.open("a", encoding="utf-8") as file:
+        for entry in entries:
+            uuid = f"entry-{len(lines)}"
+            lines.append(uuid)
+            file.write(json.dumps({"parentUuid": parent, **entry, "uuid": uuid}) + "\n")
+            parent = uuid
+
+
+def _injected(context: str, *, preview: bool = False, event: str = "UserPromptSubmit") -> dict:
+    # Claude keeps only a 2K preview of hook output over its 10,000-character cap.
+    text = f"<persisted-output>\nPreview (first 2KB):\n{context[:2000]}\n...\n</persisted-output>"
+    return {
+        "type": "attachment",
+        "attachment": {
+            "type": "hook_additional_context",
+            "hookEvent": event,
+            "content": [text if preview else context],
+        },
+    }
+
+
+REPLY = {"type": "assistant", "message": {"content": []}}
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_orchestrator_context_is_not_repeated_once_delivered(
+    orchestrator_session, tmp_path, preview
+):
+    transcript = tmp_path / "transcript.jsonl"
+    first = _submit(transcript)
+    _record(transcript, _injected(first, preview=preview), REPLY)
+
+    assert _submit(transcript) is None
+
+
+def test_orchestrator_context_repeats_when_no_reply_followed(orchestrator_session, tmp_path):
+    transcript = tmp_path / "transcript.jsonl"
+    first = _submit(transcript)
+    _record(transcript, _injected(first))
+
+    assert _submit(transcript) == first
+
+
+def test_orchestrator_context_repeats_after_compaction(orchestrator_session, tmp_path):
+    transcript = tmp_path / "transcript.jsonl"
+    first = _submit(transcript)
+    _record(
+        transcript,
+        _injected(first),
+        REPLY,
+        {"type": "system", "subtype": "compact_boundary"},
+        REPLY,
+    )
+
+    assert _submit(transcript) == first
+
+
+def test_orchestrator_context_repeats_when_the_session_state_changes(
+    orchestrator_session, tmp_path
+):
+    transcript = tmp_path / "transcript.jsonl"
+    on = _submit(transcript)
+    _record(transcript, _injected(on), REPLY)
+
+    session_env.set_session_environment({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"})
+    off = _submit(transcript)
+    assert off.endswith(orchestrator.DISABLED_CONTEXT)
+    _record(transcript, _injected(off), REPLY)
+    assert _submit(transcript) is None
+
+    session_env.set_session_environment({})
+    assert _submit(transcript) == on
+
+
+def test_orchestrator_context_from_compaction_counts_without_a_reply(
+    orchestrator_session, tmp_path
+):
+    transcript = tmp_path / "transcript.jsonl"
+    compacted = {"hook_event_name": "SessionStart", "source": "compact"}
+    context = orchestrator.hook_output(compacted, agent="claude")["hookSpecificOutput"][
+        "additionalContext"
+    ]
+    _record(
+        transcript,
+        {"type": "system", "subtype": "compact_boundary"},
+        _injected(context, event="SessionStart"),
+    )
+
+    assert _submit(transcript) is None
+
+
+def test_orchestrator_context_repeats_after_a_rewind(orchestrator_session, tmp_path):
+    transcript = tmp_path / "transcript.jsonl"
+    first = _submit(transcript)
+    _record(transcript, _injected(first), REPLY)
+    # A rewind appends the new branch with a parent from before the delivered copy.
+    _record(transcript, {"type": "user", "parentUuid": None})
+
+    assert _submit(transcript) == first
+
+
+def test_orchestrator_context_repeats_when_delivery_is_beyond_the_tail(
+    orchestrator_session, tmp_path, monkeypatch
+):
+    transcript = tmp_path / "transcript.jsonl"
+    first = _submit(transcript)
+    _record(transcript, _injected(first), REPLY)
+    monkeypatch.setattr(orchestrator, "TRANSCRIPT_TAIL_BYTES", 4096)
+    _record(transcript, *[{**REPLY, "message": {"content": ["x" * 100]}}] * 60)
+
+    assert _submit(transcript) == first
+
+
+def test_orchestrator_context_ignores_subagent_replies(orchestrator_session, tmp_path):
+    transcript = tmp_path / "transcript.jsonl"
+    first = _submit(transcript)
+    _record(transcript, _injected(first), {**REPLY, "isSidechain": True})
+
+    assert _submit(transcript) == first
+
+
+def test_orchestrator_context_is_injected_from_an_unreadable_transcript(
+    orchestrator_session, tmp_path
+):
+    garbage = tmp_path / "garbage.jsonl"
+    garbage.write_bytes(b"\x00not json\n{\n")
+
+    for transcript in (tmp_path / "missing.jsonl", garbage, tmp_path / "nul\x00.jsonl"):
+        assert orchestrator.CLAUDE_AGENT_DESCRIPTION in _submit(transcript)
+
+
+def test_orchestrator_recognizes_a_delivery_recorded_by_claude_code():
+    # Entries Claude Code wrote for a delivered injection and its reply. Paths are scrubbed and
+    # the private entries between them dropped, so the reply's parent is the injection.
+    transcript = FIXTURES / "claude_transcript_orchestrator.jsonl"
+
+    assert orchestrator._delivered_context_id(str(transcript)) == "19ab87b11dda"
+
+
+def test_codex_orchestrator_context_is_unchanged(orchestrator_session, tmp_path):
+    transcript = tmp_path / "transcript.jsonl"
+    context = _submit(transcript, agent="codex")
+    _record(transcript, _injected(context), REPLY)
+
+    assert not context.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert _submit(transcript, agent="codex") == context
 
 
 def test_uninstalls_one_skill_from_agent_roots(bundled_skill):

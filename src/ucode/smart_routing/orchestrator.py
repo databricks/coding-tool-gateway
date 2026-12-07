@@ -16,7 +16,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from ucode import claude_answer_delivery, skills
+from ucode import claude_answer_delivery, claude_transcript, skills
 from ucode.config_io import atomic_write_json
 from ucode.constants import (
     AGENT_CLAUDE,
@@ -57,6 +57,10 @@ DISABLED_CONTEXT = (
     "requests subagents; use native tools and the current Smart Router setting for those requests. "
     "Collect results from children already running."
 )
+CONTEXT_ID_PREFIX = "[ug-orchestrator-context "
+# Large enough that one long turn of tool output does not push the previous prompt out of the tail.
+TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024
+_CONTEXT_ID_PATTERN = re.compile(re.escape(CONTEXT_ID_PREFIX) + r"([0-9a-f]{12})\]")
 
 
 # A user, project or plugin skill directs the session, so the orchestrator workflow would
@@ -570,7 +574,68 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
                 else claude_answer_delivery.UNAVAILABLE_CONTEXT
             )
             context = f"{delivery}\n\n{context}"
+    if agent == AGENT_CLAUDE:
+        return claude_hook_output(payload, context)
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
+
+
+def claude_hook_output(payload: dict, context: str) -> dict | None:
+    """Claude hook output for ``context``; None on a prompt when the model already has it.
+
+    Each copy stays in the conversation until compaction, so a prompt repeats the context only
+    when the transcript shows this exact context was not delivered since the last compaction.
+    The id line survives the 2K preview Claude keeps of hook output over its 10,000-character
+    cap.
+    """
+    event = payload.get("hook_event_name")
+    context_id = hashlib.sha256(context.encode("utf-8")).hexdigest()[:12]
+    if event == "UserPromptSubmit" and context_id == _delivered_context_id(
+        payload.get("transcript_path")
+    ):
+        return None
+    context = f"{CONTEXT_ID_PREFIX}{context_id}]\n{context}"
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
+
+
+def _delivered_context_id(transcript_path: object) -> str | None:
+    """Id of the newest delivered context on the active branch since the last compaction."""
+    entries = [
+        entry
+        for entry in claude_transcript.recent_entries(transcript_path, TRANSCRIPT_TAIL_BYTES)
+        if isinstance(entry.get("uuid"), str)
+    ]
+    by_uuid = {entry["uuid"]: entry for entry in entries}
+    # Walk parent links from the newest entry: a rewind leaves the abandoned branch in the file.
+    entry = entries[0] if entries else None
+    seen: set[str] = set()
+    replied = False
+    while entry is not None and entry["uuid"] not in seen:
+        seen.add(entry["uuid"])
+        kind = entry.get("type")
+        if kind == "assistant" and not entry.get("isSidechain"):
+            replied = True
+        elif kind == "system" and entry.get("subtype") == "compact_boundary":
+            return None
+        elif kind == "attachment" and isinstance(attachment := entry.get("attachment"), dict):
+            context_id = _attachment_context_id(attachment)
+            # Claude discards a blocked prompt's context, so a prompt's copy counts only once
+            # a reply follows it. A SessionStart copy stays in the conversation either way.
+            if context_id is not None and (
+                replied or attachment.get("hookEvent") == "SessionStart"
+            ):
+                return context_id
+        entry = by_uuid.get(entry.get("parentUuid"))
+    return None
+
+
+def _attachment_context_id(attachment: dict) -> str | None:
+    if attachment.get("type") != "hook_additional_context":
+        return None
+    content = attachment.get("content")
+    for text in content if isinstance(content, list) else []:
+        if isinstance(text, str) and (match := _CONTEXT_ID_PATTERN.search(text)):
+            return match.group(1)
+    return None
 
 
 def main() -> None:
