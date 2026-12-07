@@ -735,6 +735,7 @@ class TestManagedUnservableModels:
         ("tool", "models"),
         [
             ("pi", ["system.ai.kimi-k2-7-code", "system.ai.claude-opus-4-8"]),
+            ("opencode", ["system.ai.gpt-5", "system.ai.claude-opus-4-8"]),
             ("opencode", ["system.ai.gpt-5"]),
         ],
     )
