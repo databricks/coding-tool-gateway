@@ -13,7 +13,6 @@ from tests.conftest import metric_observations
 from ucode import cli, metrics, workspace
 from ucode.agents import LaunchOptions, claude
 from ucode.constants import (
-    CODING_AGENT_MODE_HEADER,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
@@ -88,7 +87,7 @@ def _write_headers(*headers):
         {
             "env": {
                 "ANTHROPIC_CUSTOM_HEADERS": "\n".join(
-                    (f"{CODING_AGENT_MODE_HEADER}: true", *headers)
+                    ("x-databricks-use-coding-agent-mode: true", *headers)
                 )
             }
         },
@@ -129,7 +128,6 @@ def _cached_models(path):
             {"x-databricks-org-id": "111", "x-databricks-workspace-id": "111"},
             {"x-databricks-org-id": "222", "x-databricks-workspace-id": "222"},
         ),
-        ("coding-mode", {CODING_AGENT_MODE_HEADER: "true"}, {CODING_AGENT_MODE_HEADER: "false"}),
     ],
 )
 def test_mismatched_request_fetches_live(
@@ -154,8 +152,6 @@ def test_mismatched_request_fetches_live(
         state["_claude_launch_provider"] = "main.other.provider"
     elif mismatch == "workspace":
         workspace.activate(url, "222")
-    else:
-        _write_headers(f"{CODING_AGENT_MODE_HEADER}: false")
     pages["first"]["data"][0]["extra"] = {"updated": True}
     state["_claude_launch_catalog"] = captures[-1]
     claude._launch_configured_claude(state, [], options=LaunchOptions())
@@ -275,7 +271,9 @@ def test_cli_launch_threads_catalog_to_claude(
     assert requests[0][0] == "/ai-gateway/anthropic/v1/models"
     assert requests[0][1] == {"limit": ["1000"]}
     request_headers = {name.lower(): value for name, value in requests[0][2].items()}
-    assert request_headers[CODING_AGENT_MODE_HEADER] == "true"
+    assert "x-databricks-use-coding-agent-mode" not in request_headers
+    settings = json.loads(claude.CLAUDE_SETTINGS_PATH.read_text())
+    assert "x-databricks-use-coding-agent-mode: true" in settings["env"]["ANTHROPIC_CUSTOM_HEADERS"]
     assert {"model-a", "model-b"} <= set(picker_catalogs[0].model_ids)
     assert picker_catalogs[0].model_id_to_display_name["model-a"] == "A"
     assert "_claude_launch_catalog" not in launched_states[0]
@@ -299,12 +297,23 @@ def test_failed_speculative_http_request_refetches(gateway, launch_setup):
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
 
 
-def test_matching_custom_headers_are_reused(gateway, launch_setup, monkeypatch):
+@pytest.mark.parametrize("coding_mode", ["true", "false", "absent"])
+def test_matching_custom_headers_are_reused(gateway, launch_setup, monkeypatch, coding_mode):
     url, requests, pages = gateway
     monkeypatch.setenv("UG_HEADERS", "X-Custom: value")
-    _write_headers("x-custom: value")
+    if coding_mode == "absent":
+        claude.write_json_file(
+            claude.CLAUDE_SETTINGS_PATH, {"env": {"ANTHROPIC_CUSTOM_HEADERS": "x-custom: value"}}
+        )
+    elif coding_mode == "false":
+        _write_headers("x-custom: value", "x-databricks-use-coding-agent-mode: false")
+    else:
+        _write_headers("x-custom: value")
     _launch_with_capture({"workspace": url, "profile": "test"}, {})
     assert len(requests) == 1
+    headers = {name.lower(): value for name, value in requests[0][2].items()}
+    assert headers["x-custom"] == "value"
+    assert "x-databricks-use-coding-agent-mode" not in headers
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
 
 
@@ -336,4 +345,4 @@ def test_discovery_disabled_keeps_picker_request_unchanged(gateway, launch_setup
     spec = cli._SpeculativePickerCatalog.start(state, "test")
     spec.future.result()
     assert len(requests) == 1
-    assert CODING_AGENT_MODE_HEADER not in {name.lower() for name in requests[0][2]}
+    assert "x-databricks-use-coding-agent-mode" not in {name.lower() for name in requests[0][2]}

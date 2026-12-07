@@ -53,7 +53,6 @@ from ucode.constants import (
     API_ANTHROPIC_MESSAGES,
     API_GEMINI_GENERATE_CONTENT,
     API_OPENAI_RESPONSES,
-    CODING_AGENT_MODE_HEADER,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
@@ -154,7 +153,6 @@ class AnthropicModelCatalog:
 class AnthropicCatalogCapture:
     """Launch-scoped catalog and request identity for a possible cache refresh."""
 
-    coding_agent_mode: bool = False
     request: tuple[str, tuple[tuple[str, str], ...]] | None = field(default=None, repr=False)
     models: list[dict] | None = None
 
@@ -165,9 +163,9 @@ _anthropic_catalog_capture: contextvars.ContextVar[AnthropicCatalogCapture | Non
 
 
 @contextmanager
-def capture_anthropic_catalog(*, coding_agent_mode: bool) -> Iterator[AnthropicCatalogCapture]:
+def capture_anthropic_catalog() -> Iterator[AnthropicCatalogCapture]:
     """Capture the current thread's picker request and complete model page."""
-    capture = AnthropicCatalogCapture(coding_agent_mode=coding_agent_mode)
+    capture = AnthropicCatalogCapture()
     reset = _anthropic_catalog_capture.set(capture)
     try:
         yield capture
@@ -178,8 +176,18 @@ def capture_anthropic_catalog(*, coding_agent_mode: bool) -> Iterator[AnthropicC
 def _anthropic_request_identity(
     request: urllib_request.Request,
 ) -> tuple[str, tuple[tuple[str, str], ...]]:
+    # The models metadata endpoint does not use the inference coding-agent-mode header.
+    ignored = (
+        "x-databricks-use-coding-agent-mode"
+        if urlparse(request.full_url).path == ANTHROPIC_MODELS_PATH
+        else None
+    )
     return request.full_url, tuple(
-        sorted((name.lower(), value) for name, value in request.header_items())
+        sorted(
+            (name.lower(), value)
+            for name, value in request.header_items()
+            if name.lower() != ignored
+        )
     )
 
 
@@ -4725,10 +4733,6 @@ def _get_anthropic_models_json(
     timeout: float = 10,
     max_retries: int = _ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
 ) -> tuple[dict | list | None, str | None]:
-    capture = _anthropic_catalog_capture.get()
-    if capture is not None and capture.coding_agent_mode:
-        # Match the header generated for Claude's own discovery request.
-        headers = {**(headers or {}), CODING_AGENT_MODE_HEADER: "true"}
     if provider is not None:
         headers = {**(headers or {}), MODEL_PROVIDER_SERVICE_HEADER: provider}
     elif parent_schema is not None:

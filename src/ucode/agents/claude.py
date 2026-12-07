@@ -40,7 +40,6 @@ from ucode.constants import (
     AGENT_CLAUDE,
     AI_GATEWAY_REQUEST_TAGS_HEADER,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
-    CODING_AGENT_MODE_HEADER,
     LOOPBACK_HOST,
     MCP_CLEANUP_SCOPES,
     MCP_USER_SCOPE,
@@ -759,7 +758,7 @@ def render_overlay(
     # traffic to ucode.
     user_agent = ucode_user_agent(ug_version(), f"claude/{agent_version('claude')}")
     header_lines = [
-        f"{CODING_AGENT_MODE_HEADER}: true",
+        "x-databricks-use-coding-agent-mode: true",
         f"User-Agent: {user_agent}",
     ]
     if provider:

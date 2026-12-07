@@ -1787,8 +1787,8 @@ unmanaged, managed MPS and managed UC-location catalogs. It checks one models GE
 cached model dictionaries when requests match, live fallback with the changed headers, credentials
 or workspace selector on the wire, pagination after a truncated first page, and missing or failed
 speculation.
-The picker request uses Claude's generated coding-agent-mode header when discovery is enabled;
-any other header mismatch still triggers a live refresh. The tests check HTTP and refresh metric
+The picker request retains its original headers. Reuse ignores the coding-agent-mode header for
+the models endpoint; other header mismatches still trigger a live refresh. The tests check HTTP and refresh metric
 counts and `cache_hit` labels for reuse and fallback. CLI lifecycle cases verify the transient
 catalog is removed before later state writes when handoff returns or exits with an error.
 `test_claude_smart_routing_v2.py::TestV2Launch::test_relayed_setup_fallback_reuses_listener_and_releases_port`

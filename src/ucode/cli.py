@@ -4737,7 +4737,6 @@ class _SpeculativePickerCatalog:
         cls, state: dict, profile: str | None, **catalog_kwargs: str | None
     ) -> _SpeculativePickerCatalog:
         workspace = state["workspace"]
-        coding_agent_mode = os.environ.get(claude_agent.GATEWAY_MODEL_DISCOVERY_ENV_VAR) == "1"
         captured: list[AnthropicCatalogCapture] = []
 
         def fetch() -> AnthropicModelCatalog:
@@ -4749,7 +4748,7 @@ class _SpeculativePickerCatalog:
             # doubles configure's own fetch. Its exception rides the future; the join site
             # falls back to the serial fetch on the live token.
             token = fetch_databricks_token_untimed(workspace, profile)
-            with capture_anthropic_catalog(coding_agent_mode=coding_agent_mode) as capture:
+            with capture_anthropic_catalog() as capture:
                 result = list_anthropic_model_catalog(workspace, token, **catalog_kwargs)
             captured.append(capture)
             return result
@@ -4815,9 +4814,7 @@ def _picker_catalog(
     picker_catalog = speculation.result(state, profile, **scope) if speculation else None
     if picker_catalog is None:
         token = get_databricks_token(state["workspace"], profile)
-        with capture_anthropic_catalog(
-            coding_agent_mode=os.environ.get(claude_agent.GATEWAY_MODEL_DISCOVERY_ENV_VAR) == "1"
-        ) as capture:
+        with capture_anthropic_catalog() as capture:
             picker_catalog = list_anthropic_model_catalog(
                 state["workspace"],
                 token,

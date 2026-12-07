@@ -21,7 +21,6 @@ from ucode import state as state_mod
 from ucode.agents import LaunchOptions, claude
 from ucode.constants import (
     AGENT_CLAUDE,
-    CODING_AGENT_MODE_HEADER,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
@@ -1214,7 +1213,7 @@ class TestV2Launch:
                 {
                     "env": {
                         "ANTHROPIC_BASE_URL": "http://127.0.0.1:0",
-                        "ANTHROPIC_CUSTOM_HEADERS": f"{CODING_AGENT_MODE_HEADER}: true",
+                        "ANTHROPIC_CUSTOM_HEADERS": "x-databricks-use-coding-agent-mode: true",
                     },
                     "permissions": {"deny": ["WebSearch", "Bash(rm:*)"]},
                 }
@@ -1253,7 +1252,7 @@ class TestV2Launch:
         request = databricks._http_get_request(
             f"{url}/ai-gateway/anthropic/v1/models?limit=1000",
             "test-secret",
-            headers={"Accept": "application/json", CODING_AGENT_MODE_HEADER: "true"},
+            headers={"Accept": "application/json"},
         )
         reserved_listener = socket.socket()
         reserved_listener.bind(("127.0.0.1", 0))
