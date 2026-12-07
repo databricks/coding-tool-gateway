@@ -24,6 +24,9 @@ from urllib.parse import urlsplit
 
 MAX_FILE_BYTES = 2_000_000
 MAX_RECEIPTS = 64
+DIAGNOSE_FILE_LIMIT = 64
+DIAGNOSE_DIRECTORY_LIMIT = 512
+DIAGNOSE_BYTE_LIMIT = 16_000_000
 SAFE_ID = re.compile(r"[A-Za-z0-9_.:/\[\]-]{1,256}\Z")
 OWNER_NAME = "codex-desktop-routing-probe"
 
@@ -481,10 +484,274 @@ def status(home: Path, owner: Path) -> dict:
     }
 
 
+def rollout_records(path: Path, byte_limit: int) -> tuple[list[dict], int, bool]:
+    with path.open("rb") as source:
+        size = source.seek(0, os.SEEK_END)
+        source.seek(0)
+        if size <= byte_limit:
+            data = source.read(byte_limit)
+            lines = data.splitlines()
+        else:
+            header = source.read(min(65_536, byte_limit // 2))
+            source.seek(size - (byte_limit - len(header)))
+            tail = source.read(byte_limit - len(header))
+            data = header + tail
+            lines = header.splitlines()[:-1] + tail.splitlines()[1:]
+    records = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if (
+            isinstance(record, dict)
+            and isinstance(record.get("type"), str)
+            and isinstance(record.get("payload"), dict)
+        ):
+            records.append(record)
+    return records, len(data), size > byte_limit
+
+
+def marker_present(value, marker: str) -> bool:
+    if isinstance(value, str):
+        return marker in value
+    if isinstance(value, list):
+        return any(marker_present(part, marker) for part in value)
+    if isinstance(value, dict):
+        return any(marker_present(part, marker) for part in value.values())
+    return False
+
+
+def native_arguments(value) -> dict | None:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
+
+
+def native_error_classification(value) -> str | None:
+    text = value if isinstance(value, str) else json.dumps(value)
+    if re.search(r"\bmodel\b[^\n]{0,300}\b(?:unavailable|not available)\b", text, re.IGNORECASE):
+        return "reported_model_unavailable"
+    if re.search(r"\b(?:hook|PreToolUse)\b[^\n]{0,100}\b(?:blocked|denied)\b", text, re.IGNORECASE):
+        return "reported_hook_block"
+    return None
+
+
+def native_rollout_summary(records: list[dict], marker: str) -> dict:
+    metadata = next(
+        (record["payload"] for record in records if record["type"] == "session_meta"), {}
+    )
+    source = metadata.get("source")
+    subagent = source.get("subagent", {}) if isinstance(source, dict) else {}
+    spawn = subagent.get("thread_spawn", {}) if isinstance(subagent, dict) else {}
+    calls = {}
+    active = False
+    user_marker = False
+    any_marker = False
+    models = set()
+    versions = set()
+    completed_turns = 0
+    current_model = None
+    current_version = None
+    for record in records:
+        payload = record["payload"]
+        contains_marker = marker_present(payload, marker)
+        any_marker |= contains_marker
+        if record["type"] == "event_msg" and payload.get("type") == "task_started":
+            current_model = None
+            current_version = None
+        is_user = (record["type"] == "event_msg" and payload.get("type") == "user_message") or (
+            record["type"] == "response_item"
+            and payload.get("type") == "message"
+            and payload.get("role") == "user"
+        )
+        if is_user:
+            active = contains_marker
+            user_marker |= contains_marker
+            if active and current_model:
+                models.add(current_model)
+            if active and current_version:
+                versions.add(current_version)
+        if record["type"] == "turn_context":
+            current_model = identifier(payload.get("model"))
+            current_version = (
+                payload.get("multi_agent_version")
+                if payload.get("multi_agent_version") in ("v1", "v2", "disabled")
+                else None
+            )
+        if record["type"] == "turn_context" and (active or bool(subagent)):
+            model = identifier(payload.get("model"))
+            if model:
+                models.add(model)
+            if payload.get("multi_agent_version") in ("v1", "v2", "disabled"):
+                versions.add(payload["multi_agent_version"])
+        if (
+            record["type"] == "event_msg"
+            and payload.get("type") == "task_complete"
+            and (active or bool(subagent))
+        ):
+            completed_turns += 1
+        if record["type"] != "response_item":
+            continue
+        if payload.get("type") == "function_call" and (active or contains_marker):
+            parsed_arguments = native_arguments(payload.get("arguments"))
+            arguments = parsed_arguments or {}
+            name = identifier(payload.get("name"))
+            namespace = identifier(payload.get("namespace"))
+            if namespace and name:
+                name = namespace + "." + name
+            call_id = identifier(payload.get("call_id"))
+            is_spawn = bool(
+                name and (name.lower() == "agent" or name.lower().endswith("spawn_agent"))
+            )
+            plaintext = next(
+                (
+                    arguments[field]
+                    for field in ("prompt", "description", "message")
+                    if isinstance(arguments.get(field), str) and arguments[field].strip()
+                ),
+                "",
+            )
+            key = call_id or f"unidentified-{len(calls)}"
+            calls[key] = {
+                "tool_name": name,
+                "call_id": call_id,
+                "event_type": "function_call",
+                "is_spawn_tool": is_spawn,
+                "supplied_model": identifier(arguments.get("model")),
+                "expected_hook_name": "spawn_agent" if is_spawn else None,
+                "marker_in_plaintext_assignment": marker in plaintext,
+                "marker_in_items": marker_present(arguments.get("items"), marker),
+                "marker_in_task_name": marker_present(arguments.get("task_name"), marker),
+                "encrypted_arguments_present": bool(payload.get("encrypted_function_args")),
+                "arguments_representation": "json_object"
+                if parsed_arguments is not None
+                else "unavailable_or_redacted",
+                "probe_guard_matches_visible_arguments": is_spawn and marker in plaintext
+                if parsed_arguments is not None
+                else None,
+                "response_status": "not_observed",
+                "error_classification": None,
+            }
+        elif payload.get("type") == "function_call_output":
+            call_id = identifier(payload.get("call_id"))
+            if call_id not in calls:
+                continue
+            call = calls[call_id]
+            call["response_status"] = "observed"
+            if payload.get("status") in (
+                "completed",
+                "failed",
+                "cancelled",
+                "rejected",
+                "interrupted",
+            ):
+                call["response_status"] = payload["status"]
+            if type(payload.get("success")) is bool:
+                call["response_success"] = payload["success"]
+            call["error_classification"] = native_error_classification(payload.get("output"))
+    originator = metadata.get("originator")
+    return {
+        "session_id": identifier(metadata.get("id")),
+        "originator": originator
+        if isinstance(originator, str) and re.fullmatch(r"[A-Za-z0-9 ._-]{1,64}", originator)
+        else None,
+        "model_provider": identifier(metadata.get("model_provider")),
+        "parent_thread_id": identifier(spawn.get("parent_thread_id"))
+        if isinstance(spawn, dict)
+        else None,
+        "is_child": bool(subagent),
+        "metadata_available": bool(identifier(metadata.get("id"))),
+        "marker_observed": any_marker,
+        "marker_in_user_message": user_marker,
+        "observed_context_models": sorted(models)[:16],
+        "observed_multi_agent_versions": sorted(versions),
+        "task_complete_events": completed_turns,
+        "may_include_inherited_history": bool(subagent),
+        "tool_events": list(calls.values())[-MAX_RECEIPTS:],
+        "tool_events_limited": len(calls) > MAX_RECEIPTS,
+    }
+
+
+def diagnose(home: Path, owner: Path) -> dict:
+    manifest = load_manifest(owner, home)
+    marker = manifest.get("marker")
+    if not isinstance(marker, str) or not re.fullmatch(r"ug_probe_[0-9a-f]{6}", marker):
+        raise ValueError("Probe marker is invalid")
+    root = (home / "sessions").resolve()
+    summaries = []
+    files_read = 0
+    bytes_read = 0
+    directories_seen = 0
+    unreadable = 0
+    truncated = False
+    for directory, directories, filenames in os.walk(root, followlinks=False):
+        directories_seen += 1
+        if directories_seen > DIAGNOSE_DIRECTORY_LIMIT:
+            truncated = True
+            break
+        directories[:] = sorted(
+            (name for name in directories if not (Path(directory) / name).is_symlink()),
+            reverse=True,
+        )
+        for filename in sorted(filenames, reverse=True):
+            if not filename.endswith(".jsonl"):
+                continue
+            if files_read >= DIAGNOSE_FILE_LIMIT or bytes_read >= DIAGNOSE_BYTE_LIMIT:
+                truncated = True
+                break
+            path = Path(directory) / filename
+            if path.is_symlink() or not path.resolve().is_relative_to(root):
+                continue
+            files_read += 1
+            try:
+                records, count, partial = rollout_records(
+                    path, min(MAX_FILE_BYTES, DIAGNOSE_BYTE_LIMIT - bytes_read)
+                )
+            except OSError:
+                unreadable += 1
+                continue
+            bytes_read += count
+            truncated |= partial
+            summaries.append(native_rollout_summary(records, marker))
+        if files_read >= DIAGNOSE_FILE_LIMIT or bytes_read >= DIAGNOSE_BYTE_LIMIT:
+            truncated = True
+            break
+    parents = [
+        summary
+        for summary in summaries
+        if summary["marker_observed"] and summary["metadata_available"] and not summary["is_child"]
+    ]
+    parent_ids = {summary["session_id"] for summary in parents if summary["session_id"]}
+    children = [
+        summary
+        for summary in summaries
+        if summary["is_child"] and summary["parent_thread_id"] in parent_ids
+    ]
+    return {
+        "marker_matching_parent_found": bool(parents),
+        "parents": parents[:8],
+        "children": children[:16],
+        "files_read": files_read,
+        "bytes_read": bytes_read,
+        "scan_limited_or_partial": truncated or len(parents) > 8 or len(children) > 16,
+        "unreadable_files": unreadable,
+        "inference_verified": False,
+        "no_match_reason": None
+        if parents
+        else "no_marker_matching_parent_in_scanned_rollouts"
+        if root.is_dir()
+        else "rollout_directory_missing",
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("install", "status", "restore", "_hook"):
+    for name in ("install", "status", "restore", "diagnose", "_hook"):
         command = commands.add_parser(name)
         command.add_argument(
             "--codex-home",
@@ -518,6 +785,8 @@ def main() -> int:
             if args.command == "install"
             else restore(home, owner)
             if args.command == "restore"
+            else diagnose(home, owner)
+            if args.command == "diagnose"
             else status(home, owner)
         )
         print(json.dumps(result, indent=2))

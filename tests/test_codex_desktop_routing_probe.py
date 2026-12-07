@@ -399,3 +399,270 @@ def test_version_validation_uses_only_pinned_binary_version_command(tmp_path, mo
     assert probe.ug_version(binary) == "1.2.3"
     assert calls[0][0] == [str(binary), "--version"]
     assert calls[0][1]["timeout"] == 10
+
+
+def write_native_rollout(home, filename, session_id, records, parent_id=None):
+    directory = home / "sessions/2026/12/07"
+    directory.mkdir(parents=True, exist_ok=True)
+    metadata = {"id": session_id, "originator": "Codex Desktop", "model_provider": "Databricks"}
+    if parent_id:
+        metadata["source"] = {"subagent": {"thread_spawn": {"parent_thread_id": parent_id}}}
+    path = directory / filename
+    path.write_text(
+        "\n".join(
+            json.dumps(record)
+            for record in [
+                {"type": "session_meta", "payload": metadata},
+                *records,
+            ]
+        )
+        + "\n"
+    )
+    return path
+
+
+def native_record(kind, **payload):
+    return {"type": kind, "payload": payload}
+
+
+@pytest.mark.parametrize(
+    "name", ["spawn_agent", "multi_agent_v1.spawn_agent", "functions.spawn_agent"]
+)
+def test_diagnose_reports_correlated_native_call_without_exposing_content(installation, name):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    marker = probe.load_manifest(owner)["marker"]
+    write_native_rollout(
+        home,
+        "rollout-parent.jsonl",
+        "parent",
+        [
+            native_record(
+                "turn_context",
+                turn_id="turn",
+                model="system.ai.gpt-5-6-sol",
+                multi_agent_version="v1",
+            ),
+            native_record(
+                "event_msg", type="user_message", message=f"Delegate {marker}; private-prompt"
+            ),
+            native_record(
+                "response_item",
+                type="function_call",
+                call_id="spawn",
+                name=name,
+                arguments=json.dumps(
+                    {"message": f"Read {marker}; private-assignment", "model": args.requested_model}
+                ),
+            ),
+            native_record(
+                "response_item",
+                type="function_call_output",
+                call_id="other",
+                output="private-output",
+            ),
+            native_record(
+                "response_item",
+                type="function_call_output",
+                call_id="spawn",
+                status="failed",
+                output=f"Error: model {args.requested_model} is not available. private-token",
+            ),
+            native_record("event_msg", type="task_complete", last_agent_message="private-answer"),
+        ],
+    )
+    result = probe.diagnose(home, owner)
+    assert result["marker_matching_parent_found"] is True
+    (parent,) = result["parents"]
+    assert parent["session_id"] == "parent" and parent["originator"] == "Codex Desktop"
+    assert parent["observed_context_models"] == ["system.ai.gpt-5-6-sol"]
+    (call,) = parent["tool_events"]
+    assert call["tool_name"] == name and call["supplied_model"] == args.requested_model
+    assert call["expected_hook_name"] == "spawn_agent"
+    assert call["response_status"] == "failed"
+    assert call["error_classification"] == "reported_model_unavailable"
+    assert call["probe_guard_matches_visible_arguments"] is True
+    assert result["inference_verified"] is False
+    assert "private-" not in json.dumps(result)
+
+
+def test_diagnose_does_not_treat_assistant_prose_as_native_invocation(installation):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    marker = probe.load_manifest(owner)["marker"]
+    write_native_rollout(
+        home,
+        "rollout-parent.jsonl",
+        "parent",
+        [
+            native_record("event_msg", type="user_message", message=f"Delegate {marker}"),
+            native_record(
+                "event_msg",
+                type="task_complete",
+                last_agent_message="The model is unavailable; I could not create the child",
+            ),
+        ],
+    )
+    result = probe.diagnose(home, owner)
+    assert result["parents"][0]["tool_events"] == []
+    assert result["children"] == []
+    assert "reported_model_unavailable" not in json.dumps(result)
+
+
+def test_diagnose_distinguishes_items_and_outer_code_from_spawn_execution(installation):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    marker = probe.load_manifest(owner)["marker"]
+    write_native_rollout(
+        home,
+        "rollout-parent.jsonl",
+        "parent",
+        [
+            native_record("event_msg", type="user_message", message=marker),
+            native_record(
+                "response_item",
+                type="function_call",
+                call_id="items",
+                name="multi_agent_v1.spawn_agent",
+                arguments=json.dumps(
+                    {"items": [{"type": "text", "text": marker}], "model": args.requested_model}
+                ),
+            ),
+            native_record(
+                "response_item",
+                type="function_call",
+                call_id="outer",
+                name="exec",
+                arguments=json.dumps(
+                    {"code": f"await tools.spawn_agent({marker!r}); private-code"}
+                ),
+            ),
+            native_record(
+                "response_item",
+                type="function_call",
+                call_id="redacted",
+                name="spawn_agent",
+                arguments="[plaintext arguments]",
+            ),
+        ],
+    )
+    items, outer, redacted = probe.diagnose(home, owner)["parents"][0]["tool_events"]
+    assert (
+        items["marker_in_items"] is True and items["probe_guard_matches_visible_arguments"] is False
+    )
+    assert outer["is_spawn_tool"] is False and outer["expected_hook_name"] is None
+    assert outer["supplied_model"] is None
+    assert redacted["arguments_representation"] == "unavailable_or_redacted"
+    assert redacted["probe_guard_matches_visible_arguments"] is None
+
+
+def test_diagnose_limits_calls_to_marker_turn_and_links_children_by_parent(installation):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    marker = probe.load_manifest(owner)["marker"]
+    write_native_rollout(
+        home,
+        "rollout-parent.jsonl",
+        "parent",
+        [
+            native_record("event_msg", type="user_message", message=marker),
+            native_record(
+                "turn_context",
+                turn_id="parent-turn",
+                model="system.ai.gpt-5-6-sol",
+                multi_agent_version="v2",
+            ),
+            native_record(
+                "response_item",
+                type="function_call",
+                call_id="wanted",
+                name="spawn_agent",
+                arguments="{}",
+            ),
+            native_record("event_msg", type="user_message", message="unrelated"),
+            native_record(
+                "response_item",
+                type="function_call",
+                call_id="other",
+                name="spawn_agent",
+                arguments="{}",
+            ),
+        ],
+    )
+    write_native_rollout(
+        home,
+        "rollout-child.jsonl",
+        "child",
+        [
+            native_record("turn_context", turn_id="parent-turn", model="system.ai.gpt-5-6-sol"),
+            native_record("turn_context", turn_id="child-turn", model="gpt-6-luna"),
+        ],
+        parent_id="parent",
+    )
+    write_native_rollout(
+        home,
+        "rollout-unrelated.jsonl",
+        "unrelated-child",
+        [
+            native_record("event_msg", type="user_message", message=marker),
+        ],
+        parent_id="another-parent",
+    )
+    result = probe.diagnose(home, owner)
+    assert len(result["parents"]) == 1
+    assert [call["call_id"] for call in result["parents"][0]["tool_events"]] == ["wanted"]
+    assert result["children"][0]["session_id"] == "child" and len(result["children"]) == 1
+    assert result["children"][0]["may_include_inherited_history"] is True
+    assert result["children"][0]["observed_context_models"] == [
+        "gpt-6-luna",
+        "system.ai.gpt-5-6-sol",
+    ]
+
+
+def test_diagnose_is_read_only_and_reports_missing_rollout(installation, monkeypatch):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    before = {str(path): path.read_bytes() for path in home.rglob("*") if path.is_file()}
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Read-only diagnosis attempted a write or subprocess")
+
+    monkeypatch.setattr(probe, "atomic_write", forbidden)
+    monkeypatch.setattr(probe, "run_production", forbidden)
+    result = probe.diagnose(home, owner)
+    assert result["no_match_reason"] == "rollout_directory_missing"
+    assert result["marker_matching_parent_found"] is False
+    assert before == {str(path): path.read_bytes() for path in home.rglob("*") if path.is_file()}
+
+
+def test_diagnose_scan_limits_cannot_be_mistaken_for_absence(installation, monkeypatch):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    marker = probe.load_manifest(owner)["marker"]
+    write_native_rollout(
+        home,
+        "rollout-a.jsonl",
+        "wanted",
+        [native_record("event_msg", type="user_message", message=marker)],
+    )
+    write_native_rollout(home, "rollout-z.jsonl", "newer", [])
+    monkeypatch.setattr(probe, "DIAGNOSE_FILE_LIMIT", 1)
+    result = probe.diagnose(home, owner)
+    assert result["files_read"] == 1 and result["scan_limited_or_partial"] is True
+    assert result["marker_matching_parent_found"] is False
+
+
+def test_diagnose_runs_from_updated_source_without_overwriting_installed_copy(installation):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    installed = (owner / "probe.py").read_bytes()
+    result = subprocess.run(
+        [sys.executable, "-I", probe.__file__, "diagnose", "--codex-home", str(home)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    assert json.loads(result.stdout)["marker_matching_parent_found"] is False
+    assert (owner / "probe.py").read_bytes() == installed
