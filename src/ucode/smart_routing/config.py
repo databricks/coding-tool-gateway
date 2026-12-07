@@ -271,10 +271,6 @@ _VERSIONS = {
     },
 }
 
-# Every preset resolves ROUTER_POLICIES_VERSION explicitly, so a value exported
-# in a user's shell is always overwritten, never inherited, and the complete-key
-# validation still catches a preset that forgets it.
-
 
 def _validate_versions(versions: Mapping[str, Mapping[str, Mapping[str, str]]]) -> None:
     """Require both agents and a complete, explicit flag set for each."""
