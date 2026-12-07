@@ -12,21 +12,18 @@ on: # zizmor: ignore[dangerous-triggers] API-only reactions to the synchronize-o
   workflow_run:
     workflows: [PR Push Signal]
     types: [requested]
-  # TEMP(testing): run from the PR branch on same-repo pushes; remove before merge.
-  pull_request:
-    types: [synchronize]
 
 permissions:
   contents: read
 
 concurrency:
-  group: remove-ready-to-approve-${{ github.event.workflow_run.id || github.event.pull_request.number }}
+  group: remove-ready-to-approve-${{ github.event.workflow_run.id }}
   cancel-in-progress: true
 
 jobs:
   invalidate:
     name: Invalidate stale approvals
-    if: ${{ github.event.workflow_run.event == 'pull_request' || github.event_name == 'pull_request' }}
+    if: ${{ github.event.workflow_run.event == 'pull_request' }}
     permissions:
       contents: read
       issues: write
@@ -49,11 +46,6 @@ jobs:
           SIGNAL_PATH: .github/workflows/pr-push-signal.yml
         with:
           script: |
-            // TEMP(testing): direct pull_request trigger; remove before merge.
-            if (context.eventName === 'pull_request') {
-              core.setOutput('number', String(context.payload.pull_request.number));
-              return;
-            }
             const runId = Number(process.env.RUN_ID);
             const { data: run } = await github.rest.actions.getWorkflowRun(
               { ...context.repo, run_id: runId });
