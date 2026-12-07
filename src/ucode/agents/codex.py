@@ -24,7 +24,7 @@ from xml.sax.saxutils import escape
 import tomlkit
 from tomlkit.exceptions import ParseError
 
-from ucode import agents, config_io, databricks, metrics
+from ucode import config_io, databricks, metrics
 from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
     catalog_slugs,
@@ -32,7 +32,6 @@ from ucode.codex_config import (
     codex_config_precedence_paths,
     codex_managed_config_path,
     custom_catalog_models,
-    is_codex_app_server_launch,
     strip_hook_trust_state,
 )
 from ucode.config_io import (
@@ -159,12 +158,8 @@ _LAUNCH_ROUTING_HEADER_ENV_VARS = {
     SMART_ROUTER_RECIPE_HEADER: "UG_CODEX_SMART_ROUTER_RECIPE",
     AI_GATEWAY_REQUEST_TAGS_HEADER: "UG_CODEX_REQUEST_TAGS",
 }
-# Codex 0.156.0 first enforces requirements.toml's provider lock, which a managed run writes;
-# older releases ignore it and would leave developers free to bypass the gateway.
-MINIMUM_CODEX_VERSION = (0, 156, 0)
-MINIMUM_CODEX_VERSION_TEXT = "0.156.0"
-MINIMUM_SMART_ROUTING_CODEX_VERSION = (0, 171, 0)
-MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT = "0.171.0"
+MINIMUM_CODEX_VERSION = (0, 171, 0)
+MINIMUM_CODEX_VERSION_TEXT = "0.171.0"
 # Codex 0.134.0 introduced per-profile config files; older releases use the legacy layout.
 LEGACY_LAYOUT_CODEX_VERSION = (0, 134, 0)
 LEGACY_LAYOUT_CODEX_VERSION_TEXT = "0.134.0"
@@ -207,37 +202,26 @@ def _parse_version(value: str) -> tuple[int, int, int] | None:
     return int(major), int(minor), int(patch)
 
 
-def _smart_routing_version_supported(version: str) -> bool:
+def _version_supported(version: str) -> bool:
     parsed = _parse_version(version)
     return parsed is not None and (
-        parsed > MINIMUM_SMART_ROUTING_CODEX_VERSION
-        or (parsed == MINIMUM_SMART_ROUTING_CODEX_VERSION and "-" not in version.partition("+")[0])
+        parsed > MINIMUM_CODEX_VERSION
+        or (parsed == MINIMUM_CODEX_VERSION and "-" not in version.partition("+")[0])
     )
 
 
-def minimum_version_error(*, smart_routing_enabled: bool = False) -> str | None:
+def minimum_version_error() -> str | None:
     version = agent_version(SPEC["binary"])
-    parsed = _parse_version(version)
-    if smart_routing_enabled:
-        if parsed is None:
-            # The short telemetry probe can time out on a cold npm wrapper.
-            version = agent_version(SPEC["binary"], timeout=10)
-            parsed = _parse_version(version)
-        if parsed is None:
-            raise RuntimeError(
-                "Could not determine the installed Codex version. "
-                f"Smart routing requires Codex {MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT} "
-                "or newer. Run `codex --version` to check the installation, "
-                "or launch with --disable-smart-routing."
-            )
-        if _smart_routing_version_supported(version):
-            return None
-        return (
-            f"Codex smart routing requires Codex {MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT} "
-            f"or newer for native delegation and status-line provider support; found {version}. "
-            "Upgrade Codex or launch with --disable-smart-routing."
+    if _parse_version(version) is None:
+        # The short telemetry probe can time out on a cold npm wrapper.
+        version = agent_version(SPEC["binary"], timeout=10)
+    if _parse_version(version) is None:
+        raise RuntimeError(
+            "Could not determine the installed Codex version. "
+            f"ug requires Codex {MINIMUM_CODEX_VERSION_TEXT} or newer. "
+            "Run `codex --version` to check the installation."
         )
-    if parsed is None or parsed >= MINIMUM_CODEX_VERSION:
+    if _version_supported(version):
         return None
     return f"ug requires Codex {MINIMUM_CODEX_VERSION_TEXT} or newer; found {version}."
 
@@ -2535,18 +2519,6 @@ def launch_relay_and_routing(
             auth,
             routing_unavailable="Smart routing is unavailable with a ChatGPT subscription relay.",
         )
-    if managed_routing:
-        try:
-            agents.ensure_minimum_version(
-                AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
-            )
-        except RuntimeError as exc:
-            if routed and not provider and not parent_schema:
-                # The ordinary launch may use seats from the managed static list.
-                auth = use_model_service_relay(
-                    state, selected_model, configuring=False, selected_only=False
-                )
-            return replace(auth, routing_unavailable=str(exc))
     return auth
 
 
@@ -2594,18 +2566,6 @@ def _run_codex(
         exec_or_spawn([*base_argv, *tool_args])
 
 
-def _app_server_needs_newer_codex(tool_args: list[str]) -> bool:
-    """Whether an app-server launch runs on a Codex too old to route.
-
-    The app-server's stdin is its client's protocol stream, so it can't answer the upgrade prompt
-    a routed launch offers.
-    """
-    if not is_codex_app_server_launch(tool_args):
-        return False
-    version = agent_version(SPEC["binary"])
-    return _parse_version(version) is not None and not _smart_routing_version_supported(version)
-
-
 def launch(
     state: dict,
     tool_args: list[str],
@@ -2617,16 +2577,6 @@ def launch(
         raise RuntimeError(
             "Smart routing can't be used with a ChatGPT subscription relay. Re-run with "
             "`--disable-smart-routing` or pick another provider."
-        )
-    if options.launch_smart_routing and _app_server_needs_newer_codex(tool_args):
-        print_warning_err(
-            f"Smart routing requires Codex {MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT} or newer; "
-            f"found {agent_version(SPEC['binary'])}. Running the app-server without smart routing."
-        )
-        options = replace(options, launch_smart_routing=False)
-    if options.launch_smart_routing:
-        agents.ensure_minimum_version(
-            "codex", lambda: minimum_version_error(smart_routing_enabled=True)
         )
     clear_model_preferences(state)
     binary = SPEC["binary"]

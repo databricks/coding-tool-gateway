@@ -761,24 +761,10 @@ Routing-enabled responses are buffered until each model step completes.
 
 ### Codex smart-routing compatibility
 
-Smart-routed terminal launches require Codex **0.171.0 or newer**. For earlier
-versions, including 0.171.0 prereleases, UG offers its usual upgrade prompt and
-checks the result before enabling routing. When routing comes from the workspace's
-managed default, declining or failing the upgrade warns and launches Codex without
-smart routing. An update that leaves Codex below the routing minimum takes the same
-fallback. Explicit routing requests remain blocked until the upgrade succeeds or
-the user passes `--disable-smart-routing`.
-`UG_AUTO_UPGRADE_AGENT=1` runs that upgrade without asking. The stable floor provides
-native delegation and status-line provider support. Ordinary launches retain the
-0.156.0 minimum; routing CI pins 0.171.0.
-
-A routed `ug codex app-server` cannot prompt because its stdin carries the client's
-protocol. On a known older Codex it warns on stderr and runs without smart routing.
-
-An inconclusive Codex version probe is retried once with a longer timeout. If the
-version is still unknown, managed routing warns and launches without routing;
-explicit routing requests stop and ask you to check `codex --version`. Neither case
-offers or runs an update. `--disable-smart-routing` also bypasses this routing version check.
+UG requires Codex **0.171.0 or newer** for native delegation and status-line provider support.
+For older versions, UG offers an upgrade and blocks launch if the update is declined or fails.
+`UG_AUTO_UPGRADE_AGENT=1` runs the upgrade without asking. An inconclusive version probe is
+retried once with a longer timeout; if it remains unknown, UG asks you to check `codex --version`.
 
 For a routed launch, UG's `-c` overrides take precedence over saved values for
 `features.multi_agent_v2.non_code_mode_only` (set to `false`),

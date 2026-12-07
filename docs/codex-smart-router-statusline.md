@@ -142,13 +142,10 @@ subsequently passed. Manual badge-rendering validation remains Linux-only.
 
 ## Required upgrade
 
-Routed launches require stable Codex `0.171.0` or newer. Earlier builds, including
-`0.171.0-alpha.*`, must pass the existing native upgrade flow before starting.
-Declining or failing the upgrade blocks routed launch; `--disable-smart-routing`
-keeps ordinary launch behavior. `UG_AUTO_UPGRADE_AGENT=1` selects automatic upgrade.
-When routing comes from the managed default, an unsuccessful upgrade instead warns
-and continues without routing or the footer, with no extra launch flag required.
-The footer is registered after that launch gate, without a second version probe.
+UG requires stable Codex `0.171.0` or newer. Earlier builds, including
+`0.171.0-alpha.*`, must pass the native upgrade flow before starting.
+Declining or failing the upgrade blocks launch. `UG_AUTO_UPGRADE_AGENT=1` selects
+automatic upgrade. The footer is registered after the launch gate.
 
 Upstream contract and starter:
 [create-statusline](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/skills/src/assets/samples/create-statusline/SKILL.md).

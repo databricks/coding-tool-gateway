@@ -63,8 +63,8 @@ def _machine(monkeypatch, tmp_path):
         monkeypatch.setattr(module, "current_os", lambda: managed_files_mod.OS.LINUX)
     monkeypatch.setattr(databricks_mod, "ug_binary", lambda: UG)
     monkeypatch.setattr(claude, "agent_version", lambda *_a, **_k: "2.1.300")
-    monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.166.0")
-    monkeypatch.setattr(machine, "agent_version", lambda *_a, **_k: "0.166.0")
+    monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.171.0")
+    monkeypatch.setattr(machine, "agent_version", lambda *_a, **_k: "0.171.0")
     monkeypatch.setattr(claude, "managed_settings_path", lambda: tmp_path / "claude" / "ms.json")
     monkeypatch.setattr(claude, "_managed_settings_path", lambda: tmp_path / "claude" / "ms.json")
     monkeypatch.setattr(
@@ -582,7 +582,7 @@ class TestCodexFiles:
         [plan] = machine.plan_agents(
             _manifest(_raw_config(codex_config={})), WS, ["codex"], {}, None
         )
-        assert any("0.156.0" in warning for warning in plan.warnings)
+        assert any("0.171.0" in warning for warning in plan.warnings)
 
 
 class TestPlan:

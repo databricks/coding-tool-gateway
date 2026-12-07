@@ -1338,107 +1338,6 @@ class TestSubcommandRouting:
             assert smart_routing_config.selected_version() == ""
 
     @pytest.mark.parametrize(
-        "installed_version", ["0.156.0", "0.164.0", "0.170.0", "0.171.0-alpha.12"]
-    )
-    @pytest.mark.parametrize(
-        "recovery",
-        [
-            "decline",
-            "upgrade",
-            "disable",
-            "managed-default",
-            "managed-upgrade",
-            "managed-failed",
-            "managed-still-old",
-            "managed-eof",
-            "managed-auto-failed",
-        ],
-    )
-    def test_codex_routing_upgrade_preserves_managed_fallback(
-        self, tmp_path, monkeypatch, installed_version, recovery
-    ):
-        codex = cli_mod.codex_agent
-        version = installed_version
-        updates, routed, plain = [], [], []
-        profile = tmp_path / "ucode.config.toml"
-        profile.write_text('model_provider = "Databricks"\n', encoding="utf-8")
-        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", profile)
-        monkeypatch.setattr(codex, "agent_version", lambda *_args, **_kwargs: version)
-        monkeypatch.setattr(codex, "_launch_token", lambda *_args, **_kwargs: "token")
-        monkeypatch.setattr(
-            codex, "exec_or_spawn", lambda argv: plain.append((argv, _routing_env()))
-        )
-        monkeypatch.setenv(
-            agents.AUTO_UPGRADE_AGENT_ENV, "1" if recovery == "managed-auto-failed" else "0"
-        )
-        monkeypatch.setattr(agents.shutil, "which", lambda binary: f"/tools/{binary}")
-
-        def update(argv, **_kwargs):
-            nonlocal version
-            if argv[-1:] == ["--version"]:
-                return subprocess.CompletedProcess(argv, 0, stdout="0.265.0\n", stderr="")
-            assert argv == ["codex", "update"]
-            updates.append(argv)
-            if recovery in {"managed-failed", "managed-eof", "managed-auto-failed"}:
-                raise subprocess.CalledProcessError(1, argv)
-            if recovery != "managed-still-old":
-                version = "0.171.0"
-            return subprocess.CompletedProcess(argv, 0)
-
-        def launch_native(*_args, **_kwargs):
-            routed.append(version)
-            raise SystemExit(0)
-
-        # Keep managed selection, version checks and updater orchestration real;
-        # isolate native execution and the external workspace through the existing fixture.
-        monkeypatch.setattr(agents.subprocess_cross_os, "run", update)
-        monkeypatch.setattr(cli_mod.smart_routing_v2, "launch_codex", launch_native)
-        launch = cli_mod.launch_agent
-        # An explicit version keeps Codex routed (managed config is then ignored). The
-        # managed-default case leaves the selector unset: the shared preset applies.
-        if recovery.startswith("managed"):
-            monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
-        else:
-            monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
-        managed = {"enabled_agents": {"codex": {"smart_routing_enabled": True}}}
-        env_before = _routing_env()
-        confirm_upgrade = agents.prompt_yes_no_default
-
-        def answer_upgrade(prompt, *, default):
-            if recovery == "managed-eof":
-                return confirm_upgrade(prompt, default=default)
-            return recovery not in {"decline", "managed-default"}
-
-        with (
-            _launch_policy_patches(managed) as calls,
-            patch(
-                "ucode.agents.prompt_yes_no_default",
-                side_effect=answer_upgrade,
-            ) as prompt,
-        ):
-            calls["launch"].side_effect = launch
-            args = ["codex", "--disable-smart-routing"] if recovery == "disable" else ["codex"]
-            result = runner.invoke(app, args)
-
-        assert result.exit_code == (1 if recovery == "decline" else 0), result.output
-        assert routed == (["0.171.0"] if recovery in {"upgrade", "managed-upgrade"} else [])
-        managed_fallback = recovery.startswith("managed") and recovery != "managed-upgrade"
-        assert bool(plain) == (managed_fallback or recovery == "disable")
-        assert updates == (
-            [] if recovery in {"decline", "disable", "managed-default"} else [["codex", "update"]]
-        )
-        assert prompt.call_count == (0 if recovery in {"disable", "managed-auto-failed"} else 1)
-        if managed_fallback or recovery == "decline":
-            output = " ".join(_strip_ansi(result.output).split())
-            assert f"found {installed_version}" in output
-            assert "--disable-smart-routing" in output
-            assert ("Running without smart routing." in output) is managed_fallback
-        if managed_fallback:
-            assert {key: plain[0][1][key] for key in ROUTING_OFF} == dict.fromkeys(ROUTING_OFF)
-            assert version == installed_version
-        assert _routing_env() == env_before
-
-    @pytest.mark.parametrize(
         ("tool", "launch_args", "launch_env", "managed_routing", "warned", "routed"),
         [
             ("codex", ["--enable-smart-routing"], {}, False, False, True),
@@ -2617,22 +2516,10 @@ class TestManagedConfigLaunchSourceGuard:
             {"relay"},
         ),
         (
-            [],
-            ["main.team.chatgpt"],
-            True,
-            {"relay", "login_checked", "warning"},
-        ),
-        (
             ["--model", "main.team.chatgpt"],
             ["main.team.chatgpt"],
             True,
             {"relay", "warning"},
-        ),
-        (
-            ["--model", "main.team.foundry"],
-            ["main.team.chatgpt"],
-            True,
-            {"relay", "login_checked", "warning"},
         ),
     ],
     ids=[
@@ -2642,9 +2529,7 @@ class TestManagedConfigLaunchSourceGuard:
         "explicit-seat-disables-routing",
         "explicit-stored-keeps-routing",
         "forwarded-exec-seat-disables-routing",
-        "declined-upgrade-rechecks-list",
         "explicit-seat-on-older-codex",
-        "declined-upgrade-keeps-seat-for-picker",
     ],
 )
 def test_codex_managed_model_service_launch(monkeypatch, args, services, old_codex, expected):

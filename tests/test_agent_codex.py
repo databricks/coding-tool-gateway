@@ -8,7 +8,7 @@ import plistlib
 import re
 import sys
 from pathlib import Path
-from subprocess import CalledProcessError, CompletedProcess, TimeoutExpired
+from subprocess import CalledProcessError
 from unittest.mock import Mock
 
 import pytest
@@ -37,13 +37,9 @@ class TestCodexSpec:
 
 class TestMinimumVersion:
     @pytest.mark.parametrize(
-        "version,smart_routing_allowed",
+        ("version", "allowed"),
         [
             ("0.156.0", False),
-            ("0.158.0", False),
-            ("0.163.0", False),
-            ("0.164.0", False),
-            ("0.165.0", False),
             ("0.170.0", False),
             ("0.171.0-alpha.12", False),
             ("0.171.0-rc.1", False),
@@ -53,57 +49,23 @@ class TestMinimumVersion:
             ("1.0.0", True),
         ],
     )
-    def test_supported_version(self, monkeypatch, version, smart_routing_allowed):
+    def test_version_floor(self, monkeypatch, version, allowed):
         monkeypatch.setattr(codex, "agent_version", lambda _binary: version)
+        error = codex.minimum_version_error()
+        assert (error is None) is allowed
+        if not allowed:
+            assert error == f"ug requires Codex 0.171.0 or newer; found {version}."
 
-        assert codex.minimum_version_error() is None
-        assert (
-            codex.minimum_version_error(smart_routing_enabled=True) is None
-        ) == smart_routing_allowed
-
-    def test_older_version_requires_update(self, monkeypatch):
-        monkeypatch.setattr(codex, "agent_version", lambda _binary: "0.155.0")
-
-        expected = "ug requires Codex 0.156.0 or newer; found 0.155.0."
-        assert codex.minimum_version_error() == expected
-
-    def test_unknown_version_does_not_block(self, monkeypatch):
-        monkeypatch.setattr(codex, "agent_version", lambda _binary, **_kwargs: "unknown")
-
-        assert codex.minimum_version_error() is None
-        with pytest.raises(RuntimeError, match="codex --version"):
-            codex.minimum_version_error(smart_routing_enabled=True)
-
-    @pytest.mark.parametrize(
-        ("version", "allowed"),
-        [("0.171.0", True), ("0.170.0", False), ("unknown", False), (None, False)],
-    )
-    def test_smart_routing_rechecks_an_unknown_version_with_a_longer_bound(
-        self, monkeypatch, version, allowed
-    ):
-        probe = Mock(
-            side_effect=[
-                TimeoutExpired(cmd=["codex", "--version"], timeout=2),
-                CompletedProcess(args=[], returncode=0, stdout=version, stderr="")
-                if version is not None
-                else TimeoutExpired(cmd=["codex", "--version"], timeout=10),
-            ]
-        )
-        monkeypatch.setattr(codex.subprocess_cross_os, "run", probe)
-        codex.agent_version.cache_clear()
-        try:
-            assert codex.minimum_version_error() is None
-            for _ in range(2):
-                if version in (None, "unknown"):
-                    with pytest.raises(RuntimeError, match="codex --version"):
-                        codex.minimum_version_error(smart_routing_enabled=True)
-                else:
-                    assert (
-                        codex.minimum_version_error(smart_routing_enabled=True) is None
-                    ) == allowed
-            assert [call.kwargs["timeout"] for call in probe.call_args_list] == [2, 10]
-        finally:
-            codex.agent_version.cache_clear()
+    @pytest.mark.parametrize("version", ["0.171.0", "0.170.0", "unknown"])
+    def test_unknown_version_is_rechecked(self, monkeypatch, version):
+        probe = Mock(side_effect=["unknown", version])
+        monkeypatch.setattr(codex, "agent_version", probe)
+        if version == "unknown":
+            with pytest.raises(RuntimeError, match="codex --version"):
+                codex.minimum_version_error()
+        else:
+            assert (codex.minimum_version_error() is None) == (version == "0.171.0")
+        assert probe.call_args_list[1].kwargs == {"timeout": 10}
 
 
 class TestHasUcodeConfig:

@@ -1771,20 +1771,9 @@ The audit's SHA-256 digest and character count identify that exact assignment wi
 persisting its text. The request recorder correlates each routing request with its
 HTTP response and selected model; native hook and child assertions compare the full text.
 The production launcher supplies the native configuration, and user settings and
-the Databricks provider are preserved. `test_agent_codex.py` covers the routing
-minimum version separately from ordinary launches.
-`test_codex_smart_routing_v2.py` checks the native v2 overrides take precedence over
-conflicting saved values in both launch paths, with saved files unchanged,
-and the shared upgrade flow. Explicitly routed Codex 0.170 cannot reach execution when the upgrade is
-declined, fails, or leaves the version below the routing minimum. Unrecognized
-versions stop before an upgrade prompt or updater, including automatic-update mode;
-successful and automatic upgrades of known old versions allow routing.
-The managed-launch cases in `test_cli.py` exercise Codex 0.156, 0.164, 0.170, and
-0.171.0-alpha.12 through the real version gate. Declining, failed/manual or automatic
-updates, EOF followed by update failure, and an update that leaves the version old
-all warn and launch unrouted with routing environment controls disabled. Upgrading
-to stable 0.171.0 allows routing. `--disable-smart-routing` allows an ordinary launch
-without invoking the updater. Every case checks launch-scoped environment restoration.
+the Databricks provider are preserved. `test_agent_codex.py` covers the shared 0.171.0
+minimum, prereleases, and the bounded version retry. `test_codex_smart_routing_v2.py`
+checks that routed launch settings preserve saved files.
 `test_codex_routing.py` checks that long Unicode assignments reach the router and hook
 unchanged while audits contain their hash and length, and bound each reason to 1,000
 characters. Shared-writer coverage keeps Claude's full task and reason fields intact.
@@ -2236,10 +2225,8 @@ hourly/manual `main` runs execute both smoke and the full CUJ suite. Smoke cover
 Databricks Hosted configure/TUI, custom OAuth CLI TUI, and headless argument
 journeys for both agents, in two parallel jobs. In parallel with smoke, the full
 suite runs the remaining live cases in separate agent and OS jobs, with cases
-serial inside each VM. Codex smoke and general full/managed coverage retain
-0.156.0. Separate required full and managed matrix rows use 0.171.0 only for
-`codex_smart_routing` cases; CUJ4 also uses 0.171.0, while other CUJs retain
-0.156.0. The catalog-fallback routing-off case stays on the baseline version.
+serial inside each VM. Codex smoke, full, managed, and CUJ coverage use 0.171.0 by default.
+A separate old-version case checks the required-upgrade gate.
 The existing workflow contract tests collect both selections and require disjoint
 case sets whose union preserves coverage. Windows' existing native-toggle exclusions remain.
 CUJ7's five journeys collect eight cases in the required

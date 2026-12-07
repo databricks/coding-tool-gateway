@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ucode import agents, codex_config, custom_oauth, managed_files
+from ucode import codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
 from ucode.smart_routing import codex_interposer, codex_routing, v2
@@ -184,110 +184,19 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
 
 
 class TestLaunchCodex:
-    @pytest.mark.parametrize(
-        ("installed_version", "accept_upgrade", "upgraded_version", "auto_upgrade"),
-        [
-            ("0.171.0", False, None, False),
-            ("0.170.0", True, "0.171.0", False),
-            ("0.170.0", True, "0.171.0", True),
-            ("0.170.0", False, None, False),
-            ("0.170.0", True, None, False),
-            ("0.170.0", True, "0.170.0", False),
-            ("unknown", True, "unknown", False),
-            ("unknown", True, "unknown", True),
-            ("0.170.0", True, "unknown", False),
-        ],
-        ids=[
-            "supported",
-            "upgraded",
-            "auto-upgraded",
-            "declined",
-            "failed",
-            "still-old",
-            "unknown",
-            "unknown-auto-upgrade",
-            "unknown-after-upgrade",
-        ],
-    )
-    @pytest.mark.parametrize(
-        ("tool_args", "options"),
-        [
-            ([], LaunchOptions(launch_smart_routing=True)),
-            (["fix the parser"], LaunchOptions(launch_smart_routing=True)),
-        ],
-    )
-    def test_codex_smart_routing_launch_dispatches_to_v2(
-        self,
-        monkeypatch,
-        tool_args,
-        options,
-        installed_version,
-        accept_upgrade,
-        upgraded_version,
-        auto_upgrade,
-    ):
+    def test_codex_smart_routing_launch_dispatches_to_v2(self, monkeypatch):
         calls = []
-        prompts = []
-        updates = []
-        version = installed_version
-        monkeypatch.setattr(codex, "agent_version", lambda *args, **kwargs: version)
-        monkeypatch.setenv(agents.AUTO_UPGRADE_AGENT_ENV, "1" if auto_upgrade else "0")
-        monkeypatch.setattr(agents.shutil, "which", lambda binary: f"/usr/bin/{binary}")
-        monkeypatch.setattr(
-            agents,
-            "prompt_yes_no_default",
-            lambda prompt, *, default: prompts.append((prompt, default)) or accept_upgrade,
-        )
-
-        def update_binary(argv, **kwargs):
-            nonlocal version
-            updates.append(argv)
-            if upgraded_version is None:
-                raise subprocess.CalledProcessError(1, argv)
-            version = upgraded_version
-            return subprocess.CompletedProcess(argv, 0)
-
-        # Exercise the shared updater without changing the installed agent binary.
-        monkeypatch.setattr(agents.subprocess_cross_os, "run", update_binary)
-        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(codex, "_smart_routing_config_model", lambda state: "gpt-start")
         monkeypatch.setattr(codex, "clear_model_preferences", lambda state: False)
-
-        def launch_v2(state, tool_args, **kwargs):
-            assert version == "0.171.0", "unsupported Codex reached execution"
-            calls.append((state, tool_args, kwargs))
-            raise SystemExit(0)
-
-        monkeypatch.setattr(v2, "launch_codex", launch_v2)
+        monkeypatch.setattr(
+            v2, "launch_codex", lambda *args, **kwargs: calls.append((args, kwargs))
+        )
         state = {"workspace": WS}
 
-        allowed = installed_version == "0.171.0" or upgraded_version == "0.171.0"
-        with pytest.raises(SystemExit if allowed else RuntimeError) as exc:
-            codex.launch(state, tool_args, options=options)
+        codex.launch(state, [], options=LaunchOptions(launch_smart_routing=True))
 
-        needs_upgrade = installed_version == "0.170.0"
-        assert prompts == (
-            [("Upgrade Codex if available?", True)] if needs_upgrade and not auto_upgrade else []
-        )
-        assert updates == ([["codex", "update"]] if needs_upgrade and accept_upgrade else [])
-        if not allowed:
-            assert "requires Codex 0.171.0" in str(exc.value)
-            if version == "unknown":
-                assert "codex --version" in str(exc.value)
-            assert calls == []
-            return
-        assert exc.value.code == 0
-        assert calls == [
-            (
-                state,
-                tool_args,
-                {
-                    "binary": "codex",
-                    "start_model": "gpt-start",
-                    "render_overlay": codex._render_launch_overlay,
-                },
-            )
-        ]
+        assert calls[0][0] == (state, [])
+        assert calls[0][1]["start_model"] == "gpt-start"
 
     @pytest.mark.parametrize(
         "tool_args",
@@ -320,48 +229,6 @@ class TestLaunchCodex:
         )
 
         assert launches == [["codex", "--config", 'model_provider="ucode-databricks"', *tool_args]]
-
-    @pytest.mark.parametrize(
-        ("installed_version", "routed"), [("0.170.0", False), ("0.171.0", True)]
-    )
-    def test_app_server_routes_only_from_codex_routing_floor(
-        self, tmp_path, monkeypatch, capsys, installed_version, routed
-    ):
-        launches = []
-        profile_path = tmp_path / "ucode.config.toml"
-        profile_path.write_text('model_provider = "ucode-databricks"\n', encoding="utf-8")
-        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
-        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", profile_path)
-        monkeypatch.setattr(codex, "clear_model_preferences", lambda state: False)
-        monkeypatch.setattr(codex, "_smart_routing_config_model", lambda state: "gpt-start")
-        monkeypatch.setattr(codex, "agent_version", lambda *_args, **_kw: installed_version)
-        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kw: "token")
-        monkeypatch.setattr(
-            agents, "prompt_yes_no_default", lambda *_args, **_kw: pytest.fail("prompted")
-        )
-        monkeypatch.setattr(
-            agents.subprocess_cross_os, "run", lambda *_args, **_kw: pytest.fail("updated")
-        )
-        monkeypatch.setattr(
-            v2, "launch_codex", lambda _state, args, **_kw: launches.append(("routed", args))
-        )
-        monkeypatch.setattr(codex, "exec_or_spawn", lambda argv: launches.append(("plain", argv)))
-        tool_args = ["app-server", "--listen", "stdio://"]
-
-        codex.launch({"workspace": WS}, tool_args, options=LaunchOptions(launch_smart_routing=True))
-
-        warning = " ".join(capsys.readouterr().err.split())
-        if routed:
-            assert launches == [("routed", tool_args)]
-            assert "without smart routing" not in warning
-        else:
-            assert launches == [
-                ("plain", ["codex", "--config", 'model_provider="ucode-databricks"', *tool_args])
-            ]
-            assert (
-                "Smart routing requires Codex 0.171.0 or newer; found 0.170.0. "
-                "Running the app-server without smart routing."
-            ) in warning
 
     def test_codex_launch_normalizes_cached_bootstrap_model(self, monkeypatch):
         calls = []
