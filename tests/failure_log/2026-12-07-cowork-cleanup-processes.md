@@ -1,7 +1,7 @@
 - date: 2026-12-07
 - test: `Integration / Cowork desktop tasks · macOS · Databricks Hosted · skill`
 - kind: pending investigation
-- PR: https://github.com/databricks/unity-gateway/pull/2178
+- PR: #2178
 
 Main run https://github.com/databricks/unity-gateway/actions/runs/47723493738/job/146316417233
 (attempt 1, commit `9d1f72af075c2dc4bcbc23854014dcc090a7adca`) completed initial
@@ -13,7 +13,8 @@ Diagnostics only: on cleanup failure, `cleanup-processes.json` in the existing
 `cowork-inference-macos-<source>-<capability>` artifact records the probe group,
 runner UID, timestamp and up to 32 members' PID/PPID, effective/real UIDs, state,
 and allowlisted helper names. Other executable names become `other`; paths,
-arguments and environments are omitted. The artifact's run/job/attempt identifies
+arguments and environments are omitted. Malformed rows are counted without dropping
+valid process records. The artifact's run/job/attempt identifies
 the capture. An inspection failure records its exception type. Signal behavior,
 cleanup failure, task assertions and deadlines are unchanged.
 

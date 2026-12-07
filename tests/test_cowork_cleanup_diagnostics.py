@@ -15,9 +15,11 @@ process_group_members = runpy.run_path(str(SCRIPTS / "diagnostics.py"))["process
 
 def test_process_group_snapshot_filters_and_bounds_private_metadata():
     rows = ["1 0 1 0 0 S /private/unrelated-secret"]
+    rows += [" ", "2 0 42 501 501 Z", "3 0 invalid 501 501 S private-secret"]
     rows += [f"{pid} 3 42 501 502 Z+ /private/secret/screencapture" for pid in range(100, 140)]
     result = process_group_members("\n".join(rows), 42)
     assert result["member_count"] == 40
+    assert result["unparsed_rows"] == 3
     assert len(result["members"]) == 32
     assert result["members"][0] == {
         "pid": 100,
@@ -32,7 +34,11 @@ def test_process_group_snapshot_filters_and_bounds_private_metadata():
     unknown = process_group_members("5 3 42 501 501 S /private/secret executable", 42)
     assert unknown["members"][0]["executable"] == "other"
     assert "secret" not in json.dumps(unknown)
-    assert process_group_members(rows[0], 42) == {"members": [], "member_count": 0}
+    assert process_group_members(rows[0], 42) == {
+        "members": [],
+        "member_count": 0,
+        "unparsed_rows": 0,
+    }
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Native probe cleanup uses POSIX process groups")

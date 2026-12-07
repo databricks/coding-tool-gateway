@@ -10,9 +10,15 @@ class ProbeStopped(TimeoutError):
 def process_group_members(snapshot, group):
     members = []
     count = 0
+    unparsed_rows = 0
     for line in snapshot.splitlines():
-        pid, ppid, pgid, uid, ruid, state, command = line.split(maxsplit=6)
-        if int(pgid) != group:
+        try:
+            pid, ppid, pgid, uid, ruid, state, command = line.split(maxsplit=6)
+            pid, ppid, pgid, uid, ruid = map(int, (pid, ppid, pgid, uid, ruid))
+        except ValueError:
+            unparsed_rows += 1
+            continue
+        if pgid != group:
             continue
         count += 1
         if len(members) == 32:
@@ -20,11 +26,11 @@ def process_group_members(snapshot, group):
         executable = Path(command).name
         members.append(
             {
-                "pid": int(pid),
-                "ppid": int(ppid),
-                "pgid": int(pgid),
-                "uid": int(uid),
-                "ruid": int(ruid),
+                "pid": pid,
+                "ppid": ppid,
+                "pgid": pgid,
+                "uid": uid,
+                "ruid": ruid,
                 "state": state if re.fullmatch(r"[A-Za-z+<>-]{1,16}", state) else "unknown",
                 # Arbitrary executable names can contain user data; retain only known helpers.
                 "executable": executable
@@ -33,7 +39,7 @@ def process_group_members(snapshot, group):
                 else "other",
             }
         )
-    return {"members": members, "member_count": count}
+    return {"members": members, "member_count": count, "unparsed_rows": unparsed_rows}
 
 
 def redact(text):
