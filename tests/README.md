@@ -1970,6 +1970,12 @@ and matching prompt/compaction hook content for Claude and Codex. It also checks
 installed Codex discovery instruction requires both coverage and validation, and covers
 shared `SKILL.md` bundles. These are component checks, not live agent execution.
 
+`test_cli.py` checks that managed smart routing starts enabled or disabled according to the
+agent's setting, including an omitted setting, for Claude and Codex. `test_smart_router.py`
+checks the dedicated session command's off/on behavior and rejection outside a session;
+`native_claude/test_mod.py` checks the native mod and session command together.
+These component checks do not establish a live workspace launch.
+
 `test_smart_routing_config.py` checks unset, disabled, enabled, and conflicting routing,
 orchestration, display, and savings flags against the supported presets for both agents. It uses the named
 version constants but independently hardcodes each preset's settings and asserts exact

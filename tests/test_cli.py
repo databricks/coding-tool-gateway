@@ -1265,6 +1265,30 @@ class TestSubcommandRouting:
         assert observed == [(tool in routed_tools, expected_env)]
         assert _routing_env() == env_before
 
+    @pytest.mark.parametrize("tool", ["claude", "codex"])
+    @pytest.mark.parametrize("setting", [True, False, None])
+    def test_managed_smart_routing_initial_default(self, monkeypatch, tool, setting):
+        monkeypatch.setattr(
+            cli_mod.codex_agent, "agent_version", lambda *_args, **_kwargs: "0.171.0"
+        )
+        for key in (*smart_routing_config.SMART_ROUTING_ENV_KEYS, "SMART_ROUTER_CONFIG_VERSION"):
+            monkeypatch.delenv(key, raising=False)
+        agent_config = {} if setting is None else {"smart_routing_enabled": setting}
+        managed = {"enabled_agents": {tool: agent_config}}
+        observed = []
+        with _launch_policy_patches(managed) as calls:
+            calls["launch"].side_effect = lambda *_args, options, **_kwargs: observed.append(
+                (options.launch_smart_routing, _routing_env())
+            )
+            result = runner.invoke(app, [tool])
+
+        assert result.exit_code == 0, result.output
+        assert observed[0][0] is (setting is True)
+        if setting is True:
+            assert observed[0][1] == _version_routing_env(
+                smart_routing_config.DEFAULT_ENABLED_VERSION, tool
+            )
+
     @pytest.mark.parametrize("bare", [False, True])
     @pytest.mark.parametrize(
         ("version", "legacy_flag", "enabled", "disabled"),
