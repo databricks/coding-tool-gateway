@@ -987,6 +987,11 @@ class TestSmartRoutingEnvVars:
 
 
 class TestV2Launch:
+    @pytest.fixture(autouse=True)
+    def _isolate_gateway_cache_io(self, monkeypatch):
+        # Native cache I/O is covered by TestGatewayModelsCache; these tests own routing.
+        monkeypatch.setattr(claude, "_refresh_gateway_models_cache", Mock(return_value=None))
+
     @pytest.mark.parametrize(
         ("mode", "catalog_source"),
         [
@@ -1049,6 +1054,10 @@ class TestV2Launch:
             return_value=AnthropicModelCatalog(model_ids=models, model_id_to_display_name={})
         )
         monkeypatch.setattr(v2, "list_anthropic_model_catalog", catalog)
+        refreshed = Mock(
+            return_value=AnthropicModelCatalog(model_ids=models, model_id_to_display_name={})
+        )
+        monkeypatch.setattr(claude, "_refresh_gateway_models_cache", refreshed)
         selection = Mock(return_value=(routing.RoutingDecision(models[1], "Small task"), None))
         monkeypatch.setattr(routing, "select_route", selection)
         captured = {}
@@ -1117,10 +1126,8 @@ class TestV2Launch:
         assert selection.call_args.args[:2] == (workspace, "db-token")
         assert [model for model, _harness in selection.call_args.args[3]] == models
         assert selection.call_args.kwargs["provider"] == provider
-        if provider:
-            catalog.assert_called_once_with(workspace, "db-token", provider=provider)
-        else:
-            catalog.assert_not_called()
+        catalog.assert_not_called()
+        refreshed.assert_called_once_with(state)
         cache.stop.assert_called_once()
         server.shutdown.assert_called_once()
         server.server_close.assert_called_once()
@@ -3045,3 +3052,26 @@ def test_launch_closes_price_publication_without_waiting_for_the_response(tmp_pa
         worker.join(5)
     assert not worker.is_alive()
     assert not path.exists()
+
+
+def test_failed_refresh_does_not_repeat_gateway_discovery(monkeypatch, tmp_path):
+    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **kwargs: None)
+    monkeypatch.setattr(v2, "launch_token", lambda *_args: "token")
+    fetch = Mock()
+    monkeypatch.setattr(v2, "list_anthropic_model_catalog", fetch)
+    failed_catalog = AnthropicModelCatalog(
+        model_ids=[], model_id_to_display_name={}, error_msg="refresh deadline exceeded"
+    )
+    with pytest.raises(v2.ClaudeRoutingSetupError, match="refresh deadline exceeded"):
+        v2.launch_claude(
+            {"workspace": "https://example.com"},
+            [],
+            binary="claude",
+            user_settings_path=tmp_path / "settings.json",
+            launch_model=None,
+            compose_settings=lambda args: ({}, args),
+            launch_model_args=claude._launch_model_args,
+            model_name=claude._maybe_add_1m_suffix,
+            discovery_catalog=failed_catalog,
+        )
+    fetch.assert_not_called()

@@ -308,6 +308,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setattr(config_io_mod, "APP_DIR", state_dir)
     monkeypatch.setattr(config_io_mod, "_dry_run", False)
     monkeypatch.setattr(claude_mod, "_explicit_configure", False)
+    monkeypatch.setattr(codex_mod, "_explicit_configure", False)
     monkeypatch.setattr(codex_mod, "_otel_service_path", lambda: state_dir / "otel.service")
     monkeypatch.setattr(desktop_mod, "APP_DIR", state_dir)
     # Bound from APP_DIR at import; creating a log also prunes old ones in that directory.
@@ -427,6 +428,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     )
 
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)
+    monkeypatch.setattr(codex_mod, "codex_system_config_path", lambda: None)
     monkeypatch.setattr(codex_mod, "_explicit_configure", False)
     monkeypatch.setattr(codex_mod, "_warned_published_agent_config_headers", False)
     monkeypatch.setattr(claude_mod, "_managed_settings_path", lambda: None)

@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from rich.markup import escape
+
 from ucode import managed_resolve, metrics
 from ucode.config_io import (
     APP_DIR,
@@ -51,16 +53,19 @@ from ucode.custom_oauth import (
     CustomOAuthConfig,
     build_custom_auth_shell_command,
     custom_oauth_cli_enabled,
+    launch_token,
 )
 from ucode.databricks import (
     ANTHROPIC_FAMILIES,
     AnthropicModelCatalog,
     RelayLookup,
     _debug,
+    anthropic_model_catalog_from_models,
     build_auth_shell_command,
     build_otel_headers_shell_command,
     build_otel_traces_endpoint,
     build_tool_base_url,
+    fetch_anthropic_gateway_models,
     get_databricks_token,
     maybe_add_gpt_1m_suffix,
     model_service_relay_lookup,
@@ -1083,7 +1088,10 @@ def add_claude_mcp_server(
             timeout=30,
         )
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"Failed to add MCP server '{name}' via claude CLI.") from exc
+        raise RuntimeError(
+            f"Failed to add MCP server '{name}' via claude CLI: "
+            f"{escape(subprocess_cross_os.failure_detail(exc))}"
+        ) from exc
 
 
 def add_claude_http_mcp_server(
@@ -1126,7 +1134,10 @@ def add_claude_http_mcp_server(
             timeout=30,
         )
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"Failed to add HTTP MCP server '{name}' via claude CLI.") from exc
+        raise RuntimeError(
+            f"Failed to add HTTP MCP server '{name}' via claude CLI: "
+            f"{escape(subprocess_cross_os.failure_detail(exc))}"
+        ) from exc
 
 
 def remove_claude_mcp_server(name: str, scope: str) -> bool:
@@ -3320,6 +3331,62 @@ def _rewrite_relayed_port(state: dict, port: int) -> None:
         write_json_file(CLAUDE_SETTINGS_PATH, settings)
 
 
+def _refresh_gateway_models_cache(state: dict) -> AnthropicModelCatalog | None:
+    if os.environ.get(GATEWAY_MODEL_DISCOVERY_ENV_VAR) != "1" or not state.get("workspace"):
+        return None
+    workspace = state["workspace"]
+    custom_oauth = state.get("custom_oauth")
+    token = (
+        launch_token(state, workspace)
+        if custom_oauth
+        else get_databricks_token(workspace, state.get("profile"))
+    )
+    env = read_json_safe(CLAUDE_SETTINGS_PATH).get("env", {})
+    headers = {}
+    for line in env.get("ANTHROPIC_CUSTOM_HEADERS", "").splitlines():
+        name, separator, value = line.partition(":")
+        header_name = name.strip().casefold()
+        if (
+            separator
+            and header_name
+            not in {
+                "user-agent",
+                "x-app",
+                "databricks-custom-coding-agent",
+                SMART_ROUTER_RECIPE_HEADER.casefold(),
+            }
+            and not header_name.startswith(("x-stainless-", "x-client-", "x-claude-code-"))
+        ):
+            headers[name.strip()] = value.strip()
+    provider = state.get("_claude_launch_provider")
+    if isinstance(provider, str) and provider:
+        headers = {
+            name: value
+            for name, value in headers.items()
+            if name.casefold()
+            not in {
+                MODEL_PROVIDER_SERVICE_HEADER.casefold(),
+                MODEL_SERVICE_PARENT_SCHEMA_HEADER.casefold(),
+            }
+        }
+        headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
+    models, reason = fetch_anthropic_gateway_models(workspace, token, headers=headers)
+    if models is None:
+        # Claude's own startup discovery still refreshes the cache, as it does without this step.
+        print_warning(f"Couldn't refresh Claude's model list before launch: {reason}.")
+        return AnthropicModelCatalog(model_ids=[], model_id_to_display_name={}, error_msg=reason)
+    config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or CLAUDE_CONFIG_DIR)
+    atomic_write_json(
+        config_dir / "cache" / "gateway-models.json",
+        {
+            "baseUrl": env.get("ANTHROPIC_BASE_URL") or build_tool_base_url("claude", workspace),
+            "fetchedAt": int(time.time() * 1000),
+            "models": models,
+        },
+    )
+    return anthropic_model_catalog_from_models(models)
+
+
 @contextmanager
 def _relayed_proxy(state: dict) -> Iterator[None]:
     """Keep the subscription refresh proxy alive for the whole Claude session."""
@@ -3467,6 +3534,15 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     binary = SPEC["binary"]
     workspace = state.get("workspace")
     relayed = bool(state.get("claude_relayed"))
+    # Routing can enable discovery late; refresh after proxy setup and before either handoff.
+    if (
+        workspace
+        and options.launch_smart_routing
+        and smart_routing_v2._model_picker_catalog(include_user=not relayed) is None
+    ):
+        os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
+        os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
+    discovery_catalog = _refresh_gateway_models_cache(state)
     if relayed and not options.launch_smart_routing:
         # The relayed settings don't pin a picked or launch-only model, so pass it the way the
         # gateway path does: Claude Code's own `--model`, unless the caller forwarded one.
@@ -3571,6 +3647,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 ),
                 model_name=_maybe_add_1m_suffix,
                 relayed=relayed,
+                discovery_catalog=discovery_catalog,
             )
         except smart_routing_v2.ClaudeRoutingSetupError as exc:
             _debug("Claude smart-routing setup failed; launching normally", traceback.format_exc())
