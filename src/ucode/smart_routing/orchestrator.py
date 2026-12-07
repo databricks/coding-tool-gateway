@@ -83,6 +83,8 @@ _SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
 _SKILL_MARKERS = (b'"Skill"', b'"invoked_skills"', b'"invokedSkill"', b"<command-name>/")
 # The user message Claude Code writes for a slash command; invokedSkill metadata is optional.
 _SLASH_COMMAND = re.compile(r"<command-name>/([^<\s]+)</command-name>")
+# Claude Code prefixes a skill's body with this line; a plain command's body lacks it.
+_SKILL_BODY_MARKER = b"Base directory for this skill: "
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -282,21 +284,6 @@ def _activates_installed_skill(entry: object, cwd: str) -> bool:
         return True
     message = entry.get("message")
     content = message.get("content") if isinstance(message, dict) else None
-    if entry.get("type") == "user":
-        blocks = content if isinstance(content, list) else ()
-        texts = (
-            [content]
-            if isinstance(content, str)
-            else [
-                block.get("text")
-                for block in blocks
-                if isinstance(block, dict) and block.get("type") == "text"
-            ]
-        )
-        for text in texts:
-            command = _SLASH_COMMAND.search(text) if isinstance(text, str) else None
-            if command and _installed_skill(command.group(1), None, cwd):
-                return True
     for block in content if isinstance(content, list) else ():
         if (
             isinstance(block, dict)
@@ -316,6 +303,23 @@ def _activates_installed_skill(entry: object, cwd: str) -> bool:
     )
 
 
+def _slash_command(entry: object) -> str | None:
+    """The command a user slash invocation names, read from its message text."""
+    message = entry.get("message") if isinstance(entry, dict) else None
+    if not isinstance(message, dict) or entry.get("type") != "user":
+        return None
+    content = message.get("content")
+    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
+    for block in blocks if isinstance(blocks, list) else ():
+        text = (
+            block.get("text") if isinstance(block, dict) and block.get("type") == "text" else None
+        )
+        command = _SLASH_COMMAND.search(text) if isinstance(text, str) else None
+        if command:
+            return command.group(1)
+    return None
+
+
 def _complete_lines(transcript: Path, start: int) -> Iterator[bytes]:
     """Yield complete lines from ``start``; a line still being written stays unread."""
     with transcript.open("rb") as handle:
@@ -328,8 +332,18 @@ def _complete_lines(transcript: Path, start: int) -> Iterator[bytes]:
 
 def _scan_transcript(transcript: Path, start: int, cwd: str) -> tuple[int, bool]:
     offset = start
+    # A slash command counts only when the next entry carries a skill body, so plain
+    # commands do not; its offset is kept until that entry is written.
+    slash: tuple[str, int] | None = None
     for line in _complete_lines(transcript, start):
-        offset += len(line)
+        line_start, offset = offset, offset + len(line)
+        if (
+            slash is not None
+            and _SKILL_BODY_MARKER in line
+            and _installed_skill(slash[0], None, cwd)
+        ):
+            return offset, True
+        slash = None
         if not any(marker in line for marker in _SKILL_MARKERS):
             continue
         try:
@@ -338,7 +352,9 @@ def _scan_transcript(transcript: Path, start: int, cwd: str) -> tuple[int, bool]
             continue
         if _activates_installed_skill(entry, cwd):
             return offset, True
-    return offset, False
+        command = _slash_command(entry)
+        slash = (command, line_start) if command else None
+    return (slash[1] if slash else offset), False
 
 
 def _read_skill_state(path: Path) -> dict[str, Any]:

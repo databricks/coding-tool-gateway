@@ -282,10 +282,7 @@ async function refreshRoutingLogsPane($: EngineInterface, options: PluginOptions
 }
 
 // The routing hooks record an installed skill at the path the launch passes in, since the mod
-// cannot read the transcript itself. The record names its session; one for another session says
-// nothing about this one. The record
-// is read on each check rather than cached: a transcript replaced in place can rewrite it to
-// not installed, and a cached positive would outlive that reset.
+// cannot read the transcript. Read on every check, not cached: the hooks can reset the record.
 async function installedSkillActive($: EngineInterface, options: PluginOptions): Promise<boolean> {
   const recordPath = options.installedSkillRecord as string | undefined;
   if (!recordPath) return false;

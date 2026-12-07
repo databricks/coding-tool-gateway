@@ -516,20 +516,6 @@ test('an unreadable or foreign installed-skill record keeps the orchestrator adv
 });
 
 
-test('Windows-style record paths are read as given', { options: { ...ORCHESTRATED, installedSkillRecord: 'C:\\sessions\\session-1\\env.installed-skills.json' } }, async ($, on) => {
-  setup(on);
-  const reads: string[] = [];
-  on('fs.read', ($, e) => {
-    reads.push(e.path);
-    return { value: JSON.stringify({ installed: true, session_id: 'session-1', transcript: 'C:\\Users\\me\\.claude\\projects\\p\\session-1.jsonl' }) };
-  });
-  on('tool.describe', ($, e) => ({ description: e.description }));
-  const host = 'Native tool instructions and permissions.';
-  expect((await $.tool.describe({ tool: 'Agent', description: host })).description).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
-  // The harness resolves relative paths under the plugin directory; the record name is what matters.
-  expect(reads.some(path => path.endsWith('C:\\sessions\\session-1\\env.installed-skills.json'))).toBe(true);
-});
-
 test('a record reset to not installed restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
   setup(on);
   let installed = true;

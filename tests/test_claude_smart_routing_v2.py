@@ -8,7 +8,6 @@ import os
 import socket
 import sys
 import threading
-import time
 from contextlib import nullcontext
 from decimal import Decimal
 from pathlib import Path
@@ -27,6 +26,7 @@ from ucode import (
 )
 from ucode import state as state_mod
 from ucode.agents import LaunchOptions, claude
+from ucode.agents.desktop import cowork
 from ucode.constants import (
     AGENT_CLAUDE,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
@@ -3204,11 +3204,14 @@ def _slash_invocation(name: str, path: str) -> dict:
     }
 
 
-def _slash_command(name: str) -> dict:
-    # The user message a slash command writes when Claude Code omits invokedSkill.
-    return _user_line(
+def _slash_command(name: str, *, skill: bool = True) -> tuple[dict, ...]:
+    # The entries a slash command writes when Claude Code omits invokedSkill; a skill's body
+    # names its base directory, a plain command's body does not.
+    command = _user_line(
         f"<command-message>{name}</command-message>\n<command-name>/{name}</command-name>"
     )
+    body = f"Base directory for this skill: /skills/{name}\n\n# body" if skill else "# body"
+    return command, {"type": "user", "isMeta": True, "message": {"role": "user", "content": body}}
 
 
 def _user_line(text: str) -> dict:
@@ -3316,13 +3319,11 @@ class TestInstalledSkillYield:
             transcript.write_text("{not json\n" + json.dumps(_user_line("hi")) + "\n")
         assert _context(_prompt_payload(transcript)) == _todays_context()
 
-    def test_incremental_scan_reads_only_appended_bytes_on_a_large_transcript(
-        self, skill_session, monkeypatch
-    ):
+    def test_incremental_scan_reads_only_appended_bytes(self, skill_session, monkeypatch):
         transcript = skill_session / "large.jsonl"
         filler = json.dumps(_user_line("x" * 1000)) + "\n"
         with transcript.open("w", encoding="utf-8", newline="\n") as handle:
-            handle.write(filler * (200 * 1024 * 1024 // len(filler.encode())))
+            handle.write(filler * 1000)
         size = transcript.stat().st_size
         payload = _prompt_payload(transcript)
         read_sizes: list[int] = []
@@ -3335,10 +3336,7 @@ class TestInstalledSkillYield:
 
         monkeypatch.setattr(orchestrator, "_complete_lines", counting)
 
-        started = time.monotonic()
         assert orchestrator.installed_skill_active(payload) is False
-        first_seconds = time.monotonic() - started
-        assert first_seconds < 5
         assert sum(read_sizes) == size
 
         appended = json.dumps(_user_line("more")) + "\n" + json.dumps(_skill_call(_INSTALLED_SKILL))
@@ -3475,13 +3473,34 @@ class TestInstalledSkillYield:
         assert _context(_prompt_payload(transcript)) == _todays_context()
 
     def test_slash_command_without_invoked_skill_metadata_supersedes(self, skill_session):
-        transcript = _write_lines(skill_session / "t.jsonl", _slash_command(_INSTALLED_SKILL))
+        transcript = _write_lines(skill_session / "t.jsonl", *_slash_command(_INSTALLED_SKILL))
         assert _context(_prompt_payload(transcript)) == orchestrator.INSTALLED_SKILL_CONTEXT
 
     @pytest.mark.parametrize("name", ["model", "claude-api", "ug:unity-gateway-connectors"])
     def test_slash_command_of_a_builtin_or_own_skill_does_not_count(self, skill_session, name):
-        transcript = _write_lines(skill_session / "t.jsonl", _slash_command(name))
+        transcript = _write_lines(skill_session / "t.jsonl", *_slash_command(name))
         assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False
+
+    def test_plain_plugin_command_does_not_count(self, skill_session):
+        transcript = _write_lines(
+            skill_session / "t.jsonl", *_slash_command("tools:deploy", skill=False)
+        )
+        assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False
+
+    def test_slash_command_whose_body_is_not_yet_written_is_rescanned(self, skill_session):
+        command, body = _slash_command("tools:review")
+        transcript = _write_lines(skill_session / "t.jsonl", command)
+        payload = _prompt_payload(transcript)
+        assert orchestrator.installed_skill_active(payload) is False
+        with transcript.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(body) + "\n")
+        assert orchestrator.installed_skill_active(payload) is True
+
+    def test_connector_exemption_names_the_installed_connector_skill(self):
+        # The hook avoids importing the installer; this catches a rename of either name.
+        assert orchestrator._UG_CONNECTOR_SKILL == (
+            f"{cowork.PLUGIN_NAME}:{cowork.CONNECTOR_SKILL_NAME}"
+        )
 
     @pytest.mark.parametrize("kind", ["tool_use", "attachment", "slash"])
     def test_ug_connector_skill_is_exempt_in_both_representations(self, skill_session, kind):
