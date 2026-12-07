@@ -889,8 +889,11 @@ def _denied_by_installed_skill(payload: dict) -> bool:
     subagent = tool_input.get("subagent_type") if isinstance(tool_input, dict) else None
     if not isinstance(subagent, str) or not subagent.startswith(f"{CLAUDE_ROUTING_PLUGIN_NAME}:"):
         return False
-    return claude_routing.is_spawn_agent_tool(payload.get("tool_name")) and (
-        orchestrator.installed_skill_active(payload)
+    # Only an orchestrated session has its delegation superseded; routing alone keeps its spawns.
+    return (
+        claude_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        and orchestrator.enabled(agent=AGENT_CLAUDE)
+        and orchestrator.installed_skill_active(payload)
     )
 
 

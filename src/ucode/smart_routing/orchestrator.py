@@ -344,29 +344,32 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
     except RuntimeError:
         return False
     state_path = controls.with_suffix(_SKILL_STATE_SUFFIX)
-    state = _read_skill_state(state_path)
-    same_transcript = state.get("transcript") == transcript
-    if same_transcript and state.get("installed") is True:
-        return True
-    start = state.get("offset") if same_transcript else 0
-    if not isinstance(start, int) or start < 0:
-        start = 0
     cwd = payload.get("cwd")
     if not isinstance(cwd, str) or not cwd:
         cwd = os.getcwd()
-    path = Path(transcript)
     try:
+        # Resolve once so the same transcript reached by two spellings shares one offset.
+        path = Path(transcript).resolve()
+        key = str(path)
+        state = _read_skill_state(state_path)
+        same_transcript = state.get("transcript") == key
+        if same_transcript and state.get("installed") is True:
+            return True
+        start = state.get("offset") if same_transcript else 0
+        if not isinstance(start, int) or start < 0:
+            start = 0
         if path.stat().st_size < start:
             start = 0
         offset, installed = _scan_transcript(path, start, cwd)
     except (OSError, RuntimeError):
         return False
-    with suppress(OSError, RuntimeError):
-        atomic_write_json(
-            state_path,
-            {"transcript": transcript, "offset": offset, "installed": installed},
-            create_parent=False,
-        )
+    if not (same_transcript and state.get("offset") == offset):
+        with suppress(OSError, RuntimeError):
+            atomic_write_json(
+                state_path,
+                {"transcript": key, "offset": offset, "installed": installed},
+                create_parent=False,
+            )
     return installed
 
 

@@ -281,14 +281,25 @@ async function refreshRoutingLogsPane($: EngineInterface, options: PluginOptions
   if (note) $.ui.log(note, { to: 'debug' });
 }
 
+// The record path mirrors Python's Path.with_suffix: a dot-led name has no suffix to replace.
+function installedSkillRecordPath(controls: string): string {
+  const base = controls.slice(Math.max(controls.lastIndexOf('/'), controls.lastIndexOf('\\')) + 1);
+  const dot = base.lastIndexOf('.');
+  const stemLength = dot > 0 && dot < base.length - 1 ? controls.length - base.length + dot : controls.length;
+  return `${controls.slice(0, stemLength)}.installed-skills.json`;
+}
+
 // The routing hooks record an installed skill beside the session controls, since the mod
-// cannot read the transcript itself. The name mirrors Python's Path.with_suffix.
+// cannot read the transcript itself. A record for another transcript belongs to an earlier
+// session, such as one before /clear or a resume, and says nothing about this one.
 async function installedSkillActive($: EngineInterface): Promise<boolean> {
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (!sessionFile) return false;
   try {
-    const record = JSON.parse(await $.fs.read(sessionFile.replace(/(\.[^./\\]*)?$/, '.installed-skills.json')));
-    return record?.installed === true;
+    const record = JSON.parse(await $.fs.read(installedSkillRecordPath(sessionFile)));
+    const transcript = typeof record?.transcript === 'string' ? record.transcript : '';
+    const sessionId = await $.session.id();
+    return record?.installed === true && transcript.split(/[\\/]/).pop() === `${sessionId}.jsonl`;
   } catch {
     return false;
   }

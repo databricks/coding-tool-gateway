@@ -323,7 +323,7 @@ export function endSubagentRoutingTurn(aborted: boolean): void {
 }
 
 // Route each call once without altering the input auto mode may have reviewed.
-async function routeCall($: any, e: any): Promise<void> {
+async function routeCall($: any, e: any): Promise<string | undefined> {
   const { options, autoModels } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
@@ -335,6 +335,7 @@ async function routeCall($: any, e: any): Promise<void> {
   const { tool, tool_use_id, agentId, ...input } = e
   if (tool_use_id) attempted.add(tool_use_id)
   let route
+  let refusal: string | undefined
   let spinner: { cancel: () => void } | undefined
   if (tool_use_id) {
     if (!names.has(tool_use_id)) {
@@ -373,6 +374,7 @@ async function routeCall($: any, e: any): Promise<void> {
     // An empty response means routing is disabled or no model could be selected.
     route = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
     if (typeof route?.deny === 'string' && route.deny) {
+      refusal = route.deny
       if (tool_use_id) denials.set(tool_use_id, route.deny)
       route = undefined
     }
@@ -405,6 +407,7 @@ async function routeCall($: any, e: any): Promise<void> {
     }
     $.ui.invalidate('ui.render')
   }
+  return refusal
 }
 
 // The recorded call is what auto mode reviews and what the grouped heading draws, so only
@@ -484,7 +487,7 @@ export const registerSubagentRouting = (
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
-    await routeCall({
+    const refusal = await routeCall({
       session: { id: () => $.session.id(), model: () => $.session.model() },
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
@@ -495,7 +498,10 @@ export const registerSubagentRouting = (
       ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
     }, e)
     const { tool_use_id } = e
-    if (tool_use_id && denials.has(tool_use_id)) return { deny: denials.get(tool_use_id)! }
+    // The stream rewrite may have routed this call and recorded the refusal already.
+    const denied = refusal ?? (tool_use_id ? denials.get(tool_use_id) : undefined)
+    if (tool_use_id) denials.delete(tool_use_id)
+    if (denied !== undefined) return { deny: denied }
     // Auto mode reviewed this input; model identity belongs in the result, not its arguments.
     const result = await next(e)
     const record = tool_use_id ? records.get(tool_use_id) : undefined

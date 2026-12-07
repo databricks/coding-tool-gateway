@@ -3399,6 +3399,51 @@ class TestInstalledSkillYield:
         )
         resolve.assert_called_once()
 
+    def test_spawn_is_routed_when_the_orchestrator_is_off(self, skill_session, monkeypatch):
+        transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
+        monkeypatch.setattr(orchestrator, "enabled", lambda *args, **kwargs: False)
+        resolve = Mock(return_value=None)
+        monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
+        spawn = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Agent",
+            "session_id": "s1",
+            "cwd": str(skill_session),
+            "transcript_path": str(transcript),
+            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+        }
+        assert (
+            v2.route_claude_subagent(
+                spawn,
+                workspace="https://workspace.invalid",
+                token="t",
+                available_models=[],
+                hook_output=True,
+            )
+            is None
+        )
+        resolve.assert_called_once()
+
+    def test_unchanged_state_is_not_rewritten_and_paths_share_one_offset(
+        self, skill_session, monkeypatch
+    ):
+        transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
+        spelled = skill_session / "sub" / ".." / "t.jsonl"
+        (skill_session / "sub").mkdir()
+        writes = []
+        real_write = orchestrator.atomic_write_json
+
+        def counting(path, payload, **kwargs):
+            writes.append(payload)
+            return real_write(path, payload, **kwargs)
+
+        monkeypatch.setattr(orchestrator, "atomic_write_json", counting)
+        payload = _prompt_payload(transcript)
+        assert orchestrator.installed_skill_active(payload) is False
+        assert orchestrator.installed_skill_active(_prompt_payload(spelled)) is False
+        assert len(writes) == 1
+        assert writes[0]["transcript"] == str(transcript.resolve())
+
     def test_native_mod_request_resolves_the_transcript_by_session_id(
         self, skill_session, monkeypatch
     ):

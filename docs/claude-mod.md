@@ -170,7 +170,7 @@ running another classifier or changing its selection policy.
 
 While an installed skill is directing the session, the routing hooks record it beside the
 session controls, and `tool.describe` keeps the routing guidance without the orchestrator advice.
-A spawn of a routed agent is refused with the reason in the same way.
+In orchestrated sessions a spawn of a `ug-smart-router:<role>` agent is refused while that skill is active, with the reason "an installed skill is directing this session; use its own agents or general-purpose", and the spawn does not run. Routing-only sessions keep their routed spawns.
 
 In eligible Smart Router Orchestrator launches, `tool.describe` replaces the native
 Agent/Task delegation advice with the orchestrator's instructions. It changes only the

@@ -488,11 +488,38 @@ test('an installed skill replaces the orchestrator advice with the routing guida
   const { env } = setup(on);
   env.UCODE_SESSION_ENV_FILE = '/session/env.json';
   let installed = false;
-  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed }) : '{}' }));
+  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, transcript: '/projects/p/session-1.jsonl' }) : '{}' }));
   on('tool.describe', ($, e) => ({ description: e.description }));
   const host = 'Native tool instructions and permissions.';
   const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
   expect(await describe()).toContain('Delegate under the orchestrator.');
   installed = true;
   expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+});
+
+test('an unreadable or foreign installed-skill record keeps the orchestrator advice', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  let record: string | Error = '{not json';
+  on('fs.read', () => {
+    if (record instanceof Error) throw record;
+    return { value: record };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  record = new Error('record unreadable');
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  record = JSON.stringify({ installed: true, transcript: '/projects/p/earlier-session.jsonl' });
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a dot-led session file reads its record beside it, with no suffix to replace', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  env.UCODE_SESSION_ENV_FILE = '/session/.env';
+  const reads: string[] = [];
+  on('fs.read', ($, e) => { reads.push(e.path); return { value: JSON.stringify({ installed: true, transcript: '/projects/p/session-1.jsonl' }) }; });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  await $.tool.describe({ tool: 'Agent', description: 'Native.' });
+  expect(reads).toContain('/session/.env.installed-skills.json');
 });
