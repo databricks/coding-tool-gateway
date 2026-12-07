@@ -3497,6 +3497,49 @@ class TestInstalledSkillYield:
         monkeypatch.setattr(orchestrator, "atomic_write_json", full_disk)
         assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False
 
+    def test_failed_reset_publication_agrees_with_the_mod(self, skill_session, monkeypatch):
+        transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
+        payload = _prompt_payload(transcript)
+        record = orchestrator.installed_skill_record_path(session_env.session_env_path())
+        assert orchestrator.installed_skill_active(payload) is True
+        # Replace the transcript with one that has no skill; the reset then cannot be published.
+        replacement = _write_lines(skill_session / "replacement.jsonl", _user_line("hi"))
+        os.replace(replacement, transcript)
+
+        def full_disk(*args, **kwargs):
+            raise OSError(28, "no space left on device")
+
+        monkeypatch.setattr(orchestrator, "atomic_write_json", full_disk)
+        assert orchestrator.installed_skill_active(payload) is False
+        # The stale positive record is gone, so the mod no longer keeps the advice.
+        assert not record.exists()
+
+    def test_failed_reset_with_an_undeletable_record_keeps_the_mods_answer(
+        self, skill_session, monkeypatch
+    ):
+        transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
+        payload = _prompt_payload(transcript)
+        record = orchestrator.installed_skill_record_path(session_env.session_env_path())
+        assert orchestrator.installed_skill_active(payload) is True
+        replacement = _write_lines(skill_session / "replacement.jsonl", _user_line("hi"))
+        os.replace(replacement, transcript)
+
+        def full_disk(*args, **kwargs):
+            raise OSError(28, "no space left on device")
+
+        real_unlink = Path.unlink
+
+        def stuck(self, *args, **kwargs):
+            if self == record:
+                raise OSError(16, "device busy")
+            return real_unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(orchestrator, "atomic_write_json", full_disk)
+        monkeypatch.setattr(Path, "unlink", stuck)
+        # The record still says installed, so the answer matches the mod's reading of it.
+        assert orchestrator.installed_skill_active(payload) is True
+        assert json.loads(record.read_text())["installed"] is True
+
     def test_permitted_spawn_refreshes_the_record(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
         spawn = {

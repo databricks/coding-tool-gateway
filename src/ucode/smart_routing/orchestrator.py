@@ -356,6 +356,18 @@ def _remove_skill_record(state_path: Path) -> bool:
     return False
 
 
+def _settle_skill_record(state_path: Path) -> bool:
+    """Answer with what is on disk after a record that could not be rewritten.
+
+    The native mod reads the record, so the answer must match it. The stale record is removed;
+    if it cannot be removed, the answer is the installed flag it still carries.
+    """
+    with suppress(OSError):
+        state_path.unlink(missing_ok=True)
+        return False
+    return _read_skill_state(state_path).get("installed") is True
+
+
 def installed_skill_active(payload: Mapping[str, Any]) -> bool:
     """Whether this session's transcript has invoked an installed skill.
 
@@ -410,8 +422,7 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
                 create_parent=False,
             )
         except (OSError, RuntimeError):
-            # Without the record the native mod keeps its advice, so the prompt must match it.
-            return False
+            return _settle_skill_record(state_path)
     return installed
 
 
