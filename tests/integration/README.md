@@ -691,6 +691,119 @@ its button again every 10 seconds while it stays (the app can drop a reported cl
 recording the stuck tree on failure at 120 seconds. It
 then clicks an absent label in the same app and requires a nonzero helper exit with the native
 four-column accessibility tree captured before the fatal error in command evidence.
+The macOS module also defines
+`test_ug_codex_desktop_macos_native_subagent_routing`, marked `harness_latest`.
+Select it with `--desktop-app -- -k native_subagent_routing` and the usual explicit
+ug/agent versions. This operator-assisted probe is manual-only; default/scheduled latest
+and pinned Desktop runs exclude `harness_latest`. Manual workflow dispatch requires
+`desktop_only=true`, `desktop_routing_probe=true`, and `notify=false`.
+This is an executable validation probe, not established
+native coverage. It requires native plaintext v2 delegation, Accessibility permissions
+and visible hook review. The harness reads installed app version and launch executable
+from Info.plist. The user verified Desktop 26.1027.61615 (`com.openai.codex`) contains
+`Contents/Resources/codex-cli/bin/codex`; the probe uses this embedded binary for version
+and bundled-model preflight. No compatible Desktop routing build has yet been verified;
+app version alone does not establish hook support or its absence.
+
+After real configure with `codex_lifecycle_a`, the probe adds user-owned native
+`features`/`PreToolUse` settings and a test-only opt-in adapter. It never writes ug
+state, edits its generated catalog, or seeds trust. The adapter forwards stdin to
+the installed production `codex-router-hook` and returns its stdout unchanged.
+It strips inherited routing/session controls before applying its explicit preset;
+the app itself has no routing environment. This represents durable explicit opt-in
+input, not a claim that `ug configure` installs Desktop routing. Startup still uses
+the isolated MacApp harness, rather than an actual Finder launch. Configure copies the
+resolved CLI's bundled model metadata; it does not enable v2 or code-mode capabilities.
+The probe prepends the verified embedded binary directory to the isolated session's PATH
+before configure, so configure and Desktop use the same native metadata source. It compares
+selected models and native aliases against that same embedded binary's `debug models
+--bundled`, records both catalogs, and requires preserved metadata with no explicit
+code-mode prohibition. Unsupported bundled discovery fails with command evidence; another
+CLI is never substituted. A missing model or disabled capability requires a compatible
+Desktop build, not a catalog edit or independent CLI upgrade.
+
+The user-owned probe settings explicitly set `features.hooks=true` and
+`features.multi_agent_v2.enabled=true`, alongside UG's native launch setting
+`features.multi_agent_v2.non_code_mode_only=false`. They also expose spawn model
+overrides so the requested model is a supported native tool argument. These table
+fields are defined by the upstream [rust-v0.166.0 config schema](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/core/config.schema.json)
+under `MultiAgentV2ConfigToml`; the probe does not infer support from a minimum version.
+After writing only these user-owned settings, it requires that same embedded binary's
+`features list` to report both hooks and multi_agent_v2 enabled before launching Desktop.
+The user's initial `multi_agent_v2=false` is a default to opt into, not evidence that
+the build lacks v2. Native hook rewriting and completed inference still need a live pass.
+
+The upstream [feature parser](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/features/src/lib.rs#L1045)
+reads a table's optional `enabled` field; `non_code_mode_only=false` alone does not
+change the global flag from its false default. `enabled=true` makes this probe's opt-in
+explicit. Native [model selection](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/core/src/config/mod.rs#L1687)
+first applies an enabled global v2 override. Without that override, model-catalog v2
+still selects v2 when agents are enabled; disabled agents take precedence over catalog
+metadata. The probe therefore preserves catalog metadata without requiring it to say
+v2, then checks its explicit global opt-in through the embedded `features list` command.
+Neither `code_mode=false` nor `multi_agent_v2=false` in the user's original feature list
+alone establishes incompatibility with native routing.
+
+Passing requires real routing HTTP 200 receipts paired with every production decision,
+native hook model rewrites mapped from those selections, matching child parent/path
+and full assignment, successful file reads in completed child turns on the rewritten
+model, and the root completing on its unchanged model. Child candidates exclude the
+parent to make the rewrite observable. The recorder forwards routing calls to the
+real workspace; model inference goes directly to the configured Databricks provider.
+Additional calls are accepted only with complete correlated evidence. Unknown trust UI,
+missing capabilities or incomplete tasks fail with native evidence. Hook off/failure
+fallback has offline checks in `../test_codex_desktop_routing_evidence.py`; no native
+off/failure or live gateway outage coverage is claimed. Native runtime results remain
+pending a macOS runner with approved dependency access.
+
+For a local run, use a disposable macOS account/VM with no existing UG/Codex managed
+policy, no running ChatGPT/Codex app, an installed signed `/Applications/ChatGPT.app`,
+Python 3.12+, uv, Node/npm, Databricks CLI and Xcode command-line tools. Grant the
+terminal/AX helper Accessibility and System Events automation permissions. Both internal
+package proxies and the selected workspace must be reachable. Use an explicitly chosen,
+already authenticated Databricks profile with model-query and routing access.
+The fixture saves its token in a separate disposable profile; no login refresh is tested.
+
+The [standalone manual hook-only helper](../../docs/codex-desktop-routing-probe.md) is the
+separate option for an existing working personal Desktop setup. It changes user-owned
+hooks only and leaves the native review/task/evidence check to the operator. The full
+integration command below retains its disposable-account/VM restriction.
+
+The runner makes fresh HOME/CODEX_HOME/project directories and refuses existing
+`/etc/unitygateway/managed-settings.json`, `/etc/codex/managed_config.toml` and
+`/etc/codex/requirements.toml`. Do not remove real policy to bypass that check.
+Configure/revert still creates/removes machine-wide policy and may require elevation.
+MacApp launches the shared bundle without a separate native app-data-directory option;
+temporary HOME alone does not guarantee isolation from every native Desktop account
+store. Run in the disposable account/VM, not alongside personal Desktop data.
+
+From this checkout, substitute the Python path, workspace and profile explicitly:
+
+```bash
+/absolute/path/to/python3.12 scripts/run_integration.py \
+  --python /absolute/path/to/python3.12 \
+  --ug-version checkout --codex-version 0.171.0 --desktop-app \
+  --workspace https://YOUR-WORKSPACE --profile YOUR-CHOSEN-PROFILE \
+  --default-index https://pypi-proxy.cloud.databricks.com/simple/ \
+  --npm-registry https://npm-proxy.cloud.databricks.com/ \
+  -- -m 'managed_fixture and macos_desktop and codex and harness_latest' \
+  -k native_subagent_routing -x
+```
+
+The runner's separate CLI pin does not determine Desktop runtime capabilities. The probe
+uses the verified nested embedded CLI, recording its version and metadata. Configure's
+PATH selection is scoped to the disposable session; no bundle files are changed.
+Install/update Desktop through an
+approved distribution path before the run; this command does not download the app.
+The harness clicks native onboarding and documented `Review hooks`, capturing the
+resulting surface. An operator must complete approval in Settings > Hooks while the
+probe waits. Final approval controls have not been observed on Desktop, so this flow
+is not yet unattended CI automation. `Trust all and continue` is established only for
+CLI TUI and is not used here. Missing review/approval fails with accessibility evidence;
+no trust state is seeded. Results are under
+`.integration-runs/`; a local pass requires the native chain, not collection or a hook
+response alone. Do not share disposable credential files; share the redacted artifacts.
+
 `test_ug_codex_desktop_windows.py` is the same journey on Windows, driven through Windows UI
 Automation: each screen gets 60 seconds and the answer four minutes, and the only retry is one
 visible Try again per sandbox-readiness error screen, within that screen's deadline. Setup

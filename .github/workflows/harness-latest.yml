@@ -9,6 +9,10 @@ on:
         description: Run only the macOS Codex Desktop suite
         type: boolean
         default: false
+      desktop_routing_probe:
+        description: Run the experimental Desktop routing probe (native hook approval required)
+        type: boolean
+        default: false
       dependency_preflight:
         description: Check macOS package proxy access without installing dependencies
         type: boolean
@@ -91,12 +95,12 @@ jobs:
       matrix:
         include: >-
           ${{ fromJSON(inputs.desktop_only &&
-          '[{"suite":"desktop","runner":"macos-latest","managed":true,"marker":"managed_fixture and macos_desktop and codex"}]' ||
+          '[{"suite":"desktop","runner":"macos-latest","managed":true,"marker":"managed_fixture and macos_desktop and codex and not harness_latest"}]' ||
           '[{"suite":"cujs","runner":"ubuntu-22.04"},
           {"suite":"live","runner":"ubuntu-22.04","marker":"harness_latest and not managed_fixture"},
           {"suite":"managed","runner":"ubuntu-22.04","managed":true,"marker":"harness_latest and (managed_fixture or advisory)"},
           {"suite":"vscode","runner":"ubuntu-22.04","marker":"harness_latest and vscode"},
-          {"suite":"desktop","runner":"macos-latest","managed":true,"marker":"managed_fixture and macos_desktop and codex"}]') }}
+          {"suite":"desktop","runner":"macos-latest","managed":true,"marker":"managed_fixture and macos_desktop and codex and not harness_latest"}]') }}
     env:
       CLAUDE_VERSION: ${{ needs.resolve-versions.outputs.claude }}
       CODEX_VERSION: ${{ needs.resolve-versions.outputs.codex }}
@@ -113,7 +117,7 @@ jobs:
       DATABRICKS_BEARER: ${{ !matrix.managed && secrets.DATABRICKS_BEARER || '' }}
       DATABRICKS_CLIENT_ID: ${{ matrix.managed && secrets.E2E_ADMIN_SP_CLIENT_ID || '' }}
       DATABRICKS_CLIENT_SECRET: ${{ matrix.managed && secrets.E2E_ADMIN_SP_CLIENT_SECRET || '' }}
-      TEST_MARKER: ${{ matrix.marker }}
+      TEST_MARKER: ${{ matrix.suite == 'desktop' && inputs.desktop_routing_probe && 'managed_fixture and macos_desktop and codex and harness_latest' || matrix.marker }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:

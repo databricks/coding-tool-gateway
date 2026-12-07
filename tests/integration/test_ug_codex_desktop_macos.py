@@ -1,10 +1,15 @@
 """CUJ: configure Codex through ug, then complete a turn in the real ChatGPT desktop app on macOS."""
 
+import json
 import os
+import shlex
+import sys
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
+from utils.agents import codex
 from utils.codex_desktop import (
     MCP_SERVICE,
     SKILL_NAME,
@@ -14,15 +19,25 @@ from utils.codex_desktop import (
     wait_for_submitted_prompt,
     write_search_skill,
 )
+from utils.codex_desktop_routing import (
+    assert_desktop_routing_catalog,
+    assert_desktop_routing_evidence,
+    assert_desktop_routing_features,
+    open_desktop_hook_review,
+)
+from utils.codex_desktop_routing_hook import without_routing_environment
 from utils.evidence import (
+    FileTask,
     agent_sessions,
     assert_completed_task_model,
     assistant_answers,
     completed_task_models,
     fresh_id,
+    read_jsonl,
 )
 from utils.macos_app import OSASCRIPT, MacApp, matches
 from utils.managed import use_managed_config_fixture
+from utils.request_recorder import TuiRequestRecorder
 
 pytestmark = [pytest.mark.managed_fixture, pytest.mark.macos_desktop, pytest.mark.codex]
 
@@ -217,3 +232,183 @@ def test_ug_codex_desktop_macos_skill_calls_mcp(live_session, workspace):
             assert time.monotonic() < deadline, "The app never recorded the completed skill turn"
             time.sleep(1)
         assert_desktop_skill_mcp_session(session, query, marker, MANAGED_CODEX_MODEL)
+
+
+@pytest.mark.harness_latest
+def test_ug_codex_desktop_macos_native_subagent_routing(live_session, workspace):
+    """Scenario: explicitly install a user-owned native hook prototype after real configure,
+    then delegate a file read through Desktop with no inherited routing environment.
+
+    Expected: visible hook review, a real gateway selection and production hook rewrite,
+    and completed native child inference on that rewritten model. Parent remains fixed.
+    This tests a durable opt-in prototype, not Desktop routing installed by ug configure.
+    Requires native plaintext v2 hooks. Only explicit operator-assisted newest-app
+    invocations select this probe; recurring unattended lanes exclude it. No trust
+    state or generated ug config is seeded. The test opens Review hooks; an operator
+    completes native approval in Settings > Hooks. Final approval controls are not yet
+    established for automation. Without approval, this probe fails with review evidence.
+    """
+    session = live_session
+    session.env = without_routing_environment(session.env)
+    embedded = CHATGPT_APP / "Contents/Resources/codex-cli/bin/codex"
+    assert embedded.is_file(), f"Desktop's verified nested CLI location is missing: {embedded}"
+    version = session.run("--version", binary=embedded, timeout=30)
+    session.record(
+        "desktop-routing-runtime.json",
+        {"executable": str(embedded), "version": version.stdout.strip()},
+    )
+    bundled = session.run("debug", "models", "--bundled", binary=embedded, timeout=30, ok=False)
+    assert bundled.returncode == 0, (
+        "Desktop's embedded CLI does not support `debug models --bundled`; "
+        "see runtime and command evidence. No independently installed CLI is substituted."
+    )
+    session.env["PATH"] = os.pathsep.join((str(embedded.parent), session.env["PATH"]))
+    profile = configure_databricks_token_profile(session, workspace)
+    use_managed_config_fixture(session, "codex_lifecycle_a")
+    session.run(
+        "configure",
+        "--agents",
+        "codex",
+        "--profile",
+        profile,
+        "--use-pat",
+        "--skip-upgrade",
+        timeout=240,
+    )
+    config = session.home / ".codex/config.toml"
+    before = config.read_text() if config.exists() else ""
+    user_config = tomllib.loads(before)
+    assert "hooks" not in user_config and "features" not in user_config, user_config.keys()
+    catalog = Path(user_config["model_catalog_json"])
+    catalog_before = catalog.read_bytes()
+    parent_model = "system.ai.gpt-5-6-terra"
+    child_models = ["system.ai.gpt-6-luna", "system.ai.gpt-6-1-sol"]
+    session.record(
+        "desktop-routing-catalog.json",
+        {
+            "catalog": json.loads(catalog_before),
+            "bundled": json.loads(bundled.stdout),
+        },
+    )
+    capabilities = assert_desktop_routing_catalog(
+        json.loads(catalog_before), json.loads(bundled.stdout), [parent_model, *child_models]
+    )
+    session.record("desktop-routing-capabilities.json", capabilities)
+    task = FileTask(session)
+    assignment = task.prompt_with_path
+    task_name = "ug_desktop_" + fresh_id()
+    hook_evidence = session.home / ".codex/desktop-routing-hook.jsonl"
+    adapter = Path(__file__).parent / "utils/codex_desktop_routing_hook.py"
+    with TuiRequestRecorder(workspace) as recorder:
+        command = [
+            sys.executable,
+            str(adapter),
+            "--evidence",
+            str(hook_evidence),
+            "--enabled",
+            "--",
+            str(session.binary),
+            "codex-router-hook",
+            "route-subagent",
+            "--host",
+            recorder.url,
+            "--profile",
+            profile,
+            "--use-pat",
+            "--provider",
+            "Databricks",
+        ]
+        for model in child_models:
+            command.extend(["--model", model])
+        config.write_text(
+            before + "\n[features]\nhooks = true\n"
+            "[features.multi_agent_v2]\nenabled = true\nnon_code_mode_only = false\n"
+            "expose_spawn_agent_model_overrides = true\n"
+            "[[hooks.PreToolUse]]\nmatcher = 'Agent|.*spawn_agent$'\n"
+            "[[hooks.PreToolUse.hooks]]\ntype = 'command'\ntimeout = 45\n"
+            f"command = {json.dumps(shlex.join(command))}\n"
+        )
+        prototype = tomllib.loads(config.read_text())
+        features = session.run("features", "list", binary=embedded, timeout=30)
+        session.record(
+            "desktop-routing-features.json", assert_desktop_routing_features(features.stdout)
+        )
+        checkpoint = recorder.checkpoint()
+        with MacApp(session, CHATGPT_APP, "chatgpt") as app:
+            assert not PINNED_APP_VERSION or app.version == PINNED_APP_VERSION, app.version
+            select_engineering_onboarding(app)
+            app.click("AXButton", "Continue")
+            app.click("AXButton", "Skip")
+            dismiss_skip_setup_dialog(app)
+            review_opened = open_desktop_hook_review(app, app.read_tree())
+            prompt = (
+                f'Delegate using native spawn_agent, task_name "{task_name}", '
+                f'model "{parent_model}", and message exactly: {assignment}\n'
+                "Do not read the file yourself. Wait for the child; reply with only its file value."
+            )
+            type_prompt(app, prompt)
+            app.click("AXButton", "Send")
+            deadline = time.monotonic() + 360
+            try:
+                while True:
+                    tree = app.read_tree()
+                    if not review_opened:
+                        review_opened = open_desktop_hook_review(app, tree)
+                    sessions = agent_sessions(session, "codex")
+                    roots = [
+                        rows
+                        for path, rows in sessions.items()
+                        if not codex.is_child_session(path, rows)
+                    ]
+                    if any(codex.completed_task_models(rows, task.value) for rows in roots):
+                        break
+                    assert time.monotonic() < deadline, (
+                        "Desktop never completed routed work. Review hooks opens Settings > Hooks; "
+                        "an operator must approve there. Final Desktop approval controls are not "
+                        "yet mapped for automation; inspect desktop-hook-review-open.json and rollouts."
+                    )
+                    time.sleep(2)
+                assert review_opened, "Desktop Review hooks UI was not observed"
+                app.wait_for("AXStaticText", task.value, 30)
+                wait_for_submitted_prompt(session, prompt)
+            finally:
+                session.record(
+                    "desktop-routing-http-diagnostics.json", recorder.route_select_diagnostics()
+                )
+                session.record("desktop-routing-tree.json", app.read_tree())
+                session.record("agent-sessions.json", agent_sessions(session, "codex"))
+                session.record("desktop-routing-hooks.json", read_jsonl(hook_evidence))
+                session.record(
+                    "desktop-routing-decisions.json",
+                    read_jsonl(session.home / ".ucode/codex-smart-routing-decisions.jsonl"),
+                )
+            receipts = []
+            for request in recorder.requests_after(checkpoint):
+                if (
+                    request.method == "POST"
+                    and request.path == "/ai-gateway/routing/v1/routes:select"
+                ):
+                    response = recorder.response_for(request, timeout=45)
+                    receipts.append(
+                        {
+                            "sequence": request.sequence,
+                            "request": request.payload,
+                            "status": response.status_code,
+                            "response": response.payload,
+                        }
+                    )
+            session.record("desktop-routing-http.json", receipts)
+            assert_desktop_routing_evidence(
+                agent_sessions(session, "codex"),
+                read_jsonl(hook_evidence),
+                read_jsonl(session.home / ".ucode/codex-smart-routing-decisions.jsonl"),
+                receipts,
+                assignment=assignment,
+                parent_model=parent_model,
+                filename=task.filename,
+                value=task.value,
+            )
+        after = tomllib.loads(config.read_text())
+        assert all(after.get(key) == value for key, value in prototype.items() if key != "hooks")
+        assert after.get("hooks", {}).get("PreToolUse") == prototype["hooks"]["PreToolUse"]
+        assert catalog.read_bytes() == catalog_before

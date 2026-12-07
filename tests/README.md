@@ -2073,6 +2073,8 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_ug_configure_claude_bedrock_mps` | Select the restricted Bedrock MPS in the real configure picker; launch Claude without an explicit model | Saved provider in status; Sonnet 4.6 is selected from the Sonnet + Haiku allow-list and completes a TUI file task; normal exit |
 | `test_ug_configure_claude_bedrock_mantle_mps` | Select the Mantle MPS in the real configure picker; launch Claude on Opus 5.5 without a provider override | Saved provider and Claude provider header; completed TUI file task on the selected model; normal exit; no routing |
 | `test_ug_codex_desktop_macos_skill_calls_mcp`, `test_ug_codex_desktop_windows_skill_calls_mcp` | Reuse the existing CI credential in an isolated CLI token profile, configure Codex with --use-pat, add web-search MCP, and invoke a local skill | Verified CLI identity before configure/add; hidden reference token on screen and in a completed managed-model desktop turn; successful native MCP receipts with the hidden query in that same turn. Uses the saved-token path with inherited bearer overrides removed; browser OAuth and token refresh are not covered |
+| `test_ug_codex_desktop_macos_native_subagent_routing` | Newest-app opt-in probe: ordinary configure, user-owned persistent native hook prototype, visible trust and delegated file task | Requires correlated live routing receipt, production decision, model rewrite and completed child file read on that model; root stays fixed. Configure does not install the prototype. Offline evidence/off/failure checks pass separately; live macOS support remains unverified |
+| `test_codex_desktop_routing_probe.py` | Standalone manual hook-only installer/status/restore against temporary files | Preserves unrelated hooks and exact snapshot bytes/mode, refuses existing probes and later edits, routes only marker-bearing assignments through explicit-profile production argv, forwards bytes, bounds and filters evidence. Offline checks establish no Desktop or live inference result |
 | `test_ug_configure_codex_databricks` | Configure Databricks Hosted; execute the generated auth helper; open Codex TUI and read a file | Generated helper invokes `ug` with clean token stdout; completed assistant answer contains the file value; normal exit and reopen |
 | `test_ug_configure_codex_openai_mps` | Select OpenAI MPS in the real configure picker; launch Codex | Saved provider in status; completed TUI file task; normal exit |
 | `test_ug_configure_codex_bedrock_runtime_mps` | Select the Bedrock Runtime MPS in the real configure picker; launch Codex on its GPT-5.6 inference profile without a provider override | Saved provider in status; completed TUI file task on the selected model; normal exit; no routing |
@@ -2269,6 +2271,43 @@ turns/queries/servers, wrong origins/models and echoed or incomplete answers. Sk
 selects the single root rollout and retains any child rollouts in the artifacts. Missing or
 ambiguous roots fail, and successful child evidence cannot satisfy a failed or incomplete root.
 These are offline parser checks; live desktop coverage requires the native CI jobs.
+`test_codex_desktop_routing_evidence.py` separately checks the native routing probe's
+HTTP selection → production decision → hook rewrite → child assignment/model/completed
+file-read chain. It rejects inherited parent turns, unchanged or wrong models, missing
+receipts and reusing one successful child for separate spawn calls. An offline subprocess
+runs the prototype against the real ug hook with routing off despite inherited routing
+flags; a component test injects a routing failure and checks the original model survives.
+Neither establishes a live gateway failure or live Desktop pass.
+
+`integration/test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_native_subagent_routing`
+is a manual-only `harness_latest` probe, excluded from pinned and default/scheduled
+latest Desktop runs. Dispatch requires `desktop_only=true`, `desktop_routing_probe=true`,
+and `notify=false`. It adds
+user-owned native hook settings after ordinary managed configure, using a test adapter
+with explicit persistent opt-in to the existing `codex-router-hook`. Configure does not
+install this Desktop routing prototype. Desktop starts without inherited routing/session
+controls; only the hook subprocess receives the explicit preset. Native hook trust must
+be approved through visible UI, and child candidates exclude the fixed parent model.
+The request recorder forwards only routing calls to the real gateway; inference uses
+the configured provider directly. The user verified Desktop 26.1027.61615's embedded
+CLI at `Contents/Resources/codex-cli/bin/codex`. The probe records its version and uses
+that same binary for `debug models --bundled` and configure's PATH. It compares configured
+v2/code-mode metadata for selected models and aliases against that embedded bundle;
+an independent CLI cannot establish Desktop capabilities. The prototype explicitly enables
+the schema-supported v2 feature and requires embedded `features list` to confirm it and
+hooks are enabled. Native global v2 overrides model metadata, so metadata need not itself
+select v2; without that override a v2 catalog also selects v2 when agents are enabled.
+Unsupported bundled discovery
+fails rather than substituting another CLI. It never edits the generated catalog.
+The harness separately records app version from Info.plist. The probe
+opens documented `Review hooks`; final approval in Settings > Hooks is operator-assisted
+until its native controls are established. No unattended trust flow or compatible Desktop
+build is claimed, and the full live chain remains unverified.
+The [manual hook-only helper](../docs/codex-desktop-routing-probe.md) supports an existing
+working Desktop setup without the integration harness's machine-policy changes.
+`test_codex_desktop_routing_probe.py` covers its file safety, marker isolation, explicit
+subprocess arguments/environment, originator verification and limited status output.
+The helper always leaves actual parent/child inference verification to native rollouts.
 `test_windows_uia.py` runs the PowerShell helper's command paths against stub UI controls using
 PowerShell Core (`pwsh` on PATH); on Windows it additionally drives a real WPF window with
 Windows PowerShell and native UI Automation. It waits for the enabled, on-screen window, button,

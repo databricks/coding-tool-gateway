@@ -922,15 +922,20 @@ def test_codex_desktop_windows_ci_is_blocking_and_installs_a_pinned_app():
     }
 
 
+def _latest_harness_matrices(workflow):
+    return [json.loads(value) for value in re.findall(r"'(\[\{.*?\}\])'", workflow, re.S)]
+
+
 def test_latest_harness_runs_the_newest_signed_chatgpt_app():
     workflow = _workflow("harness-latest.yml")
-    entry = re.search(
-        r"(?m)^          - suite: desktop\n            runner: (.+)\n            managed: true\n"
-        r"            marker: (.+)$",
-        workflow,
-    )
-    assert entry is not None
-    assert entry.group(1) == "macos-latest"
+    matrices = _latest_harness_matrices(workflow)
+    assert len(matrices) == 2
+    desktop = matrices[0][0]
+    assert matrices[0] == [desktop]
+    assert desktop in matrices[1]
+    assert desktop["suite"] == "desktop"
+    assert desktop["runner"] == "macos-latest"
+    assert desktop["managed"] is True
     assert "codex-app-prod/appcast.xml" in workflow
     # No hash exists for an unseen build, so Apple's signature checks stand in for it.
     assert "codesign --verify --deep --strict /Applications/ChatGPT.app" in workflow
@@ -938,9 +943,14 @@ def test_latest_harness_runs_the_newest_signed_chatgpt_app():
     assert re.search(r"(?m)^          OPENAI_TEAM_ID: [A-Z0-9]{10}$", workflow)
     assert '"TeamIdentifier=$OPENAI_TEAM_ID"' in workflow
     assert "${{ matrix.suite == 'desktop' && '--desktop-app' || '' }}" in workflow
-    assert _collect_integration_cases(entry.group(2)) == {
+    assert _collect_integration_cases(desktop["marker"]) == {
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_completes_a_gateway_turn",
         "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_skill_calls_mcp",
+    }
+    probe_marker = "managed_fixture and macos_desktop and codex and harness_latest"
+    assert f"inputs.desktop_routing_probe && '{probe_marker}' || matrix.marker" in workflow
+    assert _collect_integration_cases(probe_marker) == {
+        "test_ug_codex_desktop_macos.py::test_ug_codex_desktop_macos_native_subagent_routing",
     }
 
 
@@ -1342,6 +1352,22 @@ def test_latest_harness_is_scheduled_and_opt_in():
     assert '-m "$TEST_MARKER"' in workflow
     assert "-k " not in workflow
     assert "continue-on-error:" not in workflow
+    assert "fromJSON(inputs.desktop_only &&" in workflow
+    matrices = _latest_harness_matrices(workflow)
+    assert [entry["suite"] for entry in matrices[0]] == ["desktop"]
+    assert {entry["suite"] for entry in matrices[1]} == {
+        "cujs",
+        "live",
+        "managed",
+        "vscode",
+        "desktop",
+    }
+    preflight = workflow.split("  macos-dependency-preflight:\n", 1)[1].split(
+        "\n  resolve-versions:", 1
+    )[0]
+    assert "if: ${{ inputs.dependency_preflight }}" in preflight
+    assert "curl --head" in preflight
+    assert "if: ${{ !inputs.dependency_preflight }}" in workflow
 
 
 SLACK_NOTIFY = Path(__file__).parent.parent / ".github/scripts/slack-notify/notify.py"
@@ -1391,6 +1417,7 @@ def test_latest_harness_slack_notification(
         assert f"needs.resolve-versions.outputs.{agent}" in harness
     assert "needs: [resolve-versions, harness-latest]" in notify
     assert "always()" in notify
+    assert "github.event_name != 'workflow_dispatch' || inputs.notify" in notify
     assert "needs.harness-latest.result == 'success'" in notify
     assert "needs.harness-latest.result == 'failure'" in notify
     assert "needs.resolve-versions.result == 'failure'" in notify
@@ -3244,8 +3271,11 @@ def test_latest_harness_drives_the_newest_vscode_and_copilot():
     assert "https://update.code.visualstudio.com/api/update/linux-x64/stable/latest" in resolver
     for output in ("copilot", "vscode", "vscode_sha256"):
         assert f"needs.resolve-versions.outputs.{output}" in harness
-    assert "- suite: vscode\n            runner: ubuntu-22.04\n" in harness
-    assert "marker: harness_latest and vscode" in harness
+    assert {
+        "suite": "vscode",
+        "runner": "ubuntu-22.04",
+        "marker": "harness_latest and vscode",
+    } in _latest_harness_matrices(workflow)[1]
     assert (
         'args=(--copilot-version "$COPILOT_VERSION" --vscode-version "$VSCODE_VERSION"\n'
         '              --vscode-sha256 "$VSCODE_SHA256")'
