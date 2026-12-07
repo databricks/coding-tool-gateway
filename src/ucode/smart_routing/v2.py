@@ -804,6 +804,8 @@ def _request_claude_routing_decision(
     model_ids: list[str],
     provider: str | None = None,
     attribution_headers: Mapping[str, str] | None = None,
+    policy_version: str | None = None,
+    latest_user_instruction: str | None = None,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
     route_options = _claude_route_options(model_ids)
     if not route_options:
@@ -819,6 +821,11 @@ def _request_claude_routing_decision(
         provider=provider,
         timeout=CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
         attribution_headers=attribution_headers,
+        **(
+            {"policy_version": policy_version, "latest_user_instruction": latest_user_instruction}
+            if policy_version
+            else {}
+        ),
     )
 
 
@@ -839,7 +846,14 @@ def _route_claude_prompt(
                 discovery_error or "Anthropic models endpoint returned no Claude models"
             )
     decision, error = _request_claude_routing_decision(
-        workspace, token, prompt, model_ids, state.get("_claude_launch_provider")
+        workspace,
+        token,
+        prompt,
+        model_ids,
+        state.get("_claude_launch_provider"),
+        # The first prompt is the human's latest message; subagent spawns read the transcript.
+        policy_version=routing.configured_policy_version(),
+        latest_user_instruction=prompt,
     )
     if decision is None:
         raise RuntimeError(error or "router returned no Claude model selection")
@@ -905,6 +919,13 @@ def route_claude_subagent(
         agent_id=payload.get("agent_id"),
         harness_headers=ug_headers(os.environ.get("ANTHROPIC_CUSTOM_HEADERS", "")),
     )
+    # The router's policy layer needs the human's latest message, never the spawn's
+    # task text; any transcript failure just leaves the field out. The transcript is
+    # only read when the policy layer is opted into.
+    policy_version = routing.configured_policy_version()
+    user_instruction = (
+        claude_routing.latest_user_instruction(payload) if policy_version else None
+    )
     route = routing.resolve_spawn_route(
         payload,
         is_spawn_agent=claude_routing.is_spawn_agent_tool,
@@ -915,6 +936,8 @@ def route_claude_subagent(
             available_models,
             provider,
             attribution_headers=attribution,
+            policy_version=policy_version,
+            latest_user_instruction=user_instruction,
         ),
         model_id_mapper=lambda model: model,
     )

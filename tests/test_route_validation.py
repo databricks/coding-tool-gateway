@@ -312,6 +312,15 @@ def test_request_uses_existing_http_auth_and_workspace_selection(tmp_path, route
     assert headers["Databricks-model-provider-service"] == "main.default.mps"
 
 
+def test_request_body_keeps_the_shape_of_today_without_the_policy_layer():
+    body = validation._request_body([("custom.model", "claude")], "stable")
+
+    assert body == {
+        "route_options": [{"model": "custom.model", "harness": "claude"}],
+        "route_selector": {"router_name": "stable"},
+    }
+
+
 def test_a_check_past_the_deadline_publishes_a_timeout_that_a_late_result_cannot_overwrite(
     tmp_path, monkeypatch, router, metrics_recorder
 ):

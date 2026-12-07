@@ -2230,6 +2230,138 @@ class TestV2ModelPickerDiscovery:
         assert os.environ.get("ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY") == "1"
 
 
+class TestPolicyVersion:
+    def _select_body(self, monkeypatch, *, policy="router-policies-v1"):
+        captured = {}
+        if policy is not None:
+            monkeypatch.setenv("ROUTER_POLICIES_VERSION", policy)
+        else:
+            monkeypatch.delenv("ROUTER_POLICIES_VERSION", raising=False)
+
+        def fake_urlopen(request, timeout):
+            captured["body"] = json.loads(request.data)
+            first_option = captured["body"]["route_options"][0]
+            return io.BytesIO(
+                json.dumps({"route_selection": [{"route_option": first_option}]}).encode()
+            )
+
+        monkeypatch.setattr(routing.urllib.request, "urlopen", fake_urlopen)
+        return captured
+
+    def test_first_prompt_is_sent_as_the_latest_user_instruction(self, monkeypatch):
+        captured = self._select_body(monkeypatch)
+        prompt = "Review this PR with GPT 6.1 Sol"
+
+        v2._route_claude_prompt(
+            {"workspace": "https://example.com"}, "token", prompt, ["system.ai.claude-opus-4-8"]
+        )
+
+        assert captured["body"]["route_selector"]["config"]["smart_router"] == {
+            "policy_version": "router-policies-v1",
+            "latest_user_instruction": prompt,
+        }
+
+    def test_first_prompt_keeps_the_shape_of_today_without_the_policy_env(self, monkeypatch):
+        captured = self._select_body(monkeypatch, policy=None)
+
+        v2._route_claude_prompt(
+            {"workspace": "https://example.com"},
+            "token",
+            "Review this PR",
+            ["system.ai.claude-opus-4-8"],
+        )
+
+        assert captured["body"]["route_selector"] == {"router_name": routing.ROUTER_NAME}
+
+    def test_subagent_route_omits_the_latest_user_instruction(self, monkeypatch):
+        captured = self._select_body(monkeypatch)
+
+        v2.route_claude_subagent(
+            {
+                "session_id": "s1",
+                "tool_name": "Agent",
+                "tool_input": {"subagent_type": "Explore", "prompt": "find all entry points"},
+            },
+            workspace="https://example.com",
+            token="token",
+            available_models=["system.ai.claude-opus-4-8"],
+        )
+
+        # Without a transcript there is no reliable human message, so only the
+        # version rides along; the spawn prompt is never used as the instruction.
+        assert captured["body"]["route_selector"]["config"]["smart_router"] == {
+            "policy_version": "router-policies-v1"
+        }
+
+    def test_subagent_route_sends_the_transcripts_latest_user_instruction(
+        self, monkeypatch, tmp_path
+    ):
+        captured = self._select_body(monkeypatch)
+        transcript = tmp_path / "session.jsonl"
+        transcript.write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "message": {"role": "user", "content": "Use Opus for this"},
+                    "isMeta": False,
+                    "isSidechain": False,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        v2.route_claude_subagent(
+            {
+                "session_id": "s1",
+                "transcript_path": str(transcript),
+                "tool_name": "Agent",
+                "tool_input": {"subagent_type": "Explore", "prompt": "find all entry points"},
+            },
+            workspace="https://example.com",
+            token="token",
+            available_models=["system.ai.claude-opus-4-8"],
+        )
+
+        assert captured["body"]["route_selector"]["config"]["smart_router"] == {
+            "policy_version": "router-policies-v1",
+            "latest_user_instruction": "Use Opus for this",
+        }
+        # The spawn's task text stays the routing task, never the user's instruction.
+        assert captured["body"]["task"] == {"prompt": "find all entry points"}
+
+    def test_subagent_route_keeps_the_shape_of_today_without_the_policy_env(
+        self, monkeypatch, tmp_path
+    ):
+        captured = self._select_body(monkeypatch, policy=None)
+        transcript = tmp_path / "session.jsonl"
+        transcript.write_text("{}", encoding="utf-8")
+        reads = []
+        reader = v2.claude_routing.latest_user_instruction
+
+        def counting_reader(payload):
+            reads.append(payload)
+            return reader(payload)
+
+        monkeypatch.setattr(v2.claude_routing, "latest_user_instruction", counting_reader)
+
+        v2.route_claude_subagent(
+            {
+                "session_id": "s1",
+                "transcript_path": str(transcript),
+                "tool_name": "Agent",
+                "tool_input": {"subagent_type": "Explore", "prompt": "find all entry points"},
+            },
+            workspace="https://example.com",
+            token="token",
+            available_models=["system.ai.claude-opus-4-8"],
+        )
+
+        assert captured["body"]["route_selector"] == {"router_name": routing.ROUTER_NAME}
+        # The transcript is not even read when the policy layer is off.
+        assert reads == []
+
+
 class TestSubagentRouting:
     def test_offers_gateway_alias_ids_unchanged(self, monkeypatch):
         gateway_alias = "anthropic-aigw-73ea02b2-system.ai.glm-5-2"

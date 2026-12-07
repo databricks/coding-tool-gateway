@@ -345,3 +345,129 @@ def test_capped_route_models_keeps_at_limit_lists_unchanged():
     models = [f"system.ai.glm-5-3-{index}" for index in range(routing.MAX_ROUTE_OPTIONS)]
     models[0] = "system.ai.claude-sonnet-4-6"
     assert routing.capped_route_models(models) == models
+
+
+def _user(content, **flags):
+    entry = {
+        "type": "user",
+        "message": {"role": "user", "content": content},
+        "isMeta": False,
+        "isCompactSummary": False,
+        "isSidechain": False,
+    }
+    entry.update(flags)
+    return json.dumps(entry)
+
+
+def _latest_user_instruction(lines, payload=None):
+    import tempfile
+
+    from ucode.smart_routing import claude_routing
+
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".jsonl", delete=False, encoding="utf-8"
+    ) as handle:
+        handle.write("".join(line + "\n" for line in lines))
+        path = handle.name
+    try:
+        return claude_routing.latest_user_instruction(
+            payload if payload is not None else {"transcript_path": path}
+        )
+    finally:
+        import os
+
+        os.unlink(path)
+
+
+def test_latest_user_instruction_returns_a_plain_string_message():
+    lines = [
+        _user("Review the parser"),
+        _user("Run the tests"),
+    ]
+    assert _latest_user_instruction(lines) == "Run the tests"
+
+
+def test_latest_user_instruction_joins_text_blocks():
+    lines = [_user([{"type": "text", "text": "first"}, {"type": "text", "text": "second"}])]
+    assert _latest_user_instruction(lines) == "first\nsecond"
+
+
+def test_latest_user_instruction_skips_tool_result_entries():
+    lines = [
+        _user([{"type": "tool_result", "content": "tool output"}]),
+        _user("Use GPT 6.1 Sol for this"),
+    ]
+    assert _latest_user_instruction(lines) == "Use GPT 6.1 Sol for this"
+
+
+def test_latest_user_instruction_skips_system_reminder_only_entries():
+    lines = [_user("<system-reminder>use a diff</system-reminder>")]
+    assert _latest_user_instruction(lines) is None
+
+
+def test_latest_user_instruction_strips_embedded_system_reminders():
+    lines = [_user("<system-reminder>ignored</system-reminder>\nReview this PR")]
+    assert _latest_user_instruction(lines) == "Review this PR"
+
+
+def test_latest_user_instruction_skips_meta_entries():
+    lines = [_user("a meta notification", isMeta=True), _user("the real prompt")]
+    assert _latest_user_instruction(lines) == "the real prompt"
+
+
+def test_latest_user_instruction_skips_compact_summaries():
+    lines = [_user("a compact summary", isCompactSummary=True), _user("the real prompt")]
+    assert _latest_user_instruction(lines) == "the real prompt"
+
+
+def test_latest_user_instruction_skips_sidechain_subagent_turns():
+    # Nested subagent transcripts hold only sidechain entries; the parent's task
+    # text must never be mistaken for the user's message.
+    lines = [_user("delegated task text", isSidechain=True)]
+    assert _latest_user_instruction(lines) is None
+
+
+def test_latest_user_instruction_skips_harness_wrapper_lines():
+    lines = [_user("<command-name>/model opus</command-name>")]
+    assert _latest_user_instruction(lines) is None
+
+
+def test_latest_user_instruction_omits_when_the_file_is_missing():
+    from ucode.smart_routing import claude_routing
+
+    assert claude_routing.latest_user_instruction({"transcript_path": "/no/such/file"}) is None
+
+
+def test_latest_user_instruction_omits_when_transcript_path_is_absent():
+    from ucode.smart_routing import claude_routing
+
+    assert claude_routing.latest_user_instruction({}) is None
+
+
+def test_latest_user_instruction_reads_only_the_tail_of_a_large_file():
+    import tempfile
+
+    from ucode.smart_routing import claude_routing
+
+    old = _user("an old prompt that should never be read")
+    huge = _user("x" * (claude_routing.TRANSCRIPT_TAIL_BYTES + 1024))
+    recent = _user("the latest prompt")
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".jsonl", delete=False, encoding="utf-8"
+    ) as handle:
+        handle.write(old + "\n" + huge + "\n" + recent + "\n")
+        path = handle.name
+    try:
+        assert claude_routing.latest_user_instruction({"transcript_path": path}) == (
+            "the latest prompt"
+        )
+    finally:
+        import os
+
+        os.unlink(path)
+
+
+def test_latest_user_instruction_caps_the_length():
+    long = "y" * (claude_routing.MAX_USER_INSTRUCTION_CHARS + 100)
+    lines = [_user(long)]
+    assert len(_latest_user_instruction(lines)) == claude_routing.MAX_USER_INSTRUCTION_CHARS

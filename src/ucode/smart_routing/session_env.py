@@ -118,6 +118,34 @@ def validation_dismissed_path(session_controls: Path) -> Path:
     return session_controls.with_suffix(".validation.dismissed")
 
 
+def latest_user_instruction_path(session_controls: Path) -> Path:
+    return session_controls.with_suffix(".instruction.json")
+
+
+def write_latest_user_instruction(session_controls: Path, text: str) -> None:
+    """Best-effort handoff of the human's latest turn from the interposer to hooks.
+
+    The Codex interposer sees every human turn in its process while subagent
+    routing runs in hook subprocesses, so this sibling file is the shared channel.
+    It is user content: read only here, never logged.
+    """
+    try:
+        atomic_write_json(latest_user_instruction_path(session_controls), {"text": text})
+    except (OSError, RuntimeError):
+        pass
+
+
+def read_latest_user_instruction(session_controls: Path) -> str | None:
+    """The human's latest turn, or None; never raises so routing cannot break."""
+    try:
+        with open_text_read_shared(latest_user_instruction_path(session_controls)) as handle:
+            payload = json.load(handle)
+    except (OSError, UnicodeError, ValueError):
+        return None
+    text = payload.get("text") if isinstance(payload, dict) else None
+    return text if isinstance(text, str) and text.strip() else None
+
+
 def read_validation_result(session_controls: Path) -> dict[str, Any] | None:
     try:
         with open_text_read_shared(validation_result_path(session_controls)) as handle:

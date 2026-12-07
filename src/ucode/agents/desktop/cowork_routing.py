@@ -379,6 +379,7 @@ def hook_output(payload: object, config: dict) -> dict:
 
     def select_child_route(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         nonlocal selection_error
+        policy_version = routing.configured_policy_version()
         decision, selection_error = routing.select_route(
             config["workspace"],
             token,
@@ -388,6 +389,11 @@ def hook_output(payload: object, config: dict) -> dict:
             provider=_provider(config),
             timeout=ROUTE_TIMEOUT_SECONDS,
             attribution_headers=attribution,
+            # Cowork hook payloads carry the same session transcript_path as Claude Code.
+            policy_version=policy_version,
+            latest_user_instruction=(
+                claude_routing.latest_user_instruction(payload) if policy_version else None
+            ),
         )
         return decision, selection_error
 

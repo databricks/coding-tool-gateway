@@ -14,7 +14,8 @@ from pathlib import Path
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
-from ucode.smart_routing import codex_routing, codex_savings, routing
+from ucode.smart_routing import codex_routing, codex_savings, routing, session_env
+from ucode.smart_routing.claude_routing import MAX_USER_INSTRUCTION_CHARS
 from ucode.smart_routing.codex_auto import CodexAutoPicker
 from ucode.smart_routing.codex_feedback import (
     CodexFeedbackInput,
@@ -69,6 +70,7 @@ class _Session:
         available_models: list[str] | None = None,
         route_decision: RouteDecisionFn | None = None,
         switch_message_fn: SwitchMessageFn | None = None,
+        record_user_instruction: Callable[[str], None] | None = None,
     ) -> None:
         self.target = target_model
         self.available_models = list(available_models or [])
@@ -76,6 +78,7 @@ class _Session:
         self.switch_message = switch_message
         self.route_decision = route_decision
         self.switch_message_fn = switch_message_fn
+        self.record_user_instruction = record_user_instruction
         self.thread_id: str | None = None
         self.settings: dict | None = None
         self.first_turn_seen = False
@@ -96,6 +99,12 @@ class _Session:
         if msg.get("method") == TURN_START and isinstance(params, dict):
             if isinstance(params.get("threadId"), str):
                 self.thread_id = params["threadId"]
+            # Every human turn updates the shared latest-instruction state for
+            # subagent hooks, which run in separate processes from this one.
+            if self.record_user_instruction is not None:
+                instruction = _prompt_from_turn(params)
+                if instruction is not None:
+                    self.record_user_instruction(instruction)
             if self.first_turn_seen:
                 return TuiFrameResult(raw, needs_settings_update=False)
             self.first_turn_seen = True
@@ -243,7 +252,18 @@ async def _handle_tui(
                 prompt,
                 list(available_models or []),
                 log=log,
+                # The first turn is the human's latest message; subagent spawns use `task`.
+                policy_version=routing.configured_policy_version(),
+                latest_user_instruction=prompt,
                 **({"provider": provider} if provider else {}),
+            )
+
+    def record_user_instruction(instruction: str) -> None:
+        # Only track turns while the policy layer is opted into, so the default
+        # launch does no extra work or writes per turn.
+        if session_controls is not None and routing.configured_policy_version():
+            session_env.write_latest_user_instruction(
+                session_controls, instruction[:MAX_USER_INSTRUCTION_CHARS]
             )
 
     sess = _Session(
@@ -253,6 +273,7 @@ async def _handle_tui(
         available_models,
         route_decision,
         switch_message_fn,
+        record_user_instruction=record_user_instruction,
     )
     async with connect(uri, max_size=None) as upstream:
         savings = None

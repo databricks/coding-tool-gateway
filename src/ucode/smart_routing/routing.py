@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from ucode import metrics
-from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
+from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, ROUTER_POLICIES_VERSION_ENV_VAR
 from ucode.smart_routing.rationale import format_rationale
 from ucode.string_utils import unqualified_model_name
 from ucode.telemetry import ucode_user_agent, ug_version
@@ -485,6 +485,38 @@ def configured_router_name() -> str:
     return os.environ.get(ROUTER_NAME_ENV_VAR, "").strip() or ROUTER_NAME
 
 
+def configured_policy_version() -> str:
+    """The preset-selected routing policy version; blank or "0" sends today's requests.
+
+    ROUTER_POLICIES_VERSION is internal, set by the SMART_ROUTER_CONFIG_VERSION
+    presets. "0" comes from the flag-style clears that turn routing off wholesale.
+    """
+    value = os.environ.get(ROUTER_POLICIES_VERSION_ENV_VAR, "").strip()
+    return "" if value == "0" else value
+
+
+def route_selector(
+    router_name: str,
+    *,
+    policy_version: str | None = None,
+    latest_user_instruction: str | None = None,
+) -> dict[str, Any]:
+    """Build the ``route_selector`` request field.
+
+    Only subagent-spawn callers opt into the shared policy layer by passing
+    ``policy_version``; every other request keeps today's selector shape.
+    ``latest_user_instruction`` is the human's most recent message — never subagent
+    task text — and is user content, so callers must not log it unredacted.
+    """
+    selector: dict[str, Any] = {"router_name": router_name}
+    if policy_version:
+        smart_router: dict[str, str] = {"policy_version": policy_version}
+        if isinstance(latest_user_instruction, str) and latest_user_instruction.strip():
+            smart_router["latest_user_instruction"] = latest_user_instruction
+        selector["config"] = {"smart_router": smart_router}
+    return selector
+
+
 def route_options_for(models: Iterable[str], harness: str) -> list[tuple[str, str]]:
     """Return one ``(model, harness)`` option per distinct model id, unchanged and in order."""
     return [(model, harness) for model in dict.fromkeys(models)]
@@ -557,6 +589,8 @@ def select_route(
     provider: str | None = None,
     timeout: float = REQUEST_TIMEOUT_S,
     attribution_headers: Mapping[str, str] | None = None,
+    policy_version: str | None = None,
+    latest_user_instruction: str | None = None,
 ) -> tuple[RoutingDecision | None, str | None]:
     """POST one ``routes:select`` request and return the router's pick.
 
@@ -572,51 +606,68 @@ def select_route(
             {"model": model, "harness": harness} for model, harness in offered_routes
         ],
         "task": {"prompt": task},
-        "route_selector": {"router_name": router_name},
+        "route_selector": route_selector(
+            router_name,
+            policy_version=policy_version,
+            latest_user_instruction=latest_user_instruction,
+        ),
     }
-    request = urllib.request.Request(
-        workspace.rstrip("/") + ROUTING_PATH,
-        data=json.dumps(body).encode("utf-8"),
-        headers={
-            **(attribution_headers or {}),
-            **ug_headers(),
-            **workspace_headers(workspace),
-            **({MODEL_PROVIDER_SERVICE_HEADER: provider} if provider else {}),
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
-    request_started = time.perf_counter()
-    status = None
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            status = getattr(response, "status", None)
-            payload = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        status = exc.code
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", errors="replace").strip()
-        except OSError:
-            pass
-        reason = f"router returned HTTP {exc.code}"
-        if detail:
-            reason = f"{reason}: {detail[:300]}"
-        return None, reason
-    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
-        return None, f"router request failed: {exc}"
-    finally:
-        metrics.record(
-            metrics.HTTP_REQUEST_DURATION_MS,
-            (time.perf_counter() - request_started) * 1000,
-            workspace=workspace,
-            api_operation=metrics.api_operation(request.full_url),
-            http_method="POST",
-            http_status_code=status,
-            attempt=1,
+
+    def post(request_body: dict[str, Any], *, attempt: int) -> tuple[Any, str | None, int | None]:
+        request = urllib.request.Request(
+            workspace.rstrip("/") + ROUTING_PATH,
+            data=json.dumps(request_body).encode("utf-8"),
+            headers={
+                **(attribution_headers or {}),
+                **ug_headers(),
+                **workspace_headers(workspace),
+                **({MODEL_PROVIDER_SERVICE_HEADER: provider} if provider else {}),
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
         )
-        metrics.annotate(http_status_code=status)
+        request_started = time.perf_counter()
+        status = None
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                status = getattr(response, "status", None)
+                return json.loads(response.read().decode("utf-8")), None, status
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace").strip()
+            except OSError:
+                pass
+            reason = f"router returned HTTP {exc.code}"
+            if detail:
+                reason = f"{reason}: {detail[:300]}"
+            return None, reason, status
+        except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
+            return None, f"router request failed: {exc}", status
+        finally:
+            metrics.record(
+                metrics.HTTP_REQUEST_DURATION_MS,
+                (time.perf_counter() - request_started) * 1000,
+                workspace=workspace,
+                api_operation=metrics.api_operation(request.full_url),
+                http_method="POST",
+                http_status_code=status,
+                attempt=attempt,
+            )
+            metrics.annotate(http_status_code=status)
+
+    payload, reason, status = post(body, attempt=1)
+    if reason and status == 400 and "config" in body["route_selector"]:
+        # Older AI Gateway builds (pre-2026-12-01) 400 on the smart_router policy key:
+        # local Scala routers reject the unknown key and the Python router rejects unknown
+        # policy versions. One config-less retry keeps routing working on them.
+        payload, reason, status = post(
+            {**body, "route_selector": {"router_name": router_name}}, attempt=2
+        )
+    if reason is not None:
+        return None, reason
 
     model = _selected_model(payload)
     if model is None:

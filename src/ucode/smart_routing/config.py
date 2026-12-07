@@ -16,6 +16,7 @@ from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+    ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
 )
@@ -34,6 +35,17 @@ SUBAGENT_ORCH_V0 = "subagent_orch_v0"
 
 # Route only subagents with V2, subagent-only, and orchestration all enabled.
 SUBAGENT_ORCH_V1 = "subagent_orch_v1"
+
+# subagent_orch_v0 with the router-policies-v1 policy layer attached to
+# routes:select. ENABLE_SMART_ROUTING stays off, so only subagent selects carry
+# the policy; the first-prompt path is gated on the same env var too.
+SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1 = "subagent_orch_v0_router_policies_v1"
+
+# The blind variant of subagent_orch_v0_router_policies_v1, hiding subagent model
+# details in the main TUI.
+SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1 = (
+    "subagent_orch_v0_blind_subagent_model_router_policies_v1"
+)
 
 # Kept as an alias of subagent_orch_v1: the Codex orchestration runtime relay this
 # preset selected was removed, so both agents get the V1 behavior.
@@ -129,6 +141,14 @@ _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1",
 }
+_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V0],
+    ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
+}
+_BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
+    ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
+}
 
 # Agent-specific opt-out for versions that route only the other agent.
 _ROUTING_OFF = {
@@ -215,7 +235,23 @@ _VERSIONS = {
         AGENT_CLAUDE: _BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
         AGENT_CODEX: _ROUTING_OFF,
     },
+    # Both agents keep subagent_orch_v0's flags and attach the policy layer.
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1],
+    },
+    # Both agents keep the blind orch v0 preset and attach the policy layer.
+    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1],
+    },
 }
+
+# Every preset resolves the policy version explicitly so a value exported in a
+# user's shell is always overwritten, never inherited.
+for _agents in _VERSIONS.values():
+    for _preset in _agents.values():
+        _preset.setdefault(ROUTER_POLICIES_VERSION_ENV_VAR, "")
 
 
 def _validate_versions(versions: Mapping[str, Mapping[str, Mapping[str, str]]]) -> None:
@@ -237,6 +273,9 @@ def _validate_versions(versions: Mapping[str, Mapping[str, Mapping[str, str]]]) 
                     f"missing env vars {sorted(missing)}; unexpected env vars {sorted(unexpected)}."
                 )
             for key, value in values.items():
+                if key == ROUTER_POLICIES_VERSION_ENV_VAR:
+                    # The policy layer carries a version string, not a 0/1 flag.
+                    continue
                 if value not in ("0", "1"):
                     raise ValueError(
                         f"Invalid smart-routing version {version!r} for {agent!r}: "
