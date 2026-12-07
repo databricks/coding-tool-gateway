@@ -4415,10 +4415,16 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         assert entry.split("checks: ", 1)[1].startswith(checks + "\n")
     inference = job.index("      - name: Configure and assert Cowork inference")
     # Every source folds the file check into its onboarding Desktop session, so
-    # the inference step always runs the combined journey on a 38-minute clock.
-    assert "file" in {
-        check for checks in expected_checks.values() for check in checks.strip("[]").split(", ")
-    }
+    # the inference step always runs the combined journey on a 38-minute clock,
+    # and each source's job ceiling covers the sum of its own step ceilings.
+    check_ceilings = {"file": 19, "skill": 19, "mcp": 19, "routing-on": 38, "routing-off": 38}
+    source_blocks = re.split(r"(?m)^          - id: ", job.split("    steps:", 1)[0])[1:]
+    assert len(source_blocks) == len(expected_checks)
+    for block in source_blocks:
+        checks = block.split("checks: [", 1)[1].split("]", 1)[0].split(", ")
+        assert "file" in checks
+        timeout = int(re.search(r"timeout: (\d+)", block).group(1))
+        assert timeout >= 38 + sum(check_ceilings[check] for check in checks)
     inference_step = job.split("      - name: Configure and assert Cowork inference", 1)[1].split(
         "      - name: ", 1
     )[0]

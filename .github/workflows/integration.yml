@@ -492,35 +492,35 @@ jobs:
             model: system.ai.claude-haiku-4-5
             relay: false
             checks: [file, skill, mcp, routing-on, routing-off]
-            timeout: 190
+            timeout: 200
           - id: anthropic
             name: Anthropic MPS
             provider: main.ucode.ci_e2e_anthropic_nonrelay_mps
             model: claude-haiku-4-5-20251001
             relay: false
             checks: [file, skill, mcp]
-            timeout: 110
+            timeout: 125
           - id: anthropic-relay
             name: Anthropic relay MPS
             provider: main.ucode.ci_e2e_anthropic_relay_mps
             model: claude-haiku-4-5-20251001
             relay: true
             checks: [file, skill, mcp]
-            timeout: 110
+            timeout: 125
           - id: databricks-gpt
             name: Databricks Hosted GPT
             provider: ''
             model: system.ai.gpt-6-luna
             relay: false
             checks: [file]
-            timeout: 75
+            timeout: 80
           - id: databricks-oss
             name: Databricks Hosted OSS
             provider: ''
             model: system.ai.glm-5-3-flash
             relay: false
             checks: [file]
-            timeout: 75
+            timeout: 80
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.name }}
@@ -729,11 +729,11 @@ jobs:
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
+          # The off journey starts from routing enabled, as its standalone leg did.
           "$(dirname "$UG_COWORK_PYTHON")/ug" cowork-smart-routing on
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-off
       - name: Assert Cowork MCP web search
-        # Last so the desktop policy it applies cannot color another check's
-        # evidence; the restore step below cleans it once Desktop has exited.
+        # The restore step below cleans the applied policy once Desktop has exited.
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'mcp') }}
         timeout-minutes: 19
         env:

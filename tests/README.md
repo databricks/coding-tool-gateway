@@ -543,10 +543,9 @@ Routing on and off checks for Databricks Hosted, and MCP web search last so the 
 policy it applies cannot color another check's evidence. The hosted GPT and OSS sources
 keep their file-read-only coverage, mirroring the Windows job's per-source legs, and
 each source keeps its own blocking time budget and job ceiling. The skill task's account
-directory stays on
-the same runner; every check is its own step, so one failure does not hide the others,
-each check keeps its own evidence under the leg's single artifact, and each source
-retains its blocking time budget. Contract coverage in
+directory stays on the same runner; every check is its own step, so one failure does not
+hide the others, and each check keeps its own evidence under the leg's single artifact.
+Contract coverage in
 `test_integration_contract.py` checks the capability matrix and inference prerequisite;
 these local contracts do not establish a live macOS pass. Apple Silicon, Code-tab, MCP
 services other than `system.ai.web_search`, and file writes remain uncovered.
