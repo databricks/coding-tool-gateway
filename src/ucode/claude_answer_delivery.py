@@ -429,13 +429,11 @@ def _emit(event: dict) -> None:
 
 
 def _stream_live(stdout: IO[bytes], captured: IO[bytes]) -> int:
-    """Emit events that deliver_events cannot rewrite, and return how many were emitted.
+    """Emit events as they arrive, holding the last root text, and return how many were emitted.
 
-    deliver_events rewrites only the last root text event and the terminal result, so each
-    other event is emitted as it arrives. A root text event waits for the next event: a message
-    without a directive followed by more output is not the final answer. A message with a
-    directive waits until a later root text event supersedes it, because it is then no longer
-    the last root text, or until the end. Every raw line is also captured for deliver_events.
+    The last root text may be rewritten, so it is held until a later event (for text without
+    a directive) or a later root text (for a directive) shows it is not the final answer.
+    Every raw line is also captured for deliver_events.
     """
     emitted = 0
     held: list[dict] = []
@@ -569,7 +567,8 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
                 return _exit_status(proc.returncode)
             captured.seek(0)
             try:
-                events, receipts, failed = deliver_events(captured.read().decode("utf-8"))
+                transcript = captured.read().decode("utf-8")
+                events, receipts, failed = deliver_events(transcript)
             except (ValueError, UnicodeError) as exc:
                 print(f"Claude answer delivery failed: {exc}", file=sys.stderr)
                 # A nonzero code is Claude's own failure, already counted as the child's
@@ -583,6 +582,13 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
         atomic_write_json(session_path.parent / "claude-answer-delivery-receipts.json", receipts)
         results = [event for event in events if event.get("type") == "result"]
         if output_format == "stream-json":
+            if emitted:
+                # A released root text that delivery then rewrote, as when a rejected result
+                # replaces its text, is emitted again so the stream carries the delivered text.
+                released = [json.loads(line) for line in transcript.splitlines() if line.strip()]
+                for event, original in zip(events[:emitted], released[:emitted], strict=True):
+                    if event != original:
+                        _emit(event)
             for event in events[emitted:]:
                 _emit(event)
         elif output_format == "json":

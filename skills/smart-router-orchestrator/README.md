@@ -70,8 +70,8 @@ The launcher relays native stream-json output as it arrives. It holds back the l
 text message and the result. A root message without a directive is released once later
 output shows it is not the final answer. A root message with a directive is a barrier: every
 later event is held until a newer root text message supersedes it or the session ends, since
-only the last root text can be rewritten. A root message already emitted keeps its original
-text when delivery later rejects the selection. Text and JSON output are rendered after the
+only the last root text can be rewritten. When delivery later rejects the selection, a root
+message already emitted is emitted again with the rejection text. Text and JSON output are rendered after the
 session exits. The final root text and result are rewritten, retaining usage, costs, stderr
 and exit status. Partial events stay raw. The result's `ug_answer_delivery` field and session-local
 `claude-answer-delivery-receipts.json` record selection receipts with hashes, without answer

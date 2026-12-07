@@ -522,13 +522,44 @@ def test_text_and_json_output_stay_buffered_until_the_child_exits(tmp_path, monk
         assert json.loads(sink.getvalue())["result"] == _FREE
 
 
-def test_live_stream_emits_events_before_the_held_root_text_while_child_is_paused(
-    tmp_path, monkeypatch
+def _consumed_lines(monkeypatch):
+    """Lines the live relay has fully processed; a line is recorded once the relay asks for the next."""
+    seen: list[bytes] = []
+    relay = output._stream_live
+
+    def tracking(stdout, captured):
+        def lines():
+            for raw in stdout:
+                yield raw
+                seen.append(raw)
+
+        return relay(lines(), captured)
+
+    monkeypatch.setattr(output, "_stream_live", tracking)
+    return seen
+
+
+_CHILD_PROGRESS = _message(
+    "assistant", [{"type": "text", "text": "child progress"}], parent_tool_use_id="t1"
+)
+
+
+@pytest.mark.parametrize(
+    ("released", "held"),
+    [
+        ([_init(), _root_tool()], [_root_text("working")]),
+        ([_init(), _root_text("let me check"), _root_tool()], []),
+        ([_init(), _root_text("delegating"), _CHILD_PROGRESS, _root_tool()], []),
+    ],
+    ids=["held-root-text", "released-by-root-tool-use", "released-before-child-events"],
+)
+def test_live_stream_emits_released_events_while_the_child_is_paused(
+    tmp_path, monkeypatch, released, held
 ):
     sink = _sink(monkeypatch)
-    steps = (
-        _lines([_init(), _root_tool(), _root_text("working")]) + [None] + _lines([_RESULT.copy()])
-    )
+    consumed = _consumed_lines(monkeypatch)
+    before_pause = [*released, *held]
+    steps = _lines(before_pause) + [None] + _lines([_RESULT.copy()])
     thread, outcome = _start(
         lambda: output.run(
             _argv(tmp_path, steps, "--output-format", "stream-json"),
@@ -538,65 +569,9 @@ def test_live_stream_emits_events_before_the_held_root_text_while_child_is_pause
     )
     try:
         assert _wait_until(lambda: (tmp_path / "paused").exists())
-        assert _wait_until(lambda: sink.getvalue().count("\n") >= 2)
-        assert sink.getvalue() == "".join(line + "\n" for line in _lines([_init(), _root_tool()]))
-    finally:
-        (tmp_path / "gate").touch()
-        thread.join(30)
-    assert not thread.is_alive()
-    assert "exc" not in outcome and outcome["rc"] == 0
-
-
-def test_root_text_is_released_when_a_root_tool_use_arrives(tmp_path, monkeypatch):
-    sink = _sink(monkeypatch)
-    steps = (
-        _lines([_init(), _root_text("let me check"), _root_tool()])
-        + [None]
-        + _lines([_RESULT.copy()])
-    )
-    thread, outcome = _start(
-        lambda: output.run(
-            _argv(tmp_path, steps, "--output-format", "stream-json"),
-            session_path=tmp_path / "env.json",
-            stdin_prompt=None,
-        )
-    )
-    try:
-        assert _wait_until(lambda: (tmp_path / "paused").exists())
-        assert _wait_until(lambda: sink.getvalue().count("\n") >= 3)
-        assert sink.getvalue() == "".join(
-            line + "\n" for line in _lines([_init(), _root_text("let me check"), _root_tool()])
-        )
-    finally:
-        (tmp_path / "gate").touch()
-        thread.join(30)
-    assert not thread.is_alive()
-    assert "exc" not in outcome and outcome["rc"] == 0
-
-
-def test_subagent_events_after_a_released_root_text_are_emitted_immediately(tmp_path, monkeypatch):
-    sink = _sink(monkeypatch)
-    sub = _message(
-        "assistant", [{"type": "text", "text": "child progress"}], parent_tool_use_id="t1"
-    )
-    steps = (
-        _lines([_init(), _root_text("delegating"), sub, _root_tool()])
-        + [None]
-        + _lines([_RESULT.copy()])
-    )
-    thread, outcome = _start(
-        lambda: output.run(
-            _argv(tmp_path, steps, "--output-format", "stream-json"),
-            session_path=tmp_path / "env.json",
-            stdin_prompt=None,
-        )
-    )
-    try:
-        assert _wait_until(lambda: (tmp_path / "paused").exists())
-        assert _wait_until(lambda: sink.getvalue().count("\n") >= 4)
-        assert sink.getvalue().splitlines() == _lines(
-            [_init(), _root_text("delegating"), sub, _root_tool()]
-        )
+        # Every line before the pause is processed, so a held event is withheld, not unread.
+        assert _wait_until(lambda: len(consumed) >= len(before_pause))
+        assert sink.getvalue() == "".join(line + "\n" for line in _lines(released))
     finally:
         (tmp_path / "gate").touch()
         thread.join(30)
@@ -606,8 +581,15 @@ def test_subagent_events_after_a_released_root_text_are_emitted_immediately(tmp_
 
 def test_newer_root_text_releases_a_superseded_directive_batch(tmp_path, monkeypatch):
     sink = _sink(monkeypatch)
-    events = [_init(), _root_text(_SELECTION), _root_text("later draft"), _RESULT.copy()]
-    steps = _lines(events[:3]) + [None] + _lines(events[3:])
+    consumed = _consumed_lines(monkeypatch)
+    events = [
+        _init(),
+        _root_text(_SELECTION),
+        _CHILD_PROGRESS,
+        _root_text("later draft"),
+        _RESULT.copy(),
+    ]
+    steps = _lines(events[:4]) + [None] + _lines(events[4:])
     thread, outcome = _start(
         lambda: output.run(
             _argv(tmp_path, steps, "--output-format", "stream-json"),
@@ -617,10 +599,11 @@ def test_newer_root_text_releases_a_superseded_directive_batch(tmp_path, monkeyp
     )
     try:
         assert _wait_until(lambda: (tmp_path / "paused").exists())
-        assert _wait_until(lambda: sink.getvalue().count("\n") >= 2)
-        # The superseded directive is no longer the last root text, so it is released; the
-        # newer, undirected root text stays held until more output arrives.
-        assert sink.getvalue() == "".join(line + "\n" for line in _lines(events[:2]))
+        assert _wait_until(lambda: len(consumed) >= 4)
+        # The superseded directive is no longer the last root text, so it and the child event
+        # held behind it are released in order; the newer, undirected root text stays held
+        # until more output arrives.
+        assert sink.getvalue() == "".join(line + "\n" for line in _lines(events[:3]))
     finally:
         (tmp_path / "gate").touch()
         thread.join(30)
@@ -669,6 +652,10 @@ def test_rejected_selection_emits_remaining_events_from_the_returned_list(tmp_pa
     out_lines = [json.loads(line) for line in capfd.readouterr().out.splitlines()]
     assert rc == 1
     assert out_lines[:3] == events[:3]
+    # The released draft is emitted again, rewritten to carry the rejection.
+    assert out_lines[3] == rewritten[1] and out_lines[3] != events[1]
+    assert "Answer delivery rejected" in json.dumps(out_lines[3])
+    assert len(out_lines) == 5
     assert out_lines[-1]["is_error"] is True and out_lines[-1]["errors"] == rewritten[-1]["errors"]
     assert out_lines[-1]["ug_answer_delivery"]["status"] == "rejected"
 
