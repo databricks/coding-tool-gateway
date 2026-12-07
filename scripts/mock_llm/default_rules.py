@@ -1182,7 +1182,7 @@ def plan_action(ctx: TurnContext) -> Action:
         )
         if named_mcp_pairs:
             # Prefer exact deferred tool names listed in system/reminder blocks (handles - vs _ normalization).
-            haystack = ctx.system_text + "\n" + "\n".join(ctx.user_texts)
+            haystack = ctx.system_text + "\n" + "\n".join(ctx.user_messages)
             exact: list[str] = []
             for fn, _srv in named_mcp_pairs:
                 m = re.search(rf"\b(mcp__[A-Za-z0-9_-]+__{re.escape(fn)})\b", haystack)

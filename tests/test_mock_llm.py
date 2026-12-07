@@ -1800,3 +1800,109 @@ def test_start_loopback_retries_windows_permission_error_and_lazy_tls(tmp_path, 
     parsed = _wait_for_ready_file(ready_path, log_path, timeout=5.0)
     assert parsed["url"] == "http://127.0.0.1:43210"
     assert attempts["count"] == 3
+
+
+def test_cuj3_deferred_mcp_toolsearch_and_call():
+    engine = MockLlmEngine()
+    prompt = (
+        "Use these read-only MCP tools: call describe_fixture on ug_e2e-tools-fixture_metadata "
+        "with run_id=d5b51b6ffeec; call read_fixture on ug_e2e-tools-fixture_reader "
+        "with run_id=d5b51b6ffeec. Do not use shell commands, files, or subagents. "
+        "After both tools succeed, reply with only: complete d5b51b6ffeec"
+    )
+    # Turn 1: tools deferred behind ToolSearch -> selects both exact deferred MCP tools
+    r1 = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": "ug_e2e.models.claude_sonnet",
+                "stream": False,
+                "system": (
+                    "Available deferred tools:\n"
+                    "mcp__ug_e2e-tools-fixture_metadata__describe_fixture\n"
+                    "mcp__ug_e2e-tools-fixture_reader__read_fixture"
+                ),
+                "tools": [
+                    {
+                        "name": "ToolSearch",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"query": {"type": "string"}},
+                        },
+                    }
+                ],
+                "messages": [{"role": "user", "content": prompt}],
+            }
+        ).encode(),
+    )
+    c1 = json.loads(r1.body)["content"][0]
+    assert c1["type"] == "tool_use"
+    assert c1["name"] == "ToolSearch"
+    assert (
+        c1["input"]["query"]
+        == "select:mcp__ug_e2e-tools-fixture_metadata__describe_fixture,mcp__ug_e2e-tools-fixture_reader__read_fixture"
+    )
+
+    # Turn 2: after ToolSearch loads both tools -> invokes both MCP tools before mcp_complete_receipt
+    r2 = engine.handle(
+        "anthropic_messages",
+        "/ai-gateway/anthropic/v1/messages",
+        {},
+        json.dumps(
+            {
+                "model": "ug_e2e.models.claude_sonnet",
+                "stream": False,
+                "tools": [
+                    {
+                        "name": "ToolSearch",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"query": {"type": "string"}},
+                        },
+                    },
+                    {
+                        "name": "mcp__ug_e2e-tools-fixture_metadata__describe_fixture",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"run_id": {"type": "string"}},
+                        },
+                    },
+                    {
+                        "name": "mcp__ug_e2e-tools-fixture_reader__read_fixture",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"run_id": {"type": "string"}},
+                        },
+                    },
+                ],
+                "messages": [
+                    {"role": "user", "content": prompt},
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "tu_1",
+                                "name": "ToolSearch",
+                                "input": {"query": c1["input"]["query"]},
+                            }
+                        ],
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "tu_1", "content": "loaded"}
+                        ],
+                    },
+                ],
+            }
+        ).encode(),
+    )
+    uses = [b for b in json.loads(r2.body)["content"] if b["type"] == "tool_use"]
+    assert {u["name"] for u in uses} == {
+        "mcp__ug_e2e-tools-fixture_metadata__describe_fixture",
+        "mcp__ug_e2e-tools-fixture_reader__read_fixture",
+    }
+    assert all(u["input"]["run_id"] == "d5b51b6ffeec" for u in uses)
