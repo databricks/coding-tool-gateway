@@ -238,7 +238,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
   await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/session' });
   const row = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'AbovePrompt', props: {} });
   await clock.advance(1);
-  expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe(!incompleteUsage && !pendingSteps && !legacyBaseline && !legacyChild && !legacySession && usageFile === undefined && invalidSavedUsage === undefined && (fixture.usageAgeMs ?? 0) < 30 * 24 * 60 * 60 * 1000);
+  expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe(fixture.launchOptions?.ENABLE_SMART_ROUTING_SAVINGS !== '0' && !incompleteUsage && !pendingSteps && !legacyBaseline && !legacyChild && !legacySession && usageFile === undefined && invalidSavedUsage === undefined && (fixture.usageAgeMs ?? 0) < 30 * 24 * 60 * 60 * 1000);
   return { state, clock, row, env, files };
 }
 
@@ -280,22 +280,23 @@ for (const fixture of [{ incompleteUsage: true }, { usageFile: 'missing' }, { va
   });
 }
 
-test('/usage excludes disabled and unreadable controls, and survives a denied log', { options }, async ($, on) => {
-  let nativeCalls = 0;
-  on('command.run', { command: 'usage' }, () => { nativeCalls++; return { text: 'native usage' }; });
-  const { state } = await savingsRow($, on);
-  state.logs.length = 0;
-  state.controls.ENABLE_SMART_ROUTING_SAVINGS = '0';
-  await $.command.run({ command: 'usage' });
-  state.controls = {};
-  state.denySavingsRead = true;
-  await $.command.run({ command: 'usage' });
-  state.denySavingsRead = false;
-  state.denyLogs = true;
-  await $.command.run({ command: 'usage' });
-  expect(nativeCalls).toBe(3);
-  expect(state.logs).toEqual([]);
-});
+for (const condition of ['disabled savings', 'unreadable savings flag', 'denied log'] as const) {
+  test(`/usage preserves the native command with ${condition}`, { options }, async ($, on) => {
+    let nativeCalls = 0;
+    on('command.run', { command: 'usage' }, () => { nativeCalls++; return { text: 'native usage' }; });
+    const { state } = await savingsRow($, on);
+    state.logs.length = 0;
+    expect((await $.command.run({ command: 'usage' })).text).toBe('native usage');
+    expect(state.logs.join('\n')).toContain('$0.18 (60%)');
+    state.logs.length = 0;
+    if (condition === 'disabled savings') state.controls.ENABLE_SMART_ROUTING_SAVINGS = '0';
+    if (condition === 'unreadable savings flag') state.denySavingsRead = true;
+    if (condition === 'denied log') state.denyLogs = true;
+    expect((await $.command.run({ command: 'usage' })).text).toBe('native usage');
+    expect(nativeCalls).toBe(2);
+    expect(state.logs).toEqual([]);
+  });
+}
 
 test('/usage never waits for pending pricing or reports the previous session', { options }, async ($, on) => {
   on('command.run', { command: 'usage' }, () => ({ text: 'native usage' }));
@@ -322,10 +323,13 @@ test('/usage never waits for pending pricing or reports the previous session', {
   expect(state.logs).toEqual([]);
 });
 
-test('/usage remains native when savings were not enabled at launch', { options: { ...options, ENABLE_SMART_ROUTING_SAVINGS: '0' } }, async ($, on) => {
+const disabledSavingsOptions = { ...options, ENABLE_SMART_ROUTING_SAVINGS: '0' };
+test('/usage remains native when savings were not enabled at launch', { options: disabledSavingsOptions }, async ($, on) => {
   on('command.run', { command: 'usage' }, () => ({ text: 'native usage' }));
-  on('ui.log', () => { throw new Error('disabled savings must not log'); });
+  const { state } = await savingsRow($, on, { launchOptions: disabledSavingsOptions });
+  state.logs.length = 0;
   expect((await $.command.run({ command: 'usage' })).text).toBe('native usage');
+  expect(state.logs).toEqual([]);
 });
 
 test('ordinary tool-loop steps save and price only at the turn boundary', { options }, async ($, on) => {

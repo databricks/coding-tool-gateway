@@ -2831,7 +2831,9 @@ Native savings component tests cover `/usage` command forwarding and its cached
 savings/extra-cost summary, including after the footer introduction collapses. They
 check that disabled, unreadable, incomplete, expired, pending and cleared-session
 data cannot print an estimate, logging failures preserve the command, and opening it
-does not save or reprice usage. Native tab placement requires separate TUI validation.
+does not save or reprice usage. Disabled, unreadable and denied-log cases each start
+from a working estimate; launch-disabled coverage uses a saved session and records logs.
+Native tab placement requires separate TUI validation.
 
 `test_claude_statusline.py` covers the green savings/yellow extra-cost segment,
 session and launch isolation, expiry, malformed data, OFF controls, and the native
