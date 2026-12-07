@@ -1678,6 +1678,7 @@ plus normal TUI exit. Codex evidence requires its task-complete event.
 Interactive first-prompt routing through `first_prompt_and_subagent_no_orch_v0` is covered by
 the managed_fixture smart-routing banner journeys below for both agents. The subagent routing command journeys drive the real
 installed Claude mod command and Codex hook with native payloads against the live router. The
+Codex hook checks the offered model slugs against ug's dashed-to-dotted native slug mapping. The
 subagent-only TUI journeys additionally spawn three native children in one real session,
 invoke the installed Smart Router skill to turn routing off and back on, and require the
 native model/rationale row (Claude) or subagent banner (Codex), plus a correlated
@@ -2060,6 +2061,9 @@ agents are outside this focused revision.
 Custom OAuth search dispatch and refresh are covered by component tests in
 `../test_mcp_web_search.py`; no live search request, delegated search, or classifier
 permission decision is asserted by those tests or this integration suite.
+`../test_agent_claude.py::TestRegisterWebSearchMcp` checks absent-entry removal
+skipping, stale generated-entry replacement, and registration after removal errors
+with replaced Claude MCP helpers; these are component checks, not live CLI evidence.
 `../test_mcp_web_search_concurrency.py` separately covers stdio search concurrency,
 the four-worker limit, cancellation, worker errors, EOF draining, and interrupted
 input cleanup with controlled auth/HTTP boundaries. It does not establish live

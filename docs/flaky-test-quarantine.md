@@ -28,6 +28,21 @@ automation owns the list: it quarantines a test that fails in at least 2 of the 
 - `test_id` is the repo-relative path from the repository root plus the pytest node tail,
   whatever the pytest rootdir is, e.g. `tests/integration/test_installation.py::test_x` or
   `tests/test_e2e.py::TestGeminiLaunch::test_launch_gemini_per_model[param]`.
+- The Cowork desktop lanes are UI automation scripts, not pytest, so the plugin never sees
+  them. Their jobs (`cowork-inference-windows`, `cowork-inference-macos`,
+  `cowork-inference-staging` in `.github/workflows/integration.yml`) download the same
+  artifact and run `scripts/cowork_quarantine.py`, which maps `cowork::` ids onto
+  `steps.quarantine.outputs` flags. A quarantined check keeps running (its evidence still
+  uploads) but its `Assert Cowork …` steps carry `continue-on-error`, so it cannot fail PR
+  and other non-scheduled runs. The ids are:
+  - `cowork::windows::<source.id>::<check>`, one per assert step — checks `inference`,
+    `file`, `skill`, `mcp`, `routing` — with the source ids of the Windows matrix
+    (`databricks`, `anthropic-relay`);
+  - `cowork::macos::<source.id>::<matrix.check>`, one per matrix leg, with the source ids
+    `databricks`, `databricks-gpt`, `databricks-oss`, `anthropic`, `anthropic-relay` and
+    the checks `file`, `skill`, `mcp`, `routing-on`, `routing-off`;
+  - `cowork::staging::anthropic::<check.id>` per matrix leg, with check ids
+    `inference-skill`, `file`, `mcp`.
 
 ## Coverage
 
@@ -38,6 +53,7 @@ automation owns the list: it quarantines a test that fails in at least 2 of the 
 | Claude mod (`tests/native_claude`) | root `conftest.py` | download step, default path |
 | Integration (`scripts/run_integration.py`, `live-steps` action and direct lanes) | `tests/integration/conftest.py` | download step; `run_integration.py` forwards `UG_QUARANTINE_FILE` into the isolated pytest |
 | CUJs (`tests/e2e_cuj`, `dedicated-cuj`) | `tests/e2e_cuj/conftest.py` | download step, default path |
+| Cowork desktop tasks (Windows, macOS, staging) | no plugin — `scripts/cowork_quarantine.py` | download step; `Check Cowork quarantine` step turns ids into `continue-on-error` flags |
 
 `run_integration.py` normally fails on any skipped test. It now tolerates skips whose JUnit message
 starts with `quarantined (flaky):`; every other skip still fails the run.
@@ -51,7 +67,9 @@ the integration lanes without one. There the download fails open, so every test 
 The hourly `schedule` run writes an empty list, so quarantined tests still run on `main` and
 produce real results in every suite's JUnit (for example the `unit-shard-<OS>-<n>` artifacts). A quarantined test that
 fails there turns that scheduled run red like any other failure; the automation reads these results
-to decide when to un-quarantine. PR, merge-group and manual runs apply the skips.
+to decide when to un-quarantine. PR, merge-group and manual runs apply the skips. The Cowork
+lanes behave the same way: `scripts/cowork_quarantine.py` treats every `cowork::` id as
+unquarantined on schedule runs, so a quarantined Cowork check stays blocking there.
 
 ## Manual edits
 
