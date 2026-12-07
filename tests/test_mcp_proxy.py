@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import io
 import json
+import socket
 import subprocess
 import tomllib
 from contextlib import asynccontextmanager
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
+from typing import Annotated
 
 import anyio
 import httpx
 import pytest
+from pydantic import Field
 
 from ucode import databricks as db_mod
 from ucode import mcp_proxy
@@ -2164,7 +2167,7 @@ def test_invalid_modern_wire_metadata_is_not_used_as_http_headers(version, metho
         return http.Response(200, json={"jsonrpc": "2.0", "id": 1, "error": SIGN_IN_ERROR})
 
     async def scenario():
-        async with mcp_proxy._gateway_error_client(http)(
+        async with mcp_proxy._gateway_http_client(http)(
             transport=http.MockTransport(upstream), headers={"X-Foreign": "preserved"}
         ) as client:
             response = await client.post(URL, json=message)
@@ -2223,7 +2226,7 @@ def test_modern_http_headers_replace_all_casings_without_mutating_metadata(
         return http.Response(200, json={"result": "ok"})
 
     async def scenario():
-        async with mcp_proxy._gateway_error_client(http)(
+        async with mcp_proxy._gateway_http_client(http)(
             transport=http.MockTransport(upstream)
         ) as client:
             await client.post(URL, content=original.encode("ascii"), headers=headers)
@@ -2335,6 +2338,220 @@ def test_bridge_preserves_negotiated_protocol_on_http_requests():
             assert metadata.headers == original_headers
 
     anyio.run(scenario)
+
+
+def test_bridge_refreshes_tool_param_header_cache_from_tools_list():
+    async def scenario():
+        bridge = mcp_proxy._McpBridge(mcp_proxy._ConnectionLogin(URL, WS, None))
+        source_send, source = anyio.create_memory_object_stream(1)
+        dest, received = anyio.create_memory_object_stream(1)
+        upstream, _ = anyio.create_memory_object_stream(1)
+        listed = mcp_proxy.JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/list")
+        bridge.pending_requests[1] = mcp_proxy.SessionMessage(listed)
+        response = mcp_proxy.SessionMessage(
+            mcp_proxy.JSONRPCResponse(
+                jsonrpc="2.0",
+                id=1,
+                result={
+                    "tools": [
+                        {
+                            "name": "lookup",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "region": {
+                                        "type": "string",
+                                        "x-mcp-header": "Region",
+                                    }
+                                },
+                            },
+                        }
+                    ]
+                },
+            )
+        )
+        async with anyio.create_task_group() as group:
+            group.start_soon(bridge.pump_upstream, source, dest, upstream)
+            await source_send.send(response)
+            await received.receive()
+            assert bridge.tool_header_maps == {"lookup": {("region",): "Region"}}
+
+            bridge.pending_requests[2] = mcp_proxy.SessionMessage(
+                mcp_proxy.JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list")
+            )
+            await source_send.send(
+                mcp_proxy.SessionMessage(
+                    mcp_proxy.JSONRPCResponse(
+                        jsonrpc="2.0",
+                        id=2,
+                        result={"tools": [{"name": "lookup", "inputSchema": {"type": "object"}}]},
+                    )
+                )
+            )
+            await received.receive()
+            assert bridge.tool_header_maps == {}
+
+            bridge.tool_header_maps["lookup"] = {("region",): "Region"}
+            await source_send.send(
+                mcp_proxy.SessionMessage(
+                    mcp_proxy.JSONRPCNotification(
+                        jsonrpc="2.0", method="notifications/tools/list_changed"
+                    )
+                )
+            )
+            await received.receive()
+            assert bridge.tool_header_maps == {}
+            group.cancel_scope.cancel()
+
+    anyio.run(scenario)
+
+
+@pytest.mark.parametrize(
+    ("schema", "expected"),
+    [
+        (
+            {
+                "properties": {
+                    "filter": {
+                        "type": "object",
+                        "properties": {"region": {"type": "string", "x-mcp-header": "Region"}},
+                    }
+                }
+            },
+            {("filter", "region"): "Region"},
+        ),
+        ({"properties": {"region": {"type": ["string", "null"], "x-mcp-header": "Region"}}}, {}),
+        ({"properties": {"region": {"type": {"name": "string"}, "x-mcp-header": "Region"}}}, {}),
+        ({"properties": {"region": {"type": "string", "x-mcp-header": ["Region"]}}}, {}),
+        ({"properties": {"region": {"type": "string", "x-mcp-header": {"name": "Region"}}}}, {}),
+        ({"properties": {"region": {"type": "string", "x-mcp-header": "Region\r\nInjected"}}}, {}),
+    ],
+)
+def test_validated_tool_header_map_handles_nested_and_malformed_schemas(schema, expected):
+    assert mcp_proxy._validated_tool_header_map(schema) == expected
+
+
+def test_modern_request_headers_builds_nested_parameter_headers():
+    message = {
+        "method": "tools/call",
+        "params": {
+            "name": "lookup",
+            "arguments": {"filter": {"region": "us-west"}},
+            "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"},
+        },
+    }
+    tool_headers = {"lookup": {("filter", "region"): "Region"}}
+
+    assert mcp_proxy._modern_request_headers(message, tool_headers)["Mcp-Param-Region"] == "us-west"
+
+
+def test_modern_stdio_tool_call_rebuilds_param_header_for_sdk_server():
+    server_module = pytest.importorskip("mcp.server.mcpserver")
+
+    import uvicorn
+    from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+
+    server = server_module.MCPServer(name="param-header-test", version="1")
+
+    @server.tool()
+    def lookup(
+        region: Annotated[str, Field(json_schema_extra={"x-mcp-header": "Region"})], q: str
+    ) -> str:
+        return f"{region}:{q}"
+
+    app = server.streamable_http_app(json_response=True, stateless_http=True)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    url = f"http://127.0.0.1:{listener.getsockname()[1]}/mcp"
+    sdk_server = uvicorn.Server(uvicorn.Config(app, log_level="critical"))
+    server_thread = Thread(target=sdk_server.run, kwargs={"sockets": [listener]}, daemon=True)
+    server_thread.start()
+
+    async def exchange():
+        with anyio.fail_after(5):
+            while not sdk_server.started:
+                await anyio.sleep(0.01)
+        http = mcp_proxy._httpx()
+        client_send, client_receive = anyio.create_memory_object_stream(1)
+        upstream_send, upstream_receive = anyio.create_memory_object_stream(1)
+        async with mcp_proxy._gateway_http_client(http)(
+            headers={"Mcp-Param-Region": "stale", "X-Foreign": "preserved"}
+        ) as http_client:
+            async with mcp_proxy.streamable_http_client(url, http_client=http_client) as streams:
+                bridge = mcp_proxy._McpBridge(
+                    mcp_proxy._ConnectionLogin(url, url, None),
+                    tool_header_maps=http_client.tool_header_maps,
+                )
+                async with anyio.create_task_group() as group:
+                    group.start_soon(bridge.pump_client, client_receive, streams[1])
+                    group.start_soon(bridge.pump_upstream, streams[0], upstream_send, streams[1])
+
+                    def request(request_id, method, params):
+                        meta = {
+                            "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSIONS[0],
+                            "io.modelcontextprotocol/clientCapabilities": {},
+                            "io.modelcontextprotocol/clientInfo": {
+                                "name": "proxy-test",
+                                "version": "1",
+                            },
+                        }
+                        payload = mcp_proxy.JSONRPCRequest(
+                            jsonrpc="2.0",
+                            id=request_id,
+                            method=method,
+                            params={**params, "_meta": meta},
+                        )
+                        return mcp_proxy.SessionMessage(payload)
+
+                    try:
+                        await client_send.send(request(2, "tools/list", {}))
+                        listed = (await upstream_receive.receive()).message
+                        assert isinstance(listed, mcp_proxy.JSONRPCResponse)
+                        assert "lookup" in http_client.tool_header_maps
+
+                        http_client.tool_header_maps.clear()
+                        await client_send.send(
+                            request(
+                                30,
+                                "tools/call",
+                                {"name": "lookup", "arguments": {"region": "us-west", "q": "x"}},
+                            )
+                        )
+                        rejected = (await upstream_receive.receive()).message
+                        assert isinstance(rejected, mcp_proxy.JSONRPCError), rejected
+                        assert rejected.error.code == -32020
+
+                        await client_send.send(request(31, "tools/list", {}))
+                        refreshed = (await upstream_receive.receive()).message
+                        assert isinstance(refreshed, mcp_proxy.JSONRPCResponse)
+                        assert "lookup" in http_client.tool_header_maps
+
+                        await client_send.send(
+                            request(
+                                3,
+                                "tools/call",
+                                {"name": "lookup", "arguments": {"region": "us-west", "q": "x"}},
+                            )
+                        )
+                        called = (await upstream_receive.receive()).message
+                        assert isinstance(called, mcp_proxy.JSONRPCResponse), called
+                        assert "error" not in called.result
+                        assert called.result["content"][0]["text"] == "us-west:x"
+                    finally:
+                        group.cancel_scope.cancel()
+
+    async def scenario():
+        with anyio.fail_after(20):
+            await exchange()
+
+    try:
+        anyio.run(scenario)
+    finally:
+        sdk_server.should_exit = True
+        server_thread.join(timeout=5)
+        listener.close()
+    assert not server_thread.is_alive(), "MCP SDK test server did not stop"
 
 
 @pytest.mark.parametrize(

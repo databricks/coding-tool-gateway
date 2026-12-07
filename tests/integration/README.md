@@ -2888,8 +2888,12 @@ command. The command returns fresh credentials and records its own console visib
 auth subprocesses must have no visible window too. Isolated Python environments run
 with `pythonw.exe` present and absent, while the backend keeps `python.exe` and a
 hidden console that its auth subprocesses inherit. The external bearer path also has
-cross-platform process coverage. These component checks do not
-establish live gateway or Desktop GUI coverage.
+cross-platform process coverage. A real MCP SDK server rejects a `tools/call` without
+its declared `Mcp-Param-*` header, then accepts the proxied call after the proxy learns
+the annotation from `tools/list`; the test also starts with a stale parameter header to
+verify the proxy rebuilds it. The proxy uses the SDK's name-bearing method table and
+retains a fallback for SDK 1.x. These checks do not establish live gateway or Desktop GUI
+coverage.
 
 Desktop connector component checks cover `toolSearchEnabled: true`, native stdio registration,
 removal of plugin MCP declarations on repeated setup, preserved skills/hooks, registration before

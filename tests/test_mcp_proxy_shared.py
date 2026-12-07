@@ -367,10 +367,6 @@ def test_modern_stdio_discovery_and_named_requests_keep_wire_metadata(clients, p
             ("tools/call", "name"),
             ("resources/read", "uri"),
             ("prompts/get", "name"),
-            ("events/poll", "name"),
-            ("events/stream", "name"),
-            ("events/subscribe", "name"),
-            ("events/unsubscribe", "name"),
         ],
         1,
     ):
