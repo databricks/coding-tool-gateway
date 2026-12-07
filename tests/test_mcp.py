@@ -2358,6 +2358,38 @@ class TestAddWarnsAboutBrokenConnections:
         }
         assert len(warnings) == 1 and "main.tools.broken" in warnings[0]
 
+    def test_token_failure_still_registers_with_a_note(self, monkeypatch):
+        checked: list[str] = []
+        notes: list[str] = []
+        saved: list[dict] = []
+        _stub_location_base(monkeypatch, {**CLAUDE_STATE, "mcp_servers": []})
+        monkeypatch.setattr(mcp, "discover_app_mcp_servers", lambda workspace, profile=None: [])
+        _patch_mcp_choices(
+            monkeypatch,
+            f"{mcp.MCP_ADD_PREFIX}{mcp.MCP_SERVICE_SELECTION_PREFIX}main.tools.linear",
+        )
+
+        def no_token(workspace, profile=None):
+            raise RuntimeError("not logged in")
+
+        monkeypatch.setattr(mcp, "get_databricks_token", no_token)
+        monkeypatch.setattr(
+            mcp,
+            "mcp_service_connection_problem",
+            lambda workspace, token, name: (
+                checked.append(name) or mcp.McpConnectionCheck(None, None)
+            ),
+        )
+        monkeypatch.setattr(mcp, "configure_client_mcp_server", lambda *a, **kw: [])
+        monkeypatch.setattr(mcp, "save_state", lambda state: saved.append(state.copy()))
+        monkeypatch.setattr(mcp, "print_note", notes.append)
+
+        assert mcp.configure_mcp_command(append=True) == 0
+
+        assert checked == []
+        assert [s["name"] for s in saved[-1]["mcp_servers"]] == ["main-tools-linear"]
+        assert any("connection status" in note and "main.tools.linear" in note for note in notes)
+
     def test_status_lookup_failure_still_registers(self, monkeypatch):
         checked, registered, warnings, notes, _saved = self._run(
             monkeypatch,
