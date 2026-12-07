@@ -590,7 +590,8 @@ export const registerSubagentRouting = (
     const live = routedModels.record(e.requestId)
     const saved = routedDisplays.records.get(e.requestId)
     const display = live?.spawned?.model
-      ? { animal: live.name, title: live.title, selected: live.model, launched: live.spawned.model } : saved
+      ? { animal: live.name, title: live.title, selected: live.model, launched: live.spawned.model,
+        exact: live.exactLaunch } : saved
     return next(display ? { ...e, props: { ...e.props, label: receiptLabel(display) } } : e)
   })
 

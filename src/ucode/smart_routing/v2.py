@@ -968,9 +968,15 @@ def route_claude_subagent(
         for model, _ in route.decision.route_options
     }
     selected = routing.unwrap_anthropic_gateway_model(route.routed_model, hosted_only=False)
-    # Claude Code drops a trailing [1m] as a context tag, so a literal `<name>[1m]` offered
-    # beside `<name>` launches as `<name>`; the mod then reports that launch as differing.
-    if selected.endswith("[1m]") and selected.removesuffix("[1m]") in offered:
+    # Claude Code drops a trailing [1m] as a context tag, so a literal catalog `<name>[1m]`
+    # offered beside `<name>` launches as `<name>`; the mod then reports that launch as
+    # differing. A hosted system.ai [1m] is only the context hint, the same model.
+    if (
+        selected.endswith("[1m]")
+        and not selected.startswith("system.ai.")
+        and len(selected.split(".")) >= 3
+        and selected.removesuffix("[1m]") in offered
+    ):
         output["requires_exact_launch"] = True
     return output
 

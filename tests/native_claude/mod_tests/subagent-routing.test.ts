@@ -325,7 +325,11 @@ test('a bare catalog launch matches its [1m] selection unless that route require
   on('tool.call', () => ({ result: 'ok' }));
   on('agent.spawn', () => ({ model: cases[index][1], agentId: `child-1m-${index}` }));
   on('fs.write', () => ({ value: undefined }));
-  on('ui.render', ($, e) => ({ type: 'Text', props: {}, children: [e.props.tool] }));
+  const labels = new Map<string, string>();
+  on('ui.render', ($, e) => {
+    if (typeof e.props.label === 'string') labels.set(e.requestId, e.props.label);
+    return { type: 'Text', props: {}, children: [e.props.tool] };
+  });
   for (index = 0; index < cases.length; index++) {
     const warns = cases[index][3];
     const id = `call-1m-${index}`;
@@ -340,6 +344,14 @@ test('a bare catalog launch matches its [1m] selection unless that route require
     expect(Boolean(await card.find({ type: 'Text', text: /^Launched Model: / }))).toBe(!warns);
     expect(Boolean(await card.find({ type: 'Text', text: /\(differs from the selected model\)$/ }))).toBe(warns);
     await card.unmount();
+    // The live agent-list row carries the same verdict; Claude before 2.1.328 has no such row.
+    const agent = `child-1m-${index}`;
+    const agentRow = await $.ui.mount({ ...panel, component: 'AgentRow' as const, requestId: agent, props: { id: agent } })
+      .catch((error: unknown) => { if (String(error).includes('is not a component')) return undefined; throw error; });
+    if (agentRow) {
+      expect(labels.get(agent)?.includes('⚠ selected')).toBe(warns);
+      await agentRow.unmount();
+    }
   }
 });
 

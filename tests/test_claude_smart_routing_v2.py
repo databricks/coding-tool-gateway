@@ -676,6 +676,7 @@ def test_gateway_wrappers_and_context_hint_preserve_valid_explanation(
             True,
         ),
         ("c.s.model[1m]", ["c.s.other"], False),
+        ("system.ai.gpt-5.4.1[1m]", ["system.ai.gpt-5.4.1"], False),
         ("c.s.model", ["c.s.model[1m]"], False),
     ],
 )
