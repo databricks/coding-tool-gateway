@@ -2921,6 +2921,8 @@ component tests cover completion ages, precise amounts, history retention throug
 the 200-row limit without reducing totals, and fresh history after clear. Missing older
 history is labeled rather than reconstructed from totals. These are component checks,
 not a live request-log demonstration.
+Native startup checks verify resolved model aliases and an empty, complete request
+history without rejecting additive snapshot metadata.
 
 Native savings component tests cover the on-demand `/usage` pane, its savings and
 extra-cost colors, total and per-model gateway costs and token counts, explicit enabled-work
