@@ -716,6 +716,38 @@ def test_stdin_write_error_fails_the_launch(tmp_path, monkeypatch):
     assert failure.value.errno == errno.EIO
 
 
+def test_broken_stdout_keeps_draining_so_the_child_finishes(tmp_path, monkeypatch):
+    class _BrokenStdout:
+        def write(self, text):
+            raise BrokenPipeError
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(sys, "__stdout__", _BrokenStdout())
+    done = tmp_path / "child-finished"
+    plan = tmp_path / "plan.json"
+    padding = json.dumps({"type": "system", "subtype": "noise", "pad": "x" * 200})
+    plan.write_text(
+        json.dumps(_lines([_init()]) + [padding] * 2000 + _lines([_RESULT.copy()])),
+        encoding="utf-8",
+    )
+    script = (
+        "import json, sys; from pathlib import Path\n"
+        "for line in json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')):\n"
+        "    sys.stdout.write(line + '\\n')\n"
+        "sys.stdout.flush()\n"
+        f"Path({str(done)!r}).touch()\n"
+    )
+    with pytest.raises(BrokenPipeError):
+        output.run(
+            [sys.executable, "-c", script, str(plan), "--output-format", "stream-json"],
+            session_path=tmp_path / "env.json",
+            stdin_prompt=None,
+        )
+    assert done.exists()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="os.kill(pid, 0) sends CTRL_C_EVENT on Windows")
 def test_unexpected_emit_failure_stops_the_child(tmp_path, monkeypatch):
     pid_file = tmp_path / "child.pid"
