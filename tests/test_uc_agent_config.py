@@ -350,3 +350,35 @@ class TestUcVolumeNativeConfigFiles:
             )
         assert exc_info.value.code == pac_mod.EXIT_FETCH
         assert "READ VOLUME denied" in str(exc_info.value)
+
+    def test_dry_run_prints_resolved_uc_config_once(self, monkeypatch):
+        from ucode import config_io
+
+        printed: list[str] = []
+        monkeypatch.setattr(
+            config_io.console, "print", lambda msg, *a, **kw: printed.append(str(msg))
+        )
+
+        raw = _uc_response(
+            {
+                "default_agent": "claude_code",
+                "enabled_agents": ["claude_code"],
+                "agent_configs": {
+                    "claude_code": {
+                        "default_models": {"default_model": "system.ai.claude-opus-5-5"}
+                    }
+                },
+            }
+        )
+        config_io.set_dry_run(True)
+        try:
+            mc_mod._print_dry_run_resolved_config(raw)
+            mc_mod._print_dry_run_resolved_config(raw)
+        finally:
+            config_io.set_dry_run(False)
+
+        assert len(printed) == 1
+        assert (
+            "Resolved configuration (system.ai.ug_client_config, schema_version=1.0)" in printed[0]
+        )
+        assert '"default_model": "system.ai.claude-opus-5-5"' in printed[0]

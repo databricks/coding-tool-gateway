@@ -1220,6 +1220,7 @@ def refresh_managed_config(state: dict, *, force_refresh: bool = False) -> Manag
         if not _is_feature_disabled(reason):
             fallback = _persisted_fallback(workspace, reason, refused=_is_permission_denied(reason))
             return ManagedConfigResult(fallback, False)
+    _print_dry_run_resolved_config(raw)
     if not _can_install_policy(force_refresh) and load_managed_configuration(workspace) is None:
         # Nothing is installed for this workspace and this non-root launch can't install it: apply
         # the fetched policy to this run only, without installing it. An installed policy still
@@ -1344,8 +1345,29 @@ def _refresh_user_cache(state: dict, workspace: str, *, force_refresh: bool) -> 
         # fallback after a later outage.
         _save_user_cache(workspace, {}, outcome=_OUTCOME_NONE)
         return ManagedConfigResult(None, False)
+    _print_dry_run_resolved_config(raw)
     _save_user_cache(workspace, raw, outcome=_OUTCOME_PUBLISHED)
     return ManagedConfigResult(normalize_managed_config(raw), False)
+
+
+def _print_dry_run_resolved_config(raw: dict | None) -> None:
+    """Pretty-print the fetched resolved configuration once during ``--dry-run``."""
+    if not config_io.is_dry_run() or not isinstance(raw, dict) or not raw:
+        return
+    resolved_json_str = raw.get("resolved_config_json")
+    if isinstance(resolved_json_str, str):
+        try:
+            body: object = json.loads(resolved_json_str)
+        except json.JSONDecodeError:
+            body = resolved_json_str
+        name = raw.get("name") or get_selected_uc_config_fqn() or DEFAULT_UC_AGENT_CONFIG_FQN
+        schema_version = raw.get("schema_version")
+        meta = f"{name}, schema_version={schema_version}" if schema_version else str(name)
+        rendered = json.dumps(body, indent=2) if not isinstance(body, str) else body
+    else:
+        meta = str(raw.get("name") or "managed config")
+        rendered = json.dumps(raw, indent=2)
+    config_io.print_dry_run_once(f"Resolved configuration ({meta})", rendered)
 
 
 def _save_user_cache(workspace: str, config: dict, *, outcome: str) -> None:

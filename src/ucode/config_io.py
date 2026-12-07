@@ -25,15 +25,28 @@ class ToolSpec(TypedDict):
 APP_DIR = Path.home() / ".ucode"
 
 _dry_run = False
+_dry_run_printed_blocks: set[tuple[str, str]] = set()
 
 
 def set_dry_run(value: bool) -> None:
     global _dry_run
     _dry_run = bool(value)
+    _dry_run_printed_blocks.clear()
 
 
 def is_dry_run() -> bool:
     return _dry_run
+
+
+def print_dry_run_once(title: str, body: str) -> None:
+    """Print a dry-run preview section at most once per dry-run session."""
+    if not _dry_run:
+        return
+    key = (title, body)
+    if key in _dry_run_printed_blocks:
+        return
+    _dry_run_printed_blocks.add(key)
+    console.print(f"\n[bold]\\[dry run] {title}[/bold]\n{body}\n")
 
 
 def ensure_parent_dir(path: Path) -> None:
