@@ -2885,8 +2885,11 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 ## Smart Routing savings
 
 Native savings component tests cover the on-demand `/usage` pane, its savings and
-extra-cost colors, gateway costs, per-model token counts, explicit enabled-work scope,
-and opening Claude's built-in Usage screen with the original arguments.
+extra-cost colors, per-model gateway costs and token counts, explicit enabled-work
+scope, and Claude's cached context figures without token-count requests. Missing,
+invalid or denied native context leaves savings available. The pane omits actual and
+baseline cost totals. Its button opens Claude's built-in Usage screen with the
+original arguments even if closing the pane is denied.
 `test_smart_routing_savings.py` checks that grouped model costs sum to the same
 actual total used for savings, including an unrouted child's unchanged baseline.
 Disabled, unreadable, incomplete, expired and pending data preserve the
@@ -2902,8 +2905,8 @@ publication keeps its expiry, session/activation identity, pending state and com
 background updates, with `compact:false` to suppress older terminal readers. Off/on,
 resume, failed saves and clear still isolate the accounting. Ordinary tool-loop steps
 save and price once at the turn boundary; background completions can trigger later
-saves until the next main turn. Existing `test_claude_statusline.py` and the native
-reader-clock test retain compatibility coverage for older launchers. These component
+saves until the next main turn. Existing `test_claude_statusline.py` tests retain
+compatibility coverage for older launchers. These component
 checks use controlled responses and do not establish a live UI pass.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base

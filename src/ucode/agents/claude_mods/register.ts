@@ -177,7 +177,7 @@ async function applyAutoRouting(
     }
     const retried = change === 'picked' && selected && state.verdict !== 'supported';
     if (change === 'validated' || retried || model !== state.model || current !== enabled) {
-      showStatusBand(state.model !== undefined);
+      showStatusBand();
       if (selected && state.verdict === 'unsupported') warnUnsupportedModelList();
       if (selected && state.verdict === 'failed' && change === 'validated') warnValidationFailed();
       $.ui.invalidate('ui.render');
@@ -744,7 +744,7 @@ export function register(on: On, options: PluginOptions): void {
       if (pendingState) {
         pendingState.pendingSteps += 1;
         pendingState.dirty = true;
-        $.ui.invalidate('ui.render');
+        if (usagePaneOpen) $.ui.invalidate('ui.render');
         void publishSavingsStatusline($);
       }
       let completed = false;
@@ -1459,6 +1459,8 @@ const str = (value: unknown): string | null => (typeof value === 'string' && val
 
 // Set from the launch's plugin options by register.
 const SAVINGS_PANE = 'smart-routing-usage';
+const USAGE_PANE_FIXED_ROWS = 12;
+const USAGE_PANE_MODEL_ROWS = 3;
 let savingsPublicationTtlMs = 0;
 let pricer: string[] = [];
 let usageDirectory: string | null = null;
@@ -1921,7 +1923,7 @@ function setEstimate($: EngineInterface, next: Estimate | null): void {
   if (next === null) stopSavingsRefresh();
   if (JSON.stringify(next) !== JSON.stringify(estimate)) {
     estimate = next;
-    // Claude Code only redraws the band when its props change, not when module state does.
+    // Module state changes need an explicit redraw of an open usage pane.
     $.ui.invalidate('ui.render');
   }
   void publishSavingsStatusline($);
@@ -2010,7 +2012,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
           const pane = await $.ui.open({
             id: SAVINGS_PANE, title: 'Usage', focus: true, closeOnEscape: true, placement: 'full',
             // Let native scrolling handle smaller windows and wrapped model rows.
-            rows: 14 + 3 * usage.models.length,
+            rows: USAGE_PANE_FIXED_ROWS + USAGE_PANE_MODEL_ROWS * usage.models.length,
           });
           if (pane.isPlaced) {
             usagePaneOpen = true;
@@ -2034,18 +2036,29 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
   });
 
   on('ui.render', { component: 'Pane', requestId: SAVINGS_PANE }, async ($, e) => {
+    let context: string | undefined;
+    try {
+      // No breakdown: reuse native's cached context figures without token-count requests.
+      const { tokens, window, percent } = (await $.session.usage()).context;
+      if (typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens >= 0
+        && Number.isSafeInteger(window) && window > 0) {
+        context = `Context: ${tokens.toLocaleString('en-US')} / ${window.toLocaleString('en-US')} tokens`;
+        if (typeof percent === 'number' && Number.isInteger(percent) && percent >= 0 && percent <= 100) {
+          context += ` (${percent}% used)`;
+        }
+      }
+    } catch {
+      // Native context is optional; its absence does not invalidate metered savings.
+    }
+    // Recheck after the async native read so an old estimate cannot be shown.
     await expireEstimate($);
     const current = currentSavingsEstimate();
     const usage = current?.usage;
     const { Box, Text, Button } = $.ui.resolve(e);
     return Box({ flexDirection: 'column', gap: 1, children: [
+      ...(context ? [Text({ children: [context] })] : []),
       Text({ dimColor: true, children: ['Completed work while Smart Routing was enabled.'] }),
       ...(usage && current ? [
-        Box({ flexDirection: 'column', children: [
-          Text({ children: [`Estimated cost:       ${usageCost(usage.actual)}`] }),
-          Text({ children: [`Baseline cost:        ${usageCost(usage.baseline)}`] }),
-          Text({ dimColor: true, children: ['Uses gateway prices and the same token counts for the baseline.'] }),
-        ] }),
         Box({ flexDirection: 'column', children: [
           Text({ bold: true, children: ['Usage by model'] }),
           ...usage.models.map(row => Box({ flexDirection: 'column', children: [
@@ -2066,7 +2079,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       Button({
         key: 'native-usage', label: 'Claude usage and limits', hotkey: 'u',
         onPress: async () => {
-          await $.ui.close({ id: SAVINGS_PANE });
+          await $.ui.close({ id: SAVINGS_PANE }).catch(() => undefined);
           usagePaneOpen = false;
           // Native API calls skip this plugin's own hooks, so this cannot reopen us.
           await $.command.run({ command: 'usage', args: usageArgs });

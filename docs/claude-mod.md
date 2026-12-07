@@ -374,10 +374,12 @@ Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing f
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
 `--enable-smart-routing` and managed routing default to `subagent_orch_v0_blind_subagent_model`
 unless another known version is selected.
-Savings amounts appear on demand. `/usage` opens a UG pane with gateway-priced
-cost, the main-model baseline and per-model input, output and cache tokens. A green
-row shows savings; extra cost uses yellow. All these figures cover completed work
-while Smart Routing and savings were enabled, not the entire native session. Its
+Savings amounts appear on demand. `/usage` opens a UG pane with per-model
+gateway cost and input, output and cache tokens. A green row shows savings;
+extra cost uses yellow. These figures cover completed work while Smart Routing
+and savings were enabled. A separate context row shows Claude's cached token count,
+window size and percentage used when available; it describes the current context,
+not cumulative usage. The pane omits the actual and baseline cost totals. Its
 **Claude usage and limits** button (or `u`) opens Claude's full Usage screen;
 Esc closes the pane. Native-only API and wall durations, code-change counts, plan
 limits and Claude's own price estimates remain in that screen. Claude exposes no
@@ -392,8 +394,8 @@ validation warnings and the prompt's routing indicator retain their native place
 Session off/on excludes disabled turns from the totals. Missing, incomplete, expired
 or not-yet-priced usage suppresses the amount, including while a request or accounting
 update is pending. The background pricer computes the breakdown and savings from
-the same saved usage and price-cache snapshot. Opening `/usage` makes no model or
-price-refresh request and never waits for a calculation.
+the same saved usage and price-cache snapshot. Opening `/usage` makes no model,
+token-count or price-refresh request and never waits for a pricing calculation.
 
 Rate refresh runs in the background; failure to start its optional worker preserves
 the launch and cached prices. Each launch has separate controls and workspace-scoped

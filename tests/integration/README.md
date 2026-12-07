@@ -3013,13 +3013,15 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
-The on-demand `/usage` pane has native component coverage for gateway cost and token
-breakdowns, explicit enabled-work scope, savings/extra-cost formatting, access to
-Claude's built-in Usage screen, freshness and failure isolation. Python components
+The on-demand `/usage` pane has native component coverage for per-model gateway cost
+and token breakdowns, explicit enabled-work scope, cached native context figures,
+savings/extra-cost formatting, access to Claude's built-in Usage screen even when
+closing the pane is denied, freshness and failure isolation. Python components
 check that the model totals and savings share the same accounting, including
 unrouted children. Missing or malformed breakdowns retain the native command.
-It also checks removal of the automatic banner and compatibility with existing
-status-line consumers. A separate native TUI recording must establish placement and
+Native `savings.test.ts` fixtures also check removal of the automatic banner, and
+`test_claude_statusline.py` checks compatibility with existing status-line consumers.
+A separate native TUI recording must establish placement and
 keyboard navigation after real routed work. This live suite does not assert the pane.
 Post-turn main-thread side requests and changed background estimates remain covered
 by existing native component fixtures, without live inference.

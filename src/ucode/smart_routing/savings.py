@@ -153,7 +153,7 @@ def _response_costs(
     return actual, baseline
 
 
-def snapshot_fields(document: object) -> tuple[list, int | None]:
+def _snapshot_fields(document: object) -> tuple[list, int | None]:
     if (
         not isinstance(document, dict)
         or type(document.get("version")) is not int
@@ -183,16 +183,8 @@ def usage_savings(
     return (result.saved, result.baseline, result.expires_at) if result else None
 
 
-def _read_usage_price(usage_path: Path, *, price_cache: Path) -> UsagePrice | None:
-    document = json.loads(usage_path.read_text(encoding="utf-8"))
-    entries, pending = snapshot_fields(document)
-    if document.get("incomplete_usage") is True or pending != 0:
-        return None
-    return price_usage_entries(document, entries, price_cache=price_cache)
-
-
 @dataclass(frozen=True)
-class UsagePrice:
+class _UsagePrice:
     """Estimated savings and the expiry of the rates used."""
 
     saved: Decimal
@@ -201,100 +193,64 @@ class UsagePrice:
     models: dict[str, tuple[Decimal, TokenUsage]]
 
 
-@dataclass(frozen=True)
-class EntryPrice:
-    """Validated comparison for a single usage entry."""
-
-    actual: Decimal
-    baseline_cost: Decimal
-    baseline_model: str
-    expires_at: float
-    rerouted: bool
-
-
-def price_usage_entry(document: dict, entry: object, cached: dict) -> EntryPrice | None:
-    """Validate and price one entry against the same baseline used by the footer."""
-    if not isinstance(entry, dict):
+def _read_usage_price(usage_path: Path, *, price_cache: Path) -> _UsagePrice | None:
+    document = json.loads(usage_path.read_text(encoding="utf-8"))
+    entries, pending = _snapshot_fields(document)
+    if document.get("incomplete_usage") is True or pending != 0:
         return None
-    usage, served, agent = entry.get("usage"), entry.get("served"), entry.get("agent")
-    if not isinstance(agent, str) or not agent or not isinstance(served, str) or not served:
-        return None
-    if not isinstance(usage, dict) or not _valid_token_usage(usage):
-        return None
-    # Hosted GPT translations drop Claude 1h cache_control and bill base cache writes.
-    tokens = TokenUsage.from_message_usage(
-        usage, uncovered_writes_1h=not uses_base_cache_writes(served)
-    )
-    if not any(tokens):
-        # Zero-token entries skip validation; keep the recorded baseline for display.
-        routed = entry.get("routed")
-        baseline = entry.get("baseline")
-        if agent != "main" and routed is False:
-            baseline = served
-        if not isinstance(baseline, str) or not baseline:
-            baseline = served
-        return EntryPrice(Decimal(0), Decimal(0), baseline, float("inf"), False)
-    routed = entry.get("routed")
-    if agent != "main" and not isinstance(routed, bool):
-        return None
-    baseline = entry.get("baseline")
-    if agent != "main" and not routed:
-        baseline = served
-    elif (
-        document["version"] == 1
-        and entry.get("before_user_switch") is not False
-        and baseline != document.get("start_model")
-    ):
-        return None
-    if not isinstance(baseline, str) or not baseline:
-        return None
-    served_key, baseline_key = model_key(served), model_key(baseline)
-    costs = _response_costs(
-        {key: price for key, (price, _) in cached.items()}, served_key, baseline_key, tokens
-    )
-    if costs is None:
-        return None
-    return EntryPrice(
-        costs[0],
-        costs[1],
-        baseline,
-        min(cached[served_key][1], cached[baseline_key][1]),
-        served_key != baseline_key,
-    )
-
-
-def price_usage_entries(
-    document: dict, entries: list, *, price_cache: Path, require_change: bool = True
-) -> UsagePrice | None:
-    """Price validated entries; callers must establish their completeness and scope."""
     cached = read_price_cache_with_expiry(price_cache)
     if cached is None:
         return None
+    prices = {key: price for key, (price, _) in cached.items()}
     actual_total = baseline_total = Decimal(0)
     expires_at = float("inf")
     rerouted = False
     models: dict[str, tuple[Decimal, TokenUsage]] = {}
     for entry in entries:
-        result = price_usage_entry(document, entry, cached)
-        if result is None:
+        if not isinstance(entry, dict):
             return None
-        actual_total += result.actual
-        baseline_total += result.baseline_cost
-        expires_at = min(expires_at, result.expires_at)
-        rerouted = rerouted or result.rerouted
+        usage, served, agent = entry.get("usage"), entry.get("served"), entry.get("agent")
+        if not isinstance(agent, str) or not agent or not isinstance(served, str) or not served:
+            return None
+        if not isinstance(usage, dict) or not _valid_token_usage(usage):
+            return None
+        # Hosted GPT translations drop Claude's 1h cache_control and bill base cache writes.
+        # Keep unknown models conservative, and preserve every explicit TTL split.
         tokens = TokenUsage.from_message_usage(
-            entry["usage"], uncovered_writes_1h=not uses_base_cache_writes(entry["served"])
+            usage, uncovered_writes_1h=not uses_base_cache_writes(served)
         )
-        if any(tokens):
-            model = model_key(entry["served"])
-            cost, previous = models.get(model, (Decimal(0), TokenUsage()))
-            models[model] = (
-                cost + result.actual,
-                TokenUsage(*(a + b for a, b in zip(previous, tokens, strict=True))),
-            )
-    if (require_change and not rerouted) or baseline_total <= 0:
+        if not any(tokens):
+            continue
+        routed = entry.get("routed")
+        if agent != "main" and not isinstance(routed, bool):
+            return None
+        baseline = entry.get("baseline")
+        if agent != "main" and not routed:
+            baseline = served
+        elif (
+            document["version"] == 1
+            and entry.get("before_user_switch") is not False
+            and baseline != document.get("start_model")
+        ):
+            return None
+        if not isinstance(baseline, str) or not baseline:
+            return None
+        served_key, baseline_key = model_key(served), model_key(baseline)
+        costs = _response_costs(prices, served_key, baseline_key, tokens)
+        if costs is None:
+            return None
+        actual_total += costs[0]
+        baseline_total += costs[1]
+        expires_at = min(expires_at, cached[served_key][1], cached[baseline_key][1])
+        rerouted = rerouted or served_key != baseline_key
+        cost, previous = models.get(served_key, (Decimal(0), TokenUsage()))
+        models[served_key] = (
+            cost + costs[0],
+            TokenUsage(*(a + b for a, b in zip(previous, tokens, strict=True))),
+        )
+    if not rerouted or baseline_total <= 0:
         return None
-    return UsagePrice(baseline_total - actual_total, baseline_total, expires_at, models)
+    return _UsagePrice(baseline_total - actual_total, baseline_total, expires_at, models)
 
 
 def savings_segment(saved: Decimal, baseline: Decimal) -> dict[str, object]:
@@ -353,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.write_usage:
         try:
             document = json.loads(sys.stdin.buffer.read())
-            entries, pending = snapshot_fields(document)
+            entries, pending = _snapshot_fields(document)
             if pending is None or any(
                 not isinstance(entry, dict) or not _valid_token_usage(entry.get("usage"))
                 for entry in entries

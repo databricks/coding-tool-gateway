@@ -77,13 +77,15 @@ type SavingsFixture = {
   savedVersion?: 1 | 2;
   beforeUserSwitch?: boolean | 'missing';
   usageSummary?: unknown;
+  nativeContext?: unknown;
+  denyNativeUsage?: boolean;
 };
 
 async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   const { incompleteUsage = false, pendingSteps = 0, legacyBaseline = false, legacyChild = false, legacySession = false, usageFile, invalidSavedUsage } = fixture;
   const state = {
     controls: {} as Record<string, string>, failWrites: false, writes: 0, prices: 0,
-    usage: null as any, sessionId: 'session', usageReads: 0, receiptReads: 0, amount: '$0.18',
+    usage: null as any, sessionId: 'session', usageReads: 0, amount: '$0.18',
     denySavingsWrites: false, failControls: false, denyEnvironmentRead: false,
     denySavingsRead: false, denySessionPathRead: false, denySubagentRead: false,
     denyRoutingWrites: false, denyStatuslineWrites: false,
@@ -100,6 +102,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     saved: fixture.saved ?? true, requestModel: undefined as string | undefined,
     logs: [] as string[], denyLogs: false,
     openedPanes: 0, closedPanes: 0, denyPane: false, placePane: true,
+    denyPaneClose: false, denyNativeUsage: fixture.denyNativeUsage ?? false,
   };
   const files = new Map<string, string>();
   const initialPath = `${options.savings_usage_dir}/session.json`;
@@ -129,10 +132,6 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     } };
   });
   on('fs.read', (_, e) => {
-    if (e.path === '/session/env.savings-rendered.json') {
-      state.receiptReads += 1;
-      return files.has(e.path) ? { value: files.get(e.path)! } : { deny: 'no status-line reader' };
-    }
     if (e.path === '/session/env.validation.json') return { value: JSON.stringify(state.startupVerdict) };
     if (e.path === '/session/env.json') {
       state.controlReads += 1;
@@ -168,6 +167,11 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   on('session.model', () => state.failModelRead
     ? { deny: 'model lookup unavailable' } : { value: state.selectedModel });
   on('session.id', () => ({ value: state.sessionId }));
+  on('session.usage', (_, e) => {
+    expect(e.breakdown).not.toBe('full');
+    return state.denyNativeUsage ? { deny: 'native usage unavailable' }
+      : { value: { context: fixture.nativeContext ?? { window: 200000, tokens: 0 } } as any };
+  });
   if (fixture.launchOptions?.autoPicker) {
     const auto = JSON.parse(String(fixture.launchOptions.autoPicker));
     const store: Record<string, unknown> = { [auto.storeKey]: fixture.savedMainModel };
@@ -178,7 +182,6 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
       if (e.command === 'model' && e.args) state.selectedModel = e.args;
       return { value: { ref: 1, text: '' } };
     });
-    on('session.usage', () => ({ value: { context: { window: 200000, tokens: 0 } } }));
     on('settings.read', () => ({ value: { modelOverrides: Object.fromEntries(auto.models.map((row: any) => [row.autoModel, row.model])) } }));
     on('ui.toast', () => ({ value: undefined }));
   }
@@ -189,6 +192,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   });
   on('ui.close', (_, e) => {
     if (e.id === 'smart-routing-usage') state.closedPanes++;
+    if (state.denyPaneClose) return { deny: 'pane close unavailable' };
     return { value: undefined };
   });
   on('ui.render', { component: 'Pane' }, ($, e) => $.ui.resolve(e).Box({ children: [] }));
@@ -271,7 +275,10 @@ for (const saved of [true, false]) {
       expect(e.args).toBe('details');
       return { text: 'native usage' };
     });
-    const { state, row } = await savingsFixture($, on, { saved, launchOptions: publicationOptions });
+    const { state, row } = await savingsFixture($, on, {
+      saved, launchOptions: publicationOptions,
+      nativeContext: { tokens: 12345, window: 200000, percent: 6 },
+    });
     const prices = state.prices;
     const writes = state.writes;
     expect(await $.command.run({ command: 'usage', args: 'details' })).toEqual({});
@@ -283,7 +290,9 @@ for (const saved of [true, false]) {
     expect(tree).toContain(saved ? 'green' : 'yellow');
     expect(tree).toContain('$0.18 (60%)');
     expect(tree).toContain(saved ? '$0.1200' : '$0.4800');
-    expect(tree).toContain('$0.3000');
+    expect(tree).not.toContain('Estimated cost:');
+    expect(tree).not.toContain('Baseline cost:');
+    expect(tree).toContain('12,345 / 200,000 tokens (6% used)');
     expect(tree).toContain('claude-sonnet-4-6');
     expect(tree).toContain('100 input, 10 output, 2,000 cache read, 5,000 cache write');
     expect(tree).toContain('while Smart Routing was enabled');
@@ -295,6 +304,33 @@ for (const saved of [true, false]) {
     expect(state.openedPanes).toBe(1);
   });
 }
+
+for (const nativeContext of [{ window: 200000 }, { tokens: -1, window: 200000 }, { tokens: 12345, window: 0 }]) {
+  test(`/usage omits unavailable native context: ${JSON.stringify(nativeContext)}`, { options }, async ($, on) => {
+    const { row } = await savingsFixture($, on, { nativeContext });
+    const tree = JSON.stringify(await row.drawn());
+    expect(tree).not.toContain('Context:');
+    expect(tree).toContain('$0.18 (60%)');
+  });
+}
+
+test('/usage keeps savings available when native usage is denied', { options }, async ($, on) => {
+  const { row } = await savingsFixture($, on, { denyNativeUsage: true });
+  expect(await $.command.run({ command: 'usage' })).toEqual({});
+  const tree = JSON.stringify(await row.drawn());
+  expect(tree).not.toContain('Context:');
+  expect(tree).toContain('$0.18 (60%)');
+});
+
+test('/usage opens native usage even if closing its pane is denied', { options }, async ($, on) => {
+  let nativeCalls = 0;
+  on('command.run', { command: 'usage' }, () => { nativeCalls++; return { text: 'native usage' }; });
+  const { state, row } = await savingsFixture($, on);
+  expect(await $.command.run({ command: 'usage' })).toEqual({});
+  state.denyPaneClose = true;
+  await row.press({ key: 'native-usage' });
+  expect(nativeCalls).toBe(1);
+});
 
 for (const usageSummary of [null, { actual: '0.12', baseline: '0.30', models: [] }, {
   actual: '0.12', baseline: '0.30', models: [{ model: 'claude-sonnet-4-6', cost: '0.12',
@@ -416,7 +452,6 @@ test('the web publication stays fresh without enabling a terminal amount', { opt
   expect(publication().compact).toBe(false);
   expect(publication().expires_at).toBeGreaterThan(first.expires_at);
   expect(JSON.stringify(await banner.drawn())).not.toContain('$0.18');
-  expect(state.receiptReads).toBe(0);
   state.denyStatuslineWrites = true;
   const oldLease = publication().expires_at;
   await clock.advance(4000);
@@ -451,7 +486,8 @@ for (const visitOtherSession of [false, true]) {
 for (const timing of ['foreground', 'before completion', 'after completion']) {
   const background = timing !== 'foreground';
   test(background ? `background steps starting ${timing} refresh the savings report` : 'the savings report hides amounts across a long request', { options: publicationOptions }, async ($, on) => {
-    const { state, clock, row, env, files } = await savingsFixture($, on, { launchOptions: publicationOptions });
+    const { state, clock, row, env } = await savingsFixture($, on, { launchOptions: publicationOptions });
+    await $.command.run({ command: 'usage' });
     await $.prompt.submit({ text: 'next' });
     await clock.advance(1000);
     expect(JSON.stringify(await row.drawn())).toContain('$0.18');
