@@ -1130,7 +1130,7 @@ class TestV2Launch:
         assert [model for model, _harness in selection.call_args.args[3]] == models
         assert selection.call_args.kwargs["provider"] == provider
         catalog.assert_not_called()
-        refreshed.assert_called_once()
+        refreshed.assert_called_once_with(state, None)
         cache.stop.assert_called_once()
         server.shutdown.assert_called_once()
         server.server_close.assert_called_once()

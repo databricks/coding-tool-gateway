@@ -13261,17 +13261,15 @@ def test_claude_launch_keeps_catalog_out_of_persisted_state():
         catalog = db_mod.AnthropicModelCatalog(
             model_ids=["catalog-model"],
             model_id_to_display_name={},
-            raw_models=[{"id": "catalog-model", "extra": "catalog-only"}],
-            request_identity=(
-                "https://example.com/models",
-                (("authorization", "Bearer test-secret"),),
-            ),
+            raw_models=[
+                {"id": "catalog-model", "extra": "catalog-only", "sentinel": "test-secret"}
+            ],
+            request_identity="fixture-digest",
         )
         calls["list_catalog"].return_value = catalog
 
         def launch(_tool, state, _args, *, options):
             assert options.claude_gateway_catalog is catalog
-            assert "_claude_launch_catalog" not in state
             real_save_state(state)
             persisted = state_mod.STATE_PATH.read_text()
             assert "test-secret" not in persisted
@@ -13281,7 +13279,6 @@ def test_claude_launch_keeps_catalog_out_of_persisted_state():
         result = runner.invoke(app, ["claude"])
 
     assert result.exit_code == 0, result.output
-    assert "_claude_launch_catalog" not in calls["state"]
     real_save_state(calls["state"])
     assert state_mod.load_state()["workspace"] == calls["state"]["workspace"]
 

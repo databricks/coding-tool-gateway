@@ -6,6 +6,7 @@ from __future__ import annotations
 import configparser
 import contextvars
 import functools
+import hashlib
 import io
 import json
 import logging
@@ -147,27 +148,21 @@ class AnthropicModelCatalog:
     # for unknown ones.
     model_id_to_limits: dict[str, tuple[int, int]] = field(default_factory=dict)
     raw_models: list[dict] | None = field(default=None, repr=False, compare=False)
-    request_identity: tuple[str, tuple[tuple[str, str], ...]] | None = field(
-        default=None, repr=False, compare=False
-    )
+    request_identity: str | None = field(default=None, repr=False, compare=False)
 
 
-def _anthropic_request_identity(
-    request: urllib_request.Request,
-) -> tuple[str, tuple[tuple[str, str], ...]]:
+def _anthropic_request_identity(request: urllib_request.Request) -> str:
     # The models metadata endpoint does not use the inference coding-agent-mode header.
     ignored = (
         "x-databricks-use-coding-agent-mode"
         if urlparse(request.full_url).path == ANTHROPIC_MODELS_PATH
         else None
     )
-    return request.full_url, tuple(
-        sorted(
-            (name.lower(), value)
-            for name, value in request.header_items()
-            if name.lower() != ignored
-        )
+    headers = sorted(
+        (name.lower(), value) for name, value in request.header_items() if name.lower() != ignored
     )
+    identity = json.dumps((request.full_url, headers), separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(identity).hexdigest()
 
 
 def anthropic_catalog_matches(
@@ -760,7 +755,7 @@ def _http_get_json(
         timeout=timeout,
         max_retries=max_retries,
         headers=_json_request_headers(headers),
-        **({"request": request} if request is not None else {}),
+        request=request,
     )
     if body is None:
         return None, reason
@@ -4714,7 +4709,7 @@ def _get_anthropic_models_json(
     params: dict[str, str] | None = None,
     timeout: float = 10,
     max_retries: int = _ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
-) -> tuple[dict | list | None, str | None, tuple[str, tuple[tuple[str, str], ...]]]:
+) -> tuple[dict | list | None, str | None, str]:
     if provider is not None:
         headers = {**(headers or {}), MODEL_PROVIDER_SERVICE_HEADER: provider}
     elif parent_schema is not None:
@@ -4728,7 +4723,6 @@ def _get_anthropic_models_json(
         max_retries=max_retries,
         request=request,
         **({"timeout": timeout} if timeout != 10 else {}),
-        **({"headers": headers} if headers is not None else {}),
     )
     return payload, reason, identity
 
@@ -4838,8 +4832,8 @@ def list_anthropic_model_catalog(
         return AnthropicModelCatalog(model_ids=[], model_id_to_display_name={}, error_msg=reason)
 
     data = cast(dict, payload) if isinstance(payload, dict) else {}
-    page = data.get("data")
-    catalog = anthropic_model_catalog_from_models(data.get("data", []))
+    page = data.get("data", [])
+    catalog = anthropic_model_catalog_from_models(page)
     if isinstance(page, list) and not data.get("has_more"):
         models = _valid_anthropic_models(page)
         if models:

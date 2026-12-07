@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -32,6 +33,7 @@ def gateway(monkeypatch):
             "has_more": False,
         },
         "second": {"data": [{"id": "model-c", "extra": "second"}], "has_more": False},
+        "statuses": [],
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -40,10 +42,12 @@ def gateway(monkeypatch):
             requests.append((parsed.path, parse_qs(parsed.query), dict(self.headers)))
             if pages.pop("fail_first", False):
                 body = b"Invalid Token"
+                pages["statuses"].append(401)
                 self.send_response(401)
             else:
                 page = pages["second"] if "after_id" in parse_qs(parsed.query) else pages["first"]
                 body = json.dumps(page).encode()
+                pages["statuses"].append(200)
                 self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -291,11 +295,18 @@ def test_cli_launch_threads_catalog_to_claude(
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
 
 
-def test_failed_speculative_http_request_refetches(gateway, launch_setup):
+def test_failed_speculative_http_request_refetches(gateway, launch_setup, metrics_recorder):
     url, requests, pages = gateway
     pages["fail_first"] = True
     _launch_with_catalog({"workspace": url, "profile": "test"}, {})
     assert len(requests) == 2
+    assert pages["statuses"] == [401, 200]
+    observations = metric_observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)
+    assert [labels["http_status_code"] for _, labels in observations] == [401, 200]
+    [(_, labels)] = metric_observations(
+        metrics_recorder, metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS
+    )
+    assert labels["cache_hit"] is True
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
 
 
@@ -318,6 +329,7 @@ def test_catalog_survives_unrelated_http_request(gateway, launch_setup):
     assert list(catalog.raw_models[0]) == list(pages["first"]["data"][0])
     assert catalog.request_identity is not None
     assert "token" not in repr(catalog)
+    assert "Bearer token" not in repr(asdict(catalog))
     assert catalog == databricks.AnthropicModelCatalog(
         model_ids=["model-a", "model-b"], model_id_to_display_name={"model-a": "A"}
     )

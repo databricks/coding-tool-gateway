@@ -1789,8 +1789,9 @@ or workspace selector on the wire, pagination after a truncated first page, and 
 speculation.
 The picker request retains its original headers. Reuse ignores the coding-agent-mode header for
 the models endpoint; other header mismatches still trigger a live refresh. The tests check HTTP and refresh metric
-counts and `cache_hit` labels for reuse and fallback. A real loopback request between discovery
-and launch verifies an unrelated HTTP call cannot replace the captured catalog identity. The
+counts and `cache_hit` labels for reuse and fallback, including 401/200 recovery. A real loopback
+request between discovery and launch verifies an unrelated HTTP call cannot replace the catalog
+identity, whose digest contains no raw authorization header. The
 complete catalog travels in launch options, and a CLI lifecycle case verifies it never enters state
 writes during or after a normal handoff.
 `test_claude_smart_routing_v2.py::TestV2Launch::test_relayed_setup_fallback_reuses_listener_and_releases_port`

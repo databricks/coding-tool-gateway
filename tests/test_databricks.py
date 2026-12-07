@@ -388,7 +388,10 @@ class TestFetchAnthropicGatewayModels:
         ]
         assert all(
             request[1] == "token"
-            and request[2]["headers"] == headers
+            and {name.lower(): value for name, value in request[2]["request"].header_items()}[
+                "databricks-model-provider-service"
+            ]
+            == headers["Databricks-Model-Provider-Service"]
             and request[2]["max_retries"] == 0
             and 0 < request[2]["timeout"] <= 2
             for request in requests
@@ -522,7 +525,6 @@ class TestDiscoverClaudeModels:
                 "token",
                 {
                     "max_retries": 2,
-                    "headers": expected_headers,
                 },
             )
         ]
