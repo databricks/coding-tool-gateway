@@ -2,10 +2,13 @@
 #
 # Clean uninstall or machine-reassignment reset for the macOS Unity Gateway daemon.
 #
-# Usage:
+# Usage (direct CLI):
 #   sudo ./macos-daemon-uninstall.sh                  # Uninstall daemon, plists, ACLs, and _ugwriter
 #   sudo ./macos-daemon-uninstall.sh --purge-policies # Also remove managed agent settings & marker
 #   sudo ./macos-daemon-uninstall.sh --reset-user     # Clear bound user & restore pre-login baselines
+#
+# Usage (Jamf Pro policy):
+#   Parameter 4 ($4): optional mode ("uninstall", "--purge-policies", or "--reset-user")
 
 set -euo pipefail
 umask 022
@@ -16,7 +19,14 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-MODE="${1:-uninstall}"
+# Support both Jamf Pro ($4) and direct CLI invocation ($1).
+if [ -n "${4:-}" ]; then
+  MODE="${4}"
+elif [ "${1:-}" = "--purge-policies" ] || [ "${1:-}" = "--reset-user" ] || [ "${1:-}" = "uninstall" ]; then
+  MODE="${1}"
+else
+  MODE="uninstall"
+fi
 WRITER_USER="_ugwriter"
 WRITER_LABEL="com.databricks.ugwriter"
 AGENT_LABEL="com.databricks.ugagent"
