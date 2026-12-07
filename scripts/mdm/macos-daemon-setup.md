@@ -5,15 +5,15 @@ This guide deploys the standalone Unity Gateway daemon on managed Macs using **o
 ## How it works (Lazy Gating + Periodic Expiry)
 
 1. Jamf Pro runs `macos-daemon-install.sh` once as `root` with Parameter 4 set to your workspace URL.
-2. The script creates a non-login `_ugwriter` system account (disabled password, `/usr/bin/false`) with narrow ACLs on the agent policy directories (and a single-file ACL on `/Library/Managed Preferences/com.anthropic.claudefordesktop.plist` when no competing MDM profile exists), writes a root-only `/private/etc/unitygateway-daemon/daemon.json`, installs `com.databricks.ugwriter` (`LaunchDaemon`) and `com.databricks.ugagent` (`LaunchAgent` in standby `--watch-desktop` mode), installs secret-free pre-login deny baselines, and adds `/etc/zshrc` & `/etc/bashrc` aliases for `claude` and `codex`.
-3. **Inactive at macOS login:** When the developer logs into their Mac, **no browser sign-in prompt pops up**. Both services stay quietly in standby until the developer actually tries to use an AI tool.
+2. The script creates a non-login `_ugwriter` system account (disabled password, `/usr/bin/false`) with narrow ACLs on the agent policy directories (and a single-file ACL on `/Library/Managed Preferences/com.anthropic.claudefordesktop.plist` when no competing MDM profile exists), writes a root-only `/private/etc/unitygateway-daemon/daemon.json`, installs `com.databricks.ugwriter` (`LaunchDaemon`), `com.databricks.ugagent` (`LaunchAgent` in standby `--watch-desktop` mode), and `com.databricks.ugmenubar` (`LaunchAgent` showing a Databricks icon in the macOS top menu bar), installs secret-free pre-login deny baselines, and adds `/etc/zshrc` & `/etc/bashrc` aliases for `claude` and `codex`.
+3. **Inactive at macOS login:** When the developer logs into their Mac, **no browser sign-in prompt pops up**. Both services stay quietly in standby until the developer actually tries to use an AI tool—or clicks the Databricks icon in the top menu bar to sign in, refresh config, or sign out manually.
 4. **CLI launch (`claude`, `codex`, `ug claude`, `ug codex`):** When unconfigured or expired, `ug` pauses the launch, opens Databricks OAuth in the browser, sends the short-lived access token to `_ugwriter` to write the elevated managed files, and then launches the CLI.
 5. **Desktop launch (Claude Desktop, Codex Desktop):** When unconfigured or expired, `com.databricks.ugagent` catches the app launch, immediately quits/blocks it (while pre-login deny baselines prevent external inference), prompts Databricks browser sign-in, calls `_ugwriter` to update the managed files (including Claude Desktop's plist in place), and relaunches the app automatically.
 6. **Periodic expiry (`Parameter 9`, default 24 hours):** Once `session_ttl_seconds` elapses, `_ugwriter` actively restores the secret-free pre-login deny baselines and marks the session `expired`. The next CLI or Desktop AI launch requires fresh Databricks sign-in and resync before launching.
 
 ## Prerequisites
 
-- Apple Command Line Tools (`git`) installed on target Macs (required when installing `unity-gateway` from git).
+- Apple Command Line Tools (`git` and `swiftc`) installed on target Macs (used to install `unity-gateway` from git and compile the prototype menu bar item; a GA release would ship a prebuilt universal signed binary).
 - Target agents (`claude`, `codex`, Claude Desktop, Codex Desktop) installed via your organization's normal software packages.
 - For production security hardening, pre-install `uv` and the Databricks CLI via your organization's signed Jamf `.pkg` policies (the script skips remote downloads when those binaries already exist) and pin Parameter 7 to a reviewed release tag or commit SHA.
 

@@ -15,6 +15,7 @@ Runs strictly as the logged-in standard user (never root, never ``_ugwriter``):
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import signal
@@ -279,6 +280,21 @@ def main(argv: list[str] | None = None) -> int:
         help="Print sanitized daemon status and exit.",
     )
     parser.add_argument(
+        "--status-json",
+        action="store_true",
+        help="Print sanitized daemon status as a single JSON object and exit.",
+    )
+    parser.add_argument(
+        "--sign-in",
+        action="store_true",
+        help="Manually sign in to Databricks (or refresh config if already ready) via the daemon.",
+    )
+    parser.add_argument(
+        "--sign-out",
+        action="store_true",
+        help="Sign out of the daemon session and restore pre-login deny baselines.",
+    )
+    parser.add_argument(
         "--watch-desktop",
         action="store_true",
         help="Standby mode (inactive at OS login): intercept gated Desktop app launches "
@@ -295,18 +311,62 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ug-signin-agent: {exc}", file=sys.stderr)
         return 2
 
-    if args.status:
+    if args.status or args.status_json:
         try:
             resp = client.status()
         except (PeerAuthError, DaemonProtocolError, TimeoutError, OSError) as exc:
             print(f"ug-signin-agent: {exc}", file=sys.stderr)
             return 1
-        print(
-            f"status={resp.status} workspace={resp.workspace} "
-            f"user={resp.user or '-'} update_time={resp.update_time or '-'} "
-            f"expires_at={resp.expires_at or '-'}"
-        )
+        if args.status_json:
+            print(
+                json.dumps(
+                    {
+                        "ok": resp.ok,
+                        "status": resp.status,
+                        "workspace": resp.workspace,
+                        "user": resp.user,
+                        "update_time": resp.update_time,
+                        "expires_at": resp.expires_at,
+                        "expired": resp.expired,
+                        "error": resp.error,
+                    },
+                    separators=(",", ":"),
+                )
+            )
+        else:
+            print(
+                f"status={resp.status} workspace={resp.workspace} "
+                f"user={resp.user or '-'} update_time={resp.update_time or '-'} "
+                f"expires_at={resp.expires_at or '-'}"
+            )
         return 0 if resp.ok else 1
+
+    if args.sign_in:
+        from ucode.daemon.gate import DaemonGateError, ensure_daemon_session
+
+        try:
+            cfg = load_daemon_config(args.config)
+            ensure_daemon_session(
+                cfg,
+                target_label="Unity Gateway",
+                client=client,
+                refresh_if_ready=True,
+            )
+        except (DaemonConfigError, DaemonGateError) as exc:
+            print(f"ug-signin-agent: {exc}", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.sign_out:
+        try:
+            resp = client.sign_out()
+        except (PeerAuthError, DaemonProtocolError, TimeoutError, OSError) as exc:
+            print(f"ug-signin-agent: {exc}", file=sys.stderr)
+            return 1
+        if not resp.ok:
+            print(f"ug-signin-agent: {resp.status}: {resp.error}", file=sys.stderr)
+            return 1
+        return 0
 
     if args.watch_desktop:
         from ucode.daemon.desktop_gate import DesktopLaunchGate

@@ -37,6 +37,9 @@ MACOS_STATE_PATH = Path("/Library/Application Support/UnityGateway/writer-state.
 MACOS_LOG_DIR = Path("/Library/Logs/UnityGateway")
 MACOS_WRITER_LABEL = "com.databricks.ugwriter"
 MACOS_AGENT_LABEL = "com.databricks.ugagent"
+MACOS_MENUBAR_LABEL = "com.databricks.ugmenubar"
+MACOS_MENUBAR_APP_PATH = Path("/usr/local/unity-gateway/UGMenuBar.app")
+MACOS_MENUBAR_EXECUTABLE = MACOS_MENUBAR_APP_PATH / "Contents" / "MacOS" / "ug-menubar"
 MACOS_WRITER_USER = "_ugwriter"
 MACOS_PRELOGIN_PLACEHOLDER_URL = "https://prelogin.invalid"
 
@@ -262,6 +265,60 @@ def build_agent_launchagent_plist(
     return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=True)
 
 
+def build_menubar_info_plist() -> bytes:
+    """Render ``UGMenuBar.app/Contents/Info.plist`` with ``LSUIElement=True`` (no Dock icon)."""
+    payload = {
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleExecutable": "ug-menubar",
+        "CFBundleIdentifier": MACOS_MENUBAR_LABEL,
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": "Unity Gateway",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": "1.0",
+        "CFBundleVersion": "1",
+        "LSUIElement": True,
+        "NSHighResolutionCapable": True,
+    }
+    return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=True)
+
+
+def build_menubar_launchagent_plist(
+    *,
+    python_executable: str,
+    config_path: Path = MACOS_DAEMON_CONFIG_PATH,
+    menubar_executable: Path = MACOS_MENUBAR_EXECUTABLE,
+) -> bytes:
+    """Render ``com.databricks.ugmenubar.plist`` running the Databricks menu bar icon in Aqua."""
+    py = _validate_abs_executable(python_executable)
+    exe = _validate_abs_executable(str(menubar_executable))
+    if not config_path.is_absolute():
+        raise DaemonConfigError("config_path must be absolute.")
+    payload = {
+        "Label": MACOS_MENUBAR_LABEL,
+        "LimitLoadToSessionType": "Aqua",
+        "ProgramArguments": [
+            exe,
+            "--python",
+            py,
+            "--config",
+            str(config_path),
+        ],
+        "EnvironmentVariables": {
+            "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        },
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+        "ThrottleInterval": 10,
+        "ProcessType": "Interactive",
+    }
+    return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=True)
+
+
+def menubar_swift_source_path() -> Path:
+    """Return the path to the bundled Swift menu bar source file."""
+    return Path(__file__).resolve().with_name("menubar_macos.swift")
+
+
 def build_prelogin_baselines() -> dict[str, bytes]:
     """Return real, enforcing secret-free pre-login deny baselines for fresh managed Macs."""
     claude_code = (
@@ -379,6 +436,11 @@ def main(argv: list[str] | None = None) -> int:
             python_executable=args.python_executable,
             config_path=args.config_path,
         )
+        menubar_info = build_menubar_info_plist()
+        menubar_plist = build_menubar_launchagent_plist(
+            python_executable=args.python_executable,
+            config_path=args.config_path,
+        )
     except DaemonConfigError as exc:
         print(f"ug-macos-daemon-render: {exc}", file=sys.stderr)
         return 2
@@ -388,6 +450,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     (out_dir / f"{MACOS_WRITER_LABEL}.plist").write_bytes(writer_plist)
     (out_dir / f"{MACOS_AGENT_LABEL}.plist").write_bytes(agent_plist)
+    (out_dir / f"{MACOS_MENUBAR_LABEL}.plist").write_bytes(menubar_plist)
+    (out_dir / "UGMenuBar-Info.plist").write_bytes(menubar_info)
+    swift_src = menubar_swift_source_path()
+    if swift_src.is_file():
+        (out_dir / "menubar_macos.swift").write_bytes(swift_src.read_bytes())
     return 0
 
 

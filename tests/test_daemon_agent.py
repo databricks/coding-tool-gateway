@@ -437,3 +437,128 @@ class TestUserSignInAgentEndToEnd:
         finally:
             server.stop()
             thread.join(timeout=5)
+
+    def test_cli_status_json_sign_in_and_sign_out_flags(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ):
+        """Exercises the exact CLI flags the macOS menu bar helper invokes."""
+        _preserve_databricks_env(monkeypatch)
+        root = _make_secure_root(tmp_path)
+        run_dir = root / "run"
+        policy_dir = root / "policy"
+        run_dir.mkdir(mode=0o755)
+        policy_dir.mkdir(mode=0o755)
+
+        sock_path = run_dir / "writer.sock"
+        state_path = run_dir / "writer-state.json"
+        cfg_path = root / "daemon.json"
+        claude_file = policy_dir / "managed-settings.json"
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "workspace": "https://ws.example.com",
+                    "agents": ["claude"],
+                    "socket_path": str(sock_path),
+                    "state_path": str(state_path),
+                    "session_ttl_seconds": 3600,
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(cfg_path, 0o644)
+
+        fs = AllowlistedWriterFS(
+            allowed_replace_paths=frozenset({claude_file}),
+            allowed_inplace_paths=frozenset(),
+            expected_owner_uid=os.getuid(),
+            stop_at=root,
+        )
+        cfg = DaemonConfig(
+            workspace="https://ws.example.com",
+            agents=("claude",),
+            socket_path=sock_path,
+            state_path=state_path,
+            session_ttl_seconds=3600,
+        )
+        svc = WriterService(
+            cfg,
+            writer_fs=fs,
+            scim_fetcher=lambda _ws, _tok: {"active": True, "userName": "alice@databricks.com"},
+            config_fetcher=lambda _ws, _tok: {
+                "update_time": "2026-12-07T00:00:00Z",
+                "enabled_agents": {"claude": {}},
+            },
+            plan_builder=lambda _ws, _raw, _ag, _tok: {claude_file: '{"ok": true}'},
+            baseline_builder=lambda _ag: {claude_file: '{"apiKeyHelper": "/usr/bin/false"}'},
+            min_refresh_gap_seconds=0.0,
+        )
+        server = WriterUnixServer(
+            svc, socket_dir_owner_uid=os.getuid(), stop_at=root, socket_mode=0o600
+        )
+        server.bind()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            # Make agent.main use our test UID/root for config and client peer verification.
+            monkeypatch.setattr(
+                daemon_agent_mod,
+                "load_daemon_config",
+                lambda p: daemon_agent_mod.DaemonConfig(
+                    workspace="https://ws.example.com",
+                    agents=("claude",),
+                    socket_path=sock_path,
+                    state_path=state_path,
+                    session_ttl_seconds=3600,
+                ),
+            )
+            monkeypatch.setattr(
+                daemon_agent_mod,
+                "DaemonClient",
+                lambda path=sock_path, **_kw: DaemonClient(
+                    path,
+                    allowed_server_uids=frozenset({os.getuid()}),
+                    expected_dir_owner_uid=os.getuid(),
+                    stop_at=root,
+                ),
+            )
+            monkeypatch.setattr(
+                daemon_agent_mod, "resolve_default_server_uids", lambda: frozenset({0})
+            )
+            if os.getuid() == 0:
+                pytest.skip("test expects non-root uid")
+
+            monkeypatch.setattr(
+                databricks,
+                "_get_databricks_token_for_profile",
+                lambda *a, **kw: "tok_a",
+            )
+
+            # 1. --status-json returns signed_out JSON
+            assert daemon_agent_mod.main(["--config", str(cfg_path), "--status-json"]) == 0
+            st0 = json.loads(capsys.readouterr().out)
+            assert st0["ok"] is True
+            assert st0["status"] == "signed_out"
+
+            # 2. --sign-in configures system via daemon
+            assert daemon_agent_mod.main(["--config", str(cfg_path), "--sign-in"]) == 0
+            capsys.readouterr()
+            assert json.loads(claude_file.read_text(encoding="utf-8")) == {"ok": True}
+
+            # 3. --status-json now returns ready with user and expires_at
+            assert daemon_agent_mod.main(["--config", str(cfg_path), "--status-json"]) == 0
+            st1 = json.loads(capsys.readouterr().out)
+            assert st1["status"] == "ready"
+            assert st1["user"] == "alice@databricks.com"
+            assert st1["expires_at"] is not None
+
+            # 4. --sign-out clears session and restores deny baseline
+            assert daemon_agent_mod.main(["--config", str(cfg_path), "--sign-out"]) == 0
+            assert json.loads(claude_file.read_text(encoding="utf-8")) == {
+                "apiKeyHelper": "/usr/bin/false"
+            }
+        finally:
+            server.stop()
+            thread.join(timeout=5)

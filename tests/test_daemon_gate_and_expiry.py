@@ -329,6 +329,24 @@ class TestLazyCLIGate:
             assert g2.status == "ready"
             assert len(interactive_calls) == 1
 
+            # 2b. Manual menu-bar Refresh Config Now (refresh_if_ready=True) refreshes silently
+            #     without prompting browser login or printing a sign-in banner.
+            mono_now[0] += 10.0
+            printed: list[str] = []
+            g2b = ensure_daemon_session(
+                cfg,
+                target_label="Unity Gateway",
+                client=client,
+                token_provider=fake_token_provider,
+                force_login_fn=fake_force_login,
+                status_printer=printed.append,
+                refresh_if_ready=True,
+            )
+            assert g2b.refreshed is True
+            assert printed == []
+            assert len(interactive_calls) == 1
+            assert len(force_login_calls) == 0
+
             # 3. After TTL expires, CLI launch forces fresh interactive login + resync!
             wall_now[0] += 200.0
             mono_now[0] += 10.0

@@ -85,8 +85,12 @@ CLI_URL="https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh"
 WRITER_USER="_ugwriter"
 WRITER_LABEL="com.databricks.ugwriter"
 AGENT_LABEL="com.databricks.ugagent"
+MENUBAR_LABEL="com.databricks.ugmenubar"
 WRITER_PLIST="/Library/LaunchDaemons/${WRITER_LABEL}.plist"
 AGENT_PLIST="/Library/LaunchAgents/${AGENT_LABEL}.plist"
+MENUBAR_PLIST="/Library/LaunchAgents/${MENUBAR_LABEL}.plist"
+MENUBAR_APP="${PREFIX}/UGMenuBar.app"
+MENUBAR_BIN="${MENUBAR_APP}/Contents/MacOS/ug-menubar"
 
 # daemon.json lives in its OWN root-only directory with ZERO _ugwriter ACL.
 DAEMON_CONFIG_DIR="/private/etc/unitygateway-daemon"
@@ -277,7 +281,31 @@ alias codex='UG_SKIP_OS_SETTINGS=1 /usr/local/bin/ug codex'
 ALIASES
 done
 
-# 8. Validate and install LaunchDaemon and LaunchAgent plists.
+# 8. Build the native macOS menu bar item (Databricks icon in top bar) if swiftc is present.
+#    Compile in TMP_STAGE first so a failed build never leaves a partial .app bundle behind.
+MENUBAR_READY=0
+if /usr/bin/xcrun --find swiftc >/dev/null 2>&1 && [ -f "${TMP_STAGE}/menubar_macos.swift" ]; then
+  if /usr/bin/swiftc -swift-version 5 -O -framework AppKit -framework Foundation \
+      -o "${TMP_STAGE}/ug-menubar" "${TMP_STAGE}/menubar_macos.swift"; then
+    refuse_symlink "${MENUBAR_APP}"
+    install -d -o root -g wheel -m 0755 "${MENUBAR_APP}/Contents/MacOS"
+    install -o root -g wheel -m 0644 "${TMP_STAGE}/UGMenuBar-Info.plist" "${MENUBAR_APP}/Contents/Info.plist"
+    install -o root -g wheel -m 0755 "${TMP_STAGE}/ug-menubar" "${MENUBAR_BIN}"
+    if [ -x /usr/bin/codesign ]; then
+      /usr/bin/codesign --force --sign - "${MENUBAR_APP}" || echo "Warning: ad-hoc codesign returned non-zero for ${MENUBAR_APP}." >&2
+    fi
+    /usr/bin/plutil -lint "${TMP_STAGE}/${MENUBAR_LABEL}.plist" >/dev/null
+    refuse_symlink "${MENUBAR_PLIST}"
+    install -o root -g wheel -m 0644 "${TMP_STAGE}/${MENUBAR_LABEL}.plist" "${MENUBAR_PLIST}"
+    MENUBAR_READY=1
+  else
+    echo "Warning: failed to compile Unity Gateway menu bar helper; continuing without menu bar icon." >&2
+  fi
+else
+  echo "Notice: swiftc (Apple Command Line Tools) not found; skipping menu bar icon installation." >&2
+fi
+
+# 9. Validate and install LaunchDaemon and LaunchAgent plists.
 /usr/bin/plutil -lint "${TMP_STAGE}/${WRITER_LABEL}.plist" >/dev/null
 /usr/bin/plutil -lint "${TMP_STAGE}/${AGENT_LABEL}.plist" >/dev/null
 
@@ -286,7 +314,7 @@ refuse_symlink "${AGENT_PLIST}"
 install -o root -g wheel -m 0644 "${TMP_STAGE}/${WRITER_LABEL}.plist" "${WRITER_PLIST}"
 install -o root -g wheel -m 0644 "${TMP_STAGE}/${AGENT_LABEL}.plist" "${AGENT_PLIST}"
 
-# 9. Bootstrap (or reload) LaunchDaemon and active GUI user's LaunchAgent (standby mode).
+# 10. Bootstrap (or reload) LaunchDaemon and active GUI user's LaunchAgents.
 /bin/launchctl bootout "system/${WRITER_LABEL}" 2>/dev/null || true
 /bin/launchctl bootstrap system "${WRITER_PLIST}"
 /bin/launchctl kickstart -k "system/${WRITER_LABEL}"
@@ -297,6 +325,10 @@ if [ -n "${CONSOLE_USER}" ] && [ "${CONSOLE_USER}" != "root" ] && [ "${CONSOLE_U
   if [ -n "${CONSOLE_UID}" ]; then
     /bin/launchctl bootout "gui/${CONSOLE_UID}/${AGENT_LABEL}" 2>/dev/null || true
     /bin/launchctl bootstrap "gui/${CONSOLE_UID}" "${AGENT_PLIST}" || true
+    if [ "${MENUBAR_READY}" -eq 1 ]; then
+      /bin/launchctl bootout "gui/${CONSOLE_UID}/${MENUBAR_LABEL}" 2>/dev/null || true
+      /bin/launchctl bootstrap "gui/${CONSOLE_UID}" "${MENUBAR_PLIST}" || true
+    fi
   fi
 fi
 

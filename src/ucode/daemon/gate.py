@@ -111,8 +111,13 @@ def ensure_daemon_session(
     token_provider: TokenProviderFn = default_user_token_provider,
     force_login_fn: ForceLoginFn = force_interactive_user_login,
     status_printer: Callable[[str], None] | None = None,
+    refresh_if_ready: bool = False,
 ) -> GateResult:
     """Ensure ``_ugwriter`` has an active, non-expired configuration for the current user.
+
+    When ``refresh_if_ready`` is True (used by manual "Refresh Config Now" in the
+    menu bar), also performs a refresh against Databricks even when ``status`` is
+    already ``ready``.
 
     Raises :class:`DaemonGateError` (fail-closed) if the daemon is unreachable,
     the user cancels sign-in, or the elevated config refresh fails.
@@ -133,7 +138,7 @@ def ensure_daemon_session(
             f"refusing to launch {target_label}."
         )
 
-    if st.status == "ready" and not st.expired:
+    if st.status == "ready" and not st.expired and not refresh_if_ready:
         return GateResult(
             managed=True,
             refreshed=False,
@@ -143,15 +148,16 @@ def ensure_daemon_session(
         )
 
     is_expired = st.status in ("expired", "expired_unenforced") or bool(st.expired)
-    reason = (
-        "your Unity Gateway session has expired"
-        if is_expired
-        else "this machine has not been configured for your user yet"
-    )
-    printer(
-        f"Databricks sign-in required before launching {target_label} ({reason}). "
-        "Opening browser..."
-    )
+    if st.status != "ready":
+        reason = (
+            "your Unity Gateway session has expired"
+            if is_expired
+            else "this machine has not been configured for your user yet"
+        )
+        printer(
+            f"Databricks sign-in required before launching {target_label} ({reason}). "
+            "Opening browser..."
+        )
 
     token: str | None = None
     if is_expired:

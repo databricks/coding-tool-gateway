@@ -30,8 +30,11 @@ fi
 WRITER_USER="_ugwriter"
 WRITER_LABEL="com.databricks.ugwriter"
 AGENT_LABEL="com.databricks.ugagent"
+MENUBAR_LABEL="com.databricks.ugmenubar"
 WRITER_PLIST="/Library/LaunchDaemons/${WRITER_LABEL}.plist"
 AGENT_PLIST="/Library/LaunchAgents/${AGENT_LABEL}.plist"
+MENUBAR_PLIST="/Library/LaunchAgents/${MENUBAR_LABEL}.plist"
+MENUBAR_APP="/usr/local/unity-gateway/UGMenuBar.app"
 UG_PYTHON="/usr/local/unity-gateway/tools/unity-gateway/bin/python"
 STATE_FILE="/Library/Application Support/UnityGateway/writer-state.json"
 RUN_DIR="/private/var/run/unitygateway"
@@ -94,12 +97,13 @@ if [ "${MODE}" = "--reset-user" ]; then
   exit 0
 fi
 
-# Unload active GUI LaunchAgent if a user is logged in.
+# Unload active GUI LaunchAgents if a user is logged in.
 CONSOLE_USER="$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)"
 if [ -n "${CONSOLE_USER}" ] && [ "${CONSOLE_USER}" != "root" ] && [ "${CONSOLE_USER}" != "loginwindow" ]; then
   CONSOLE_UID="$(/usr/bin/id -u "${CONSOLE_USER}" 2>/dev/null || true)"
   if [ -n "${CONSOLE_UID}" ]; then
     /bin/launchctl bootout "gui/${CONSOLE_UID}/${AGENT_LABEL}" 2>/dev/null || true
+    /bin/launchctl bootout "gui/${CONSOLE_UID}/${MENUBAR_LABEL}" 2>/dev/null || true
   fi
 fi
 
@@ -127,8 +131,8 @@ for rc in /etc/zshrc /etc/bashrc; do
   fi
 done
 
-rm -f "${WRITER_PLIST}" "${AGENT_PLIST}" "${STATE_FILE}"
-rm -rf "${RUN_DIR}" "${LOG_DIR}" "${DAEMON_CONFIG_DIR}"
+rm -f "${WRITER_PLIST}" "${AGENT_PLIST}" "${MENUBAR_PLIST}" "${STATE_FILE}"
+rm -rf "${RUN_DIR}" "${LOG_DIR}" "${DAEMON_CONFIG_DIR}" "${MENUBAR_APP}"
 
 if [ "${MODE}" = "--purge-policies" ]; then
   rm -f "${CLAUDE_DIR}/managed-settings.json" \

@@ -16,13 +16,18 @@ from ucode.daemon.config import DaemonConfigError, load_daemon_config
 from ucode.daemon.macos_install import (
     MACOS_AGENT_LABEL,
     MACOS_DAEMON_CONFIG_DIR,
+    MACOS_MENUBAR_EXECUTABLE,
+    MACOS_MENUBAR_LABEL,
     MACOS_WRITER_LABEL,
     MACOS_WRITER_USER,
     build_agent_launchagent_plist,
     build_daemon_config_dict,
+    build_menubar_info_plist,
+    build_menubar_launchagent_plist,
     build_prelogin_baselines,
     build_writer_launchdaemon_plist,
     main,
+    menubar_swift_source_path,
     required_macos_policy_dirs,
     validate_git_ref,
 )
@@ -195,10 +200,37 @@ class TestMacOSInstallRenderer:
         assert (out / "daemon.json").is_file()
         assert (out / f"{MACOS_WRITER_LABEL}.plist").is_file()
         assert (out / f"{MACOS_AGENT_LABEL}.plist").is_file()
+        assert (out / f"{MACOS_MENUBAR_LABEL}.plist").is_file()
+        assert (out / "UGMenuBar-Info.plist").is_file()
+        assert (out / "menubar_macos.swift").is_file()
         assert (out / "policy_dirs.txt").is_file()
         dirs = (out / "policy_dirs.txt").read_text(encoding="utf-8").splitlines()
         assert "/Library/Application Support/ClaudeCode/ucode-plugins/ug-headers/hooks" in dirs
         assert str(MACOS_DAEMON_CONFIG_DIR) not in dirs
+
+    def test_menubar_plists_and_swift_source(self):
+        info = plistlib.loads(build_menubar_info_plist())
+        assert info["CFBundleIdentifier"] == MACOS_MENUBAR_LABEL
+        assert info["CFBundleExecutable"] == "ug-menubar"
+        assert info["LSUIElement"] is True
+
+        agent = plistlib.loads(
+            build_menubar_launchagent_plist(
+                python_executable="/usr/local/unity-gateway/tools/unity-gateway/bin/python"
+            )
+        )
+        assert agent["Label"] == MACOS_MENUBAR_LABEL
+        assert agent["LimitLoadToSessionType"] == "Aqua"
+        assert agent["ProgramArguments"][0] == str(MACOS_MENUBAR_EXECUTABLE)
+        assert "--python" in agent["ProgramArguments"]
+        assert "--config" in agent["ProgramArguments"]
+
+        swift_src = menubar_swift_source_path().read_text(encoding="utf-8")
+        assert "NSStatusBar.system" in swift_src
+        assert "--status-json" in swift_src
+        assert "--sign-in" in swift_src
+        assert "--sign-out" in swift_src
+        assert "isTemplate = true" in swift_src
 
     def test_marker_accepts_ugwriter_uid_and_rejects_regular_user(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
