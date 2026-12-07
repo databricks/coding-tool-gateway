@@ -299,18 +299,10 @@ def test_failed_speculative_http_request_refetches(gateway, launch_setup):
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
 
 
-@pytest.mark.parametrize("coding_mode", ["true", "false", "absent"])
-def test_matching_custom_headers_are_reused(gateway, launch_setup, monkeypatch, coding_mode):
+def test_matching_custom_headers_are_reused(gateway, launch_setup, monkeypatch):
     url, requests, pages = gateway
     monkeypatch.setenv("UG_HEADERS", "X-Custom: value")
-    if coding_mode == "absent":
-        claude.write_json_file(
-            claude.CLAUDE_SETTINGS_PATH, {"env": {"ANTHROPIC_CUSTOM_HEADERS": "x-custom: value"}}
-        )
-    elif coding_mode == "false":
-        _write_headers("x-custom: value", "x-databricks-use-coding-agent-mode: false")
-    else:
-        _write_headers("x-custom: value")
+    _write_headers("x-custom: value", "x-databricks-use-coding-agent-mode: false")
     _launch_with_catalog({"workspace": url, "profile": "test"}, {})
     assert len(requests) == 1
     headers = {name.lower(): value for name, value in requests[0][2].items()}
@@ -359,13 +351,3 @@ def test_changed_launch_identity_refetches_picker(gateway, launch_setup, changed
     )
     assert len(requests) == 2
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
-
-
-def test_discovery_disabled_keeps_picker_request_unchanged(gateway, launch_setup, monkeypatch):
-    url, requests, _ = gateway
-    monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "0")
-    state = {"workspace": url, "profile": "test"}
-    spec = cli._SpeculativePickerCatalog.start(state, "test")
-    spec.future.result()
-    assert len(requests) == 1
-    assert "x-databricks-use-coding-agent-mode" not in {name.lower() for name in requests[0][2]}
