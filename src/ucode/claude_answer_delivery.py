@@ -434,7 +434,8 @@ def _stream_live(stdout: IO[bytes], captured: IO[bytes]) -> int:
     deliver_events rewrites only the last root text event and the terminal result, so each
     other event is emitted as it arrives. A root text event waits for the next event: a message
     without a directive followed by more output is not the final answer. A message with a
-    directive waits until the end. Every raw line is also captured for deliver_events.
+    directive waits until a later root text event supersedes it, because it is then no longer
+    the last root text, or until the end. Every raw line is also captured for deliver_events.
     """
     emitted = 0
     held: list[dict] = []
@@ -468,19 +469,18 @@ def _stream_live(stdout: IO[bytes], captured: IO[bytes]) -> int:
             ):
                 session_id = event["session_id"]
             try:
-                if held and held_free:
+                root_text = (
+                    _text(event) if session_id is not None and _is_root(event, session_id) else None
+                )
+                if held and (held_free or root_text is not None):
                     for pending in held:
                         _emit(pending)
                     emitted += len(held)
                     held = []
                 if held:
                     held.append(event)
-                elif (
-                    session_id is not None
-                    and _is_root(event, session_id)
-                    and (text := _text(event)) is not None
-                ):
-                    held, held_free = [event], parse_selection(text) == (None, None)
+                elif root_text is not None:
+                    held, held_free = [event], parse_selection(root_text) == (None, None)
                 else:
                     _emit(event)
                     emitted += 1
@@ -558,9 +558,11 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
                     proc.communicate(input=stdin_prompt)
             except KeyboardInterrupt:
                 proc.send_signal(signal.SIGINT)
-                if live and proc.stdout is not None:
-                    # Nothing reads the pipe any more; a child writing during shutdown must not block.
-                    proc.stdout.close()
+                if live and proc.stdout is not None and not proc.stdout.closed:
+                    # Discard shutdown output: a child writing during cleanup must not block
+                    # on a full pipe, and closing the pipe would turn its writes into EPIPE.
+                    while proc.stdout.read(65536):
+                        pass
                 proc.wait()
                 return _exit_status(proc.returncode) or 130
             if not buffered:

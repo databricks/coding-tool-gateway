@@ -66,11 +66,14 @@ must belong directly to this session and have completed its latest revision succ
 A `SendMessage` resume invalidates its previous answer. Background answers must match
 their completion notification. Invalid selections fail with a nonzero exit status.
 
-The launcher relays native stream-json output as it arrives. It holds back only the latest
-root text message and the result until the session ends, or until later output shows the
-message is not the final answer. Text and JSON output are rendered after the session exits.
-The final root text and result are rewritten, retaining usage, costs, stderr and exit status.
-Partial events stay raw. The result's `ug_answer_delivery` field and session-local
+The launcher relays native stream-json output as it arrives. It holds back the latest root
+text message and the result. A root message without a directive is released once later
+output shows it is not the final answer. A root message with a directive is a barrier: every
+later event is held until a newer root text message supersedes it or the session ends, since
+only the last root text can be rewritten. A root message already emitted keeps its original
+text when delivery later rejects the selection. Text and JSON output are rendered after the
+session exits. The final root text and result are rewritten, retaining usage, costs, stderr
+and exit status. Partial events stay raw. The result's `ug_answer_delivery` field and session-local
 `claude-answer-delivery-receipts.json` record selection receipts with hashes, without answer
 bodies.
 
