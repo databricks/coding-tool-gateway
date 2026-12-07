@@ -5,10 +5,14 @@
 `/etc/unitygateway/managed-settings.json` on Linux/macOS or
 `%ProgramData%\UnityGateway\managed-settings.json` on Windows.
 
-When overrides are defined, a developer's `ug configure` reads
+When overrides are defined, a per-user run (`ug configure --user`, `UG_SKIP_OS_SETTINGS=1`, or an OS
+without machine policy) reads
 `GET /api/ai-gateway/v2/coding-agent-configs:resolveCodingAgentConfig`, which applies the overrides
-for the signed-in user; `ug configure --principal` and `--group` resolve them for another user or
-groups, and `overrides` are never written to this file.
+for the signed-in user and falls back to the base listing on a gateway without overrides; the
+resolved overrides are never written into the shared machine-wide file, which bare `ug configure`
+always fills from the base listing. `ug configure --global --principal` and `--global --group`
+resolve them for another user or groups (`--principal` and `--group` require `--global`), and
+`overrides` are never written to this file.
 
 The file contains only:
 

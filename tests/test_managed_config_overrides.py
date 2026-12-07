@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 import ucode.cli as cli_mod
 import ucode.databricks as db_mod
 import ucode.managed_config as mc_mod
+import ucode.managed_files as mf_mod
 import ucode.published_agent_config as pac_mod
 from ucode.cli import app
 
@@ -154,34 +155,60 @@ class TestExplicitTarget:
 
 
 class TestSelfInstall:
+    @pytest.fixture(autouse=True)
+    def _per_user_state(self, monkeypatch):
+        # `ug configure --user` / UG_SKIP_OS_SETTINGS=1: the read can only land in per-user state.
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+
     def test_resolves_for_the_caller_with_no_target(self, monkeypatch, listing):
         calls = _resolver(monkeypatch, ({**CONFIG, "x": 1}, None))
         assert mc_mod.get_managed_config("https://ws", "tok") == ({**CONFIG, "x": 1}, None)
         assert calls == [{}]
         assert listing == []
 
-    @pytest.mark.parametrize("reason", [DISABLED, NO_ENDPOINT, NO_CONFIG, "HTTP 501 UNIMPLEMENTED"])
-    def test_falls_back_to_the_listing(self, monkeypatch, listing, reason):
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            DISABLED,
+            NO_ENDPOINT,
+            NO_CONFIG,
+            "HTTP 501 UNIMPLEMENTED",
+            DENIED,
+            "HTTP 500 Internal Server Error",
+            "network error: boom",
+        ],
+    )
+    def test_any_failure_falls_back_to_the_listing(self, monkeypatch, listing, reason):
         _resolver(monkeypatch, (None, reason))
         config, failure = mc_mod.get_managed_config("https://ws", "tok")
         assert failure is None
         assert config == CONFIG
         assert listing == ["list"]
 
-    def test_other_failures_surface(self, monkeypatch, listing):
-        _resolver(monkeypatch, (None, DENIED))
-        assert mc_mod.get_managed_config("https://ws", "tok") == (None, DENIED)
-        assert listing == []
 
-    @pytest.mark.parametrize("flag", ["mdm", "machine_wide"])
-    def test_mdm_and_global_keep_the_base_listing(self, monkeypatch, listing, flag):
+class TestSelfInstallScope:
+    """Only per-user state self-resolves; a machine-writable read always uses the base listing."""
+
+    def test_machine_policy_writable_uses_the_listing(self, monkeypatch, listing):
+        # A bare `ug configure` can install the shared machine-wide policy, so it must never
+        # resolve one developer's personal overrides into /etc/unitygateway/managed-settings.json.
         calls = _resolver(monkeypatch, ({"other": 1}, None))
-        if flag == "mdm":
-            monkeypatch.setattr(mc_mod, "mdm_os_requested", lambda: True)
-        else:
-            monkeypatch.setattr(mc_mod, "machine_wide_only", lambda: True)
         assert mc_mod.get_managed_config("https://ws", "tok") == (CONFIG, None)
         assert calls == []
+        assert listing == ["list"]
+
+    @pytest.mark.parametrize("per_user", ["user_scope", "skip_os_settings", "unsupported_os"])
+    def test_per_user_state_self_resolves(self, monkeypatch, listing, per_user):
+        calls = _resolver(monkeypatch, ({**CONFIG, "x": 1}, None))
+        if per_user == "user_scope":
+            monkeypatch.setattr(mf_mod, "_config_scope", "user")
+        elif per_user == "skip_os_settings":
+            monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        else:
+            monkeypatch.setattr(mc_mod, "current_os", lambda: mf_mod.OS.OTHER)
+        assert mc_mod.get_managed_config("https://ws", "tok") == ({**CONFIG, "x": 1}, None)
+        assert calls == [{}]
+        assert listing == []
 
 
 class TestOverridesAreNeverPersisted:
@@ -229,6 +256,10 @@ class TestConfigureOptions:
                 ["--global", "--dry-run", "--from-file", "x.json", "--group", "eng"],
                 "cannot be combined with --from-file",
             ),
+            (["--principal", "a@b.com"], "require --global"),
+            (["--group", "eng"], "require --global"),
+            (["--user", "--principal", "a@b.com"], "require --global"),
+            (["--user", "--group", "eng"], "require --global"),
         ],
     )
     def test_invalid_combinations_exit_2(self, args, message):
@@ -265,11 +296,163 @@ class TestConfigureOptions:
         assert mc_mod.requested_managed_config_target() is None
 
     def test_target_is_reset_after_a_failed_configure(self, monkeypatch):
-        monkeypatch.setattr(
-            cli_mod,
-            "install_databricks_cli",
-            lambda **_kw: (_ for _ in ()).throw(RuntimeError("x")),
-        )
-        result = runner.invoke(app, ["configure", "--user", "--principal", "a@b.com"])
+        def fail(**_kwargs):
+            raise RuntimeError("x")
+
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", fail)
+        result = runner.invoke(app, ["configure", "--global", "--principal", "a@b.com"])
         assert result.exit_code == 1
         assert mc_mod.requested_managed_config_target() is None
+
+
+WS = "https://example.cloud.databricks.com"
+
+
+def _wire(config: dict) -> dict:
+    """``config`` as the server sends it: a ``claude_code`` or ``codex`` variant goes inside
+    ``agent_native_config``."""
+    config = dict(config)
+    native = {
+        variant: config.pop(variant) for variant in ("claude_code", "codex") if variant in config
+    }
+    if native:
+        config["agent_native_config"] = native
+    return config
+
+
+def _published_config() -> dict:
+    """A published configuration enabling both machine-wide agents."""
+    agents = [
+        {"agent": "CODING_AGENT_CLAUDE_CODE", "config": _wire({"claude_code": {}})},
+        {"agent": "CODING_AGENT_CODEX", "config": _wire({"codex": {}})},
+    ]
+    return {"default_agent": "CODING_AGENT_CLAUDE_CODE", "enabled_agents": agents}
+
+
+@pytest.fixture
+def global_chain(monkeypatch, tmp_path):
+    """The real ``ug configure --global`` managed run on Linux: machine paths under tmp_path,
+    the privileged writer and agent installs recorded, never a real write."""
+    from ucode.agents import claude, codex
+    from ucode.agents.desktop import setup as desktop_setup
+
+    for module in (mf_mod, mc_mod, cli_mod, claude, codex):
+        monkeypatch.setattr(module, "current_os", lambda: mf_mod.OS.LINUX)
+    monkeypatch.setattr(db_mod, "ug_binary", lambda: "/usr/local/bin/ug")
+    monkeypatch.setattr(claude, "agent_version", lambda *_a, **_k: "2.1.300")
+    monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.166.0")
+    monkeypatch.setattr(pac_mod, "agent_version", lambda *_a, **_k: "0.166.0")
+    monkeypatch.setattr(claude, "managed_settings_path", lambda: tmp_path / "claude" / "ms.json")
+    monkeypatch.setattr(claude, "_managed_settings_path", lambda: tmp_path / "claude" / "ms.json")
+    monkeypatch.setattr(
+        claude, "claude_header_mod_root", lambda: tmp_path / "claude" / "ucode-plugins"
+    )
+    monkeypatch.setattr(mf_mod, "CODEX_SYSTEM_REQUIREMENTS_PATH", tmp_path / "codex" / "req.toml")
+    monkeypatch.setattr(mf_mod, "CODEX_SYSTEM_CONFIG_PATH", tmp_path / "codex" / "config.toml")
+    monkeypatch.setattr(pac_mod, "CODEX_MANAGED_CONFIG_PATH", tmp_path / "codex" / "mc.toml")
+    monkeypatch.setattr(
+        pac_mod, "CODEX_MANAGED_CATALOG_PATH", tmp_path / "codex" / "ug-model-catalog.json"
+    )
+    monkeypatch.setattr(mf_mod, "UNITY_GATEWAY_MANAGED_SETTINGS_PATH", tmp_path / "ug" / "ms.json")
+    written: dict = {}
+
+    def fake_reconcile(files, *, display):
+        for path, text in files.items():
+            written[path] = text
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+
+    monkeypatch.setattr(pac_mod, "reconcile_privileged_files", fake_reconcile)
+    monkeypatch.setattr(claude, "reconcile_privileged_files", fake_reconcile)
+    monkeypatch.setattr(pac_mod, "has_machine_privileges", lambda: True)
+    monkeypatch.setattr(pac_mod, "get_databricks_token", lambda host, profile: "token")
+    monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a, **_k: "token")
+    monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+    monkeypatch.setattr(cli_mod, "install_tool_binary", lambda tool, **_kw: True)
+    monkeypatch.setattr(desktop_setup, "configure_claude_desktop", lambda state, **_k: None)
+    monkeypatch.setattr(desktop_setup, "revert_claude_desktop_mdm", lambda: "removed")
+    monkeypatch.setattr(cli_mod, "list_profile_entries", lambda **_kw: [])
+    return written
+
+
+class TestGlobalManagedRun:
+    """The real `_configure_global_from_agent_config` chain: fetch_published -> resolve -> run."""
+
+    def test_resolves_the_target_and_persists_a_stripped_config(self, global_chain, monkeypatch):
+        raw = {**_published_config(), "overrides": [{"principals": ["users"]}]}
+        seen: list[tuple[str, str]] = []
+
+        def get(url, token, timeout=10, headers=None):
+            seen.append((url, token))
+            return {"coding_agent_config": raw}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", get)
+        monkeypatch.setattr(
+            mc_mod,
+            "resolve_managed_coding_agent_config",
+            db_mod.resolve_managed_coding_agent_config,
+        )
+        listed: list = []
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda *a, **k: listed.append(a) or ([], None),
+        )
+
+        result = runner.invoke(
+            app,
+            [
+                "configure",
+                "--global",
+                "--workspace",
+                WS,
+                "--agents",
+                "claude,codex",
+                "--principal",
+                "a@b.com",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        # The target reached the resolve endpoint on the wire, and the listing was never tried.
+        assert len(seen) == 1
+        url = urlparse(seen[0][0])
+        assert url.path.endswith("/coding-agent-configs:resolveCodingAgentConfig")
+        assert parse_qs(url.query) == {"principal": ["a@b.com"]}
+        assert listed == []
+        # The resolved configuration was persisted for the machine without the admin-only
+        # `overrides`.
+        policy = json.loads(mc_mod.MANAGED_CONFIG_PATH.read_text())
+        assert policy["config"] == _published_config()
+        assert "overrides" not in policy["config"]
+        assert global_chain, "the managed run wrote the machine-wide agent files"
+
+    def test_an_explicit_target_failure_exits_fetch_without_falling_back(
+        self, global_chain, monkeypatch
+    ):
+        calls: list[dict] = []
+
+        def resolve(workspace, token, **kwargs):
+            calls.append(kwargs)
+            return None, DISABLED
+
+        monkeypatch.setattr(mc_mod, "resolve_managed_coding_agent_config", resolve)
+
+        def no_listing(*_args, **_kwargs):
+            pytest.fail("an explicit target must never fall back to the listing")
+
+        monkeypatch.setattr(mc_mod, "fetch_managed_coding_agent_configs", no_listing)
+
+        result = runner.invoke(
+            app,
+            ["configure", "--global", "--workspace", WS, "--group", "eng, ml"],
+        )
+
+        assert result.exit_code == pac_mod.EXIT_FETCH
+        assert calls == [{"principal": None, "groups": ("eng", "ml")}]
+        assert "turned off" in result.output
+        assert not global_chain, "a failed resolve must write nothing"
+        assert not mc_mod.MANAGED_CONFIG_PATH.exists()

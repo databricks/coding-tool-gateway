@@ -175,6 +175,54 @@ def test_provision_rejects_principal_with_groups_before_installing(provision):
     assert not (root / "configure-args").exists()
 
 
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (("   ", ""), "not only whitespace"),
+        (("", "eng,"), "non-empty group names"),
+        (("", "eng,,ml"), "non-empty group names"),
+        (("", "   "), "not only whitespace"),
+    ],
+)
+def test_provision_rejects_a_bad_override_target_before_installing(provision, extra, message):
+    run, root = provision
+    result = run(extra=extra)
+    assert result.returncode == 2
+    assert message in result.stderr
+    assert not (root / "node-install").exists()
+    assert not (root / "configure-args").exists()
+
+
+def test_provision_trims_the_override_target(provision):
+    run, root = provision
+    result = run(extra=(" user@example.com ", ""))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "configure-args").read_text().split() == [
+        "configure",
+        "--global",
+        "--mdm",
+        "--workspace",
+        "https://workspace.invalid",
+        "--agents",
+        "claude,codex",
+        "--principal",
+        "user@example.com",
+    ]
+    result = run(extra=("", " eng , ml "))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "configure-args").read_text().split() == [
+        "configure",
+        "--global",
+        "--mdm",
+        "--workspace",
+        "https://workspace.invalid",
+        "--agents",
+        "claude,codex",
+        "--group",
+        "eng,ml",
+    ]
+
+
 def test_provision_reuses_shared_node_and_rewrites_aliases(provision):
     run, root = provision
     for result in (run(node_present=True), run()):

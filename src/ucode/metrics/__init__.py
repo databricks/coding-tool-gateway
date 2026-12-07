@@ -41,6 +41,8 @@ DATABRICKS_LOGIN_OPERATION = "databricks_login"
 MODELS_LIST_OPERATION = "models_list"
 DATABRICKS_LOGIN_DURATION_MS = f"{DATABRICKS_LOGIN_OPERATION}_duration_ms"
 CODING_AGENT_CONFIG_FETCH_DURATION_MS = "coding_agent_config_fetch_duration_ms"
+CODING_AGENT_CONFIG_RESOLVE_OPERATION = "coding_agent_config_resolve"
+CODING_AGENT_CONFIG_RESOLVE_DURATION_MS = f"{CODING_AGENT_CONFIG_RESOLVE_OPERATION}_duration_ms"
 MANAGED_MCP_RECONCILE_OPERATION = "managed_mcp_reconcile"
 MANAGED_MCP_RECONCILE_DURATION_MS = f"{MANAGED_MCP_RECONCILE_OPERATION}_duration_ms"
 MODEL_SERVICE_ACCESS_CHECK_DURATION_MS = "model_service_access_check_duration_ms"
@@ -73,6 +75,7 @@ DURATION_METRICS = frozenset(
         DATABRICKS_TOKEN_FETCH_DURATION_MS,
         DATABRICKS_LOGIN_DURATION_MS,
         CODING_AGENT_CONFIG_FETCH_DURATION_MS,
+        CODING_AGENT_CONFIG_RESOLVE_DURATION_MS,
         MANAGED_MCP_RECONCILE_DURATION_MS,
         MODEL_SERVICE_ACCESS_CHECK_DURATION_MS,
         MODEL_SERVICE_DISCOVERY_DURATION_MS,
@@ -699,6 +702,7 @@ def finish() -> None:
 def api_operation(url: str) -> str:
     path = urlsplit(url).path.lower()
     for fragment, name in (
+        ("resolvecodingagentconfig", CODING_AGENT_CONFIG_RESOLVE_OPERATION),
         ("coding-agent-config", "coding_agent_config_fetch"),
         ("budget", "budget_spend_statuses"),
         ("routes:select", "routes_select"),

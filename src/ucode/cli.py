@@ -6272,16 +6272,16 @@ def configure(
         str | None,
         typer.Option(
             "--principal",
-            help="Resolve CodingAgentConfig overrides for this user email or username "
-            "(groups resolved server-side).",
+            help="With --global: resolve CodingAgentConfig overrides for this user email or "
+            "username (groups resolved server-side).",
         ),
     ] = None,
     group: Annotated[
         str | None,
         typer.Option(
             "--group",
-            help="Resolve CodingAgentConfig overrides for a comma-separated list of group names "
-            "(cannot be combined with --principal).",
+            help="With --global: resolve CodingAgentConfig overrides for a comma-separated list "
+            "of group names (cannot be combined with --principal).",
         ),
     ] = None,
     from_file: Annotated[
@@ -6307,6 +6307,17 @@ def configure(
         print_err("--from-file previews a draft, so it requires --global --dry-run.")
         raise typer.Exit(2)
     principal, groups = _validate_override_target(principal, group, from_file)
+    if (principal is not None or groups) and not (global_scope and not user_scope):
+        if user_scope:
+            print_err(
+                "--principal and --group require --global, so they cannot be combined with --user."
+            )
+        else:
+            print_err(
+                "--principal and --group require --global: they resolve the machine-wide policy "
+                "for another principal, never your own per-user settings."
+            )
+        raise typer.Exit(2)
     request_managed_config_target(principal, groups)
     if global_scope and not user_scope:
         # Raises typer.Exit when the workspace publishes an agent configuration; otherwise the

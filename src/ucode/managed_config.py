@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple, cast
 
 import ucode.config_io as config_io
+import ucode.metrics as metrics
 from ucode.constants import MDM_OS_ENV, MDM_OS_NONE
 from ucode.databricks import (
     fetch_managed_coding_agent_configs,
@@ -681,18 +682,14 @@ def get_managed_config(workspace: str, token: str) -> FetchedManagedConfig:
     target = _requested_target
     if target is not None:
         return _resolve_explicit_target(workspace, token, *target)
-    if not (mdm_os_requested() or machine_wide_only()):
-        # Developer self-install: the server applies the caller's own overrides. Servers without
-        # overrides answer with a disabled feature or no such endpoint, so they list as before.
-        config, reason = resolve_managed_coding_agent_config(workspace, token)
+    if not _machine_policy_installable():
+        # Per-user state only (`--user`, UG_SKIP_OS_SETTINGS, or an OS without machine policy),
+        # never the shared machine-wide file: resolve the caller's own overrides. Any failure —
+        # including 5xx, network errors, a disabled feature, or a missing endpoint — falls back to
+        # the base listing, so the rollout never breaks existing users.
+        config, reason = _resolve_caller_overrides(workspace, token)
         if reason is None:
             return FetchedManagedConfig(None, None) if config is None else _gate_config(config)
-        if not (
-            _is_feature_disabled(reason)
-            or _is_not_found(reason)
-            or _is_endpoint_unsupported(reason)
-        ):
-            return FetchedManagedConfig(None, reason)
     configs, reason = fetch_managed_coding_agent_configs(workspace, token)
     if reason is not None:
         if _is_feature_disabled(reason):
@@ -706,6 +703,17 @@ def get_managed_config(workspace: str, token: str) -> FetchedManagedConfig:
     return _gate_config(configs[0])
 
 
+@metrics.timed(
+    metrics.CODING_AGENT_CONFIG_RESOLVE_DURATION_MS,
+    reason_result=True,
+    continued_with_fallback=True,
+)
+def _resolve_caller_overrides(workspace: str, token: str) -> tuple[dict | None, str | None]:
+    """The authenticated caller's own overrides; every failure falls back to the base listing."""
+    return resolve_managed_coding_agent_config(workspace, token)
+
+
+@metrics.timed(metrics.CODING_AGENT_CONFIG_RESOLVE_DURATION_MS)
 def _resolve_explicit_target(
     workspace: str, token: str, principal: str | None, groups: tuple[str, ...]
 ) -> FetchedManagedConfig:

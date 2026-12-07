@@ -3212,9 +3212,8 @@ def fetch_managed_coding_agent_configs(workspace: str, token: str) -> tuple[list
     return [c for c in configs if isinstance(c, dict)], None
 
 
-@metrics.timed(
-    metrics.CODING_AGENT_CONFIG_FETCH_DURATION_MS, reason_result=True, continued_with_fallback=True
-)
+# Untimed here: the caller in managed_config times the resolve under its own fallback semantics
+# (an explicit --principal/--group failure is terminal, a self-resolve falls back to the listing).
 def resolve_managed_coding_agent_config(
     workspace: str,
     token: str,

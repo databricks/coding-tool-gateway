@@ -101,20 +101,25 @@ ug configure --global --workspace https://<workspace> [--agents claude,codex] [-
 | --- | --- |
 | `--workspace` | The workspace. `UG_WORKSPACE`, `--profile`, or the marker file can supply it instead |
 | `--agents` | The agents to rebuild. The default is every supported agent. Other agents are skipped. When the workspace differs from the last run's, every supported agent is rebuilt |
-| `--principal` | Resolve the configuration with the overrides that match this user email or username; the user's groups are resolved server-side |
-| `--group` | Resolve the configuration with the overrides that match a comma-separated list of group names. Cannot be combined with `--principal` |
+| `--principal` | With `--global`, resolve the configuration with the overrides that match this user email or username; the user's groups are resolved server-side |
+| `--group` | With `--global`, resolve the configuration with the overrides that match a comma-separated list of group names. Cannot be combined with `--principal` |
 | `--dry-run` | Lists each file the run would create, replace, or remove, prints the new contents and the report, and writes nothing |
 | `--from-file` | With `--dry-run`, reads a draft agent configuration in the format that `ug export` writes |
 
+`--principal` and `--group` require `--global` (they resolve the machine-wide policy for another
+principal), so they exit 2 with `--user` or a bare `ug configure`.
+
 All matching overrides compose onto the base configuration in top-down priority order, with earlier
-entries winning conflicts. With neither `--principal` nor `--group`, `ug configure` as a
-developer (including `--user`) resolves the overrides for the signed-in user, and falls back to the
-base configuration on a gateway without overrides. `--global --mdm` without either option applies
-the base configuration, so a provisioning service principal never matches overrides meant for
-users. `--principal` and `--group` fail with a nonzero exit, instead of falling back, when
-overrides are turned off for the workspace, the gateway doesn't support them, or the read is
-refused. Both exit 2 together, and with `--from-file`. The `overrides` themselves are never written
-to the machine-wide or per-user settings files.
+entries winning conflicts. A bare `ug configure` (writing the machine-wide policy) reads the base
+listing, since the resolved overrides for the signed-in user must never be written into the shared
+machine-wide file. A per-user run (`ug configure --user`, `UG_SKIP_OS_SETTINGS=1`, or an OS without
+machine policy) resolves the signed-in user's own overrides and falls back to the base configuration
+on a gateway without overrides. `--global --mdm` without either option applies the base
+configuration, so a provisioning service principal never matches overrides meant for users.
+`--principal` and `--group` fail with a nonzero exit, instead of falling back, when overrides are
+turned off for the workspace, the gateway doesn't support them, or the read is refused. Both exit 2
+together, and with `--from-file`. The `overrides` themselves are never written to the machine-wide
+or per-user settings files.
 
 These options exit 2 in a managed run: `--use-pat`,
 `--client-id`, `--mcp`, `--provider`, `--model-location`, `--enable-databricks-ai-tools`, and
