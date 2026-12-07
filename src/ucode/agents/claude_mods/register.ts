@@ -9,7 +9,6 @@ import {
   skipStartupValidation,
   startStartupValidation,
   startStatusBandTurn,
-  statusBandTakesPriority,
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
@@ -671,6 +670,8 @@ export function register(on: On, options: PluginOptions): void {
     sessionEpoch += 1;
     sessionUsage = null;
     setEstimate($, null);
+    if (usagePaneOpen) await $.ui.close({ id: SAVINGS_PANE }).catch(() => undefined);
+    usagePaneOpen = false;
     // Clear/resume must not block the next prompt. Process exit waits for accepted
     // usage to reach disk, but never for an optional price calculation.
     const saved = flush($);
@@ -683,7 +684,6 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on('prompt.submit', async ($, e, next) => {
-    savingsIntroSubmitted ||= savingsVisible();
     startStatusBandTurn();
     await savingsPromptSubmit($, e, auto);
     return next(e);
@@ -744,6 +744,7 @@ export function register(on: On, options: PluginOptions): void {
       if (pendingState) {
         pendingState.pendingSteps += 1;
         pendingState.dirty = true;
+        $.ui.invalidate('ui.render');
         void publishSavingsStatusline($);
       }
       let completed = false;
@@ -1380,7 +1381,7 @@ export function register(on: On, options: PluginOptions): void {
     }
     return {text: enabled ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY};
   });
-  registerStatusBand(on, auto, savingsVisible);
+  registerStatusBand(on, auto);
   registerSubagentRouting(on, options, auto?.models.map(row => row.autoModel));
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
@@ -1439,8 +1440,17 @@ type Entry = {
   routed?: boolean;
   usage: Totals;
 };
+const PRICED_TOKEN_KEYS = ['input', 'output', 'cache_read', 'cache_write_5m', 'cache_write_1h'] as const;
+type UsageSummary = {
+  actual: string;
+  baseline: string;
+  models: { model: string; cost: string; tokens: Record<(typeof PRICED_TOKEN_KEYS)[number], number> }[];
+};
 // The pricer's segment: a saving, or a cost increase when routing chose pricier models.
-type Estimate = { saved: boolean; amount: string; percent: string; expiresAt: number; revision: number };
+type Estimate = {
+  saved: boolean; amount: string; percent: string; expiresAt: number; revision: number;
+  usage: UsageSummary | null;
+};
 
 const num = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) ? value : 0;
@@ -1448,19 +1458,17 @@ const num = (value: unknown): number =>
 const str = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
 
 // Set from the launch's plugin options by register.
-const SAVINGS_READER_TTL_MS = 5000;
+const SAVINGS_PANE = 'smart-routing-usage';
 let savingsPublicationTtlMs = 0;
 let pricer: string[] = [];
 let usageDirectory: string | null = null;
 let savingsStatuslineReceipt: string | null = null;
 let savingsActivation: string | null = null;
-let savingsIntroSubmitted = false;
-let savingsCompact = false;
 let statuslinePublishing: Promise<void> | undefined;
 let statuslineRequested = false;
-let statuslineAvailable = false;
 let savingsConfigured = false;
-let version: string | null = null;
+let usageArgs = '';
+let usagePaneOpen = false;
 let savingsSessionActive = true;
 let savingsActive = false;
 let savingsControlRevision = 0;
@@ -1469,7 +1477,6 @@ let savingsRefresh: { cancel: () => void } | undefined;
 function stopSavingsRefresh(): void {
   savingsRefresh?.cancel();
   savingsRefresh = undefined;
-  savingsCompact = false;
 }
 
 type SessionUsage = {
@@ -1671,9 +1678,7 @@ async function readSavingsState($: EngineInterface, snapshot?: Environment): Pro
 function setSavingsActive($: EngineInterface, active: boolean): void {
   if (savingsActive !== active) {
     savingsActive = active;
-    savingsCompact = false;
     if (active) {
-      savingsIntroSubmitted = false;
       savingsActivation = crypto.randomUUID();
     }
     void publishSavingsStatusline($);
@@ -1699,7 +1704,6 @@ async function ready($: any, snapshot?: Environment): Promise<boolean> {
     const sessionId = str(await $.session.id());
     if (!sessionId || sessionId === endedSessionId || !savingsSessionActive || epoch !== sessionEpoch) return false;
     if (sessionUsage?.sessionId !== sessionId) {
-      savingsIntroSubmitted = savingsCompact = false;
       savingsActivation = crypto.randomUUID();
       endedSessionId = null;
       if (sessionUsage) endedUsage.set(sessionUsage.sessionId, sessionUsage);
@@ -1764,6 +1768,21 @@ async function savingsNow($: EngineInterface): Promise<number | undefined> {
   }
 }
 
+function usageSummaryOf(value: any): UsageSummary | null {
+  const dollars = (amount: unknown): boolean => typeof amount === 'string' && amount.trim() !== ''
+    && Number.isFinite(Number(amount)) && Number(amount) >= 0;
+  if (!value || !dollars(value.actual) || !dollars(value.baseline)
+    || !Array.isArray(value.models) || !value.models.length
+    || !value.models.every((row: any) => row && str(row.model) && dollars(row.cost) && row.tokens
+      && PRICED_TOKEN_KEYS.every(key => Number.isSafeInteger(row.tokens[key]) && row.tokens[key] >= 0))) return null;
+  return value;
+}
+
+function usageCost(amount: string): string {
+  const value = Number(amount);
+  return value > 0 && value < 0.0001 ? '<$0.0001' : `$${value.toFixed(4)}`;
+}
+
 function estimateOf(output: any, startedAt: number | undefined, revision: number): Estimate | null {
   const value = output?.savings;
   const validForMs = num(output?.valid_for_ms);
@@ -1773,7 +1792,7 @@ function estimateOf(output: any, startedAt: number | undefined, revision: number
   const percent = str(value.percent);
   const expiresAt = startedAt + validForMs;
   return amount && percent && Number.isFinite(expiresAt)
-    ? { saved: value.saved, amount, percent, expiresAt, revision } : null;
+    ? { saved: value.saved, amount, percent, expiresAt, revision, usage: usageSummaryOf(output.usage) } : null;
 }
 
 async function expireEstimate($: EngineInterface): Promise<void> {
@@ -1863,8 +1882,9 @@ function markUsageIncomplete($: EngineInterface, state: SessionUsage): void {
   if (state === sessionUsage) setEstimate($, null);
 }
 
-// Native status-line commands inherit this process's environment. A short lease
-// suppresses stale values after a denied update, hot reload, or interrupted hook.
+// Keep the session-bound feed for web consumers. compact:false also tells older
+// status-line helpers not to display an automatic savings amount in the terminal.
+// A short lease suppresses stale values after denied updates or interrupted hooks.
 function publishSavingsStatusline($: EngineInterface): Promise<void> {
   if (!savingsStatuslineReceipt) return Promise.resolve();
   statuslineRequested = true;
@@ -1879,20 +1899,15 @@ function publishSavingsStatusline($: EngineInterface): Promise<void> {
           && now !== undefined && now < estimate.expiresAt
           ? JSON.stringify({
             version: 1, session_id: state.sessionId, activation: savingsActivation, receipt: savingsStatuslineReceipt,
-            saved: estimate.saved, amount: estimate.amount, compact: savingsIntroSubmitted,
+            saved: estimate.saved, amount: estimate.amount, compact: false,
             // Keep the reader alive without showing old totals beside a current cost.
             pending: state.dirty || state.pendingSteps > 0 || estimate.revision !== state.writeRevision,
             expires_at: Math.min(estimate.expiresAt, now + savingsPublicationTtlMs),
           }) : undefined;
         const result = await $.env.set('UCODE_CLAUDE_SAVINGS', value);
         if (result?.deny) throw new Error('Savings status-line publication denied');
-        statuslineAvailable = value !== undefined;
       } catch {
-        statuslineAvailable = false;
-        if (savingsCompact) {
-          savingsCompact = false;
-          $.ui.invalidate('ui.render');
-        }
+        // The existing publication expires even when its replacement is denied.
       }
     }
   })().finally(() => {
@@ -1943,27 +1958,6 @@ function flush($: EngineInterface): Promise<void> {
   return flushing;
 }
 
-// Styled like the status band: a bold label, the amount in a pill, a dim italic trailer.
-// Nothing until there is an estimate: the band and prompt hint already show routing state.
-function savingsRow({ Box, Text }: any): unknown {
-  if (!estimate) return null;
-  const color = estimate.saved ? 'green' : 'yellow';
-  const children: unknown[] = [
-    Text({
-      bold: true,
-      children: [estimate.saved ? '💰 Est. saved with smart routing' : 'Smart routing cost'],
-    }),
-    Text({ bold: true, color: 'black', backgroundColor: color, children: [` ${estimate.amount} `] }),
-    Text({ color, children: [`${estimate.saved ? '' : 'more '}(${estimate.percent})`] }),
-  ];
-  if (version) {
-    children.push(
-      Text({ dimColor: true, italic: true, children: [`— Unity Gateway Smart Router v${version}`] }),
-    );
-  }
-  return Box({ flexDirection: 'row', columnGap: 1, children });
-}
-
 async function recordSavingsModelSwitch($: EngineInterface, auto?: AutoPicker): Promise<void> {
   try {
     await ready($);
@@ -1987,31 +1981,10 @@ function savingsDisplayable(): boolean {
     && state !== null && state.canPersist && !state.incompleteUsage;
 }
 
-function savingsVisible(): boolean {
-  return savingsDisplayable() && !savingsCompact && !statusBandTakesPriority();
-}
-
-async function refreshSavingsCompact($: EngineInterface): Promise<void> {
+function currentSavingsEstimate(): Estimate | null {
   const state = sessionUsage;
-  const activation = savingsActivation;
-  let compact = false;
-  if (savingsDisplayable() && statuslineAvailable && savingsIntroSubmitted && savingsStatuslineReceipt && state && activation) {
-    try {
-      const receipt = JSON.parse(await $.fs.read(savingsStatuslineReceipt));
-      const now = await savingsNow($);
-      // Allow the reader's two-second refresh plus scheduling slack, but never
-      // reuse an acknowledgement from an earlier activation of this session.
-      compact = savingsDisplayable() && statuslineAvailable && receipt?.session_id === state.sessionId
-        && receipt?.activation === activation && typeof receipt?.rendered_at === 'number'
-        && Number.isFinite(receipt.rendered_at) && now !== undefined
-        && receipt.rendered_at <= now && now - receipt.rendered_at < SAVINGS_READER_TTL_MS;
-    } catch {}
-  }
-  if (state !== sessionUsage || activation !== savingsActivation) return;
-  if (compact !== savingsCompact) {
-    savingsCompact = compact;
-    $.ui.invalidate('ui.render');
-  }
+  return savingsDisplayable() && state && !state.dirty && state.pendingSteps === 0
+    && estimate?.revision === state.writeRevision ? estimate : null;
 }
 
 function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): void {
@@ -2025,27 +1998,81 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
   savingsStatuslineReceipt = str(raw.savings_statusline_receipt);
   savingsPublicationTtlMs = num(raw.savings_publication_ttl_ms);
   savingsConfigured = pricer.length > 0 && usageDirectory !== null;
-  version = str(raw.orchestrator_version);
-
-  // The native Usage tab has no render hook. Log beside it before opening it,
-  // keeping Claude's own cost, plan limits, navigation and command result intact.
+  // Native's Usage tab has no render site. Show gateway-priced usage in a native
+  // pane, with explicit scope and access to the complete Claude Usage screen.
   on('command.run', { command: 'usage' }, async ($, e, next) => {
     try {
       if (await ready($)) {
         await expireEstimate($);
-        const state = sessionUsage;
-        const current = estimate;
-        // An explicit report must not quote an older total while a save or price
-        // calculation is pending. Opening /usage never starts or waits for one.
-        if (savingsDisplayable() && state && current && !state.dirty
-          && state.pendingSteps === 0 && current.revision === state.writeRevision) {
-          $.ui.log(`Smart Routing: est. ${current.saved ? 'saved' : 'extra cost'} ${current.amount} (${current.percent}) this session.`);
+        const usage = currentSavingsEstimate()?.usage;
+        if (usage) {
+          usageArgs = e.args;
+          const pane = await $.ui.open({
+            id: SAVINGS_PANE, title: 'Usage', focus: true, closeOnEscape: true, placement: 'full',
+            // Let native scrolling handle smaller windows and wrapped model rows.
+            rows: 14 + 3 * usage.models.length,
+          });
+          if (pane.isPlaced) {
+            usagePaneOpen = true;
+            return {};
+          }
+          await $.ui.close({ id: SAVINGS_PANE });
+          usagePaneOpen = false;
         }
       }
     } catch {
-      // Optional savings must never prevent the native command from opening.
+      // An unavailable estimate or pane preserves the built-in command.
     }
+    if (usagePaneOpen) await $.ui.close({ id: SAVINGS_PANE }).catch(() => undefined);
+    usagePaneOpen = false;
     return next(e);
+  });
+
+  on('ui.close', { id: SAVINGS_PANE }, async ($, e, next) => {
+    usagePaneOpen = false;
+    return next(e);
+  });
+
+  on('ui.render', { component: 'Pane', requestId: SAVINGS_PANE }, async ($, e) => {
+    await expireEstimate($);
+    const current = currentSavingsEstimate();
+    const usage = current?.usage;
+    const { Box, Text, Button } = $.ui.resolve(e);
+    return Box({ flexDirection: 'column', gap: 1, children: [
+      Text({ dimColor: true, children: ['Completed work while Smart Routing was enabled.'] }),
+      ...(usage && current ? [
+        Box({ flexDirection: 'column', children: [
+          Text({ children: [`Estimated cost:       ${usageCost(usage.actual)}`] }),
+          Text({ children: [`Baseline cost:        ${usageCost(usage.baseline)}`] }),
+          Text({ dimColor: true, children: ['Uses gateway prices and the same token counts for the baseline.'] }),
+        ] }),
+        Box({ flexDirection: 'column', children: [
+          Text({ bold: true, children: ['Usage by model'] }),
+          ...usage.models.map(row => Box({ flexDirection: 'column', children: [
+            Text({ children: [`${row.model} (${usageCost(row.cost)})`] }),
+            Text({ dimColor: true, children: [
+              `  ${row.tokens.input.toLocaleString('en-US')} input, ${row.tokens.output.toLocaleString('en-US')} output, `
+              + `${row.tokens.cache_read.toLocaleString('en-US')} cache read, `
+              + `${(row.tokens.cache_write_5m + row.tokens.cache_write_1h).toLocaleString('en-US')} cache write`,
+            ] }),
+          ] })),
+        ] }),
+        Box({ backgroundColor: current.saved ? '#163124' : '#3b3018', paddingX: 1, children: [
+          Text({ color: current.saved ? 'green' : 'yellow', children: [
+            `Smart Routing   Est. ${current.saved ? 'saved' : 'extra cost'} ${current.amount} (${current.percent})`,
+          ] }),
+        ] }),
+      ] : [Text({ dimColor: true, children: ['A usage estimate is not available yet.'] })]),
+      Button({
+        key: 'native-usage', label: 'Claude usage and limits', hotkey: 'u',
+        onPress: async () => {
+          await $.ui.close({ id: SAVINGS_PANE });
+          usagePaneOpen = false;
+          // Native API calls skip this plugin's own hooks, so this cannot reopen us.
+          await $.command.run({ command: 'usage', args: usageArgs });
+        },
+      }),
+    ] });
   });
 
   // Native confirmations retain switches away and back between model requests.
@@ -2088,17 +2115,11 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
           try {
             await refreshSavingsState($);
             void publishSavingsStatusline($);
-            await refreshSavingsCompact($);
           } catch {}
         });
       } catch {}
     }
-    const theirs = await next(e);
-    if (!savingsVisible()) return theirs;
-    const ui = $.ui.resolve(e);
-    const row = savingsRow(ui);
-    if (row === null) return theirs;
-    return theirs ? ui.Box({ flexDirection: 'column', children: [theirs, row] }) : row;
+    return next(e);
   });
 }
 

@@ -2827,34 +2827,27 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
-Native savings component tests cover `/usage` command forwarding and its cached
-savings/extra-cost summary, including after the footer introduction collapses. They
-check that disabled, unreadable, incomplete, expired, pending and cleared-session
-data cannot print an estimate, logging failures preserve the command, and opening it
-does not save or reprice usage. Disabled, unreadable and denied-log cases each start
-from a working estimate; launch-disabled coverage uses a saved session and records logs.
-Native tab placement requires separate TUI validation.
+Native savings component tests cover the on-demand `/usage` pane, its savings and
+extra-cost colors, gateway costs, per-model token counts, explicit enabled-work scope,
+and opening Claude's built-in Usage screen with the original arguments.
+`test_smart_routing_savings.py` checks that grouped model costs sum to the same
+actual total used for savings, including an unrouted child's unchanged baseline.
+Disabled, unreadable, incomplete, expired and pending data preserve the
+built-in command; denied or unplaced panes also fall back. Clear closes the pane and
+cannot show the previous session's total. Opening the command does not save or reprice
+usage; missing or malformed breakdowns preserve native Usage. Native placement and
+keyboard navigation need separate TUI validation.
 
-`test_claude_statusline.py` covers the green savings/yellow extra-cost segment,
-session and launch isolation, expiry, malformed data, OFF controls, and the native
-stdin/stdout command. Native mod fixtures cover the one-time introduction, reader
-acknowledgement renewal, fallback after reader loss, fresh receipts after same-session
-or cross-session resume, and suppression after failed saves or clear. During pending
-requests the compact amount is hidden while reader acknowledgements continue; the
-fallback banner retains the last completed estimate. Background steps starting before
-or after the parent finishes refresh the cost line without another prompt, including
-successive steps and main-thread side requests after the turn ends. The changed
-amount is checked after those background completions. OFF/ON requires a new
-introduction and reader acknowledgement even
-when the previous receipt has not expired. Recovery from a missing estimate shows the
-full banner until a fresh reader acknowledgement permits collapse. Redraws reuse the cached reader
-state without filesystem reads. Ordinary tool-loop steps save and price once at the turn
-boundary; background completions can trigger later saves until the next main turn.
-The publisher uses the reader's expiry limit passed through native plugin options.
-A native subprocess check verifies the returned amount and brackets the real Python
-reader's receipt timestamp with Claude's own clock, covering timestamp units and clock
-compatibility. Color assertions remain in `test_claude_statusline.py`. These are component
-checks with controlled responses; the live native cost-line UI is unverified here.
+The automatic banner and cost-line amount have been removed. Fixtures assert that
+accepted estimates and legacy reader acknowledgements cannot show an amount above
+the prompt, and routing confirmations and warnings remain visible. The shared web
+publication keeps its expiry, session/activation identity, pending state and completed
+background updates, with `compact:false` to suppress older terminal readers. Off/on,
+resume, failed saves and clear still isolate the accounting. Ordinary tool-loop steps
+save and price once at the turn boundary; background completions can trigger later
+saves until the next main turn. Existing `test_claude_statusline.py` and the native
+reader-clock test retain compatibility coverage for older launchers. These component
+checks use controlled responses and do not establish a live UI pass.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write

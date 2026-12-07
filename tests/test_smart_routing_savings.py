@@ -92,7 +92,7 @@ def decoded_savings(line: str | bytes) -> dict | None:
     if output["savings"] is None:
         assert output == {"savings": None}
     else:
-        assert set(output) == {"savings", "valid_for_ms"}
+        assert isinstance(output["usage"], dict)
         assert type(output["valid_for_ms"]) is int
         assert 0 < output["valid_for_ms"] <= 24 * 60 * 60 * 1000
     return output["savings"]
@@ -102,6 +102,37 @@ def priced(usage: Path, price_cache: Path, *, first_prompt: bool = False) -> dic
     line = savings.usage_output(usage, price_cache=price_cache, baseline_session_start=first_prompt)
     assert "\n" not in line
     return decoded_savings(line)
+
+
+def test_usage_breakdown_matches_savings_and_groups_models(tmp_path, price_cache):
+    usage = write_usage(
+        tmp_path,
+        [
+            entry("main", OPUS_ID, OPUS_ID, MAIN_USAGE),
+            entry("routed", OPUS_ID, SONNET_ID, SUBAGENT_USAGE),
+            entry("unrouted", OPUS_ID, "claude-sonnet-5", MAIN_USAGE, routed=False),
+        ],
+    )
+    output = json.loads(
+        savings.usage_output(usage, price_cache=price_cache, baseline_session_start=False)
+    )
+    report = output["usage"]
+    assert Decimal(report["actual"]) == Decimal("0.22707")
+    # The unrouted child contributes the same $0.03002 to both totals.
+    assert Decimal(report["baseline"]) == Decimal("0.41007")
+    models = {row["model"]: row for row in report["models"]}
+    assert Decimal(models["claude-opus-4-8"]["cost"]) == Decimal("0.07505")
+    sonnet = models["claude-sonnet-5"]
+    assert Decimal(sonnet["cost"]) == Decimal("0.15202")
+    assert sonnet["tokens"] == {
+        "input": 1010,
+        "output": 5000,
+        "cache_read": 100_000,
+        "cache_write_5m": 0,
+        "cache_write_1h": 20_000,
+    }
+    assert sum(Decimal(row["cost"]) for row in models.values()) == Decimal(report["actual"])
+    assert output["savings"] == saved("$0.18", "45%")
 
 
 class TestUsageSavings:
@@ -560,9 +591,11 @@ def test_estimate_validity_uses_only_the_models_it_prices(tmp_path, monkeypatch,
     original = usage.read_bytes()
 
     def output():
-        return json.loads(
+        result = json.loads(
             savings.usage_output(usage, price_cache=cache, baseline_session_start=False)
         )
+        result.pop("usage", None)
+        return result
 
     assert output() == {"savings": saved("$0.18", "60%"), "valid_for_ms": 86_300_000}
     clock[0] = 200.0 + 24 * 60 * 60 - 1
