@@ -2466,10 +2466,17 @@ class TestAddMcpCommand:
             "auth": "proxy",
             "clients": ["claude", "codex"],
         }
+        skills = {
+            "name": mcp.SKILLS_MCP_SERVER_NAME,
+            "kind": mcp.SKILLS_MCP_KIND,
+            "url": f"{WS}/ai-gateway/skills/?schema=main.default",
+            "auth": "env:OAUTH_TOKEN",
+            "clients": ["claude", "codex"],
+        }
         state = {
             "workspace": WS,
             "available_tools": ["claude", "codex"],
-            "mcp_servers": [self._exa(["claude", "codex"]), slack],
+            "mcp_servers": [self._exa(["claude", "codex"]), slack, skills],
         }
         _stub_location_base(monkeypatch, state)
         monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "codex"])
