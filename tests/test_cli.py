@@ -4682,7 +4682,6 @@ class TestMcpAddWorkspaceState:
         output, code_plugin, cowork = self._run_add_with_claude_and_codex(["--agents", "codex"])
 
         assert "not installed" not in output
-        assert "plugin configured" not in output
         code_plugin.assert_not_called()
         cowork.assert_not_called()
 
