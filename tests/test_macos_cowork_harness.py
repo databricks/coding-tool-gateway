@@ -104,18 +104,22 @@ def test_sidebar_transition_through_native_process(
         ["AXButton", "", "Start task", "", "", "0", "0"],
     ]
     driver = tmp_path / "desktop-ui"
+    initial_snapshots = {"ui": 0, "onboarding": 1, "new-task": 2}[entrypoint]
     # Only the external AX driver is controlled; the imported harness and waits stay real.
     driver.write_text(
         f"#!{sys.executable}\n"
         "import json, sys\n"
         "from pathlib import Path\n"
-        "presses = Path(__file__).with_name('presses')\n"
+        "attempts = Path(__file__).with_name('attempts')\n"
         "if sys.argv[1] == 'snapshot':\n"
+        "    state = Path(__file__).with_name('snapshots')\n"
+        "    count = int(state.read_text()) if state.exists() else 0\n"
+        "    state.write_text(str(count + 1))\n"
         f"    ready = {ready!r}\n"
         "    initial = [['AXButton', '', 'Show sidebar', '', '', '1', '0']]\n"
-        "    print(json.dumps(ready if presses.exists() else initial))\n"
+        f"    print(json.dumps(ready if count >= {initial_snapshots} else initial))\n"
         "else:\n"
-        "    with presses.open('a') as output: output.write(sys.argv[2] + '\\n')\n"
+        "    with attempts.open('a') as output: output.write(sys.argv[2] + '\\n')\n"
         "    if sys.argv[2] != 'New':\n"
         f"        print({error!r}, file=sys.stderr)\n"
         "        sys.exit(1)\n"
@@ -152,7 +156,7 @@ def test_sidebar_transition_through_native_process(
         assert outcome["error"] == error
     elif entrypoint != "ui":
         assert json.loads(outcome["snapshot"]) == ready
-    assert (tmp_path / "presses").read_text().splitlines() == (
+    assert (tmp_path / "attempts").read_text().splitlines() == (
         ["Show sidebar", "New"] if entrypoint == "new-task" else [label]
     )
 
