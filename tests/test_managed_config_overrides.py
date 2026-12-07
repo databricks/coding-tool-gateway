@@ -156,9 +156,10 @@ class TestExplicitTarget:
 
 class TestSelfInstall:
     @pytest.fixture(autouse=True)
-    def _per_user_state(self, monkeypatch):
-        # `ug configure --user` / UG_SKIP_OS_SETTINGS=1: the read can only land in per-user state.
-        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+    def _no_mdm_request(self, monkeypatch):
+        # A non-`--mdm` run (`--user`, bare `--global`, UG_SKIP_OS_SETTINGS): self-resolve for the
+        # caller rather than an explicit `--principal`/`--group` target.
+        monkeypatch.setattr(mc_mod, "_mdm_requested", False)
 
     def test_resolves_for_the_caller_with_no_target(self, monkeypatch, listing):
         calls = _resolver(monkeypatch, ({**CONFIG, "x": 1}, None))
@@ -187,28 +188,57 @@ class TestSelfInstall:
 
 
 class TestSelfInstallScope:
-    """Only per-user state self-resolves; a machine-writable read always uses the base listing."""
+    """Only an MDM-provisioned machine-wide run uses the base listing; every other read
+    self-resolves for the signed-in caller and falls back to it on any failure."""
 
-    def test_machine_policy_writable_uses_the_listing(self, monkeypatch, listing):
-        # A bare `ug configure` can install the shared machine-wide policy, so it must never
-        # resolve one developer's personal overrides into /etc/unitygateway/managed-settings.json.
+    def test_mdm_provisioning_uses_the_listing(self, monkeypatch, listing):
+        # `ug configure --global --mdm`: a provisioning service principal must never match user
+        # overrides, so the read never resolves and always uses the base listing.
         calls = _resolver(monkeypatch, ({"other": 1}, None))
+        monkeypatch.setattr(mc_mod, "_mdm_requested", True)
         assert mc_mod.get_managed_config("https://ws", "tok") == (CONFIG, None)
         assert calls == []
         assert listing == ["list"]
 
-    @pytest.mark.parametrize("per_user", ["user_scope", "skip_os_settings", "unsupported_os"])
-    def test_per_user_state_self_resolves(self, monkeypatch, listing, per_user):
+    @pytest.mark.parametrize(
+        ("non_mdm", "mdm"),
+        [
+            ("global_without_mdm", False),
+            ("user_scope", True),
+            ("skip_os_settings", False),
+        ],
+    )
+    def test_non_mdm_runs_self_resolve(self, monkeypatch, listing, non_mdm, mdm):
         calls = _resolver(monkeypatch, ({**CONFIG, "x": 1}, None))
-        if per_user == "user_scope":
+        monkeypatch.setattr(mc_mod, "_mdm_requested", mdm)
+        if non_mdm == "user_scope":
+            # `--user` can't hold the machine policy, so it self-resolves even with `--mdm`.
             monkeypatch.setattr(mf_mod, "_config_scope", "user")
-        elif per_user == "skip_os_settings":
+        elif non_mdm == "skip_os_settings":
             monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
-        else:
-            monkeypatch.setattr(mc_mod, "current_os", lambda: mf_mod.OS.OTHER)
         assert mc_mod.get_managed_config("https://ws", "tok") == ({**CONFIG, "x": 1}, None)
         assert calls == [{}]
         assert listing == []
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            DISABLED,
+            NO_ENDPOINT,
+            NO_CONFIG,
+            "HTTP 501 UNIMPLEMENTED",
+            DENIED,
+            "HTTP 500 Internal Server Error",
+            "network error: boom",
+        ],
+    )
+    def test_any_failure_falls_back_to_the_listing(self, monkeypatch, listing, reason):
+        _resolver(monkeypatch, (None, reason))
+        monkeypatch.setattr(mc_mod, "_mdm_requested", False)
+        config, failure = mc_mod.get_managed_config("https://ws", "tok")
+        assert failure is None
+        assert config == CONFIG
+        assert listing == ["list"]
 
 
 class TestOverridesAreNeverPersisted:

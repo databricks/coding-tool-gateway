@@ -110,11 +110,10 @@ ug configure --global --workspace https://<workspace> [--agents claude,codex] [-
 principal), so they exit 2 with `--user` or a bare `ug configure`.
 
 All matching overrides compose onto the base configuration in top-down priority order, with earlier
-entries winning conflicts. A bare `ug configure` (writing the machine-wide policy) reads the base
-listing, since the resolved overrides for the signed-in user must never be written into the shared
-machine-wide file. A per-user run (`ug configure --user`, `UG_SKIP_OS_SETTINGS=1`, or an OS without
-machine policy) resolves the signed-in user's own overrides and falls back to the base configuration
-on a gateway without overrides. `--global --mdm` without either option applies the base
+entries winning conflicts. Without `--principal` or `--group`, `ug configure` — including `--user`,
+`UG_SKIP_OS_SETTINGS=1`, an OS without machine policy, and non-`--mdm` `--global` — resolves the
+signed-in caller's overrides (`UserContext`) and falls back to the base configuration on any
+resolution error. `--global --mdm` without either option skips the resolve and applies the base
 configuration, so a provisioning service principal never matches overrides meant for users.
 `--principal` and `--group` fail with a nonzero exit, instead of falling back, when overrides are
 turned off for the workspace, the gateway doesn't support them, or the read is refused. Both exit 2
