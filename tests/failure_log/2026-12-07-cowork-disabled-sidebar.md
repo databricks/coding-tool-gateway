@@ -1,7 +1,7 @@
 - date: 2026-12-07
 - test: `Integration / Cowork desktop tasks · macOS · Anthropic MPS · skill`
 - kind: test bug
-- PR: #0
+- PR: #2185
 
 Main run 47734957096, job 146352813618, failed during initial onboarding with
 `Control disabled: Show sidebar` at 02:24:10 UTC. The final UI artifact shows
