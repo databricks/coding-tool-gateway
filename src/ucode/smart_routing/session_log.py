@@ -293,8 +293,31 @@ def overview(record: dict[str, Any]) -> dict[str, Any]:
         "kind": record.get("kind"),
         "preview": preview,
         "selected_model": record.get("selected_model"),
+        "selected_model_display_name": _short_model(record.get("selected_model")),
         "routing_ms": record.get("routing_ms"),
     }
+
+
+def with_display_names(record: dict[str, Any]) -> dict[str, Any]:
+    """Project decoded CLI names without changing stored IDs or Desktop profile labels."""
+    projected = dict(record)
+    if record.get("type") == DECISION_TYPE:
+        projected["selected_model_display_name"] = _short_model(record.get("selected_model"))
+    for key in (
+        "candidates",
+        "eligible_route_options",
+        "ineligible_route_options",
+        "available_route_options",
+    ):
+        options = record.get(key)
+        if isinstance(options, list):
+            projected[key] = [
+                {**option, "display_name": _short_model(option.get("model"))}
+                if isinstance(option, dict)
+                else option
+                for option in options
+            ]
+    return projected
 
 
 def _age(at: object, now: float) -> str:

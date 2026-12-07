@@ -56,6 +56,7 @@ def test_overview_shape_and_order(log_dir):
         "kind",
         "preview",
         "selected_model",
+        "selected_model_display_name",
         "routing_ms",
     }
     assert overviews[0]["kind"] == "subagent"
@@ -63,6 +64,78 @@ def test_overview_shape_and_order(log_dir):
     assert overviews[0]["routing_ms"] == 840
     assert uuid.UUID(hex=overviews[0]["decision_id"]).version == 4
     assert overviews[0]["at"] <= overviews[1]["at"]
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "cowork"])
+@pytest.mark.parametrize(
+    ("model", "display_name"),
+    [
+        ("anthropic-aigw-115121115116101109.097105.103108109045053045051", "glm-5-3"),
+        ("anthropic-aigw-115121115116101109.097105.103108109045053045051[1m]", "glm-5-3[1m]"),
+        ("anthropic-aigw-1234567-system.ai.databricks-gpt-5-6-sol", "gpt-5-6-sol"),
+        ("anthropic-aigw-12345678-system.ai.claude-sonnet[200k]", "claude-sonnet[200k]"),
+        (
+            "anthropic-aigw-109097105110.100101102097117108116.109121095109111100101108",
+            "main.default.my_model",
+        ),
+        ("team.models.my_model[custom]", "team.models.my_model[custom]"),
+        ("anthropic-aigw-999", "anthropic-aigw-999"),
+        ("anthropic-aigw-12.097", "anthropic-aigw-12.097"),
+        ("anthropic-aigw-255", "anthropic-aigw-255"),
+    ],
+)
+def test_json_projects_decoded_names_without_changing_identity_or_history(
+    log_dir, harness, model, display_name
+):
+    session_log.append_decision(
+        harness,
+        payload(),
+        "inspect parser",
+        decision(model),
+        model,
+        routing_ms=840,
+        display_model="Profile label",
+        candidate_display_names={model: "Profile label"},
+    )
+    options = [{"model": model, "harness": "claude"}]
+    session_log.append_route_validation(
+        harness,
+        "s1",
+        {
+            "eligible_route_options": options,
+            "ineligible_route_options": [{**options[0], "reason": "excluded_by_policy"}],
+            "available_route_options": options,
+            "validation_ms": 100,
+        },
+    )
+    path = log_dir / f"{harness}-s1.jsonl"
+    original = path.read_bytes()
+    args = ["smart-router-logs", "--harness", harness, "--session", "s1"]
+    result = runner.invoke(cli.app, args)
+    assert result.exit_code == 0, result.output
+    document = json.loads(result.output)
+    [overview] = document["decisions"]
+    assert overview["selected_model"] == model
+    assert overview["selected_model_display_name"] == display_name
+    [validation] = document["route_validations"]
+    for key in ("eligible_route_options", "ineligible_route_options", "available_route_options"):
+        [option] = validation[key]
+        assert option["model"] == model
+        assert option["display_name"] == display_name
+    assert validation["ineligible_route_options"][0]["reason"] == "excluded_by_policy"
+    result = runner.invoke(cli.app, [*args, "--decision", overview["decision_id"]])
+    assert result.exit_code == 0, result.output
+    detail = json.loads(result.output)["decision"]
+    assert detail["selected_model"] == detail["requested_model"] == model
+    assert detail["selected_model_display_name"] == display_name
+    assert detail["display_model"] == "Profile label"
+    assert detail["candidates"][0] == {
+        "model": model,
+        "harness": "claude",
+        "display_model": "Profile label",
+        "display_name": display_name,
+    }
+    assert path.read_bytes() == original
 
 
 def test_empty_task_has_null_preview(log_dir):
@@ -135,7 +208,14 @@ def test_decision_hit_returns_full_record(log_dir, harness):
     assert result.exit_code == 0
     document = json.loads(result.output)
     assert document["v"] == 1
-    assert document["decision"] == record
+    projected = document["decision"]
+    assert projected.pop("selected_model_display_name") == "selected"
+    assert [candidate.pop("display_name") for candidate in projected["candidates"]] == [
+        "selected",
+        "other",
+    ]
+    assert projected == record
+    assert json.loads(path.read_text()) == record
     assert record["routing_ms"] == 840
     assert record["requested_model"] == "requested"
     assert record["prompt"] == {
@@ -644,6 +724,9 @@ def test_record_route_validation_lists_it_beside_decisions(log_dir, tmp_path, ch
     assert len(document["decisions"]) == 1
     [row] = document["route_validations"]
     assert row.pop("validation_id") and row.pop("at")
+    for key in ("eligible_route_options", "ineligible_route_options", "available_route_options"):
+        for option in row[key]:
+            assert option.pop("display_name") == option["model"]
     assert row == {
         "v": session_log.SCHEMA_VERSION,
         "type": session_log.ROUTE_VALIDATION_TYPE,

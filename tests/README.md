@@ -875,8 +875,15 @@ permissions, failure handling and Claude subagent wiring; these are local compon
 not live agent, Windows, or gateway coverage.
 Record-shape assertions live here; missing/unreadable reader behavior is covered through
 the CLI tests below. Filesystem failure cases cover directory creation, opening, and locking.
-`test_smart_router_logs_cli.py` covers the hidden `ug smart-router-logs` JSON reader:
-overview shape/order, malformed/foreign-version/unknown-type line skipping, missing and unreadable sessions,
+`test_smart_router_logs_cli.py` covers the hidden `ug smart-router-logs` JSON reader.
+Python supplies `selected_model_display_name` for overview/detail selections and `display_name`
+for detail candidates and validation options through additive response fields. Component cases cover numeric and
+legacy aliases, context hints, custom names and malformed aliases without changing stored
+JSONL, raw model IDs or recorded Desktop labels. Native pane cases consume reader names,
+retain raw candidate/explanation identity even when labels collide, and fall back to prefix
+stripping when optional display fields are absent or invalid. Desktop Markdown still prefers
+recorded profile labels; these checks do not establish a live Desktop UI pass.
+Coverage also includes overview shape/order, malformed/foreign-version/unknown-type line skipping, missing and unreadable sessions,
 and `--decision` hit/miss; local component checks only. Native logs-pane tests cover rendering and
 launch gating with a fake logs reader, drill-down into preview-only decision details (metadata,
 stale-request handling, Back navigation, detail-load failures and their error envelopes), reader

@@ -27,7 +27,8 @@ const MODEL_REASONS: Record<string, string> = {
 const MODEL_GENERIC_REASON = 'Not eligible for routing';
 // Matches a bare reason code: unknown codes get the generic reason, while free text is a server sentence shown as sent.
 const REASON_CODE = /^[A-Za-z0-9_]+$/;
-type RouteOption = { model: string; harness: string | null };
+type ModelOption = { model: string; display_name?: unknown };
+type RouteOption = ModelOption & { harness: string | null };
 type RouteValidation = {
   validation_id: string;
   at: number;
@@ -45,6 +46,7 @@ type Decision = {
   at: number;
   preview: string | null;
   selected_model: string;
+  selected_model_display_name?: unknown;
   routing_ms: number;
 };
 type Detail = {
@@ -55,43 +57,18 @@ type Detail = {
   preview: string | null;
   subagent: string | null;
   selected: string;
+  selectedDisplayName?: unknown;
   routing_ms: number;
   rationale: string | null;
-  candidates: string[];
+  candidates: ModelOption[];
   explanation?: RoutingExplanation;
   explanationModel?: string;
   showNumbers?: boolean;
 };
 
-function readableModel(model: string): string {
-  const desktopAlias = /^anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(\[(?:1m|200k)\])?$/.exec(model);
-  if (desktopAlias) {
-    const decodedParts: string[] = [];
-    for (const part of desktopAlias[1].split('.')) {
-      if (part.length % 3 !== 0) return model;
-      const bytes: number[] = [];
-      for (let index = 0; index < part.length; index += 3) {
-        const byte = Number(part.slice(index, index + 3));
-        if (byte > 255) return model;
-        bytes.push(byte);
-      }
-      try {
-        decodedParts.push(decodeURIComponent(bytes.map(byte => `%${byte.toString(16).padStart(2, '0')}`).join('')));
-      } catch {
-        return model;
-      }
-    }
-    const decoded = decodedParts.join('.');
-    if (!decoded || /[\p{C}\s]/u.test(decoded)) return model;
-    model = decoded.startsWith('system.ai.') ? decoded + (desktopAlias[2] ?? '') : decoded;
-  } else {
-    const legacyAlias = /^anthropic-aigw-[0-9a-fA-F]{7,8}-(.+)$/.exec(model);
-    if (legacyAlias) model = legacyAlias[1];
-  }
-  return model.replace(/^system\.ai\./, '').replace(/^databricks-/, '');
-}
-
-const shortModel = (model: string): string => readableModel(model);
+const shortModel = (model: string, displayName?: unknown): string =>
+  typeof displayName === 'string' && displayName.trim()
+    ? displayName : model.replace(/^system\.ai\./, '').replace(/^databricks-/, '');
 
 const isDecision = (d: Decision): boolean =>
   Boolean(d) && typeof d.decision_id === 'string' && Boolean(d.decision_id) &&
@@ -166,9 +143,10 @@ function parseDecision(raw: string, id: string): Detail {
     subagent: typeof original?.subagent_type === 'string' && !/(^|:)ucode-route-/.test(original.subagent_type)
       ? original.subagent_type : null,
     selected: d.selected_model,
+    selectedDisplayName: d.selected_model_display_name,
     routing_ms: d.routing_ms,
     rationale: typeof d.rationale === 'string' ? d.rationale : null,
-    candidates: offeredModels,
+    candidates: candidates as ModelOption[],
     explanation,
     explanationModel: explanation?.selectedModel,
     showNumbers: false,
@@ -468,16 +446,16 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
       if (eligible.length || ineligible.length) {
         children.push(Text({ dimColor: true, children: ['Models'] }));
         for (const option of eligible) {
-          children.push(Text({ children: [`✓ ${shortModel(option.model)}`] }));
+          children.push(Text({ children: [`✓ ${shortModel(option.model, option.display_name)}`] }));
         }
         for (const option of ineligible) {
           const reason = modelReason(option.reason);
-          children.push(Text({ children: [`✗ ${shortModel(option.model)}${reason ? `  ${reason}` : ''}`] }));
+          children.push(Text({ children: [`✗ ${shortModel(option.model, option.display_name)}${reason ? `  ${reason}` : ''}`] }));
         }
       }
       if (available.length) {
         children.push(Text({ dimColor: true, children: ['Supported models'] }));
-        for (const option of available) children.push(Text({ children: [`  ${shortModel(option.model)}`] }));
+        for (const option of available) children.push(Text({ children: [`  ${shortModel(option.model, option.display_name)}`] }));
       }
       return Box({ flexDirection: 'column', children });
     }
@@ -491,12 +469,12 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         const labelWidth = 'Prompt preview: '.length + 1;
         children.push(labeledRow(labelWidth, 'Prompt preview: ', Text({ children: [detail.preview ?? '(prompt not recorded)'] })));
         if (detail.subagent) children.push(labeledRow(labelWidth, 'Agent type: ', Text({ children: [detail.subagent] })));
-        children.push(labeledRow(labelWidth, 'Selected: ', Text({ color: 'green', bold: true, children: [shortModel(detail.selected)] })));
+        children.push(labeledRow(labelWidth, 'Selected: ', Text({ color: 'green', bold: true, children: [shortModel(detail.selected, detail.selectedDisplayName)] })));
         children.push(labeledRow(labelWidth, 'Routing Time: ', Text({ children: [`${(detail.routing_ms / 1000).toFixed(1)}s`] })));
         children.push(labeledRow(labelWidth, 'Rationale: ', Text({ children: [detail.rationale?.trim() || 'No rationale returned.'] })));
         children.push(Text({ dimColor: true, children: ['Candidates'] }));
         for (const candidate of detail.candidates) {
-          children.push(Text({ children: [`${candidate === detail.selected ? '● ' : '○ '}${shortModel(candidate)}`] }));
+          children.push(Text({ children: [`${candidate.model === detail.selected ? '● ' : '○ '}${shortModel(candidate.model, candidate.display_name)}`] }));
         }
         const detailId = detail.id;
         children.push(...explanationSection($, e, detail, (id) => {
@@ -533,7 +511,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         }));
         continue;
       }
-      const model = shortModel(row.selected_model);
+      const model = shortModel(row.selected_model, row.selected_model_display_name);
       // Age (8) + "  " + preview + "  " + model fills the row, so the model ends at the right edge.
       const room = Math.max(1, columns - model.length - 12);
       const preview = (row.preview || '(prompt not recorded)').replace(/\s+/g, ' ');

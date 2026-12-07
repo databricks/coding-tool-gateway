@@ -25,6 +25,11 @@ configure component fixtures do not depend on a globally installed `ug` executab
 The existing HTTP recorder now pairs routing requests/responses in the delayed-upstream
 component test; live Desktop traffic recording and downstream usage remain separate verification.
 
+Python supplies decoded JSON display names to the Claude Code logs pane.
+Component cases preserve raw IDs and history while native pane cases check display fields,
+colliding labels and compatibility with older JSON responses. Desktop Markdown continues
+using recorded profile labels. These checks do not establish live Desktop UI coverage.
+
 Cowork logs have local reader and native command coverage for overview/detail, session
 isolation, history after off and rejected arguments. Native process checks correlate
 populated list/detail output with recorded child decisions and require zero model

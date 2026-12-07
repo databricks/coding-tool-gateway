@@ -3901,7 +3901,13 @@ def smart_router_logs_cmd(
                         if r.get("type") == session_log.DECISION_TYPE
                     ],
                     "route_validations": [
-                        {key: value for key, value in r.items() if key != "validation_diagnostics"}
+                        session_log.with_display_names(
+                            {
+                                key: value
+                                for key, value in r.items()
+                                if key != "validation_diagnostics"
+                            }
+                        )
                         for r in records
                         if r.get("type") == session_log.ROUTE_VALIDATION_TYPE
                     ],
@@ -3913,7 +3919,9 @@ def smart_router_logs_cmd(
     record = next((r for r in records if r.get("decision_id") == decision), None)
     if record is None:
         raise fail("decision not found")
-    sys.stdout.write(json.dumps({"v": 1, "decision": record}) + "\n")
+    sys.stdout.write(
+        json.dumps({"v": 1, "decision": session_log.with_display_names(record)}) + "\n"
+    )
 
 
 @app.command("claude-router-hook", hidden=True)
