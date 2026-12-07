@@ -4536,7 +4536,7 @@ def test_macos_cowork_setup_reuses_exact_trusted_caches():
         "      - name: ", 1
     )[0]
     assert "actions/cache/save@" in archive_save
-    assert "github.event_name == 'push'" in archive_save
+    assert "github.event_name == 'schedule'" in archive_save
     assert "github.ref == 'refs/heads/main'" in archive_save
     assert "inputs.ref == ''" in archive_save
     assert job.index("Install and verify Claude Desktop") < job.index("Save pinned Claude archive")
