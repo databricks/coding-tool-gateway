@@ -14,6 +14,9 @@ class LaunchOptions:
     """Invocation-scoped options shared by agent launchers."""
 
     launch_smart_routing: bool = False
+    # Codex: launch the interactive TUI through the smart-routing interposer even when
+    # routing starts off, so the in-session `/smart-router` toggle is available.
+    codex_interposer: bool = False
     user_pinned_model: str | None = None
     launch_model: str | None = None
     claude_gateway_catalog: AnthropicModelCatalog | None = field(

@@ -794,3 +794,12 @@ def test_routing_off_beats_the_default_version(monkeypatch, agent):
             assert not v2.smart_routing_enabled(None, default=True, agent=agent)
         finally:
             v2.restore_smart_routing_env(previous)
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_enabled_session_keys_turn_routing_on_from_the_default_version(monkeypatch, agent):
+    """The on-toggle's explicit keys match the default enabled version's session keys."""
+    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    keys = config.enabled_session_keys(agent)
+    assert keys == config._VERSIONS[config.DEFAULT_ENABLED_VERSION][agent]
+    assert v2.smart_routing_enabled(keys, default=False, agent=agent)

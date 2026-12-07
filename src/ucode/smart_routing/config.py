@@ -362,3 +362,14 @@ def apply_enabled_version(
         # version_scope; otherwise a launch that fell back to the default would report none.
         _selected_version.set(version)
     return previous
+
+
+def enabled_session_keys(agent: str) -> dict[str, str]:
+    """Session-control keys that turn routing on for a session that launched without it.
+
+    Mirrors `apply_enabled_version` on a scratch environment, so the session gets
+    the same keys the enabled version would have set at launch.
+    """
+    scratch: dict[str, str] = {}
+    apply_enabled_version(scratch, agent=agent)
+    return {key: value for key, value in scratch.items() if key in SMART_ROUTING_ENV_KEYS}

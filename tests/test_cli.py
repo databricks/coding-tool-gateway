@@ -5761,6 +5761,9 @@ class TestAutoConfigureOnFirstRun:
                 "models": [{"slug": name, "visibility": "list"} for name in names]
             },
         )
+        # Configure-on-first-run coverage: keep the plain launch path here, without the
+        # routing interposer, so no live session machinery runs under these tests.
+        monkeypatch.setattr(cli_mod, "_smart_routing_launch_shape", lambda *a, **k: False)
         monkeypatch.delenv("CODEX_ACCESS_TOKEN", raising=False)
         with _launch_policy_patches(None) as calls:
             calls["state"]["available_tools"] = ["claude"]

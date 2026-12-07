@@ -12,7 +12,16 @@ from typer.testing import CliRunner
 
 from ucode import cli
 from ucode.constants import SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
+from ucode.smart_routing import (
+    config as smart_routing_config,
+)
+from ucode.smart_routing import (
+    feedback,
+    route_validation,
+    session_env,
+    session_log,
+    v2,
+)
 from ucode.smart_routing.codex_feedback import (
     TOOL_NAME,
     TOOL_SPEC,
@@ -237,6 +246,41 @@ def test_turning_on_needs_no_feedback(inline_feedback):
     assert json.loads(controls.read_text()) == {}
     run.assert_not_called()
     popen.assert_not_called()
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_cli_on_writes_version_keys_when_launch_left_routing_off(
+    inline_feedback, monkeypatch, agent
+):
+    """A launch that starts with routing off turns it on through the default version's keys."""
+    controls, run, popen, _ = inline_feedback
+    monkeypatch.delenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", raising=False)
+    controls.write_text(json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
+
+    result = runner.invoke(cli.app, [agent, "--enable-smart-routing"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(controls.read_text()) == smart_routing_config.enabled_session_keys(agent)
+    assert session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+    popen.assert_not_called()
+
+
+def test_native_on_writes_version_keys_when_launch_left_routing_off(inline_feedback, monkeypatch):
+    controls, *_ = inline_feedback
+    # The router snapshots the launch environment at construction; a session that
+    # launched with routing off carries no routing keys there.
+    monkeypatch.delenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", raising=False)
+    controls.write_text(json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
+    router = CodexSmartRouter(controls)
+    router.before_tui({"id": "start", "method": "thread/start", "params": {}})
+    router.observe({"id": "start", "result": {"thread": {"id": SESSION_ID}}})
+
+    result = native_call(router, "on")
+
+    assert "is on" in result["message"], result
+    assert json.loads(controls.read_text()) == smart_routing_config.enabled_session_keys("codex")
+    assert session_env.session_routing_enabled(controls)
 
 
 @pytest.mark.parametrize("failure", ["missing_isaac", "bad_inspection", "timeout"])

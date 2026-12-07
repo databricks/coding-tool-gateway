@@ -2151,6 +2151,53 @@ class TestCodexLaunch:
                 options=LaunchOptions(launch_smart_routing=True),
             )
 
+    def test_interactive_launch_uses_interposer_with_routing_off(self, tmp_path, monkeypatch):
+        self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "agent_version", lambda binary: "0.171.0")
+        monkeypatch.setattr(
+            codex, "_fetch_codex_model_catalog", lambda *a, **k: {"models": [{"slug": "m"}]}
+        )
+        monkeypatch.setattr(
+            codex, "_model_catalog_path", lambda workspace, scope: tmp_path / "m.json"
+        )
+        routed: list[tuple] = []
+        monkeypatch.setattr(
+            codex, "_launch_smart_routing", lambda *a, **k: routed.append((a, k)) or None
+        )
+
+        codex.launch(
+            {"workspace": WS, "_codex_launch_provider": "main.default.openai"},
+            [],
+            options=LaunchOptions(codex_interposer=True),
+        )
+
+        assert len(routed) == 1
+
+    def test_interposer_falls_back_when_catalog_unavailable_with_routing_off(
+        self, tmp_path, monkeypatch
+    ):
+        launches = self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "agent_version", lambda binary: "0.171.0")
+        codex.sync_app_model_catalog({"models": [{"slug": "previous-workspace"}]})
+        monkeypatch.setattr(
+            codex,
+            "_fetch_codex_model_catalog",
+            lambda *a, **k: (_ for _ in ()).throw(
+                codex.CodexMpsModelCatalogUnavailable("unavailable")
+            ),
+        )
+        routed: list[tuple] = []
+        monkeypatch.setattr(codex, "_launch_smart_routing", lambda *a, **k: routed.append((a, k)))
+
+        codex.launch(
+            {"workspace": WS, "_codex_launch_provider": "main.default.openai"},
+            [],
+            options=LaunchOptions(codex_interposer=True),
+        )
+
+        assert routed == []
+        assert launches  # plain launch path
+
     def test_no_otel_config_when_tracing_disabled(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
 

@@ -131,6 +131,9 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
     other_ug.write_text("#!/bin/sh\necho 'wrong ug installation' >&2\nexit 97\n")
     other_ug.chmod(0o755)
     monkeypatch.setenv("PATH", str(shadow) + os.pathsep + os.environ.get("PATH", ""))
+    # The toggle CLI inherits the routed launch environment, so turning routing on
+    # clears the session controls instead of writing the version's keys.
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
 
     session_path = v2._prepare_smart_router_session(agent)
     skill = config_io.APP_DIR.parent / f".{agent}/skills/{SMART_ROUTER_SKILL}/SKILL.md"

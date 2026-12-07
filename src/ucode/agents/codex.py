@@ -2613,6 +2613,18 @@ def launch(
     options: LaunchOptions,
 ) -> None:
     relayed = bool(state.get("codex_relayed"))
+    # Every interactive Codex launch takes the smart-routing interposer so the
+    # in-session `/smart-router` toggle works even when routing starts off. The
+    # interposer honors the session controls, so routing is independent of the
+    # launch path. Relayed, legacy-layout, or too-old Codex falls back to the
+    # plain launch; the app-server upgrade gate below already downgrades routing.
+    interposer = (
+        options.codex_interposer
+        and not relayed
+        and bool(state.get("workspace"))
+        and not _use_legacy_layout()
+        and _smart_routing_version_supported(agent_version(SPEC["binary"]))
+    )
     if options.launch_smart_routing and relayed:
         raise RuntimeError(
             "Smart routing can't be used with a ChatGPT subscription relay. Re-run with "
@@ -2642,7 +2654,7 @@ def launch(
     provider = pinned_provider
     if not (provider or parent_schema or state.get("_codex_launch_model_service")):
         provider = get_provider_service(state, AGENT_CODEX)
-    if options.launch_smart_routing and not (provider or parent_schema):
+    if (options.launch_smart_routing or interposer) and not (provider or parent_schema):
         _launch_smart_routing(state, tool_args)
         return
     if workspace and (provider or parent_schema):
@@ -2714,6 +2726,9 @@ def launch(
                 raise RuntimeError(
                     "Smart routing needs the selected source's Codex model catalog."
                 ) from None
+            # A routing-off interposer launch can't route without the catalog either; it
+            # continues as a plain launch, which is what it would have been without one.
+            interposer = False
         except RuntimeError:
             # A failed discovery/validation must not leave a previous workspace's
             # catalog active in independently launched app servers.
@@ -2735,7 +2750,7 @@ def launch(
                     slugs = prioritize_gpt_models(slugs)
                 if slugs:
                     profile_doc["model"] = slugs[0]
-    if options.launch_smart_routing:
+    if options.launch_smart_routing or interposer:
         routing_state = {**state, "_codex_launch_provider": provider}
         _launch_smart_routing(
             routing_state, tool_args, launch_config=profile_doc, available_models=source_models

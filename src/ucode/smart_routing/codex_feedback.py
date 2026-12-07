@@ -17,7 +17,7 @@ from websockets.exceptions import ConnectionClosed
 
 from ucode.config_io import atomic_write_json
 from ucode.constants import AGENT_CODEX, SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import feedback, route_validation, routing, session_log
+from ucode.smart_routing import config, feedback, route_validation, routing, session_log
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     session_routing_enabled,
@@ -25,6 +25,7 @@ from ucode.smart_routing.session_env import (
     validation_dismissed_path,
     validation_result_path,
 )
+from ucode.smart_routing.v2 import smart_routing_enabled
 
 TOOL_NAME = "ug_smart_router"
 
@@ -445,8 +446,16 @@ class CodexSmartRouter:
                     "message": "Feedback delivery could not start.",
                 }
         try:
+            # Clearing the session controls turns routing on only when the launch
+            # environment routed; a launch that started off needs the enabled
+            # version's keys written explicitly.
+            on_keys = (
+                {}
+                if smart_routing_enabled(env, default=False, agent=AGENT_CODEX)
+                else config.enabled_session_keys(AGENT_CODEX)
+            )
             set_session_environment(
-                {} if requested else dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env
+                on_keys if requested else dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env
             )
         except RuntimeError:
             if not result:

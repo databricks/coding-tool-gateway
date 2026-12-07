@@ -4345,7 +4345,15 @@ def _toggle_current_smart_routing_session(
         )
         raise typer.Exit(2)
     try:
-        set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if not enabled else {})
+        # Clearing the session controls turns routing on only when the launch
+        # environment routed; a session that launched with routing off needs the
+        # enabled version's keys written explicitly.
+        on_keys = (
+            {}
+            if smart_routing_v2.smart_routing_enabled(None, default=False, agent=agent)
+            else smart_routing_config.enabled_session_keys(agent)
+        )
+        set_session_environment(on_keys if enabled else dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
@@ -4674,6 +4682,10 @@ def _launch_options(
             explicit_prompt=explicit_prompt,
             model=user_pinned_model,
             provider=provider,
+        ),
+        codex_interposer=(
+            tool == AGENT_CODEX
+            and _smart_routing_launch_shape(tool, tool_args, explicit_prompt=explicit_prompt)
         ),
     )
 
