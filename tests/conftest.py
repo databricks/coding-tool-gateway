@@ -21,12 +21,6 @@ from ucode.ui import normalize_workspace_url
 collect_ignore = ["integration", "e2e_cuj", "native_claude", "connector_behavior"]
 
 
-def pytest_configure(config):
-    from scripts.mock_llm.network_guard import install_if_enabled
-
-    install_if_enabled()
-
-
 @pytest.fixture
 def mock_llm():
     """Declarative per-test MockLlmClient fixture (auto-resets per-test rules on teardown)."""

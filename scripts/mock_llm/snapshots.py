@@ -1,9 +1,8 @@
 """Read-only snapshot cache for Unity Gateway control-plane catalog endpoints.
 
-Loads static committed snapshots from `scripts/mock_llm/snapshots/*.json` (if present),
-and caches whitelisted read-only GET responses in memory per `(upstream_host, method,
-path_and_query, selector_headers)` so each unique catalog query hits upstream at most
-once per job (0 times once static snapshots are committed).
+Caches whitelisted read-only GET responses in memory per `(upstream_host, method,
+path_and_query, selector_headers, auth_fingerprint)` so each unique catalog query hits
+upstream at most once per job.
 """
 
 from __future__ import annotations
@@ -74,20 +73,10 @@ def make_snapshot_key(
 class SnapshotStore:
     """Thread-safe snapshot lookup + record-once cache for whitelisted GET endpoints."""
 
-    def __init__(self, *, static_dir: Path | None = None, capture_path: Path | None = None) -> None:
+    def __init__(self, *, capture_path: Path | None = None) -> None:
         self._lock = threading.Lock()
         self._entries: dict[str, dict[str, Any]] = {}
         self._capture_path = capture_path
-        if static_dir and static_dir.is_dir():
-            for path in sorted(static_dir.glob("*.json")):
-                try:
-                    data = json.loads(path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    continue
-                if isinstance(data, dict):
-                    for key, entry in data.items():
-                        if isinstance(entry, dict) and "body" in entry:
-                            self._entries[key] = entry
 
     def get(
         self,

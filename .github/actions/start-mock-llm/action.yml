@@ -10,14 +10,6 @@ inputs:
     description: Server mode (mock or passthrough)
     default: mock
     required: false
-  offline:
-    description: Run 100% offline with strict blocking of all external outbound HTTP/HTTPS
-    default: 'false'
-    required: false
-  export_proxy_env:
-    description: Export HTTPS_PROXY/HTTP_PROXY/SSL_CERT_FILE/NODE_EXTRA_CA_CERTS immediately to GITHUB_ENV
-    default: 'false'
-    required: false
   install_venv_sitecustomize:
     description: Optional path to a disposable test venv Python executable to equip with proxy sitecustomize.py
     default: ''
@@ -31,19 +23,11 @@ runs:
       env:
         MOCK_LLM_UPSTREAM: ${{ inputs.upstream }}
         MOCK_LLM_MODE: ${{ inputs.mode }}
-        MOCK_LLM_OFFLINE: ${{ inputs.offline }}
-        MOCK_LLM_EXPORT_PROXY_ENV: ${{ inputs.export_proxy_env }}
         MOCK_LLM_VENV_PYTHON: ${{ inputs.install_venv_sitecustomize }}
       run: |
         set -euo pipefail
         state_dir="$RUNNER_TEMP/ug-mock-llm"
         extra_args=()
-        if [[ "$MOCK_LLM_OFFLINE" == "true" ]]; then
-          extra_args+=(--offline)
-        fi
-        if [[ "$MOCK_LLM_EXPORT_PROXY_ENV" == "true" ]]; then
-          extra_args+=(--export-proxy-env)
-        fi
         if [[ -n "$MOCK_LLM_VENV_PYTHON" ]]; then
           extra_args+=(--install-venv-sitecustomize "$MOCK_LLM_VENV_PYTHON")
         fi

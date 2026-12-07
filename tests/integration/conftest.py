@@ -30,9 +30,6 @@ def pytest_configure(config):
     root = str(Path(__file__).resolve().parents[2])
     if root not in sys.path:
         sys.path.insert(0, root)
-    from scripts.mock_llm.network_guard import install_if_enabled
-
-    install_if_enabled()
     config.pluginmanager.import_plugin("tests.quarantine")
     config.pluginmanager.import_plugin("tests.retry_budget")
 

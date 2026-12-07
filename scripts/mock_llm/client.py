@@ -168,10 +168,8 @@ class MockLlmClient:
     def health(self) -> dict[str, Any]:
         return self._request("GET", "/__ug_mock_llm_health")
 
-    def reset(
-        self, *, use_defaults: bool | None = None, reset_catalog: bool = False
-    ) -> dict[str, Any]:
-        body: dict[str, Any] = {"reset_catalog": reset_catalog}
+    def reset(self, *, use_defaults: bool | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {}
         if use_defaults is not None:
             body["use_defaults"] = use_defaults
         return self._request("POST", "/__ug_mock/reset", body)
@@ -215,27 +213,3 @@ class MockLlmClient:
     def assert_no_blocked_outbound(self) -> None:
         blocked = self.blocked_outbound_calls()
         assert not blocked, f"Unexpected blocked outbound network attempts: {blocked}"
-
-    def set_coding_agent_config(
-        self, workspace_host: str, config: dict[str, Any] | None
-    ) -> dict[str, Any]:
-        return self._request(
-            "POST",
-            "/__ug_mock/catalog/coding-agent-config",
-            {"workspace_host": workspace_host, "config": config},
-        )
-
-    def set_mcp_tool_response(
-        self, server_name: str, tool_name: str, response: Any
-    ) -> dict[str, Any]:
-        return self._request(
-            "POST",
-            "/__ug_mock/catalog/mcp-tool",
-            {"server_name": server_name, "tool_name": tool_name, "response": response},
-        )
-
-    def revoke_token(self, token: str) -> dict[str, Any]:
-        return self._request("POST", "/__ug_mock/tokens/revoke", {"token": token})
-
-    def allow_token(self, token: str) -> dict[str, Any]:
-        return self._request("POST", "/__ug_mock/tokens/allow", {"token": token})

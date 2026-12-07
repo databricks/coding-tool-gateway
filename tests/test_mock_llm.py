@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import http.server
 import json
-import socket
 import ssl
 import threading
 import urllib.error
@@ -16,11 +15,6 @@ import pytest
 from scripts.mock_llm.client import MockLlmClient, when
 from scripts.mock_llm.engine import MockLlmEngine, classify_inference_endpoint
 from scripts.mock_llm.gateway import MockGateway, classify_endpoint
-from scripts.mock_llm.network_guard import (
-    install_socket_guard,
-    is_guard_installed,
-    uninstall_socket_guard,
-)
 from scripts.mock_llm.redaction import redact_text
 from scripts.mock_llm.server import LoopbackMockLlmServer
 from scripts.mock_llm.snapshots import SNAPSHOT_WHITELIST_GROUPS, SnapshotStore
@@ -1519,7 +1513,6 @@ def test_declarative_per_test_script_and_rules_api(tmp_path):
         default_upstream="https://dbc-declarative.cloud.databricks.com",
         state_dir=tmp_path / "decl",
         mode="mock",
-        offline=True,
     )
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
@@ -1620,142 +1613,78 @@ def test_declarative_per_test_script_and_rules_api(tmp_path):
         srv.server_close()
 
 
-def test_100_percent_offline_https_proxy_catalog_mcp_pat_and_outbound_blocking(tmp_path):
-    """Verify transparent HTTPS_PROXY interception, 100% offline catalog/MCP/PAT, and hard outbound blocking."""
+def test_https_proxy_intercepts_databricks_and_blocks_external_hosts(tmp_path):
+    """Verify transparent HTTPS_PROXY interception over ephemeral CA and 403 blocking of external hosts."""
     srv = LoopbackMockLlmServer(
         ("127.0.0.1", 0),
-        default_upstream="https://dbc-offline-test.cloud.databricks.com",
-        state_dir=tmp_path / "offline",
+        default_upstream="https://dbc-proxy-test.cloud.databricks.com",
+        state_dir=tmp_path / "proxy",
         mode="mock",
-        offline=True,
     )
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         assert srv.tls is not None
         ca_bundle = str(srv.tls.ca_bundle_path)
         client = MockLlmClient(srv.url)
-        ws = "https://dbc-offline-test.cloud.databricks.com"
+        ws = "https://dbc-proxy-test.cloud.databricks.com"
+        ssl_ctx = ssl.create_default_context(cafile=ca_bundle)
+        with httpx.Client(proxy=srv.url, verify=ssl_ctx, trust_env=False) as http:
+            # 1. External non-Databricks hosts are blocked with HTTP 403
+            with pytest.raises(httpx.ProxyError):
+                http.get("https://example.com/")
+            r_http_ext = http.get("http://example.com/test")
+            assert r_http_ext.status_code == 403
+            assert r_http_ext.json()["error"] == "outbound_network_blocked"
+            assert any(b["host"] == "example.com" for b in client.blocked_outbound_calls())
 
-        # Install the process-level Python socket guard for the entire assertion block!
-        was_installed = is_guard_installed()
-        install_socket_guard()
-        try:
-            # 1. Raw non-loopback Python socket is immediately blocked!
-            with pytest.raises(ConnectionRefusedError, match="Outbound network blocked"):
-                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                try:
-                    s.connect(("93.184.216.34", 443))
-                finally:
-                    s.close()
+            # 2. Real Databricks HTTPS URLs are transparently intercepted over ephemeral TLS
+            r_oidc = http.get(f"{ws}/oidc/.well-known/oauth-authorization-server")
+            assert r_oidc.status_code == 200
+            assert r_oidc.json()["issuer"] == f"{ws}/oidc"
+            assert r_oidc.json()["token_endpoint"] == f"{ws}/oidc/v1/token"
 
-            # 2. HTTPS_PROXY blocks external non-Databricks hosts with HTTP 403!
-            ssl_ctx = ssl.create_default_context(cafile=ca_bundle)
-            with httpx.Client(proxy=srv.url, verify=ssl_ctx, trust_env=False) as http:
-                with pytest.raises(httpx.ProxyError):
-                    http.get("https://example.com/")
-                r_http_ext = http.get("http://example.com/test")
-                assert r_http_ext.status_code == 403
-                assert r_http_ext.json()["error"] == "outbound_network_blocked_in_offline_mode"
-
-                blocked = client.blocked_outbound_calls()
-                assert any(b["host"] == "example.com" for b in blocked)
-
-                # 3. Real Databricks HTTPS URLs are transparently intercepted over ephemeral TLS (zero src/ucode edits!)
-                r_models = http.get(
-                    f"{ws}/api/2.1/unity-catalog/model-services?parent=schemas/system.ai"
-                )
-                assert r_models.status_code == 200
-                assert any(
-                    "claude-sonnet-5-5" in m["name"] for m in r_models.json()["model_services"]
-                )
-
-                r_anth = http.get(f"{ws}/ai-gateway/anthropic/v1/models")
-                assert r_anth.status_code == 200
-                assert len(r_anth.json()["data"]) >= 3
-
-                r_codex = http.get(f"{ws}/ai-gateway/codex/v1/models")
-                assert r_codex.status_code == 200
-                assert any(m["multi_agent_tools_in_code_mode"] for m in r_codex.json()["models"])
-
-                # 4. In-memory per-workspace CodingAgentConfig CRUD works 100% offline
-                client.set_coding_agent_config(
-                    "dbc-offline-test.cloud.databricks.com",
-                    {"default_agent": "CODING_AGENT_CLAUDE_CODE", "spec_version": 1},
-                )
-                r_cac = http.get(f"{ws}/api/ai-gateway/v2/coding-agent-configs")
-                assert r_cac.status_code == 200
-                assert (
-                    r_cac.json()["coding_agent_configs"][0]["default_agent"]
-                    == "CODING_AGENT_CLAUDE_CODE"
-                )
-
-                # 5. Offline JSON-RPC 2.0 Streamable HTTP MCP server works 100% offline
-                client.set_mcp_tool_response(
-                    "system.ai.web_search", "web_search", "MOCK_SEARCH_RESULT_OK"
-                )
-                r_mcp_init = http.post(
-                    f"{ws}/ai-gateway/mcp-services/system.ai.web_search",
-                    json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-                )
-                assert r_mcp_init.status_code == 200
-                r_mcp_call = http.post(
-                    f"{ws}/ai-gateway/mcp-services/system.ai.web_search",
-                    json={
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "tools/call",
-                        "params": {"name": "web_search", "arguments": {"query": "databricks"}},
-                    },
-                )
-                assert r_mcp_call.status_code == 200
-                assert r_mcp_call.json()["result"]["content"][0]["text"] == "MOCK_SEARCH_RESULT_OK"
-
-                # 6. Offline OIDC M2M JWT minting + local PAT create -> SCIM 200 -> delete -> inference 401!
-                r_oidc = http.post(
-                    f"{ws}/oidc/v1/token",
-                    content=b"grant_type=client_credentials&scope=all-apis",
-                )
-                assert r_oidc.status_code == 200
-                assert r_oidc.json()["access_token"].count(".") == 2
-
-                r_pat = http.post(f"{ws}/api/2.0/token/create", json={"comment": "test"})
-                pat_val = r_pat.json()["token_value"]
-                pat_id = r_pat.json()["token_info"]["token_id"]
-                assert (
-                    http.get(
-                        f"{ws}/api/2.0/preview/scim/v2/Me",
-                        headers={"Authorization": f"Bearer {pat_val}"},
-                    ).status_code
-                    == 200
-                )
-                http.post(f"{ws}/api/2.0/token/delete", json={"token_id": pat_id})
-                assert (
-                    http.post(
-                        f"{ws}/ai-gateway/anthropic/v1/messages",
-                        headers={"Authorization": f"Bearer {pat_val}"},
-                        json={
-                            "model": "system.ai.claude-haiku-5-5",
-                            "messages": [{"role": "user", "content": "hi"}],
-                        },
-                    ).status_code
-                    == 401
-                )
-
-                # 7. Standard Python urllib also works transparently through HTTPS_PROXY + SSL_CERT_FILE
-                ssl_ctx = ssl.create_default_context(cafile=ca_bundle)
-                opener = urllib.request.build_opener(
-                    urllib.request.ProxyHandler({"https": srv.url}),
-                    urllib.request.HTTPSHandler(context=ssl_ctx),
-                )
-                with opener.open(f"{ws}/api/2.1/unity-catalog/mcp-services", timeout=5) as ur:
-                    assert ur.status == 200
-                    assert any("web_search" in m["name"] for m in json.load(ur)["mcp_services"])
-        finally:
-            if not was_installed:
-                uninstall_socket_guard()
+            r_llm = http.post(
+                f"{ws}/ai-gateway/anthropic/v1/messages",
+                json={
+                    "model": "system.ai.claude-haiku-5-5",
+                    "stream": False,
+                    "messages": [{"role": "user", "content": "say hi"}],
+                },
+            )
+            assert r_llm.status_code == 200
+            assert r_llm.json()["content"][0]["text"]
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_install_venv_sitecustomize_refuses_non_disposable_path(tmp_path, monkeypatch):
+    """Verify install_venv_sitecustomize refuses non-temp paths outside GITHUB_ACTIONS."""
+    import subprocess as sp
+
+    from scripts.mock_llm.start_loopback import install_venv_sitecustomize
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "proxy-env.json").write_text(
+        json.dumps({"HTTPS_PROXY": "http://127.0.0.1:12345"}), encoding="utf-8"
+    )
+    non_temp_dir = tmp_path / "fake-home-site-packages"
+    non_temp_dir.mkdir()
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setattr(
+        "scripts.mock_llm.start_loopback._is_disposable_path",
+        lambda _p: False,
+    )
+    monkeypatch.setattr(sp, "check_output", lambda *a, **kw: str(non_temp_dir))
+    with pytest.raises(RuntimeError, match="Refusing to install sitecustomize.py"):
+        install_venv_sitecustomize("/usr/bin/python3", state_dir)
+
+    # Explicitly allowed with allow_non_temp=True
+    installed = install_venv_sitecustomize("/usr/bin/python3", state_dir, allow_non_temp=True)
+    assert installed == non_temp_dir / "sitecustomize.py"
+    assert installed.is_file()
 
 
 def test_start_loopback_retries_windows_permission_error_and_lazy_tls(tmp_path, monkeypatch):

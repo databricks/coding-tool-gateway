@@ -742,14 +742,9 @@ jobs:
           if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
             export NPM_CONFIG_CACHE="$UG_INTEGRATION_NPM_CACHE"
           fi
-          if [ -n "${UG_MOCK_LLM_URL:-}" ]; then
-            export HTTP_PROXY="$UG_MOCK_LLM_URL" HTTPS_PROXY="$UG_MOCK_LLM_URL" ALL_PROXY="$UG_MOCK_LLM_URL"
-            export http_proxy="$UG_MOCK_LLM_URL" https_proxy="$UG_MOCK_LLM_URL"
-            export NO_PROXY="127.0.0.1,localhost,::1,pypi.org,files.pythonhosted.org,github.com,codeload.github.com,auth.openai.com,chatgpt.com,api.anthropic.com,platform.claude.com,claude.ai"
-            export no_proxy="$NO_PROXY"
-            export UG_TLS_TRUST_STORE="python"
-            export SSL_CERT_FILE="$UG_MOCK_CA_BUNDLE" REQUESTS_CA_BUNDLE="$UG_MOCK_CA_BUNDLE" CODEX_CA_CERTIFICATE="$UG_MOCK_CA_BUNDLE"
-            export NODE_EXTRA_CA_CERTS="$UG_MOCK_CA_CERT"
+          if [ -n "${UG_MOCK_LLM_STATE_DIR:-}" ] && [ -f "$UG_MOCK_LLM_STATE_DIR/proxy-env.sh" ]; then
+            # shellcheck disable=SC1091
+            source "$UG_MOCK_LLM_STATE_DIR/proxy-env.sh"
           fi
           selection=(tests/test_e2e.py)
           if [ -n "$TEST_TARGET" ]; then selection=($TEST_TARGET); elif [ -n "$TEST_KEYWORD" ]; then selection+=(-k "$TEST_KEYWORD"); fi

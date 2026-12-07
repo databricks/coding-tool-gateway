@@ -6,8 +6,10 @@ import argparse
 import json
 import os
 import platform
+import shlex
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -19,11 +21,35 @@ DEFAULT_NO_PROXY = (
 )
 
 
-def install_venv_sitecustomize(python_exe: Path | str, state_dir: Path) -> Path | None:
+def _is_disposable_path(target: Path) -> bool:
+    """Return True when target lives under a temp directory or GitHub Actions runner."""
+    if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
+        return True
+    resolved = target.resolve()
+    roots: list[Path] = [Path(tempfile.gettempdir()).resolve()]
+    for env_key in ("RUNNER_TEMP", "TEMP", "TMP", "TMPDIR"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw:
+            roots.append(Path(raw).resolve())
+    for extra in ("/tmp", "/private/tmp"):
+        p = Path(extra)
+        if p.exists():
+            roots.append(p.resolve())
+    return any(resolved == root or root in resolved.parents for root in roots)
+
+
+def install_venv_sitecustomize(
+    python_exe: Path | str,
+    state_dir: Path,
+    *,
+    allow_non_temp: bool = False,
+) -> Path | None:
     """Install a lightweight sitecustomize.py into a disposable test venv's site-packages.
 
     Restores HTTPS_PROXY + ephemeral CA env vars inside stripped-env hook subprocesses
-    (e.g., Cowork Desktop hooks) with zero changes to src/ucode/.
+    (e.g., Cowork Desktop hooks and Codex MCP proxies) with zero changes to src/ucode/.
+    Refuses to modify any Python environment outside a temp directory unless running in
+    GitHub Actions or explicitly opted in via `allow_non_temp=True`.
     """
     proxy_env_path = state_dir / "proxy-env.json"
     if not proxy_env_path.is_file():
@@ -41,6 +67,11 @@ def install_venv_sitecustomize(python_exe: Path | str, state_dir: Path) -> Path 
     purelib = Path(out)
     if not purelib.is_dir():
         return None
+    if not allow_non_temp and not _is_disposable_path(purelib):
+        raise RuntimeError(
+            f"Refusing to install sitecustomize.py into non-disposable Python path: {purelib} "
+            "(pass allow_non_temp=True or run inside GITHUB_ACTIONS / a temp venv)"
+        )
     target = purelib / "sitecustomize.py"
     code = (
         "import json, os\n"
@@ -88,8 +119,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=("mock", "passthrough"), default="mock")
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--port", type=int, default=0)
-    parser.add_argument("--offline", action="store_true")
-    parser.add_argument("--export-proxy-env", action="store_true")
     parser.add_argument(
         "--install-venv-sitecustomize",
         default="",
@@ -124,10 +153,8 @@ def main(argv: list[str] | None = None) -> int:
         args.mode,
         "--state-dir",
         str(state_dir),
+        "--eager-tls",
     ]
-    if args.offline:
-        cmd.append("--offline")
-    cmd.append("--eager-tls")
     env = dict(os.environ)
     env["PYTHONPATH"] = str(repo_root) + (
         os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
@@ -172,16 +199,16 @@ def main(argv: list[str] | None = None) -> int:
             time.sleep(0.1)
     print(f"[mock-llm] ready: {health}", flush=True)
 
-    # Persist proxy + ephemeral CA env so stripped-env hook venvs can load it via sitecustomize.py.
-    no_proxy = "127.0.0.1,localhost,::1" if args.offline else DEFAULT_NO_PROXY
+    # Single source of truth for proxy + ephemeral CA env across shell steps, Python runners,
+    # PowerShell scripts, and disposable venv sitecustomize.py.
     proxy_env: dict[str, str] = {
         "HTTP_PROXY": url,
         "HTTPS_PROXY": url,
         "ALL_PROXY": url,
         "http_proxy": url,
         "https_proxy": url,
-        "NO_PROXY": no_proxy,
-        "no_proxy": no_proxy,
+        "NO_PROXY": DEFAULT_NO_PROXY,
+        "no_proxy": DEFAULT_NO_PROXY,
         "UG_TLS_TRUST_STORE": "python",
         "UG_MOCK_LLM_URL": url,
         "UG_MOCK_LLM_MODE": args.mode,
@@ -195,6 +222,8 @@ def main(argv: list[str] | None = None) -> int:
     (state_dir / "proxy-env.json").write_text(
         json.dumps(proxy_env, indent=2) + "\n", encoding="utf-8"
     )
+    shell_lines = [f"export {k}={shlex.quote(v)}" for k, v in proxy_env.items()]
+    (state_dir / "proxy-env.sh").write_text("\n".join(shell_lines) + "\n", encoding="utf-8")
     if args.install_venv_sitecustomize:
         installed = install_venv_sitecustomize(args.install_venv_sitecustomize, state_dir)
         print(f"[mock-llm] installed venv sitecustomize: {installed}", flush=True)
@@ -211,31 +240,6 @@ def main(argv: list[str] | None = None) -> int:
                 fh.write(f"UG_MOCK_CA_BUNDLE={ca_bundle}\n")
             if ca_spki:
                 fh.write(f"UG_MOCK_CA_SPKI={ca_spki}\n")
-            if args.offline:
-                fh.write("UG_MOCK_OFFLINE=1\n")
-                fh.write("UG_MOCK_STRICT=1\n")
-            if args.export_proxy_env:
-                fh.write(f"HTTP_PROXY={url}\n")
-                fh.write(f"HTTPS_PROXY={url}\n")
-                fh.write(f"ALL_PROXY={url}\n")
-                fh.write(f"http_proxy={url}\n")
-                fh.write(f"https_proxy={url}\n")
-                fh.write("NO_PROXY=127.0.0.1,localhost,::1\n")
-                fh.write("no_proxy=127.0.0.1,localhost,::1\n")
-                fh.write("UG_TLS_TRUST_STORE=python\n")
-                if ca_bundle:
-                    fh.write(f"SSL_CERT_FILE={ca_bundle}\n")
-                    fh.write(f"REQUESTS_CA_BUNDLE={ca_bundle}\n")
-                if ca_cert:
-                    fh.write(f"NODE_EXTRA_CA_CERTS={ca_cert}\n")
-                if args.offline:
-                    fh.write("UG_MOCK_BLOCK_OUTBOUND=1\n")
-                    site_dir = repo_root / "scripts/mock_llm/offline_site"
-                    existing_pp = os.environ.get("PYTHONPATH", "")
-                    pp_parts = [str(site_dir), str(repo_root)]
-                    if existing_pp:
-                        pp_parts.append(existing_pp)
-                    fh.write(f"PYTHONPATH={os.pathsep.join(pp_parts)}\n")
     return 0
 
 
