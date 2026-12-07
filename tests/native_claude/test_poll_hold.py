@@ -21,6 +21,9 @@ from ucode.smart_routing import claude_poll_hold as hold
 TASK_OUTPUT_PATH = re.compile(r"/[^\s\"\\]+/tasks/[^\s\"\\]+\.output")
 ROUTING_ON = {"ENABLE_SMART_ROUTING_V2": "1"}
 ROUTING_OFF = {"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}
+RECORDER_DEADLINE_SECONDS = 10
+# The build outlives the recorder wait, so the poll issued after it still finds the task running.
+BUILD_SECONDS = RECORDER_DEADLINE_SECONDS + 10
 
 
 def _tool(name: str, tool_input: dict, index: int) -> dict:
@@ -40,7 +43,7 @@ def _is_tool_result(message: dict) -> bool:
 
 def _await_recorder(state_path: Path) -> bool:
     """Whether the asynchronous recorder wrote the subagent's counters within a deadline."""
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + RECORDER_DEADLINE_SECONDS
     while time.monotonic() < deadline:
         if state_path.exists() and json.loads(state_path.read_text(encoding="utf-8"))["agents"]:
             return True
@@ -86,7 +89,7 @@ def _scripted_model(
             _tool(
                 "Bash",
                 {
-                    "command": "sleep 20 && echo build step 1",
+                    "command": f"sleep {BUILD_SECONDS} && echo build step 1",
                     "description": "background build",
                     "run_in_background": True,
                 },
@@ -98,8 +101,11 @@ def _scripted_model(
         # The first running-task read has completed; its recorder entry must land before the next poll.
         recorder_checks.append(_await_recorder(state_path))
     if step <= reads:
-        path = TASK_OUTPUT_PATH.search(json.dumps(messages)).group(0)
-        return _reply(_tool("Read", {"file_path": path}, step))
+        match = TASK_OUTPUT_PATH.search(json.dumps(messages))
+        if match is None:
+            # Ending the subagent here fails the step-count assertions instead of hanging the session.
+            return _reply({"type": "text", "text": "no task output path in the transcript"})
+        return _reply(_tool("Read", {"file_path": match.group(0)}, step))
     return _reply({"type": "text", "text": "finished"})
 
 

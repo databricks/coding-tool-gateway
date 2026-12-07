@@ -532,6 +532,32 @@ def test_hold_ceiling_ends_the_hold_when_the_clock_steps_backwards(tmp_path):
     assert sum(sleeps) == hold.MAX_HOLD_SECONDS
 
 
+def test_marker_at_the_start_of_a_long_outputs_tail_is_still_task_output(tmp_path):
+    # Only the file's own start begins a line; the tail window of a longer output does not.
+    path = _task_file(tmp_path, content="x" * 300 + "[exited with code 0]\n")
+
+    assert not hold._task_done(path)
+
+
+def test_hold_ceiling_counts_time_spent_outside_the_sleeps(tmp_path, monkeypatch):
+    path = _task_file(tmp_path)
+    state_path = tmp_path / "env.poll-holds.json"
+    _seed_state(state_path, tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(path)})
+    monotonic = [0.0]
+    monkeypatch.setattr(hold.time, "monotonic", lambda: monotonic[0])
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        # Each check also spends a second outside the sleep, as a retried controls read can.
+        sleeps.append(seconds)
+        monotonic[0] += seconds + 1.0
+
+    output = hold.decide(_payload(path), now=lambda: 0.0, sleep=sleep, state_path=state_path)
+
+    assert output is None
+    assert sum(sleeps) == hold.MAX_HOLD_SECONDS / 2
+
+
 def test_turn_limit_never_denies_a_task_whose_output_grew(tmp_path):
     path = _task_file(tmp_path)
     state_path = tmp_path / "env.poll-holds.json"
@@ -821,12 +847,14 @@ def test_marker_text_in_a_running_output_keeps_the_backstop_counters(tmp_path, c
     assert f"{SESSION_ID}/{AGENT_ID}" in agents
 
 
+@pytest.mark.parametrize("output_text", ["build finished\n\n", ""], ids=["output", "no-output"])
 @pytest.mark.parametrize("trailer", TASK_TRAILERS)
-def test_backstop_never_denies_a_finished_tasks_output(tmp_path, trailer):
+def test_backstop_never_denies_a_finished_tasks_output(tmp_path, trailer, output_text):
     tasks = tmp_path / SESSION_ID / "tasks"
     tasks.mkdir(parents=True)
     finished = tasks / "bench1.output"
-    finished.write_text(f"build finished\n\n{trailer}\n", encoding="utf-8")
+    # A task that printed nothing leaves the trailer as the whole file.
+    finished.write_text(f"{output_text}{trailer}\n", encoding="utf-8")
     state_path = tmp_path / "env.poll-holds.json"
     # A prior observation of the same read, so the first-read exemption cannot pass it.
     _seed_state(
@@ -947,18 +975,7 @@ def test_task_outputs_outside_a_session_directory_are_never_held(tmp_path):
 def test_unreadable_task_output_fails_open_despite_a_prior_observation(tmp_path, monkeypatch):
     path = _task_file(tmp_path)
     state_path = tmp_path / "env.poll-holds.json"
-    stat = path.stat()
-    _seed_state(
-        state_path,
-        tasks={
-            f"{SESSION_ID}/{AGENT_ID}/bench1#-": {
-                "last_release": 0.0,
-                "last_size": stat.st_size,
-                "last_mtime": stat.st_mtime,
-                "path": str(path),
-            }
-        },
-    )
+    _seed_state(state_path, tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(path)})
     # The file is stat-able but cannot be opened, so its state is unknown.
     real_open = builtins.open
 

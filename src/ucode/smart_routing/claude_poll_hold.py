@@ -37,8 +37,9 @@ HOOK_TIMEOUT_SECONDS = 600
 MIN_HOLD_SECONDS = 60.0
 MAX_HOLD_SECONDS = 540.0
 CHECK_INTERVAL_SECONDS = 1.0
-# The ceiling counts checks rather than reading the clock, so a clock that steps
-# backwards cannot extend a hold past the hook timeout.
+# The ceiling counts checks and also reads the monotonic clock: the count cannot be
+# extended by a wall clock that steps backwards, and the monotonic deadline covers
+# per-check work, such as retried controls reads, that sleeping alone does not count.
 MAX_HOLD_TICKS = round(MAX_HOLD_SECONDS / CHECK_INTERVAL_SECONDS)
 
 IDENTICAL_DENY_THRESHOLD = 20
@@ -53,8 +54,9 @@ DENY_REASON_UNCHANGED_OUTPUT = (
 
 # The harness ends a task's output with "[killed]" for a stopped task, or with
 # "[exited with code N]" where N is "unknown" when no exit code is recorded.
-# The trailer is the output's final line: the harness writes it after a newline, and
-# nothing but whitespace follows. Text that merely contains a marker is task output.
+# The trailer is the output's final line: the harness writes it after a newline, or
+# as the whole file when the task printed nothing, and nothing but whitespace
+# follows. Text that merely contains a marker is task output.
 _TASK_DONE_MARKER = re.compile(rb"\n\[(?:killed|exited with code (?:-?\d+|unknown))\]\s*\Z")
 _TASK_DONE_BYTES = 256
 _READ_COMMANDS = frozenset({"cat", "head", "tail", "wc"})
@@ -295,8 +297,11 @@ def _task_done(path: Path) -> bool:
     cannot be opened has an unknown state, and the caller fails open.
     """
     with open(path, "rb") as handle:
-        handle.seek(max(0, path.stat().st_size - _TASK_DONE_BYTES), os.SEEK_SET)
-        return _TASK_DONE_MARKER.search(handle.read() or b"") is not None
+        offset = max(0, path.stat().st_size - _TASK_DONE_BYTES)
+        handle.seek(offset, os.SEEK_SET)
+        tail = handle.read()
+    # A read from the file's start begins a line, as if a newline preceded it.
+    return _TASK_DONE_MARKER.search(b"\n" + tail if offset == 0 else tail) is not None
 
 
 def _routing_enabled(*, strict: bool) -> bool:
@@ -481,7 +486,10 @@ def _wait(
 
     A ``None`` baseline never releases early, so the call waits the full ceiling.
     """
+    deadline = time.monotonic() + MAX_HOLD_SECONDS
     for _ in range(MAX_HOLD_TICKS):
+        if time.monotonic() >= deadline:
+            return
         if _task_done(path) or not _routing_enabled(strict=True):
             return
         current = _stat(path)

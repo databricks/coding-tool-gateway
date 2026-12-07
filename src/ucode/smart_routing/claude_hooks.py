@@ -70,7 +70,9 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
                     _routing_command_hook(
                         hold_argv,
                         timeout=claude_poll_hold.HOOK_TIMEOUT_SECONDS,
-                        status="Waiting for background task output",
+                        # Every Read and Bash call runs this hook, so the status stays
+                        # true for the common call that is not a poll and exits at once.
+                        status="Checking for a background task poll",
                     )
                 ],
             }
