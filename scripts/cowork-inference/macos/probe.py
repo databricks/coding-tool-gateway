@@ -93,9 +93,12 @@ def ui(*args, wait_until_enabled=True, timeout=45):
                 raise
             except OSError:
                 pass
-        if args != ("click", "Show sidebar") or error != "AXPress failed for Show sidebar: -25202":
+        if args != ("click", "Show sidebar") or error not in {
+            "AXPress failed for Show sidebar: -25202",
+            "Control disabled: Show sidebar",
+        }:
             raise RuntimeError(error)
-        # Expanding the sidebar can invalidate its AX element before AXPress returns.
+        # Expansion can disable or invalidate the old toggle before the native call returns.
         try:
             wait_for("Hide sidebar", enabled=True, role="AXButton", timeout=timeout)
         except ProbeStopped:

@@ -289,6 +289,14 @@ jobs:
       UG_COWORK_RELAY: ${{ matrix.source.relay }}
       # configure selects this lane's MCP service (task-fixture.json mcpService).
       UG_COWORK_MCP: true
+      # One quarantinable id per assert step; scripts/cowork_quarantine.py turns each
+      # into a steps.quarantine.outputs.<flag> continue-on-error (docs/flaky-test-quarantine.md).
+      COWORK_QUARANTINE_IDS: >-
+        inference=cowork::windows::${{ matrix.source.id }}::inference
+        file=cowork::windows::${{ matrix.source.id }}::file
+        skill=cowork::windows::${{ matrix.source.id }}::skill
+        mcp=cowork::windows::${{ matrix.source.id }}::mcp
+        routing=cowork::windows::${{ matrix.source.id }}::routing
     steps:
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -328,6 +336,18 @@ jobs:
         shell: pwsh
         run: ./scripts/cowork-inference/install-dependencies.ps1
       - *budget-setup-done
+      - *quarantine-download
+      - &cowork-quarantine-check
+        # These lanes are UI automation, not pytest, so the plugin in tests/quarantine.py
+        # never sees them; this maps their cowork:: ids onto the same artifact and exposes
+        # one output flag per check (docs/flaky-test-quarantine.md).
+        name: Check Cowork quarantine
+        id: quarantine
+        shell: bash
+        run: |
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          "$python" scripts/cowork_quarantine.py $COWORK_QUARANTINE_IDS
       - name: Configure Desktop with existing CI credentials
         shell: pwsh
         env:
@@ -345,6 +365,8 @@ jobs:
           }
       - name: Assert Cowork inference through Windows UI Automation
         id: cowork-inference
+        # A quarantined check still runs (evidence uploads) but cannot fail the job.
+        continue-on-error: ${{ steps.quarantine.outputs.inference == 'true' }}
         shell: pwsh
         env:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
@@ -362,6 +384,7 @@ jobs:
             }
           }
       - name: Assert Cowork file read
+        continue-on-error: ${{ steps.quarantine.outputs.file == 'true' }}
         timeout-minutes: 10
         shell: pwsh
         env:
@@ -381,6 +404,7 @@ jobs:
           }
       - name: Assert Cowork skill execution
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' }}
+        continue-on-error: ${{ steps.quarantine.outputs.skill == 'true' }}
         timeout-minutes: 10
         shell: pwsh
         env:
@@ -400,6 +424,7 @@ jobs:
           }
       - name: Assert Cowork MCP web search
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' }}
+        continue-on-error: ${{ steps.quarantine.outputs.mcp == 'true' }}
         timeout-minutes: 10
         shell: pwsh
         env:
@@ -420,6 +445,7 @@ jobs:
           }
       - name: Assert Cowork Smart Routing on then off
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' }}
+        continue-on-error: ${{ steps.quarantine.outputs.routing == 'true' }}
         timeout-minutes: 20
         shell: pwsh
         env:
@@ -530,6 +556,17 @@ jobs:
       UG_COWORK_RELAY: ${{ matrix.source.relay }}
       # configure selects this lane's MCP service (task-fixture.json mcpService).
       UG_COWORK_MCP: true
+      # One quarantinable id per check, as the Windows job maps its per-source
+      # checks; scripts/cowork_quarantine.py turns each into a
+      # steps.quarantine.outputs.<flag> continue-on-error (docs/flaky-test-quarantine.md).
+      # The file id covers the inference step too: the folded-in file check is
+      # that step's run work, as the pre-consolidation file legs were.
+      COWORK_QUARANTINE_IDS: >-
+        file=cowork::macos::${{ matrix.source.id }}::file
+        skill=cowork::macos::${{ matrix.source.id }}::skill
+        mcp=cowork::macos::${{ matrix.source.id }}::mcp
+        routing-on=cowork::macos::${{ matrix.source.id }}::routing-on
+        routing-off=cowork::macos::${{ matrix.source.id }}::routing-off
     steps:
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -665,10 +702,14 @@ jobs:
           COWORK_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-cache.outputs.cache-hit }}
         run: bash scripts/cowork-inference/macos/install-dependencies.sh
       - *budget-setup-done
+      - *quarantine-download
+      - *cowork-quarantine-check
       - name: Configure and assert Cowork inference through macOS Accessibility
         id: cowork-inference
         # Onboarding and the file check share one owned Desktop session; the
         # combined journey needs the 38-minute ceiling.
+        # A quarantined check still runs (evidence uploads) but cannot fail the job.
+        continue-on-error: ${{ steps.quarantine.outputs.file == 'true' }}
         timeout-minutes: 38
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -682,6 +723,7 @@ jobs:
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability inference-file
       - name: Assert Cowork file read
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'file') }}
+        continue-on-error: ${{ steps.quarantine.outputs.file == 'true' }}
         timeout-minutes: 19
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
@@ -691,6 +733,7 @@ jobs:
           "$UG_COWORK_PYTHON" -c 'import json, pathlib; p = pathlib.Path("${{ runner.temp }}/macos-cowork-evidence/file/result.json"); assert p.exists() and json.loads(p.read_text()).get("responseAsserted") is True, "Cowork file check failed; see evidence"'
       - name: Assert Cowork skill execution
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'skill') }}
+        continue-on-error: ${{ steps.quarantine.outputs.skill == 'true' }}
         timeout-minutes: 19
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -704,6 +747,7 @@ jobs:
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability skill
       - name: Assert Cowork global Smart Routing on
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'routing-on') }}
+        continue-on-error: ${{ steps.quarantine.outputs.routing-on == 'true' }}
         timeout-minutes: 38
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -718,6 +762,7 @@ jobs:
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-on
       - name: Assert Cowork global Smart Routing off
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'routing-off') }}
+        continue-on-error: ${{ steps.quarantine.outputs.routing-off == 'true' }}
         timeout-minutes: 38
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -735,6 +780,7 @@ jobs:
       - name: Assert Cowork MCP web search
         # The restore step below cleans the applied policy once Desktop has exited.
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'mcp') }}
+        continue-on-error: ${{ steps.quarantine.outputs.mcp == 'true' }}
         timeout-minutes: 19
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -839,6 +885,9 @@ jobs:
       # configure selects this lane's MCP service (task-fixture.json mcpService).
       UG_COWORK_MCP: true
       UG_COWORK_TASK: ${{ matrix.check.task }}
+      # One quarantinable id per matrix leg; scripts/cowork_quarantine.py exposes it as
+      # steps.quarantine.outputs.quarantined for both assert steps (docs/flaky-test-quarantine.md).
+      COWORK_QUARANTINE_IDS: quarantined=cowork::staging::anthropic::${{ matrix.check.id }}
     steps:
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -977,6 +1026,8 @@ jobs:
           $mint = Join-Path $env:GITHUB_WORKSPACE 'scripts/cowork-inference/bearer-token.py'
           "DATABRICKS_BEARER_COMMAND=`"$python`" `"$mint`"" | Add-Content $env:GITHUB_ENV
       - *budget-setup-done
+      - *quarantine-download
+      - *cowork-quarantine-check
       - name: Inspect staging provider rate limits
         if: ${{ !cancelled() }}
         continue-on-error: true
@@ -1001,6 +1052,8 @@ jobs:
       - name: Assert Cowork inference through Windows UI Automation
         id: desktop-inference
         if: ${{ !cancelled() && steps.desktop-configure.outcome == 'success' }}
+        # A quarantined check still runs (evidence uploads) but cannot fail the job.
+        continue-on-error: ${{ steps.quarantine.outputs.quarantined == 'true' }}
         timeout-minutes: 15
         shell: pwsh
         run: |
@@ -1019,6 +1072,7 @@ jobs:
           }
       - name: Assert Cowork ${{ matrix.check.task_name }}
         if: ${{ !cancelled() && steps.desktop-inference.outcome == 'success' }}
+        continue-on-error: ${{ steps.quarantine.outputs.quarantined == 'true' }}
         timeout-minutes: 10
         shell: pwsh
         run: |

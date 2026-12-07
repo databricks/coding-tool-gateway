@@ -433,3 +433,65 @@ def test_real_conftests_load_the_plugin():
     for path in ("tests/integration/conftest.py", "tests/e2e_cuj/conftest.py"):
         assert 'import_plugin("tests.quarantine")' in (REPO_ROOT / path).read_text()
     assert "tests.quarantine" in (REPO_ROOT / "conftest.py").read_text()
+
+
+# --- Cowork desktop lanes: the script that replaces the pytest plugin -----------------------
+
+
+def _cowork_output(monkeypatch, tmp_path, listing, event="push"):
+    """Run the Cowork flag script against one quarantine listing; return its GITHUB_OUTPUT."""
+    quarantine_dir = tmp_path / "quarantine"
+    quarantine_dir.mkdir(exist_ok=True)
+    listing_file = quarantine_dir / "quarantine.json"
+    if listing is None:
+        listing_file.unlink(missing_ok=True)
+    else:
+        listing_file.write_text(listing)
+    output = tmp_path / "github-output"
+    output.write_text("")
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    result = subprocess.run(
+        [sys.executable, "scripts/cowork_quarantine.py",
+         "inference=cowork::windows::databricks::inference",
+         "file=cowork::windows::databricks::file"],
+        capture_output=True, text=True, cwd=REPO_ROOT, env=_base_env(), check=False,
+    )  # fmt: skip
+    assert result.returncode == 0, result.stderr
+    return result.stdout, output.read_text()
+
+
+def test_cowork_script_flags_only_quarantined_checks(monkeypatch, tmp_path):
+    listing = json.dumps(
+        {
+            "tests": [
+                {"test_id": "cowork::windows::databricks::inference", "reason": "2/10 failed"},
+                {"test_id": "cowork::windows::databricks::file", "reason": ""},
+            ]
+        }
+    )
+    stdout, outputs = _cowork_output(monkeypatch, tmp_path, listing)
+    assert stdout == (
+        "::warning::Cowork check quarantined: cowork::windows::databricks::inference (2/10 failed)\n"
+        "::warning::Cowork check quarantined: cowork::windows::databricks::file "
+        "(no reason recorded)\n"
+    )
+    assert outputs == "inference=true\nfile=true\n"
+
+
+def test_cowork_script_fails_open_without_the_quarantined_ids(monkeypatch, tmp_path):
+    listing = json.dumps({"tests": [{"test_id": "cowork::macos::databricks::skill"}]})
+    for source in (listing, "{not json", None):
+        _, outputs = _cowork_output(monkeypatch, tmp_path, source)
+        assert outputs == "inference=false\nfile=false\n"
+
+
+def test_cowork_script_keeps_scheduled_runs_blocking(monkeypatch, tmp_path):
+    # The hourly schedule is the recovery lane: its red builds tell the automation when
+    # to un-quarantine, so a quarantined check must stay able to fail it.
+    listing = json.dumps(
+        {"tests": [{"test_id": "cowork::windows::databricks::inference", "reason": "2/10 failed"}]}
+    )
+    _, outputs = _cowork_output(monkeypatch, tmp_path, listing, event="schedule")
+    assert outputs == "inference=false\nfile=false\n"
