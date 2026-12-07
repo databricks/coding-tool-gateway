@@ -144,27 +144,32 @@ class TestMacOSInstallRenderer:
         with pytest.raises(DaemonConfigError, match="absolute"):
             build_writer_launchdaemon_plist(python_executable="python3")
 
-    def test_agent_plist_scopes_to_aqua_session_and_isolated_python(self):
+    def test_agent_plist_scopes_to_aqua_session_and_defaults_to_standby_watch(self):
         raw = build_agent_launchagent_plist(
             python_executable="/usr/local/unity-gateway/tools/unity-gateway/bin/python",
-            interactive=True,
         )
         doc = plistlib.loads(raw)
         assert doc["Label"] == MACOS_AGENT_LABEL
         assert doc["LimitLoadToSessionType"] == "Aqua"
         assert "-I" in doc["ProgramArguments"]
-        assert "--interactive" in doc["ProgramArguments"]
+        assert "--watch-desktop" in doc["ProgramArguments"]
+        assert "--interactive" not in doc["ProgramArguments"]
         assert doc["KeepAlive"] == {"SuccessfulExit": False}
         assert "/opt/homebrew/bin" in doc["EnvironmentVariables"]["PATH"]
 
     def test_prelogin_baselines_contain_no_secrets_and_valid_formats(self):
         baselines = build_prelogin_baselines()
         claude_code = json.loads(baselines["claude_code_managed_settings.json"].decode("utf-8"))
-        assert claude_code == {"allowedProviders": []}
+        assert claude_code == {
+            "apiKeyHelper": "/usr/bin/false",
+            "forceLoginMethod": "console",
+            "env": {"ANTHROPIC_BASE_URL": "https://prelogin.invalid"},
+        }
         desktop = plistlib.loads(baselines["claude_desktop.plist"])
         assert desktop["deploymentMode"] == "3p"
         assert desktop["inferenceProvider"] == "gateway"
         assert desktop["inferenceGatewayBaseUrl"] == "https://prelogin.invalid"
+        assert desktop["ugManaged"] is True
         codex_text = baselines["codex_requirements.toml"].decode("utf-8")
         assert 'model_provider = "unity-gateway"' in codex_text
 

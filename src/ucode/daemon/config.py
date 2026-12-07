@@ -1,9 +1,9 @@
 """Admin-owned configuration loader for the Unity Gateway writer daemon.
 
-The daemon never takes its workspace URL, allowed agents, or policy paths from
-IPC callers or environment variables. It reads a single root-owned JSON file
-whose full ancestor path is verified to be non-symlinked and non-writable by
-group/other users.
+The daemon never takes its workspace URL, allowed agents, TTL, or policy paths
+from IPC callers or environment variables. It reads a single root-owned JSON
+file whose full ancestor path is verified to be non-symlinked and non-writable
+by group/other users.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 _HOSTNAME_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
 )
+_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$")
 
 
 def _default_config_path() -> Path:
@@ -47,9 +48,21 @@ DEFAULT_SOCKET_PATH = _default_socket_path()
 DEFAULT_STATE_PATH = _default_state_path()
 
 ALLOWED_MANAGED_AGENTS = frozenset({"claude", "codex"})
+DEFAULT_GATED_DESKTOP_APPS: tuple[str, ...] = (
+    "com.anthropic.claudefordesktop",
+    "com.openai.codex",
+    "com.openai.chat",
+)
+
 MIN_REFRESH_INTERVAL_SECONDS = 300
 MAX_REFRESH_INTERVAL_SECONDS = 86_400
 DEFAULT_REFRESH_INTERVAL_SECONDS = 14_400
+
+# Periodic session expiry (0 disables expiry; positive values enforce re-auth + resync).
+MIN_SESSION_TTL_SECONDS = 60
+MAX_SESSION_TTL_SECONDS = 30 * 86_400
+DEFAULT_SESSION_TTL_SECONDS = 86_400  # 24 hours
+
 MAX_CONFIG_BYTES = 64 * 1024
 
 _ALLOWED_CONFIG_KEYS = frozenset(
@@ -61,6 +74,8 @@ _ALLOWED_CONFIG_KEYS = frozenset(
         "socket_path",
         "state_path",
         "refresh_interval_seconds",
+        "session_ttl_seconds",
+        "desktop_apps",
         "allowed_client_uids",
         "desktop_plist_path",
     }
@@ -82,8 +97,31 @@ class DaemonConfig:
     socket_path: Path = DEFAULT_SOCKET_PATH
     state_path: Path = DEFAULT_STATE_PATH
     refresh_interval_seconds: int = DEFAULT_REFRESH_INTERVAL_SECONDS
+    session_ttl_seconds: int = DEFAULT_SESSION_TTL_SECONDS
+    desktop_apps: tuple[str, ...] = DEFAULT_GATED_DESKTOP_APPS
     allowed_client_uids: tuple[int, ...] | None = None
     desktop_plist_path: Path | None = None
+
+
+def validate_bundle_id(raw: object) -> str:
+    """Validate a macOS reverse-DNS bundle identifier (no quotes or shell/AppleScript chars)."""
+    if not isinstance(raw, str) or not _BUNDLE_ID_RE.match(raw.strip()):
+        raise DaemonConfigError(f"Invalid desktop app bundle ID: {raw!r}")
+    return raw.strip()
+
+
+def validate_session_ttl(raw: object) -> int:
+    """Validate ``session_ttl_seconds`` (0 disables expiry; else 60..2592000 seconds)."""
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise DaemonConfigError("Config 'session_ttl_seconds' must be an integer.")
+    if raw == 0:
+        return 0
+    if not (MIN_SESSION_TTL_SECONDS <= raw <= MAX_SESSION_TTL_SECONDS):
+        raise DaemonConfigError(
+            f"Config 'session_ttl_seconds' must be 0 or between "
+            f"{MIN_SESSION_TTL_SECONDS} and {MAX_SESSION_TTL_SECONDS}."
+        )
+    return raw
 
 
 def validate_workspace_url(raw: object) -> str:
@@ -128,7 +166,6 @@ def verify_secure_path(
     if not path.is_absolute():
         raise DaemonConfigError(f"Path must be absolute: {path}")
 
-    # Walk from filesystem root (or stop_at) down to target so every component is checked.
     parts: list[Path] = []
     cur = path
     while True:
@@ -153,7 +190,6 @@ def verify_secure_path(
 
         if stat.S_ISLNK(st.st_mode):
             if not is_target and component in allow_symlink_ancestors:
-                # Resolve the approved OS alias (e.g. /etc -> /private/etc) and inspect target dir.
                 try:
                     st = os.stat(component)
                 except OSError as exc:
@@ -185,7 +221,6 @@ def verify_secure_path(
     return last_st
 
 
-# Well-known OS top-level system aliases (resolved and re-verified on target).
 def _system_symlink_ancestors() -> frozenset[Path]:
     if sys.platform == "darwin":
         return frozenset({Path("/etc"), Path("/var"), Path("/tmp")})
@@ -296,6 +331,21 @@ def load_daemon_config(
             f"{MIN_REFRESH_INTERVAL_SECONDS} and {MAX_REFRESH_INTERVAL_SECONDS}."
         )
 
+    session_ttl = validate_session_ttl(data.get("session_ttl_seconds", DEFAULT_SESSION_TTL_SECONDS))
+
+    raw_desktop_apps = data.get("desktop_apps")
+    if raw_desktop_apps is None:
+        desktop_apps = DEFAULT_GATED_DESKTOP_APPS
+    elif isinstance(raw_desktop_apps, list):
+        validated_apps: list[str] = []
+        for entry in raw_desktop_apps:
+            bid = validate_bundle_id(entry)
+            if bid not in validated_apps:
+                validated_apps.append(bid)
+        desktop_apps = tuple(validated_apps)
+    else:
+        raise DaemonConfigError("Config 'desktop_apps' must be a list of bundle IDs.")
+
     raw_uids = data.get("allowed_client_uids")
     allowed_client_uids: tuple[int, ...] | None = None
     if raw_uids is not None:
@@ -322,6 +372,8 @@ def load_daemon_config(
         socket_path=socket_path,
         state_path=state_path,
         refresh_interval_seconds=refresh_interval,
+        session_ttl_seconds=session_ttl,
+        desktop_apps=desktop_apps,
         allowed_client_uids=allowed_client_uids,
         desktop_plist_path=desktop_plist_path,
     )

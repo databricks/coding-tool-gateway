@@ -59,12 +59,11 @@ def default_user_token_provider(workspace: str, allow_interactive: bool) -> str 
     """Fetch a short-lived user OAuth access token from the shared Databricks CLI cache.
 
     Calls ``databricks._get_databricks_token_for_profile`` directly with
-    ``profile=None`` and ``untimed=True`` so:
-    - No M2M/SP profile from ``~/.databrickscfg`` is selected automatically.
-    - Silent ticks pass ``allow_reauth=False, browser_login=False`` (never spawns
-      ``databricks auth login --no-browser``).
-    - The bearer token is never passed to ``metrics.bind()``.
+    ``profile=None`` and ``untimed=True`` while temporarily scrubbing ``DATABRICKS_*``
+    in ``os.environ`` (and restoring them on exit so in-process callers such as
+    ``ug claude`` keep their caller environment intact).
     """
+    saved_env = {k: v for k, v in os.environ.items() if k.startswith("DATABRICKS_")}
     scrub_user_auth_overrides()
     try:
         token = databricks._get_databricks_token_for_profile(
@@ -82,6 +81,9 @@ def default_user_token_provider(workspace: str, allow_interactive: bool) -> str 
             type(exc).__name__,
         )
         return None
+    finally:
+        for k, v in saved_env.items():
+            os.environ[k] = v
     return token if isinstance(token, str) and token.strip() else None
 
 
@@ -276,6 +278,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Print sanitized daemon status and exit.",
     )
+    parser.add_argument(
+        "--watch-desktop",
+        action="store_true",
+        help="Standby mode (inactive at OS login): intercept gated Desktop app launches "
+        "when unconfigured or expired, prompt Databricks login, refresh, and relaunch.",
+    )
     args = parser.parse_args(argv)
 
     base_client = DaemonClient()
@@ -295,9 +303,31 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(
             f"status={resp.status} workspace={resp.workspace} "
-            f"user={resp.user or '-'} update_time={resp.update_time or '-'}"
+            f"user={resp.user or '-'} update_time={resp.update_time or '-'} "
+            f"expires_at={resp.expires_at or '-'}"
         )
         return 0 if resp.ok else 1
+
+    if args.watch_desktop:
+        from ucode.daemon.desktop_gate import DesktopLaunchGate
+
+        try:
+            cfg = load_daemon_config(args.config)
+        except DaemonConfigError as exc:
+            print(f"ug-signin-agent: {exc}", file=sys.stderr)
+            return 2
+
+        stop_event = threading.Event()
+
+        def _handle_watch_signal(_signum: int, _frame: object) -> None:
+            stop_event.set()
+
+        signal.signal(signal.SIGTERM, _handle_watch_signal)
+        signal.signal(signal.SIGINT, _handle_watch_signal)
+
+        gate = DesktopLaunchGate(cfg, client)
+        gate.run_forever(stop_event=stop_event)
+        return 0
 
     agent = UserSignInAgent(
         workspace,

@@ -18,10 +18,14 @@ from pathlib import Path
 from ucode import managed_files
 from ucode.daemon.config import (
     ALLOWED_MANAGED_AGENTS,
+    DEFAULT_GATED_DESKTOP_APPS,
     DEFAULT_REFRESH_INTERVAL_SECONDS,
+    DEFAULT_SESSION_TTL_SECONDS,
     MAX_REFRESH_INTERVAL_SECONDS,
     MIN_REFRESH_INTERVAL_SECONDS,
     DaemonConfigError,
+    validate_bundle_id,
+    validate_session_ttl,
     validate_workspace_url,
 )
 
@@ -112,6 +116,9 @@ def build_daemon_config_dict(
     expected_user: str | None = None,
     bind_first_user: bool = False,
     refresh_interval_seconds: int = DEFAULT_REFRESH_INTERVAL_SECONDS,
+    session_ttl_seconds: int = DEFAULT_SESSION_TTL_SECONDS,
+    desktop_apps: list[str] | None = None,
+    desktop_plist_path: Path | None = None,
     socket_path: Path = MACOS_SOCKET_PATH,
     state_path: Path = MACOS_STATE_PATH,
 ) -> dict[str, object]:
@@ -141,6 +148,18 @@ def build_daemon_config_dict(
             f"and {MAX_REFRESH_INTERVAL_SECONDS}."
         )
 
+    clean_ttl = validate_session_ttl(session_ttl_seconds)
+    if desktop_apps is None:
+        clean_desktop_apps = list(DEFAULT_GATED_DESKTOP_APPS)
+    else:
+        clean_desktop_apps = []
+        for entry in desktop_apps:
+            if not entry.strip():
+                continue
+            bid = validate_bundle_id(entry)
+            if bid not in clean_desktop_apps:
+                clean_desktop_apps.append(bid)
+
     doc: dict[str, object] = {
         "workspace": clean_ws,
         "agents": selected,
@@ -148,12 +167,18 @@ def build_daemon_config_dict(
         "socket_path": str(socket_path),
         "state_path": str(state_path),
         "refresh_interval_seconds": refresh_interval_seconds,
+        "session_ttl_seconds": clean_ttl,
+        "desktop_apps": clean_desktop_apps,
     }
     if expected_user is not None and expected_user.strip():
         clean_user = expected_user.strip().lower()
         if "@" not in clean_user or any(ch.isspace() for ch in clean_user):
             raise DaemonConfigError("expected_user must be a valid email address.")
         doc["expected_user"] = clean_user
+    if desktop_plist_path is not None:
+        if not desktop_plist_path.is_absolute():
+            raise DaemonConfigError("desktop_plist_path must be absolute.")
+        doc["desktop_plist_path"] = str(desktop_plist_path)
     return doc
 
 
@@ -198,9 +223,15 @@ def build_agent_launchagent_plist(
     *,
     python_executable: str,
     config_path: Path = MACOS_DAEMON_CONFIG_PATH,
-    interactive: bool = True,
+    watch_desktop: bool = True,
+    interactive: bool = False,
 ) -> bytes:
-    """Render ``com.databricks.ugagent.plist`` running in each logged-in user's Aqua session."""
+    """Render ``com.databricks.ugagent.plist`` running in each logged-in user's Aqua session.
+
+    Defaults to ``--watch-desktop`` standby mode: completely inactive at macOS login
+    (no login prompt at startup), intercepting Desktop AI app launches only when the
+    user opens Claude Desktop or Codex Desktop while unconfigured or expired.
+    """
     py = _validate_abs_executable(python_executable)
     if not config_path.is_absolute():
         raise DaemonConfigError("config_path must be absolute.")
@@ -212,7 +243,9 @@ def build_agent_launchagent_plist(
         "--config",
         str(config_path),
     ]
-    if interactive:
+    if watch_desktop:
+        argv.append("--watch-desktop")
+    elif interactive:
         argv.append("--interactive")
     payload = {
         "Label": MACOS_AGENT_LABEL,
@@ -230,8 +263,21 @@ def build_agent_launchagent_plist(
 
 
 def build_prelogin_baselines() -> dict[str, bytes]:
-    """Return secret-free pre-login baseline payloads for fresh managed Macs."""
-    claude_code = (json.dumps({"allowedProviders": []}, indent=2, sort_keys=True) + "\n").encode()
+    """Return real, enforcing secret-free pre-login deny baselines for fresh managed Macs."""
+    claude_code = (
+        json.dumps(
+            {
+                "apiKeyHelper": "/usr/bin/false",
+                "forceLoginMethod": "console",
+                "env": {
+                    "ANTHROPIC_BASE_URL": MACOS_PRELOGIN_PLACEHOLDER_URL,
+                },
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    ).encode()
     codex_req = (
         'model_provider = "unity-gateway"\n'
         "\n"
@@ -244,6 +290,7 @@ def build_prelogin_baselines() -> dict[str, bytes]:
             "deploymentMode": "3p",
             "inferenceProvider": "gateway",
             "inferenceGatewayBaseUrl": MACOS_PRELOGIN_PLACEHOLDER_URL,
+            "ugManaged": True,
         },
         fmt=plistlib.FMT_XML,
         sort_keys=True,
@@ -282,6 +329,18 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=DEFAULT_REFRESH_INTERVAL_SECONDS,
     )
+    parser.add_argument(
+        "--session-ttl",
+        type=int,
+        default=DEFAULT_SESSION_TTL_SECONDS,
+        help="Session expiry TTL in seconds (0 disables periodic expiry; default 86400).",
+    )
+    parser.add_argument(
+        "--desktop-plist-path",
+        type=Path,
+        default=None,
+        help="Optional pre-provisioned Claude Desktop managed plist path for in-place updates.",
+    )
     parser.add_argument("--config-path", type=Path, default=MACOS_DAEMON_CONFIG_PATH)
     args = parser.parse_args(argv)
 
@@ -309,6 +368,8 @@ def main(argv: list[str] | None = None) -> int:
             expected_user=args.expected_user or None,
             bind_first_user=_parse_bool(args.bind_first_user),
             refresh_interval_seconds=args.refresh_interval,
+            session_ttl_seconds=args.session_ttl,
+            desktop_plist_path=args.desktop_plist_path,
         )
         writer_plist = build_writer_launchdaemon_plist(
             python_executable=args.python_executable,

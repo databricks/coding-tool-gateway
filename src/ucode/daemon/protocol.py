@@ -71,6 +71,8 @@ class DaemonResponse:
     update_time: str | None = None
     changed: bool | None = None
     last_refresh_at: str | None = None
+    expires_at: str | None = None
+    expired: bool | None = None
     protocol_version: int = PROTOCOL_VERSION
 
     def to_wire_bytes(self) -> bytes:
@@ -91,6 +93,10 @@ class DaemonResponse:
             payload["changed"] = self.changed
         if self.last_refresh_at is not None:
             payload["last_refresh_at"] = self.last_refresh_at
+        if self.expires_at is not None:
+            payload["expires_at"] = self.expires_at
+        if self.expired is not None:
+            payload["expired"] = self.expired
         encoded = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
         if len(encoded) > MAX_MESSAGE_BYTES:
             raise DaemonProtocolError("IPC response exceeds maximum allowed size.")
@@ -121,17 +127,21 @@ class DaemonResponse:
         update_time = obj.get("update_time")
         changed = obj.get("changed")
         last_refresh_at = obj.get("last_refresh_at")
+        expires_at = obj.get("expires_at")
+        expired = obj.get("expired")
         for field_name, val in (
             ("error", error),
             ("workspace", workspace),
             ("user", user),
             ("update_time", update_time),
             ("last_refresh_at", last_refresh_at),
+            ("expires_at", expires_at),
         ):
             if val is not None and not isinstance(val, str):
                 raise DaemonProtocolError(f"IPC response field '{field_name}' must be a string.")
-        if changed is not None and not isinstance(changed, bool):
-            raise DaemonProtocolError("IPC response field 'changed' must be a boolean.")
+        for field_name, val in (("changed", changed), ("expired", expired)):
+            if val is not None and not isinstance(val, bool):
+                raise DaemonProtocolError(f"IPC response field '{field_name}' must be a boolean.")
         return cls(
             ok=ok,
             status=status,
@@ -141,6 +151,8 @@ class DaemonResponse:
             update_time=update_time,
             changed=changed,
             last_refresh_at=last_refresh_at,
+            expires_at=expires_at,
+            expired=expired,
             protocol_version=protocol_version,
         )
 

@@ -6,11 +6,14 @@
 #   1. Shared Unity Gateway (`ug`) + Databricks CLI under /usr/local/unity-gateway
 #   2. Non-login service account `_ugwriter` (disabled password, /usr/bin/false)
 #      with narrow directory ACLs on all managed policy dirs (including nested
-#      Claude Code `ucode-plugins` subdirectories)
+#      Claude Code `ucode-plugins` subdirectories) and optional single-file ACL
+#      on `/Library/Managed Preferences/com.anthropic.claudefordesktop.plist`
 #   3. Root-only `/private/etc/unitygateway-daemon/daemon.json` (NO _ugwriter ACL)
-#   4. LaunchDaemon `com.databricks.ugwriter` (privileged config writer)
-#   5. LaunchAgent  `com.databricks.ugagent`  (per-user OAuth sign-in & refresh)
-#   6. Secret-free pre-login baselines for Claude Code and Codex (zero SP secrets!)
+#   4. LaunchDaemon `com.databricks.ugwriter` (privileged config writer + TTL expiry)
+#   5. LaunchAgent  `com.databricks.ugagent`  (inactive at OS login; intercepts
+#      Claude Desktop / Codex Desktop launches when unconfigured or expired)
+#   6. Secret-free pre-login deny baselines + `/etc/zshrc` & `/etc/bashrc` aliases
+#      so `claude` / `codex` lazily trigger Databricks login + elevated configure
 #
 # Jamf Pro parameters ($1-$3 are reserved by Jamf):
 #   $4  Databricks workspace URL (REQUIRED), e.g. https://dbc-xxxx.cloud.databricks.com
@@ -18,13 +21,14 @@
 #   $6  Optional expected Databricks user email (default: blank = any workspace user)
 #   $7  Optional pinned unity-gateway git ref / tag / commit SHA (default: main)
 #   $8  Optional bind_first_user ("true" or "false", default: false)
+#   $9  Optional session_ttl_seconds (default: 86400 = 24h; 0 disables expiry; min 60)
 #
 # Supply-chain note: for production rollouts, pre-install `uv`, `databricks` CLI,
 # and Command Line Tools via your organization's signed Jamf .pkg policies (this
 # script skips downloading any tool already present in /usr/local/bin) and pin $7
 # to a reviewed release tag or commit SHA.
 #
-# Idempotent: safe to re-run from Jamf to update the workspace URL or upgrade ug.
+# Idempotent: safe to re-run from Jamf to update the workspace URL, TTL, or ug.
 # Contains ZERO Service Principal secrets.
 
 set -euo pipefail
@@ -44,9 +48,11 @@ EXPECTED_USER="${6:-}"
 UG_REF="${7:-main}"
 [ -z "${UG_REF}" ] && UG_REF="main"
 BIND_FIRST_USER="${8:-false}"
+SESSION_TTL="${9:-86400}"
+[ -z "${SESSION_TTL}" ] && SESSION_TTL="86400"
 
 if [ -z "${WORKSPACE}" ]; then
-  echo "Usage: macos-daemon-install.sh '' '' '' <https://workspace-url> [agents] [expected_user] [ug_ref] [bind_first_user]" >&2
+  echo "Usage: macos-daemon-install.sh '' '' '' <https://workspace-url> [agents] [expected_user] [ug_ref] [bind_first_user] [session_ttl_seconds]" >&2
   exit 2
 fi
 
@@ -66,6 +72,11 @@ if [[ ! "${UG_REF}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || [[ "${UG_REF}" == *".
   stop "Invalid unity-gateway git ref in Parameter 7: ${UG_REF}"
 fi
 
+# Validate session TTL is a non-negative integer.
+if [[ ! "${SESSION_TTL}" =~ ^[0-9]+$ ]]; then
+  stop "Invalid session_ttl_seconds in Parameter 9: ${SESSION_TTL}"
+fi
+
 PREFIX="/usr/local/unity-gateway"
 UG_REPO="https://github.com/databricks/unity-gateway"
 UV_URL="https://astral.sh/uv/install.sh"
@@ -83,6 +94,8 @@ DAEMON_CONFIG_FILE="${DAEMON_CONFIG_DIR}/daemon.json"
 LOG_DIR="/Library/Logs/UnityGateway"
 CLAUDE_DIR="/Library/Application Support/ClaudeCode"
 CODEX_DIR="/private/etc/codex"
+MANAGED_PREFS_DIR="/Library/Managed Preferences"
+DESKTOP_PLIST="${MANAGED_PREFS_DIR}/com.anthropic.claudefordesktop.plist"
 
 # 1. Install shared uv, unity-gateway, and Databricks CLI under root-owned paths.
 #    Pre-stage uv, databricks, and Command Line Tools via signed Jamf packages to
@@ -154,11 +167,34 @@ create_service_account() {
 
 create_service_account
 
-# 3. Render validated daemon.json, plists, baselines, and canonical policy_dirs.txt.
+# 3. Check whether we can safely adopt Claude Desktop's managed plist (never overwrite a
+#    competing non-UG MDM profile, and never grant a directory ACL on Managed Preferences).
+DESKTOP_PLIST_ARG=()
+refuse_symlink "${MANAGED_PREFS_DIR}"
+if [ -L "${DESKTOP_PLIST}" ]; then
+  echo "Notice: refusing symlink at ${DESKTOP_PLIST}; leaving Claude Desktop policy untouched." >&2
+elif [ ! -e "${DESKTOP_PLIST}" ]; then
+  DESKTOP_PLIST_ARG=(--desktop-plist-path "${DESKTOP_PLIST}")
+elif [ -f "${DESKTOP_PLIST}" ]; then
+  ug_managed="$(/usr/bin/plutil -extract ugManaged raw -o - "${DESKTOP_PLIST}" 2>/dev/null || true)"
+  existing_url="$(/usr/bin/plutil -extract inferenceGatewayBaseUrl raw -o - "${DESKTOP_PLIST}" 2>/dev/null || true)"
+  existing_helper="$(/usr/bin/plutil -extract inferenceCredentialHelper raw -o - "${DESKTOP_PLIST}" 2>/dev/null || true)"
+  if [ "${ug_managed}" = "true" ] || [ "${ug_managed}" = "1" ] \
+     || [ "${existing_url}" = "https://prelogin.invalid" ] \
+     || [[ "${existing_helper}" == *"unity-gateway"* ]] \
+     || [[ "${existing_helper}" == *"UnityGateway"* ]]; then
+    DESKTOP_PLIST_ARG=(--desktop-plist-path "${DESKTOP_PLIST}")
+  else
+    echo "Notice: leaving existing non-UG Claude Desktop policy untouched at ${DESKTOP_PLIST}." >&2
+  fi
+fi
+
+# 4. Render validated daemon.json, plists, baselines, and canonical policy_dirs.txt.
 TMP_STAGE="$(/usr/bin/mktemp -d /private/tmp/ug-daemon-stage.XXXXXX)"
 trap 'rm -rf "${TMP_STAGE}"' EXIT
 chmod 0700 "${TMP_STAGE}"
 
+# Bash 3.2 (macOS stock /bin/bash) throws "unbound variable" on "${empty_array[@]}" under set -u.
 "${UG_PYTHON}" -I -m ucode.daemon.macos_install \
   --out-dir "${TMP_STAGE}" \
   --workspace "${WORKSPACE}" \
@@ -166,9 +202,11 @@ chmod 0700 "${TMP_STAGE}"
   --agents "${AGENTS}" \
   --expected-user "${EXPECTED_USER}" \
   --bind-first-user "${BIND_FIRST_USER}" \
-  --config-path "${DAEMON_CONFIG_FILE}"
+  --session-ttl "${SESSION_TTL}" \
+  --config-path "${DAEMON_CONFIG_FILE}" \
+  ${DESKTOP_PLIST_ARG[@]+"${DESKTOP_PLIST_ARG[@]}"}
 
-# 4. Provision every policy directory emitted by macos_install (including nested ucode-plugins dirs).
+# 5. Provision every policy directory emitted by macos_install (including nested ucode-plugins dirs).
 provision_policy_dir() {
   local dir="$1"
   refuse_symlink "${dir}"
@@ -193,9 +231,7 @@ install -o root -g wheel -m 0644 "${TMP_STAGE}/daemon.json" "${DAEMON_CONFIG_FIL
 refuse_symlink "${LOG_DIR}"
 install -d -o "${WRITER_USER}" -g wheel -m 0750 "${LOG_DIR}"
 
-# 5. Install secret-free pre-login baselines ONLY if no managed file exists yet.
-#    Note: Claude Desktop plist is not modified here because Desktop plist refresh
-#    is not yet wired into the prototype daemon's plan builder.
+# 6. Install secret-free pre-login deny baselines ONLY if no managed file exists yet.
 if [ ! -e "${CLAUDE_DIR}/managed-settings.json" ]; then
   refuse_symlink "${CLAUDE_DIR}/managed-settings.json"
   install -o root -g wheel -m 0644 \
@@ -210,7 +246,38 @@ if [ ! -e "${CODEX_DIR}/requirements.toml" ]; then
     "${CODEX_DIR}/requirements.toml"
 fi
 
-# 6. Validate and install LaunchDaemon and LaunchAgent plists.
+# Provision Claude Desktop single-file ACL ONLY on com.anthropic.claudefordesktop.plist.
+if [ "${#DESKTOP_PLIST_ARG[@]}" -gt 0 ]; then
+  if [ ! -d "${MANAGED_PREFS_DIR}" ]; then
+    install -d -o root -g wheel -m 0755 "${MANAGED_PREFS_DIR}"
+  fi
+  if [ ! -e "${DESKTOP_PLIST}" ]; then
+    refuse_symlink "${DESKTOP_PLIST}"
+    install -o root -g wheel -m 0644 \
+      "${TMP_STAGE}/baselines/claude_desktop.plist" \
+      "${DESKTOP_PLIST}"
+  fi
+  /bin/chmod -a "user:${WRITER_USER} allow read,write,readattr" "${DESKTOP_PLIST}" 2>/dev/null || true
+  /bin/chmod +a "user:${WRITER_USER} allow read,write,readattr" "${DESKTOP_PLIST}"
+fi
+
+# 7. Route bare `claude` and `codex` shell invocations through `/usr/local/bin/ug`
+#    so CLI launches trigger the lazy sign-in & expiry gate automatically.
+for rc in /etc/zshrc /etc/bashrc; do
+  [ -f "${rc}" ] || continue
+  if /usr/bin/grep -q '^# BEGIN unity-gateway-daemon' "${rc}" \
+     && /usr/bin/grep -q '^# END unity-gateway-daemon' "${rc}"; then
+    /usr/bin/sed -i '' '/^# BEGIN unity-gateway-daemon/,/^# END unity-gateway-daemon/d' "${rc}"
+  fi
+  cat >>"${rc}" <<'ALIASES'
+# BEGIN unity-gateway-daemon (managed by MDM)
+alias claude='UG_SKIP_OS_SETTINGS=1 /usr/local/bin/ug claude'
+alias codex='UG_SKIP_OS_SETTINGS=1 /usr/local/bin/ug codex'
+# END unity-gateway-daemon
+ALIASES
+done
+
+# 8. Validate and install LaunchDaemon and LaunchAgent plists.
 /usr/bin/plutil -lint "${TMP_STAGE}/${WRITER_LABEL}.plist" >/dev/null
 /usr/bin/plutil -lint "${TMP_STAGE}/${AGENT_LABEL}.plist" >/dev/null
 
@@ -219,7 +286,7 @@ refuse_symlink "${AGENT_PLIST}"
 install -o root -g wheel -m 0644 "${TMP_STAGE}/${WRITER_LABEL}.plist" "${WRITER_PLIST}"
 install -o root -g wheel -m 0644 "${TMP_STAGE}/${AGENT_LABEL}.plist" "${AGENT_PLIST}"
 
-# 7. Bootstrap (or reload) LaunchDaemon and active GUI user's LaunchAgent.
+# 9. Bootstrap (or reload) LaunchDaemon and active GUI user's LaunchAgent (standby mode).
 /bin/launchctl bootout "system/${WRITER_LABEL}" 2>/dev/null || true
 /bin/launchctl bootstrap system "${WRITER_PLIST}"
 /bin/launchctl kickstart -k "system/${WRITER_LABEL}"
@@ -233,4 +300,4 @@ if [ -n "${CONSOLE_USER}" ] && [ "${CONSOLE_USER}" != "root" ] && [ "${CONSOLE_U
   fi
 fi
 
-echo "Unity Gateway daemon installed for ${WORKSPACE} (agents: ${AGENTS})."
+echo "Unity Gateway daemon installed for ${WORKSPACE} (agents: ${AGENTS}, session_ttl: ${SESSION_TTL}s)."

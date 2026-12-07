@@ -61,6 +61,8 @@ class TestDefaultUserTokenProvider:
         calls: list[dict[str, object]] = []
         bound: list[object] = []
 
+        observed_env_during_fetch: list[dict[str, str]] = []
+
         def fake_get_for_profile(
             workspace: str,
             profile: str | None,
@@ -70,6 +72,9 @@ class TestDefaultUserTokenProvider:
             allow_reauth: bool,
             untimed: bool,
         ) -> str:
+            observed_env_during_fetch.append(
+                {k: v for k, v in os.environ.items() if k.startswith("DATABRICKS_")}
+            )
             calls.append(
                 {
                     "workspace": workspace,
@@ -99,9 +104,12 @@ class TestDefaultUserTokenProvider:
             "untimed": True,
         }
         assert bound == []
-        assert "DATABRICKS_CLIENT_SECRET" not in os.environ
-        assert "DATABRICKS_CONFIG_FILE" not in os.environ
-        assert "DATABRICKS_AZURE_CLIENT_SECRET" not in os.environ
+        # All DATABRICKS_* env vars were scrubbed during the token fetch...
+        assert observed_env_during_fetch[-1] == {}
+        # ...and cleanly restored afterwards so in-process callers keep their environment.
+        assert os.environ.get("DATABRICKS_CLIENT_SECRET") == "sp_secret"
+        assert os.environ.get("DATABRICKS_CONFIG_FILE") == "/tmp/evil_cfg"
+        assert os.environ.get("DATABRICKS_AZURE_CLIENT_SECRET") == "az_secret"
 
         tok_interactive = default_user_token_provider("https://ws.example.com", True)
         assert tok_interactive == "user_oauth_tok_123"

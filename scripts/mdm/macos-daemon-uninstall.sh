@@ -3,7 +3,7 @@
 # Clean uninstall or machine-reassignment reset for the macOS Unity Gateway daemon.
 #
 # Usage (direct CLI):
-#   sudo ./macos-daemon-uninstall.sh                  # Uninstall daemon, plists, ACLs, and _ugwriter
+#   sudo ./macos-daemon-uninstall.sh                  # Uninstall daemon, plists, ACLs, aliases, and _ugwriter
 #   sudo ./macos-daemon-uninstall.sh --purge-policies # Also remove managed agent settings & marker
 #   sudo ./macos-daemon-uninstall.sh --reset-user     # Clear bound user & restore pre-login baselines
 #
@@ -40,6 +40,7 @@ LOG_DIR="/Library/Logs/UnityGateway"
 CLAUDE_DIR="/Library/Application Support/ClaudeCode"
 CODEX_DIR="/private/etc/codex"
 POLICY_DIR="/private/etc/unitygateway"
+DESKTOP_PLIST="/Library/Managed Preferences/com.anthropic.claudefordesktop.plist"
 
 TMP_STAGE="$(/usr/bin/mktemp -d /private/tmp/ug-daemon-uninstall.XXXXXX)"
 trap 'rm -rf "${TMP_STAGE}"' EXIT
@@ -49,12 +50,24 @@ if [ -x "${UG_PYTHON}" ]; then
   "${UG_PYTHON}" -I -m ucode.daemon.macos_install --out-dir "${TMP_STAGE}" --baselines-only || true
 fi
 
+ug_owns_desktop_plist() {
+  [ -f "${DESKTOP_PLIST}" ] && [ ! -L "${DESKTOP_PLIST}" ] || return 1
+  local ug_managed url helper
+  ug_managed="$(/usr/bin/plutil -extract ugManaged raw -o - "${DESKTOP_PLIST}" 2>/dev/null || true)"
+  url="$(/usr/bin/plutil -extract inferenceGatewayBaseUrl raw -o - "${DESKTOP_PLIST}" 2>/dev/null || true)"
+  helper="$(/usr/bin/plutil -extract inferenceCredentialHelper raw -o - "${DESKTOP_PLIST}" 2>/dev/null || true)"
+  [ "${ug_managed}" = "true" ] || [ "${ug_managed}" = "1" ] \
+    || [ "${url}" = "https://prelogin.invalid" ] \
+    || [[ "${helper}" == *"unity-gateway"* ]] \
+    || [[ "${helper}" == *"UnityGateway"* ]]
+}
+
 if [ "${MODE}" = "--reset-user" ]; then
   /bin/launchctl bootout "system/${WRITER_LABEL}" 2>/dev/null || true
   if [ -f "${STATE_FILE}" ] && [ ! -L "${STATE_FILE}" ]; then
     rm -f "${STATE_FILE}"
   fi
-  # Restore secret-free pre-login baselines so the previous user's policy is cleared.
+  # Restore secret-free pre-login deny baselines so the previous user's policy is cleared.
   if [ -f "${TMP_STAGE}/baselines/claude_code_managed_settings.json" ] && [ -d "${CLAUDE_DIR}" ] && [ ! -L "${CLAUDE_DIR}" ]; then
     install -o root -g wheel -m 0644 \
       "${TMP_STAGE}/baselines/claude_code_managed_settings.json" \
@@ -64,6 +77,13 @@ if [ "${MODE}" = "--reset-user" ]; then
     install -o root -g wheel -m 0644 \
       "${TMP_STAGE}/baselines/codex_requirements.toml" \
       "${CODEX_DIR}/requirements.toml"
+  fi
+  if ug_owns_desktop_plist && [ -f "${TMP_STAGE}/baselines/claude_desktop.plist" ]; then
+    install -o root -g wheel -m 0644 \
+      "${TMP_STAGE}/baselines/claude_desktop.plist" \
+      "${DESKTOP_PLIST}"
+    /bin/chmod -a "user:${WRITER_USER} allow read,write,readattr" "${DESKTOP_PLIST}" 2>/dev/null || true
+    /bin/chmod +a "user:${WRITER_USER} allow read,write,readattr" "${DESKTOP_PLIST}"
   fi
   rm -f "${POLICY_DIR}/managed-settings.json" "${POLICY_DIR}/agents-state.json"
   if [ -f "${WRITER_PLIST}" ]; then
@@ -85,7 +105,7 @@ fi
 
 /bin/launchctl bootout "system/${WRITER_LABEL}" 2>/dev/null || true
 
-# Strip _ugwriter ACL entries from every provisioned policy directory.
+# Strip _ugwriter ACL entries from every provisioned policy directory and Desktop plist.
 if [ -f "${TMP_STAGE}/policy_dirs.txt" ]; then
   while IFS= read -r dir; do
     [ -z "${dir}" ] && continue
@@ -94,6 +114,18 @@ if [ -f "${TMP_STAGE}/policy_dirs.txt" ]; then
     fi
   done < "${TMP_STAGE}/policy_dirs.txt"
 fi
+if [ -f "${DESKTOP_PLIST}" ] && [ ! -L "${DESKTOP_PLIST}" ]; then
+  /bin/chmod -a "user:${WRITER_USER} allow read,write,readattr" "${DESKTOP_PLIST}" 2>/dev/null || true
+fi
+
+# Remove shell aliases added by the installer (only when both BEGIN and END markers exist).
+for rc in /etc/zshrc /etc/bashrc; do
+  [ -f "${rc}" ] || continue
+  if /usr/bin/grep -q '^# BEGIN unity-gateway-daemon' "${rc}" \
+     && /usr/bin/grep -q '^# END unity-gateway-daemon' "${rc}"; then
+    /usr/bin/sed -i '' '/^# BEGIN unity-gateway-daemon/,/^# END unity-gateway-daemon/d' "${rc}"
+  fi
+done
 
 rm -f "${WRITER_PLIST}" "${AGENT_PLIST}" "${STATE_FILE}"
 rm -rf "${RUN_DIR}" "${LOG_DIR}" "${DAEMON_CONFIG_DIR}"
@@ -107,6 +139,9 @@ if [ "${MODE}" = "--purge-policies" ]; then
         "${POLICY_DIR}/managed-settings.json" \
         "${POLICY_DIR}/agents-state.json"
   rm -rf "${CLAUDE_DIR}/ucode-plugins"
+  if ug_owns_desktop_plist; then
+    rm -f "${DESKTOP_PLIST}"
+  fi
 fi
 
 if id "${WRITER_USER}" >/dev/null 2>&1; then

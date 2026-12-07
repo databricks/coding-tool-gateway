@@ -719,6 +719,7 @@ class TestAuditHardening:
             scim_fetcher=lambda _ws, _tok: {"active": True, "userName": "alice@databricks.com"},
             config_fetcher=lambda _ws, _tok: {"update_time": "2026-12-07T00:00:00Z"},
             plan_builder=lambda _ws, _raw, _ag, _tok: {target: "{}"},
+            baseline_builder=lambda _ag: {target: '{"apiKeyHelper": "/usr/bin/false"}'},
         )
         r = svc.handle_request(
             DaemonRequest(command="refresh", access_token="tok_alice"),

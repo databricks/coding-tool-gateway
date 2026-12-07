@@ -9,8 +9,12 @@ Security invariants:
   every connection, enforces total per-connection deadlines, caps total and
   per-UID concurrent connections via a non-blocking admission gate, and
   rate-limits refreshes per OS UID.
-- Separates fast state access (``status``) from serialized refresh execution so
-  slow network calls never stall status queries.
+- Enforces periodic session expiry (``session_ttl_seconds``): clamps against
+  shortened TTLs, handles upgrades from TTL=0 / Stage 3 state, detects wall
+  clock rollback, restores real enforcing deny baselines per file (retrying on
+  partial failure via ``baseline_pending``), and keeps ``status`` non-blocking.
+- Isolates Claude Desktop's single-file-ACL plist update from CLI config
+  transactions so a Desktop plist ACL loss never breaks Claude Code or Codex.
 - Never runs ``npm``, never installs CLIs, never calls ``sudo``, never reads
   files in user home directories, and never logs or persists access tokens.
 """
@@ -22,6 +26,7 @@ import functools
 import json
 import logging
 import os
+import plistlib
 import secrets
 import signal
 import socket
@@ -34,7 +39,14 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ucode import managed_config, managed_files, managed_resolve, published_agent_config, tls
+from ucode import (
+    databricks,
+    managed_config,
+    managed_files,
+    managed_resolve,
+    published_agent_config,
+    tls,
+)
 from ucode.daemon.config import (
     DEFAULT_DAEMON_CONFIG_PATH,
     MACOS_SYSTEM_SYMLINK_ANCESTORS,
@@ -65,6 +77,8 @@ from ucode.workspace_key import workspace_key
 logger = logging.getLogger(__name__)
 
 _SAFE_SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+_PRELOGIN_PLACEHOLDER_URL = "https://prelogin.invalid"
+_CLOCK_ROLLBACK_SLACK_SECONDS = 60.0
 
 _SCRUB_EXACT_ENV = frozenset(
     {
@@ -90,6 +104,7 @@ _SCRUB_PREFIX_ENV = ("DATABRICKS_", "PYTHON", "CODEX_", "LD_", "DYLD_", "SSL_CER
 DEFAULT_MIN_REFRESH_GAP_SECONDS = 5.0
 MAX_CONCURRENT_CONNECTIONS = 8
 MAX_ACTIVE_CONNECTIONS_PER_UID = 2
+_EXPIRY_REAP_MAX_SLEEP_SECONDS = 30.0
 
 
 def scrub_runtime_environment(env: MutableMapping[str, str] | None = None) -> None:
@@ -101,8 +116,39 @@ def scrub_runtime_environment(env: MutableMapping[str, str] | None = None) -> No
     target["PATH"] = _SAFE_SYSTEM_PATH
 
 
-def _utc_now_iso() -> str:
-    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+def _epoch_to_iso(epoch: float | None) -> str | None:
+    if epoch is None:
+        return None
+    return (
+        datetime.fromtimestamp(epoch, tz=UTC)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
+def _iso_to_epoch(raw: str | None) -> float | None:
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _utc_now_iso(wall_now: float | None = None) -> str:
+    ts = time.time() if wall_now is None else wall_now
+    iso = _epoch_to_iso(ts)
+    assert iso is not None
+    return iso
+
+
+def _is_regular_non_symlink(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode)
 
 
 class _WriterState:
@@ -115,6 +161,10 @@ class _WriterState:
         self.last_peer_uid: int | None = None
         self.last_update_time: str | None = None
         self.last_refresh_at: str | None = None
+        self.last_refresh_epoch: float | None = None
+        self.expires_at_epoch: float | None = None
+        self.expired: bool = False
+        self.baseline_pending: bool = False
         self.last_error: str | None = None
         self._load()
 
@@ -150,6 +200,16 @@ class _WriterState:
         uid_val = data.get("last_peer_uid")
         if isinstance(uid_val, int) and not isinstance(uid_val, bool) and uid_val >= 0:
             self.last_peer_uid = uid_val
+        for float_attr in ("last_refresh_epoch", "expires_at_epoch"):
+            fval = data.get(float_attr)
+            if isinstance(fval, (int, float)) and not isinstance(fval, bool) and fval > 0:
+                setattr(self, float_attr, float(fval))
+        if self.last_refresh_epoch is None and self.last_refresh_at is not None:
+            self.last_refresh_epoch = _iso_to_epoch(self.last_refresh_at)
+        for bool_attr in ("expired", "baseline_pending"):
+            bval = data.get(bool_attr)
+            if isinstance(bval, bool):
+                setattr(self, bool_attr, bval)
 
     def save(self, *, strict: bool = False) -> None:
         payload = {
@@ -158,6 +218,10 @@ class _WriterState:
             "last_peer_uid": self.last_peer_uid,
             "last_update_time": self.last_update_time,
             "last_refresh_at": self.last_refresh_at,
+            "last_refresh_epoch": self.last_refresh_epoch,
+            "expires_at_epoch": self.expires_at_epoch,
+            "expired": self.expired,
+            "baseline_pending": self.baseline_pending,
             "last_error": self.last_error,
         }
         encoded = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
@@ -195,6 +259,110 @@ class _WriterState:
 
 ConfigFetcher = Callable[[str, str], dict | None]
 PlanBuilder = Callable[[str, dict, list[str], str], dict[Path, str | None]]
+BaselineBuilder = Callable[[list[str]], dict[Path, str | None]]
+DesktopPlistBuilder = Callable[[str, dict, str], str | None]
+
+
+def build_prelogin_baseline_updates(
+    agents: list[str],
+    *,
+    desktop_plist_path: Path | None = None,
+) -> dict[Path, str | None]:
+    """Return real, enforcing secret-free deny baselines applied on expiry or reset.
+
+    - Claude Code: sets ``apiKeyHelper`` to ``/usr/bin/false`` (fails closed and
+      outranks subscription login), routes ``ANTHROPIC_BASE_URL`` to
+      ``https://prelogin.invalid``, and locks ``forceLoginMethod`` to ``console``.
+    - Codex: pins ``requirements.toml`` to ``https://prelogin.invalid`` and removes
+      ``config.toml`` / ``managed_config.toml`` so stale gateway providers cannot stay live.
+    - Claude Desktop: updates the pre-provisioned plist in place to
+      ``https://prelogin.invalid`` with ``ugManaged=True``.
+    """
+    updates: dict[Path, str | None] = {}
+    os_kind = managed_files.current_os()
+
+    if "claude" in agents:
+        if os_kind is managed_files.OS.MACOS:
+            claude_path: Path | None = Path(
+                "/Library/Application Support/ClaudeCode/managed-settings.json"
+            )
+        elif os_kind is managed_files.OS.LINUX:
+            claude_path = Path("/etc/claude-code/managed-settings.json")
+        else:
+            claude_path = None
+        if claude_path is not None:
+            claude_deny = {
+                "apiKeyHelper": "/usr/bin/false",
+                "forceLoginMethod": "console",
+                "env": {
+                    "ANTHROPIC_BASE_URL": _PRELOGIN_PLACEHOLDER_URL,
+                },
+            }
+            updates[claude_path] = json.dumps(claude_deny, indent=2, sort_keys=True) + "\n"
+
+        if desktop_plist_path is not None and _is_regular_non_symlink(desktop_plist_path):
+            plist_bytes = plistlib.dumps(
+                {
+                    "deploymentMode": "3p",
+                    "inferenceProvider": "gateway",
+                    "inferenceGatewayBaseUrl": _PRELOGIN_PLACEHOLDER_URL,
+                    "ugManaged": True,
+                },
+                fmt=plistlib.FMT_XML,
+                sort_keys=True,
+            )
+            updates[desktop_plist_path] = plist_bytes.decode("utf-8")
+
+    if "codex" in agents and os_kind in (managed_files.OS.MACOS, managed_files.OS.LINUX):
+        updates[managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH] = (
+            'model_provider = "unity-gateway"\n'
+            "\n"
+            "[model_providers.unity-gateway]\n"
+            'name = "Databricks Unity Gateway (sign in required)"\n'
+            f'base_url = "{_PRELOGIN_PLACEHOLDER_URL}"\n'
+        )
+        updates[managed_files.CODEX_SYSTEM_CONFIG_PATH] = None
+        updates[Path("/etc/codex/managed_config.toml")] = None
+    return updates
+
+
+def _render_claude_desktop_plist(
+    workspace: str,
+    raw_config: dict,
+    access_token: str,
+) -> str | None:
+    """Render the real Claude Desktop managed plist for ``workspace`` when Claude is enabled."""
+    from ucode.agents.desktop import claude_config, mdm, setup
+
+    manifest = managed_config.normalize_managed_config(raw_config)
+    enabled = manifest.get("enabled_agents") or {}
+    if "claude" not in enabled:
+        return None
+    state: dict[str, object] = {"workspace": workspace, "profile": None}
+    state = managed_resolve.resolve_state(manifest, state, "claude")
+    parent_schema = None
+    if not managed_resolve.managed_provider_service(manifest, "claude"):
+        parent_schema = managed_resolve.managed_unity_catalog_location(manifest, "claude")
+    settings = setup.resolve_gateway_profile(state, parent_schema=parent_schema, token=access_token)
+    user_profile = mdm.user_auth_profile(workspace)
+    ug_exe = Path(databricks.ug_binary())
+    rendered = claude_config.render_profile(
+        **settings,
+        helper_command=ug_exe,
+        helper_args=[
+            "claude-desktop-auth",
+            "--host",
+            workspace,
+            "--profile",
+            user_profile,
+        ],
+    )
+    policy: dict[str, object] = {
+        "deploymentMode": "3p",
+        "ugManaged": True,
+        **mdm._policy_values(rendered),
+    }
+    return plistlib.dumps(policy, fmt=plistlib.FMT_XML, sort_keys=True).decode("utf-8")
 
 
 def build_managed_file_updates(
@@ -203,10 +371,12 @@ def build_managed_file_updates(
     agents: list[str],
     access_token: str,
 ) -> dict[Path, str | None]:
-    """Compute the full set of machine-wide managed files for a narrow refresh.
+    """Compute the full set of machine-wide CLI managed files for a narrow refresh.
 
     Skips CLI installs, ``npm install -g``, and interactive prompts while reusing
     ``published_agent_config.plan_agents`` and the managed settings + marker files.
+    Desktop plist updates are applied in a separate best-effort step so a Desktop
+    plist ACL/catalog error never blocks Claude Code or Codex CLI refreshes.
     """
     from ucode import mcp
 
@@ -280,8 +450,11 @@ class WriterService:
         scim_fetcher: ScimMeFetcher | None = None,
         config_fetcher: ConfigFetcher | None = None,
         plan_builder: PlanBuilder | None = None,
+        desktop_plist_builder: DesktopPlistBuilder | None = None,
+        baseline_builder: BaselineBuilder | None = None,
         min_refresh_gap_seconds: float = DEFAULT_MIN_REFRESH_GAP_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self.config = config
         if writer_fs is None:
@@ -295,16 +468,141 @@ class WriterService:
         self._config_fetcher = (
             published_agent_config.fetch_published if config_fetcher is None else config_fetcher
         )
-        self._plan_builder = build_managed_file_updates if plan_builder is None else plan_builder
+        self._plan_builder: PlanBuilder = (
+            build_managed_file_updates if plan_builder is None else plan_builder
+        )
+        self._desktop_plist_builder: DesktopPlistBuilder = (
+            _render_claude_desktop_plist if desktop_plist_builder is None else desktop_plist_builder
+        )
+        if baseline_builder is None:
+            self._baseline_builder: BaselineBuilder = functools.partial(
+                build_prelogin_baseline_updates,
+                desktop_plist_path=config.desktop_plist_path,
+            )
+        else:
+            self._baseline_builder = baseline_builder
         self._min_refresh_gap_seconds = min_refresh_gap_seconds
         self._clock = clock
+        self._wall_clock = wall_clock
         # Fast lock for state reads/writes and rate-limit bookkeeping; never held over network I/O.
         self._state_lock = threading.Lock()
-        # Serializes refresh network fetch + managed-file apply operations.
+        # Serializes refresh network fetch, expiry invalidation, and managed-file apply operations.
         self._refresh_lock = threading.Lock()
         self._last_refresh_by_uid: dict[int, float] = {}
         self._last_signout_by_uid: dict[int, float] = {}
         self._state = _WriterState(config.state_path)
+        self._reconcile_ttl_on_load()
+
+    def _reconcile_ttl_on_load(self) -> None:
+        """Align persisted state when an admin changes ``session_ttl_seconds`` across restarts."""
+        ttl = self.config.session_ttl_seconds
+        if ttl <= 0:
+            # Disabling TTL clears any stale expired marker from an earlier config.
+            if self._state.expired:
+                self._state.expired = False
+                self._state.expires_at_epoch = None
+                self._state.save()
+            return
+        if self._state.last_user is not None:
+            computed = self._effective_expiry_unlocked()
+            if computed != self._state.expires_at_epoch:
+                self._state.expires_at_epoch = computed
+                self._state.save()
+
+    def _effective_expiry_unlocked(self) -> float | None:
+        """Compute clamped expiry epoch honoring shortened TTLs and Stage-3 upgrades."""
+        ttl = self.config.session_ttl_seconds
+        if ttl <= 0 or self._state.last_user is None:
+            return None
+        candidates: list[float] = []
+        if self._state.expires_at_epoch is not None:
+            candidates.append(self._state.expires_at_epoch)
+        if self._state.last_refresh_epoch is not None:
+            candidates.append(self._state.last_refresh_epoch + float(ttl))
+        if not candidates:
+            # Upgraded state with last_user but no timestamp: expire immediately so TTL applies.
+            return 0.0
+        return min(candidates)
+
+    def _session_due_to_expire_unlocked(self, wall_now: float) -> bool:
+        ttl = self.config.session_ttl_seconds
+        if ttl <= 0 or self._state.last_user is None:
+            return False
+        if self._state.last_refresh_epoch is not None and wall_now < (
+            self._state.last_refresh_epoch - _CLOCK_ROLLBACK_SLACK_SECONDS
+        ):
+            # Wall clock moved backwards significantly: fail closed and require resync.
+            return True
+        effective = self._effective_expiry_unlocked()
+        return effective is not None and wall_now >= effective
+
+    def _restore_baselines_per_file(self) -> list[str]:
+        """Apply pre-login deny baselines independently per path; return any failed target names."""
+        baselines = self._baseline_builder(list(self.config.agents))
+        failures: list[str] = []
+        for path, text in baselines.items():
+            try:
+                self.writer_fs.apply_transaction({path: text})
+            except Exception as exc:
+                logger.warning(
+                    "Failed to restore pre-login baseline for %s: %s",
+                    path,
+                    type(exc).__name__,
+                )
+                failures.append(f"{path.name} ({type(exc).__name__})")
+        return failures
+
+    def check_and_expire(self, *, blocking: bool = True) -> bool:
+        """Restore pre-login baselines if TTL elapsed or a previous baseline restore failed.
+
+        When ``blocking=False`` (used by ``status``), avoids stalling behind a slow
+        in-flight network refresh if ``_refresh_lock`` is currently held.
+        Returns True if the session is expired (or already awaiting baseline retry).
+        """
+        wall_now = self._wall_clock()
+        with self._state_lock:
+            due = self._session_due_to_expire_unlocked(wall_now)
+            retry_pending = self._state.baseline_pending
+        if not due and not retry_pending:
+            return False
+
+        acquired = self._refresh_lock.acquire(blocking=blocking)
+        if not acquired:
+            # Refresh is in flight; report expired without blocking status().
+            return True
+        try:
+            wall_now = self._wall_clock()
+            with self._state_lock:
+                due = self._session_due_to_expire_unlocked(wall_now)
+                retry_pending = self._state.baseline_pending
+            if not due and not retry_pending:
+                return False
+
+            failures = self._restore_baselines_per_file()
+            with self._state_lock:
+                self._state.last_user = None
+                self._state.last_update_time = None
+                self._state.last_refresh_epoch = None
+                self._state.expires_at_epoch = None
+                self._state.expired = True
+                if failures:
+                    self._state.baseline_pending = True
+                    self._state.last_error = (
+                        f"Baseline restore incomplete for: {', '.join(failures)}"
+                    )
+                else:
+                    self._state.baseline_pending = False
+                    self._state.last_error = None
+                self._state.save()
+            if failures:
+                logger.warning(
+                    "Daemon session expired with partial baseline failures: %s", failures
+                )
+            else:
+                logger.info("Daemon session expired; restored pre-login deny baselines.")
+            return True
+        finally:
+            self._refresh_lock.release()
 
     def _authorize_peer(self, peer: PeerCredentials) -> None:
         if (
@@ -327,15 +625,27 @@ class WriterService:
             return DaemonResponse(ok=False, status="forbidden", error=str(exc))
 
         if request.command == "status":
+            expired_now = self.check_and_expire(blocking=False)
             with self._state_lock:
                 can_view = self._can_see_user_details(peer)
+                if self._state.baseline_pending:
+                    status_label = "expired_unenforced"
+                elif expired_now or (self._state.expired and self._state.last_user is None):
+                    status_label = "expired"
+                elif self._state.last_user is not None:
+                    status_label = "ready"
+                else:
+                    status_label = "signed_out"
+                effective_exp = self._effective_expiry_unlocked()
                 return DaemonResponse(
                     ok=True,
-                    status="ready" if self._state.last_user else "signed_out",
+                    status=status_label,
                     workspace=self.config.workspace,
-                    user=self._state.last_user if can_view else None,
+                    user=self._state.last_user if (can_view and status_label == "ready") else None,
                     update_time=self._state.last_update_time,
                     last_refresh_at=self._state.last_refresh_at,
+                    expires_at=_epoch_to_iso(effective_exp) if status_label == "ready" else None,
+                    expired=(status_label in ("expired", "expired_unenforced")),
                     error=self._state.last_error if can_view else None,
                 )
 
@@ -369,19 +679,74 @@ class WriterService:
                     workspace=self.config.workspace,
                 )
             self._last_signout_by_uid[peer.uid] = now
-            self._state.last_user = None
-            self._state.last_peer_uid = None
-            self._state.last_update_time = None
-            self._state.last_error = None
-            self._state.save()
-            logger.info("Cleared active daemon session for uid=%s", peer.uid)
+
+        with self._refresh_lock:
+            failures = self._restore_baselines_per_file()
+            with self._state_lock:
+                self._state.last_user = None
+                self._state.last_peer_uid = None
+                self._state.last_update_time = None
+                self._state.last_refresh_epoch = None
+                self._state.expires_at_epoch = None
+                self._state.expired = False
+                if failures:
+                    self._state.baseline_pending = True
+                    self._state.last_error = (
+                        f"Sign-out baseline restore failed for: {', '.join(failures)}"
+                    )
+                else:
+                    self._state.baseline_pending = False
+                    self._state.last_error = None
+                self._state.save()
+        if failures:
+            logger.warning(
+                "Sign-out failed to restore baselines for uid=%s: %s", peer.uid, failures
+            )
             return DaemonResponse(
-                ok=True,
-                status="signed_out",
+                ok=False,
+                status="write_error",
+                error=f"Sign-out baseline restore failed for: {', '.join(failures)}",
                 workspace=self.config.workspace,
             )
+        logger.info("Cleared active daemon session for uid=%s", peer.uid)
+        return DaemonResponse(
+            ok=True,
+            status="signed_out",
+            workspace=self.config.workspace,
+            expired=False,
+        )
+
+    def _next_expires_at(self, wall_now: float) -> float | None:
+        if self.config.session_ttl_seconds <= 0:
+            return None
+        return wall_now + float(self.config.session_ttl_seconds)
+
+    def _apply_desktop_plist_best_effort(
+        self, raw_config: dict, access_token: str
+    ) -> tuple[bool, str | None]:
+        """Update Claude Desktop plist in a separate best-effort step so CLI sync cannot break."""
+        plist_path = self.config.desktop_plist_path
+        if plist_path is None or "claude" not in self.config.agents:
+            return False, None
+        if not _is_regular_non_symlink(plist_path):
+            msg = f"Skipping Claude Desktop plist (missing or symlink): {plist_path}"
+            logger.warning("%s", msg)
+            return False, msg
+        try:
+            plist_text = self._desktop_plist_builder(
+                self.config.workspace, raw_config, access_token
+            )
+            if plist_text is None:
+                return False, None
+            changed = self.writer_fs.apply_transaction({plist_path: plist_text})
+            return changed, None
+        except Exception as exc:
+            msg = f"Claude Desktop plist update skipped ({type(exc).__name__})"
+            logger.warning("%s", msg)
+            return False, msg
 
     def _handle_refresh(self, access_token: str, peer: PeerCredentials) -> DaemonResponse:
+        self.check_and_expire(blocking=True)
         # Check per-UID rate limit quickly under _state_lock without blocking status calls.
         with self._state_lock:
             now = self._clock()
@@ -454,15 +819,23 @@ class WriterService:
             update_time = managed_config.managed_update_time(raw_config)
             with self._state_lock:
                 unchanged_watermark = (
-                    update_time is not None
+                    not self._state.expired
+                    and not self._state.baseline_pending
+                    and update_time is not None
                     and self._state.last_user == verified.username
                     and self._state.last_update_time == update_time
                 )
             if unchanged_watermark:
-                now_iso = _utc_now_iso()
+                wall_now = self._wall_clock()
+                now_iso = _utc_now_iso(wall_now)
+                expires_at_epoch = self._next_expires_at(wall_now)
                 with self._state_lock:
                     self._state.last_peer_uid = peer.uid
                     self._state.last_refresh_at = now_iso
+                    self._state.last_refresh_epoch = wall_now
+                    self._state.expires_at_epoch = expires_at_epoch
+                    self._state.expired = False
+                    self._state.baseline_pending = False
                     self._state.last_error = None
                     self._state.save()
                 logger.info("Refresh unchanged for user=%s uid=%s", verified.username, peer.uid)
@@ -474,6 +847,8 @@ class WriterService:
                     update_time=update_time,
                     changed=False,
                     last_refresh_at=now_iso,
+                    expires_at=_epoch_to_iso(expires_at_epoch),
+                    expired=False,
                 )
 
             # If bind_first_user is enabled and not yet bound, persist the binding BEFORE applying
@@ -517,7 +892,6 @@ class WriterService:
                     user=verified.username,
                 )
             except Exception as exc:
-                # Never echo arbitrary exception strings that could carry caller tokens.
                 msg = (
                     str(exc)
                     if isinstance(exc, WriterFilesystemError)
@@ -535,20 +909,32 @@ class WriterService:
                     user=verified.username,
                 )
 
-            now_iso = _utc_now_iso()
+            desktop_changed, desktop_warn = self._apply_desktop_plist_best_effort(
+                raw_config, access_token
+            )
+            changed = changed or desktop_changed
+
+            wall_now = self._wall_clock()
+            now_iso = _utc_now_iso(wall_now)
+            expires_at_epoch = self._next_expires_at(wall_now)
             with self._state_lock:
                 self._state.last_user = verified.username
                 self._state.last_peer_uid = peer.uid
                 self._state.last_update_time = update_time
                 self._state.last_refresh_at = now_iso
-                self._state.last_error = None
+                self._state.last_refresh_epoch = wall_now
+                self._state.expires_at_epoch = expires_at_epoch
+                self._state.expired = False
+                self._state.baseline_pending = False
+                self._state.last_error = desktop_warn
                 self._state.save()
             logger.info(
-                "Refresh %s for user=%s uid=%s update_time=%s",
+                "Refresh %s for user=%s uid=%s update_time=%s expires_at=%s",
                 "applied" if changed else "unchanged",
                 verified.username,
                 peer.uid,
                 update_time,
+                _epoch_to_iso(expires_at_epoch),
             )
             return DaemonResponse(
                 ok=True,
@@ -558,6 +944,9 @@ class WriterService:
                 update_time=update_time,
                 changed=changed,
                 last_refresh_at=now_iso,
+                expires_at=_epoch_to_iso(expires_at_epoch),
+                expired=False,
+                error=desktop_warn,
             )
 
 
@@ -592,6 +981,7 @@ class WriterUnixServer:
             max_workers=max_concurrent_connections,
             thread_name_prefix="ugwriter-ipc",
         )
+        self._reaper_thread: threading.Thread | None = None
 
     def bind(self) -> None:
         allow_symlinks = MACOS_SYSTEM_SYMLINK_ANCESTORS if self._stop_at is None else frozenset()
@@ -602,7 +992,6 @@ class WriterUnixServer:
             allow_symlink_ancestors=allow_symlinks,
             stop_at=self._stop_at,
         )
-        # Refuse symlink at existing socket path; remove stale socket only if it is a socket.
         try:
             st = os.lstat(self.socket_path)
         except FileNotFoundError:
@@ -613,7 +1002,6 @@ class WriterUnixServer:
             os.unlink(self.socket_path)
 
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        # Bind under restrictive umask, then set explicit mode so there is no permissive window.
         old_umask = os.umask(0o177)
         try:
             sock.bind(str(self.socket_path))
@@ -626,6 +1014,17 @@ class WriterUnixServer:
         sock.listen(self._max_concurrent)
         sock.settimeout(0.5)
         self._sock = sock
+
+    def _reaper_loop(self) -> None:
+        ttl = self.service.config.session_ttl_seconds
+        if ttl <= 0:
+            return
+        interval = min(_EXPIRY_REAP_MAX_SLEEP_SECONDS, max(1.0, ttl / 4.0))
+        while not self._stop_event.wait(timeout=interval):
+            try:
+                self.service.check_and_expire(blocking=True)
+            except Exception:
+                logger.exception("Unhandled error in expiry reaper thread.")
 
     def _reject_immediately(self, conn: socket.socket, status: str, error: str) -> None:
         try:
@@ -678,6 +1077,14 @@ class WriterUnixServer:
         if self._sock is None:
             self.bind()
         assert self._sock is not None
+        self.service.check_and_expire(blocking=True)
+        if self.service.config.session_ttl_seconds > 0:
+            self._reaper_thread = threading.Thread(
+                target=self._reaper_loop,
+                name="ugwriter-expiry",
+                daemon=True,
+            )
+            self._reaper_thread.start()
         try:
             while not self._stop_event.is_set():
                 try:
@@ -687,7 +1094,6 @@ class WriterUnixServer:
                 except OSError as exc:
                     if self._stop_event.is_set():
                         break
-                    # Survive transient accept errors (ECONNABORTED, EMFILE, ENFILE) without exiting.
                     logger.warning("Transient accept() error on daemon socket: %s", exc)
                     time.sleep(0.05)
                     continue
@@ -735,6 +1141,8 @@ class WriterUnixServer:
             except OSError:
                 pass
             self._sock = None
+        if self._reaper_thread is not None and self._reaper_thread.is_alive():
+            self._reaper_thread.join(timeout=2.0)
         self._executor.shutdown(wait=True, cancel_futures=True)
         try:
             st = os.lstat(self.socket_path)
