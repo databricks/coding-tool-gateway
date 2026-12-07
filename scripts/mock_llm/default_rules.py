@@ -579,7 +579,12 @@ def plan_action(ctx: TurnContext) -> Action:
             if mcp_tools:
                 return Action(
                     tool_calls=[
-                        PlannedToolCall(name=t.name, arguments=_build_mcp_args(t, skill_body))
+                        PlannedToolCall(
+                            name=t.name,
+                            arguments=_build_mcp_args(t, skill_body),
+                            namespace=t.namespace,
+                            tool_type=t.tool_type,
+                        )
                         for t in mcp_tools
                     ],
                     rule="skill_call_mcp",
@@ -591,32 +596,18 @@ def plan_action(ctx: TurnContext) -> Action:
         if remaining_mcp:
             return Action(
                 tool_calls=[
-                    PlannedToolCall(name=t.name, arguments=_build_mcp_args(t, all_user))
+                    PlannedToolCall(
+                        name=t.name,
+                        arguments=_build_mcp_args(t, all_user),
+                        namespace=t.namespace,
+                        tool_type=t.tool_type,
+                    )
                     for t in remaining_mcp
                 ],
                 rule="mcp_remaining_calls",
             )
 
-        # 3d. MCP completion formats
-        complete_match = re.search(
-            r"(?i)reply\s+with\s+only:\s*(complete\s+[A-Za-z0-9_-]+)", all_user
-        )
-        if complete_match:
-            return Action(text=complete_match.group(1).rstrip("."), rule="mcp_complete_receipt")
-
-        if re.search(r"(?i)reply\s+with\s+the\s+single\s+word\s+DONE", all_user):
-            return Action(text="DONE", rule="mcp_done")
-
-        if "databricks.com" in all_user.lower():
-            combined_results = "\n".join(r.content for r in ctx.tool_results)
-            # Prioritize exact databricks.com / www.databricks.com host over subdomains like docs.databricks.com
-            url_match = re.search(
-                r"https://(?:www\.)?databricks\.com/[^\s\"'<>)\]]+", combined_results
-            ) or re.search(r"https://[^\s\"'<>)\]]*databricks\.com[^\s\"'<>)\]]*", combined_results)
-            if url_match:
-                return Action(text=url_match.group(0).rstrip(".,;:"), rule="mcp_databricks_url")
-
-        # 3e. ToolSearch loaded deferred tools -> now invoke SendMessage or the requested MCP tool!
+        # 3e. ToolSearch loaded deferred tools -> invoke SendMessage or newly loaded MCP tools BEFORE 3d completion!
         if last_result.tool_name.lower() == "toolsearch":
             if "sendmessage" in all_user.lower():
                 sm_tool = ctx.tool_by_name("SendMessage")
@@ -650,11 +641,35 @@ def plan_action(ctx: TurnContext) -> Action:
             if loaded_mcp:
                 return Action(
                     tool_calls=[
-                        PlannedToolCall(name=t.name, arguments=_build_mcp_args(t, all_user))
+                        PlannedToolCall(
+                            name=t.name,
+                            arguments=_build_mcp_args(t, all_user),
+                            namespace=t.namespace,
+                            tool_type=t.tool_type,
+                        )
                         for t in loaded_mcp
                     ],
                     rule="call_loaded_mcp_tools",
                 )
+
+        # 3d. MCP completion formats
+        complete_match = re.search(
+            r"(?i)reply\s+with\s+only:\s*(complete\s+[A-Za-z0-9_-]+)", all_user
+        )
+        if complete_match:
+            return Action(text=complete_match.group(1).rstrip("."), rule="mcp_complete_receipt")
+
+        if re.search(r"(?i)reply\s+with\s+the\s+single\s+word\s+DONE", all_user):
+            return Action(text="DONE", rule="mcp_done")
+
+        if "databricks.com" in all_user.lower():
+            combined_results = "\n".join(r.content for r in ctx.tool_results)
+            # Prioritize exact databricks.com / www.databricks.com host over subdomains like docs.databricks.com
+            url_match = re.search(
+                r"https://(?:www\.)?databricks\.com/[^\s\"'<>)\]]+", combined_results
+            ) or re.search(r"https://[^\s\"'<>)\]]*databricks\.com[^\s\"'<>)\]]*", combined_results)
+            if url_match:
+                return Action(text=url_match.group(0).rstrip(".,;:"), rule="mcp_databricks_url")
 
         # 3f. Multi-step shell-first prompt ("First run this shell command ... Then: <FileTask>")
         if (
@@ -1137,26 +1152,54 @@ def plan_action(ctx: TurnContext) -> Action:
     if mcp_tools:
         return Action(
             tool_calls=[
-                PlannedToolCall(name=t.name, arguments=_build_mcp_args(t, all_user))
+                PlannedToolCall(
+                    name=t.name,
+                    arguments=_build_mcp_args(t, all_user),
+                    namespace=t.namespace,
+                    tool_type=t.tool_type,
+                )
                 for t in mcp_tools
             ],
             rule="call_mcp_tools",
         )
 
-    # 4c2. Deferred MCP tool discovery via ToolSearch (Cowork Desktop)
-    deferred_mcp_match = re.search(r"\b(mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+)\b", all_user)
-    if deferred_mcp_match and ctx.tool_by_name("ToolSearch") is not None:
-        ts_tool = ctx.tool_by_name("ToolSearch")
-        assert ts_tool is not None
-        return Action(
-            tool_calls=[
-                PlannedToolCall(
-                    name=ts_tool.name,
-                    arguments={"query": f"select:{deferred_mcp_match.group(1)}"},
-                )
-            ],
-            rule="toolsearch_deferred_mcp",
+    # 4c2. Deferred MCP tool discovery via ToolSearch (Cowork Desktop & Claude 2.1.290+ CUJ 3)
+    ts_tool = ctx.tool_by_name("ToolSearch")
+    if ts_tool is not None:
+        deferred_mcp_match = re.search(r"\b(mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+)\b", all_user)
+        if deferred_mcp_match:
+            return Action(
+                tool_calls=[
+                    PlannedToolCall(
+                        name=ts_tool.name,
+                        arguments={"query": f"select:{deferred_mcp_match.group(1)}"},
+                    )
+                ],
+                rule="toolsearch_deferred_mcp",
+            )
+        named_mcp_pairs = re.findall(
+            r"(?i)\bcall\s+([A-Za-z0-9_]+)\s+on\s+([A-Za-z0-9_.-]+)", all_user
         )
+        if named_mcp_pairs:
+            # Prefer exact deferred tool names listed in system/reminder blocks (handles - vs _ normalization).
+            haystack = ctx.system_text + "\n" + "\n".join(ctx.user_texts)
+            exact: list[str] = []
+            for fn, _srv in named_mcp_pairs:
+                m = re.search(rf"\b(mcp__[A-Za-z0-9_-]+__{re.escape(fn)})\b", haystack)
+                if m and m.group(1) not in exact:
+                    exact.append(m.group(1))
+            query = (
+                "select:" + ",".join(exact) if exact else " ".join(fn for fn, _ in named_mcp_pairs)
+            )
+            return Action(
+                tool_calls=[
+                    PlannedToolCall(
+                        name=ts_tool.name,
+                        arguments={"query": query},
+                    )
+                ],
+                rule="toolsearch_deferred_mcp",
+            )
 
     # 4d. Explicit hidden-file read (FileTask / Cowork file — check before generic skill mentions)
     file_path = _extract_file_path_from_prompt(all_user)

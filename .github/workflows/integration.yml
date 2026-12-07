@@ -1932,6 +1932,12 @@ jobs:
       - name: Start loopback Mock LLM server
         if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
         uses: ./.github/actions/start-mock-llm
+      - name: Equip disposable uv-tool ug venv with proxy sitecustomize
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
+        run: |
+          ug_bin="$(command -v ug)"
+          ug_py="$(head -n 1 "$ug_bin" | sed 's/^#!//')"
+          uv run --no-project --python 3.12 python -c "from pathlib import Path; from scripts.mock_llm.start_loopback import install_venv_sitecustomize; print(install_venv_sitecustomize('$ug_py', Path('$RUNNER_TEMP/ug-mock-llm')))"
       - *budget-setup-done
       - *quarantine-download
       - name: Run ${{ matrix.test }}

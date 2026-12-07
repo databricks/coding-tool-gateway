@@ -292,6 +292,10 @@ class MockGateway:
             return group, None
 
         if group == "llm_inference":
+            if not self.offline and b"ug-managed-trace-" in body:
+                # Let CUJ 1's managed tracing sentinel reach the real AI Gateway so server-side
+                # `gen_ai.input.messages` spans are ingested into `unity_gateway_otel_spans`.
+                return group, None
             if self.offline and self.catalog.is_token_revoked(headers):
                 return group, _json_response(
                     {"error_code": 401, "message": "Invalid access token."},
