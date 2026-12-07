@@ -45,6 +45,10 @@ has component/native-host coverage and awaits a fresh Desktop UI run. macOS comm
 decode HTML entities before comparing transcript output with visible model names. Component
 regressions cover context hints, underscores and ampersands in both native transcript formats,
 while still rejecting wrong model output and inference during local commands.
+The macOS toggle journey checks recorded readable model labels in detail output, with
+decoded model IDs for older records without labels. Component regressions cover both
+native transcript formats and reject missing or incorrect labels; live Desktop verification
+of this assertion change remains pending.
 The after-off reader journey checks that long multiline assignments use the same
 bounded preview in list and detail views. JSON detail coverage across Claude Code,
 Codex and Cowork verifies that history stores only the preview, digest and length,
@@ -877,8 +881,15 @@ permissions, failure handling and Claude subagent wiring; these are local compon
 not live agent, Windows, or gateway coverage.
 Record-shape assertions live here; missing/unreadable reader behavior is covered through
 the CLI tests below. Filesystem failure cases cover directory creation, opening, and locking.
-`test_smart_router_logs_cli.py` covers the hidden `ug smart-router-logs` JSON reader:
-overview shape/order, malformed/foreign-version/unknown-type line skipping, missing and unreadable sessions,
+`test_smart_router_logs_cli.py` covers the hidden `ug smart-router-logs` JSON reader.
+Python supplies `selected_model_display_name` for overview/detail selections and `display_name`
+for detail candidates and validation options through additive response fields. Component cases cover numeric and
+legacy aliases, context hints, custom names and malformed aliases without changing stored
+JSONL, raw model IDs or recorded Desktop labels. Native pane cases consume reader names,
+retain raw candidate/explanation identity even when labels collide, and fall back to prefix
+stripping when optional display fields are absent or invalid. Desktop Markdown still prefers
+recorded profile labels; these checks do not establish a live Desktop UI pass.
+Coverage also includes overview shape/order, malformed/foreign-version/unknown-type line skipping, missing and unreadable sessions,
 and `--decision` hit/miss; local component checks only. Native logs-pane tests cover rendering and
 launch gating with a fake logs reader, drill-down into preview-only decision details (metadata,
 stale-request handling, Back navigation, detail-load failures and their error envelopes), reader
@@ -2699,6 +2710,15 @@ estimates, and the default-hidden estimates control. Invalid explanation data le
 selected route and rationale visible. These checks do not establish deployed-service
 explanation availability. See the Claude mod guide for the optional service response
 contract.
+
+The Claude `/smart-router logs` pane and Codex table decode Claude Desktop's numeric model
+aliases and Claude's legacy gateway aliases for display. Cowork Markdown logs use the same
+`display_model` and profile `labelOverride` names as the delegated-task display, including
+candidate labels when available, with the normal `system.ai.` display prefix removed; older
+records and candidates without labels fall back to decoded model names. Decision IDs remain
+stored as routing IDs, and malformed aliases remain
+unchanged. Component checks cover overview rows, selected-model details, candidates, and
+Codex/Cowork output; they do not establish native Desktop or terminal rendering.
 
 Routed child identity regressions cover model-visible launch context, original-result
 preservation, reversed parallel completion, missing model information, denied/failed

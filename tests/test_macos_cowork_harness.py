@@ -2591,6 +2591,92 @@ def test_wait_diagnostics_redact_ui_and_console(harness, capsys):
     assert "fake-value" not in saved_snapshot and "quoted-value" not in saved_snapshot
 
 
+@pytest.mark.parametrize("native_format", ["system", "assistant"])
+@pytest.mark.parametrize(
+    ("display_model", "selected_model", "rendered_model", "passes"),
+    [
+        ("GLM 5.3 Flash", "encoded", "GLM 5.3 Flash", True),
+        ("GLM 5.3 Flash", "encoded", "", False),
+        ("GLM 5.3 Flash", "encoded", "GLM 5.2", False),
+        (None, "encoded", "glm-5-3-flash", True),
+        (None, "system.ai.claude-haiku-5-5", "claude-haiku-5-5", True),
+    ],
+)
+def test_toggle_logs_validate_readable_model_labels(
+    harness,
+    tasks,
+    monkeypatch,
+    native_format,
+    display_model,
+    selected_model,
+    rendered_model,
+    passes,
+):
+    if selected_model == "encoded":
+        selected_model = (
+            "anthropic-aigw-115121115116101109.097105.103108109045053045051045102108097115104"
+        )
+    decision = {"decision_id": "abcd1234", "selected_model": selected_model}
+    if display_model is not None:
+        decision["display_model"] = display_model
+    transcript = harness.root / "parent.jsonl"
+    transcript.write_text(json.dumps({"uuid": "checkpoint"}) + "\n")
+    current_command = []
+    output = [""]
+
+    def type_followup(desktop, prompt, **kwargs):
+        current_command[:] = [prompt.removeprefix("/smart-router ")]
+
+    def submit(*args):
+        action = current_command[0]
+        if action in {"off", "on"}:
+            output[0] = f"Smart Router is {action}"
+        elif action == "logs":
+            output[0] = "1 routed subagents this session abcd1234"
+        else:
+            assert action == "logs --id abcd1234"
+            output[0] = f"### Routing decision abcd1234\n\n| Selected | {rendered_model} |"
+        command = {"commandRun": {"command": "ug:smart-router", "args": action}}
+        if native_format == "system":
+            command.update(
+                type="system",
+                subtype="local_command",
+                content=f"<local-command-stdout>{output[0]}</local-command-stdout>",
+            )
+        else:
+            command.update(type="assistant", message={"model": "<synthetic>", "content": output[0]})
+        with transcript.open("a") as stream:
+            stream.write(json.dumps(command) + "\n")
+
+    # Native UI and follow-up inference are unavailable; keep command parsing and validation real.
+    monkeypatch.setattr(tasks, "type_followup", type_followup)
+    monkeypatch.setattr(tasks, "pointer_click", submit)
+    monkeypatch.setattr(tasks, "run_task", lambda desktop, task, report: report.update(passed=True))
+    monkeypatch.setattr(tasks, "capture_sessions", lambda *args: None)
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        save=harness.probe.save,
+        ui=lambda *args: json.dumps([["AXStaticText", output[0], "", "", ""]]),
+    )
+    report = {
+        "taskPage": "Greeting - Claude",
+        "session": {"transcript": str(transcript), "routingDecisions": [decision]},
+    }
+    task = {"routerLogDirectory": str(harness.root), "prompt": "Ask a child to greet"}
+    if not passes:
+        with pytest.raises(RuntimeError, match="did not complete locally"):
+            tasks.run_session_toggles(desktop, task, report)
+        assert not report["togglePhases"][0]["passed"]
+        assert "logsDisplayVerified" not in report["togglePhases"][0]
+        return
+    tasks.run_session_toggles(desktop, task, report)
+    assert [phase["action"] for phase in report["togglePhases"]] == ["off", "on"]
+    assert all(
+        phase["passed"] and phase["nativeCommandVerified"] and phase["logsDisplayVerified"]
+        for phase in report["togglePhases"]
+    )
+
+
 def test_unreadable_desktop_log_does_not_fail_successful_toggles(harness, tasks, monkeypatch):
     (harness.probe.EVIDENCE / "response-ui.json").write_text(
         json.dumps([["AXWebArea", "Invoice - Claude"]])
