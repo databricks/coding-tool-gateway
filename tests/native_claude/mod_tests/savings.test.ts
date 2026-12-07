@@ -108,6 +108,8 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     logs: [] as string[], denyLogs: false,
     openedPanes: 0, paneRows: 0, closedPanes: 0, denyPane: false, placePane: true,
     denyPaneClose: false, denyNativeUsage: fixture.denyNativeUsage ?? false,
+    paneCloseBarrier: null as Promise<void> | null,
+    paneCloseStarted: null as (() => void) | null,
     nativeStartedAt: fixture.nativeStartedAt,
   };
   const files = new Map<string, string>();
@@ -200,8 +202,10 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     }
     return { value: { isPlaced: state.placePane } };
   });
-  on('ui.close', (_, e) => {
+  on('ui.close', async (_, e) => {
     if (e.id === 'smart-routing-usage') state.closedPanes++;
+    state.paneCloseStarted?.();
+    if (state.paneCloseBarrier) await state.paneCloseBarrier;
     if (state.denyPaneClose) return { deny: 'pane close unavailable' };
     return { value: undefined };
   });
@@ -1306,6 +1310,25 @@ test('known full routing preserves accounting when the subagent flag is unreadab
 });
 
 for (const reason of ['clear', 'resume'] as const) {
+  test(reason + ' does not wait for a slow usage-pane close', { options }, async ($, on) => {
+    const { state, clock, row } = await savingsFixture($, on);
+    await $.command.run({ command: 'smart-router', args: 'usage' });
+    let release!: () => void;
+    state.paneCloseBarrier = new Promise<void>(resolve => { release = resolve; });
+    const closing = new Promise<void>(resolve => { state.paneCloseStarted = resolve; });
+    let ended = false;
+    const transition = $.session.end({ reason, sessionId: state.sessionId }).then(() => { ended = true; });
+    try {
+      await closing;
+      await clock.advance(1);
+      expect(ended).toBe(true);
+      expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+    } finally {
+      release();
+      await transition;
+    }
+  });
+
   test(reason + ' starts distinct session totals without old baselines or unknown usage', { options }, async ($, on) => {
     const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true, expectEstimate: false });
     state.selectedModel = 'claude-sonnet-4-6';

@@ -476,19 +476,47 @@ def test_auto_savings_prices_real_models_before_presentation(
             upstream.incoming.put_nowait(sentinel)
             while await asyncio.wait_for(tui.outgoing.get(), 2) != sentinel:
                 pass
+            # A skill command is itself a new turn. Its unfinished tokens must
+            # not prevent a report of the completed task, or enter that report.
+            before = controls.read_bytes()
+            upstream.incoming.put_nowait(
+                {"method": "turn/started", "params": {"threadId": root, "turn": {"id": "usage"}}}
+            )
+            task_response = next(
+                message
+                for message in messages
+                if message["method"] == "rawResponse/completed"
+                and message["params"]["threadId"] == root
+            )
+            command_response = {
+                **task_response,
+                "params": {**task_response["params"], "turnId": "usage", "responseId": "command"},
+            }
+            upstream.incoming.put_nowait(command_response)
+            request = native_tool_request(root, "usage")
+            request["params"]["turnId"] = "usage"
+            upstream.incoming.put_nowait(request)
+            response = await asyncio.wait_for(upstream.outgoing.get(), 5)
+            assert response["id"] == request["id"]
+            assert response["result"]["success"] is True
+            report = json.loads(response["result"]["contentItems"][0]["text"])["report"]
+            assert "Actual estimated cost: $0.0138" in " ".join(report.split())
+            assert "Baseline estimated cost: $0.0250" in " ".join(report.split())
+            assert "Est. saved: $0.01 (45%)" in report
+            assert main in report and cheap in report and AUTO_MODEL not in report
+            assert "current command excluded" in report
+            assert controls.read_bytes() == before
         # Closing the connection drains the collector before inspecting its output.
         (ledger,) = (tmp_path / "usage").glob("*.json")
         document = json.loads(ledger.read_text())
         assert document["incomplete_usage"] is False
-        assert document["pending_steps"] == 0
+        assert document["pending_steps"] == 1
         assert {entry["baseline"] for entry in document["entries"]} == {main}
         assert {entry["served"] for entry in document["entries"]} == {main, cheap}
         assert all(
             entry["usage"]["cache_creation_input_tokens"] == 400 for entry in document["entries"]
         )
-        assert (
-            json.loads(codex_savings.footer_path(controls).read_text())["savings"]["saved"] is True
-        )
+        assert json.loads(codex_savings.footer_path(controls).read_text())["savings"] is None
 
     try:
         asyncio.run(run())

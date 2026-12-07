@@ -671,7 +671,7 @@ export function register(on: On, options: PluginOptions): void {
     sessionEpoch += 1;
     sessionUsage = null;
     setEstimate($, null);
-    if (usagePaneOpen) await closeUsagePane($);
+    if (usagePaneOpen) void closeUsagePane($);
     // Clear/resume must not block the next prompt. Process exit waits for accepted
     // usage to reach disk, but never for an optional price calculation.
     const saved = flush($);
@@ -766,6 +766,7 @@ export function register(on: On, options: PluginOptions): void {
                 const entry = accumulate(state, agent ?? 'main', base, served, beforeUserSwitch, routed, usage);
                 state.requests.push({ entry, at: requestCompleted === undefined ? undefined : requestCompleted / 1000 });
                 if (state.requests.length > REQUEST_HISTORY_LIMIT) {
+                  // The pricer sorts every displayed history; this sort chooses eviction.
                   // Async control reads can append responses out of completion order.
                   state.requests.sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
                   state.requests.splice(0, state.requests.length - REQUEST_HISTORY_LIMIT);
@@ -1649,6 +1650,8 @@ async function loadUsage($: any, state: SessionUsage): Promise<void> {
     const requests = Array.isArray(saved.requests) ? saved.requests : [];
     const kept: SessionUsage['requests'] = requests.filter((item: any) => validEntry(item?.entry)
       && (item.at === undefined || (typeof item.at === 'number' && Number.isFinite(item.at) && item.at >= 0)));
+    // ready() awaits this load before admitting responses. Already admitted
+    // session state is reused without loading its history again.
     state.requests = kept.sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity))
       .slice(-REQUEST_HISTORY_LIMIT);
     state.requestHistoryComplete = (saved.request_history_complete === true || saved.entries.length === 0)

@@ -261,6 +261,12 @@ def _read_usage_price(
     usage_path: Path, *, price_cache: Path, require_change: bool = True
 ) -> _UsagePrice | None:
     document = json.loads(usage_path.read_text(encoding="utf-8"))
+    return _price_usage(document, price_cache=price_cache, require_change=require_change)
+
+
+def _price_usage(
+    document: dict, *, price_cache: Path, require_change: bool = True
+) -> _UsagePrice | None:
     entries, pending = _snapshot_fields(document)
     if document.get("incomplete_usage") is True or pending != 0:
         return None
@@ -338,14 +344,11 @@ def savings_segment(saved: Decimal, baseline: Decimal) -> dict[str, object]:
     return {"saved": saved >= 0, "amount": amount, "percent": f"{percent}%"}
 
 
-def usage_output(usage_path: Path, *, price_cache: Path, baseline_session_start: bool) -> str:
-    """Savings and the matching usage breakdown, priced from one cache snapshot."""
-    # Kept for existing callers; each entry captured its baseline when it ran.
-    _ = baseline_session_start
-    # The mod must get a parseable line whatever goes wrong.
+def usage_summary(document: dict, *, price_cache: Path) -> dict[str, object]:
+    """Price one accepted usage snapshot without refreshing endpoint prices."""
     output: dict[str, object] = {"savings": None}
     try:
-        computed = _read_usage_price(usage_path, price_cache=price_cache, require_change=False)
+        computed = _price_usage(document, price_cache=price_cache, require_change=False)
         if computed is not None:
             valid_for_ms = int((computed.expires_at - time.time()) * 1000)
             if valid_for_ms > 0:
@@ -365,7 +368,19 @@ def usage_output(usage_path: Path, *, price_cache: Path, baseline_session_start:
                 }
     except Exception:  # noqa: BLE001
         pass
-    return json.dumps(output)
+    return output
+
+
+def usage_output(usage_path: Path, *, price_cache: Path, baseline_session_start: bool) -> str:
+    """Savings and the matching usage breakdown, priced from one cache snapshot."""
+    # Kept for existing callers; each entry captured its baseline when it ran.
+    _ = baseline_session_start
+    # The mod must get a parseable line whatever goes wrong.
+    try:
+        document = json.loads(usage_path.read_text(encoding="utf-8"))
+        return json.dumps(usage_summary(document, price_cache=price_cache))
+    except (OSError, UnicodeError, ValueError):
+        return json.dumps({"savings": None})
 
 
 def main(argv: list[str] | None = None) -> int:

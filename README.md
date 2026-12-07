@@ -915,8 +915,11 @@ and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. For Auto with saving
 on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use
 `subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
 in Auto, including a saved static-catalog choice. It leaves Codex routing off.
-Claude shows the estimate above the prompt; Codex shows it in the existing Smart
-Router footer. Both use accepted token usage and cached endpoint prices. All other
+In Claude, `/smart-router usage` shows costs, savings and the request log; `/usage`
+keeps Claude's original screen. Codex shows the estimate in the existing Smart
+Router footer and offers the same report through `$smart-router usage`. The Codex
+report covers completed turns and excludes its own command. Both use accepted
+token usage and cached endpoint prices. All other
 presets set savings to `"0"`, overriding an
 inherited `"1"`. Without a selector, `ENABLE_SMART_ROUTING_SAVINGS=1` works with
 legacy routing flags (`ENABLE_SMART_ROUTING_V2=1` or

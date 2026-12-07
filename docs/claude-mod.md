@@ -445,9 +445,7 @@ Without routing, savings opt-in, a reliable estimate and matching usage breakdow
 `/smart-router usage` reports that usage is unavailable and points to `/usage`.
 An unavailable pane does the same. The command does not change routing settings.
 UG requests full-window placement; Claude chooses
-the supported layout and scrolls overflowing content. The request-log layout has
-been previewed on Claude 2.1.337 without model calls. Placement and keyboard
-navigation after live routed work remain unverified for the current request log.
+the supported layout and scrolls overflowing content.
 
 There is no automatic savings banner or cost-line amount. Routing confirmations,
 validation warnings and the prompt's routing indicator retain their native places.

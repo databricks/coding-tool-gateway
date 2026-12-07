@@ -2956,6 +2956,7 @@ If closing is denied while opening native Usage, the pane keeps watching for rou
 off after its estimate expires, even with the prompt hidden.
 Denied-close cases cover native Usage navigation, unavailable and unplaced panes,
 session end and routing toggles with an expired estimate and hidden prompt.
+Clear and resume also complete while an optional pane close remains pending.
 Launch options are checked against the native declared defaults.
 
 Fixtures assert that savings amounts appear only in the requested Usage pane:
@@ -2992,6 +2993,15 @@ warning priority, toggles, expiry, wrong-thread suppression and a validation upd
 during rendering. These checks use controlled native events; they do not establish
 live Codex savings or Windows rendering coverage.
 Collector tests join their background worker before fixture teardown releases the shared locks.
+
+`$smart-router usage` has component coverage through the native `ug_smart_router`
+tool, including an Auto session with real model identities behind its display alias.
+It reports completed turns while excluding only the requesting root turn, keeps
+the footer suppressed during that turn, and leaves routing controls unchanged.
+Tests cover exact cached pricing, per-response costs, bounded history with retained
+totals, extra cost, wrong-root rejection, and disabled, pending, incomplete,
+expired and cold-resumed accounting. The report path makes no model or price-refresh
+calls. A native Codex skill invocation with live model calls remains unverified.
 
 CUJ4 runs the complete correlated parent/child file-task journey with
 `subagent_auto_savings_v0` for Claude and Codex, and uses that preset for both Auto

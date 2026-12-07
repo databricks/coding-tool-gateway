@@ -317,6 +317,36 @@ def native_call(router, action, **kwargs):
     )
 
 
+def test_native_usage_binds_report_to_the_calling_root_and_turn(native_router, inline_feedback):
+    controls, run, popen, _ = inline_feedback
+    before = controls.read_bytes()
+    calls = []
+    expected = "Smart Routing usage\nActual estimated cost: $0.004321"
+
+    def report(thread, turn):
+        calls.append((thread, turn))
+        return expected
+
+    native_router.usage_report = report
+    assert native_call(native_router, "usage") == {"report": expected}
+    assert calls == [(SESSION_ID, OFF_TURN_ID)]
+    assert controls.read_bytes() == before
+    assert not native_router.pending_feedback and not native_router.uploads
+    run.assert_not_called()
+    popen.assert_not_called()
+    assert "usage" in TOOL_SPEC["inputSchema"]["properties"]["action"]["enum"]
+
+
+def test_native_usage_without_accounting_does_not_toggle(native_router, inline_feedback):
+    controls, run, popen, _ = inline_feedback
+    before = controls.read_bytes()
+    assert "not available" in native_call(native_router, "usage")["report"]
+    assert controls.read_bytes() == before
+    assert not native_router.pending_feedback and not native_router.uploads
+    run.assert_not_called()
+    popen.assert_not_called()
+
+
 def test_native_starts_isaac_with_evidence_and_then_disables(native_router, inline_feedback):
     controls, run, popen, calls = inline_feedback
     assert native_call(native_router, "off")["needs_reason"]
@@ -430,11 +460,12 @@ def test_native_feedback_exemptions_skip_prompt_and_isaac(
 
 # A fixed id keeps collection identical across pytest-xdist workers.
 @pytest.mark.parametrize("thread_id", ["5b0f6c1e-2d47-4b8e-9a3c-7e1d2f4a6b90", None, {}])
-def test_native_rejects_unbound_sessions(native_router, inline_feedback, thread_id):
+@pytest.mark.parametrize("action", ["off", "usage"])
+def test_native_rejects_unbound_sessions(native_router, inline_feedback, thread_id, action):
     controls, run, popen, _ = inline_feedback
     with pytest.raises(ValueError, match="only to this session's root"):
         native_router.execute(
-            {"threadId": thread_id, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}
+            {"threadId": thread_id, "turnId": OFF_TURN_ID, "arguments": {"action": action}}
         )
     assert json.loads(controls.read_text()) == {}
     run.assert_not_called()
