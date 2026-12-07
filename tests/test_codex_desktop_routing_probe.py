@@ -228,15 +228,13 @@ def test_only_marked_spawn_invokes_production_with_original_bytes_and_explicit_p
     assert assignment not in next(owner.glob("receipt-*.json")).read_text()
 
 
-@pytest.mark.parametrize("scenario", ["unrelated", "name-only", "not-spawn", "restored"])
+@pytest.mark.parametrize("scenario", ["unrelated", "not-spawn", "restored"])
 def test_unrelated_calls_never_start_production_or_auth(installation, monkeypatch, scenario):
     home, owner, args = installation
     probe.install(args, home, owner)
     marker = probe.load_manifest(owner)["marker"]
     payload = {"tool_name": "spawn_agent", "tool_input": {"message": "Unrelated task"}}
-    if scenario == "name-only":
-        payload["tool_input"]["task_name"] = marker
-    elif scenario == "not-spawn":
+    if scenario == "not-spawn":
         payload = {"tool_name": "Read", "tool_input": {"message": marker}}
     elif scenario == "restored":
         payload["tool_input"]["message"] = marker
@@ -666,3 +664,251 @@ def test_diagnose_runs_from_updated_source_without_overwriting_installed_copy(in
     )
     assert json.loads(result.stdout)["marker_matching_parent_found"] is False
     assert (owner / "probe.py").read_bytes() == installed
+
+
+@pytest.mark.parametrize(
+    ("message", "encoding"),
+    [
+        ("gAAAAABprivateciphertext0123==", "fernet_like"),
+        ("[plaintext arguments]", "redacted_placeholder"),
+        ('"private encoded assignment"', "json_encoded_string"),
+        ('{"text":"private encoded assignment"}', "json_encoded_object"),
+        ({"text": "private structured assignment"}, None),
+        (None, None),
+    ],
+)
+def test_tagged_observer_records_structure_before_skipping_encoded_or_missing_text(
+    installation,
+    monkeypatch,
+    message,
+    encoding,
+):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    marker = probe.load_manifest(owner)["marker"]
+    payload = {
+        "session_id": "parent",
+        "tool_use_id": "call",
+        "tool_name": "collaborationspawn_agent",
+        "tool_input": {"task_name": marker, "message": message, "model": None},
+    }
+
+    def forbidden(*args):
+        pytest.fail("Encoded or missing assignment started production/auth")
+
+    monkeypatch.setattr(probe, "run_production", forbidden)
+    assert probe.route_hook(json.dumps(payload).encode(), home, owner) == (0, b"{}")
+    (receipt,) = probe.status(home, owner)["receipts"]
+    assert receipt["hook_invoked"] is True and receipt["production_attempted"] is False
+    assert receipt["phase"] == "skipped_no_plaintext_candidate"
+    assert receipt["scope_matches"] == ["task_name"]
+    assert receipt["argument_structure"]["message"].get("encoding") == encoding
+    assert receipt["assignment_sha256"] is None and receipt["assignment_length"] is None
+    assert "private" not in json.dumps(receipt)
+
+
+def test_task_name_tag_selects_real_assignment_without_inserting_marker(installation, monkeypatch):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    marker = probe.load_manifest(owner)["marker"]
+    assignment = "Read the requested local file with a tool."
+    payload = {
+        "session_id": "parent",
+        "tool_use_id": "call",
+        "tool_name": "spawn_agent",
+        "tool_input": {"task_name": marker, "message": assignment},
+    }
+    data = json.dumps(payload, indent=2).encode()
+    output = b'{"hookSpecificOutput":{"updatedInput":{"model":"gpt-6-luna"}}}'
+
+    def run(command, received, environment):
+        (observed,) = probe.status(home, owner)["receipts"]
+        assert observed["hook_invoked"] is True
+        assert observed["phase"] == "forwarding_to_ug"
+        assert observed["updated_model"] is None
+        assert received == data
+        assert json.loads(received)["tool_input"]["message"] == assignment
+        assert marker not in assignment
+        assert "--profile" in command and "--use-pat" not in command
+        return 0, output, None
+
+    monkeypatch.setattr(probe, "run_production", run)
+    assert probe.route_hook(data, home, owner) == (0, output)
+    (returned,) = probe.status(home, owner)["receipts"]
+    assert returned["phase"] == "production_returned"
+    assert returned["updated_model"] == "gpt-6-luna"
+    assert returned["assignment_sha256"] == probe.digest(assignment.encode())
+
+
+def test_diagnose_classifies_argument_structure_and_empty_encryption_metadata(installation):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    marker = probe.load_manifest(owner)["marker"]
+    write_native_rollout(
+        home,
+        "rollout-parent.jsonl",
+        "parent",
+        [
+            native_record("event_msg", type="user_message", message=marker),
+            native_record(
+                "response_item",
+                type="function_call",
+                call_id="encoded",
+                name="collaboration.spawn_agent",
+                encrypted_function_args=[],
+                arguments=json.dumps(
+                    {"task_name": marker, "message": "gAAAAABprivatecipher==", "model": None}
+                ),
+            ),
+            native_record(
+                "response_item",
+                type="function_call",
+                call_id="text",
+                name="collaboration.spawn_agent",
+                arguments=json.dumps(
+                    {"task_name": marker, "message": "Actual task without marker"}
+                ),
+            ),
+        ],
+    )
+    encoded, text = probe.diagnose(home, owner)["parents"][0]["tool_events"]
+    assert encoded["encrypted_arguments_state"] == "empty_array"
+    assert encoded["encrypted_arguments_present"] is False
+    assert encoded["argument_structure"]["message"] == {"type": "string", "encoding": "fernet_like"}
+    assert encoded["argument_structure"]["model"] == {"type": "null"}
+    assert encoded["probe_scope_matches_visible_arguments"] is True
+    assert encoded["probe_guard_matches_visible_arguments"] is False
+    assert text["encrypted_arguments_state"] == "absent"
+    assert text["probe_guard_matches_visible_arguments"] is True
+    assert "privatecipher" not in json.dumps(encoded)
+
+
+def test_status_drops_unrecognized_structural_metadata(installation):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    probe.write_receipt(
+        owner,
+        {
+            "argument_structure": {
+                "message": {
+                    "type": "string",
+                    "encoding": "private-value",
+                    "content": "private-text",
+                },
+                "token": {"type": "private-secret"},
+            },
+            "phase": "private-phase",
+            "scope_matches": ["task_name", "private-scope"],
+        },
+    )
+    (receipt,) = probe.status(home, owner)["receipts"]
+    assert receipt["argument_structure"] == {"message": {"type": "string"}}
+    assert receipt["scope_matches"] == ["task_name"]
+    assert "private" not in json.dumps(receipt)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_observer_upgrade_and_rollback_preserve_original_hooks_and_manifest(
+    installation, monkeypatch, legacy
+):
+    home, owner, args = installation
+    original_hooks = b'{ "hooks": {"Stop": []} }\n'
+    (home / "hooks.json").write_bytes(original_hooks)
+    probe.install(args, home, owner)
+    old_observer = b"print('previous observer')\n"
+    (owner / "probe.py").write_bytes(old_observer)
+    manifest = probe.load_manifest(owner)
+    if legacy:
+        del manifest["observer_sha256"]
+        monkeypatch.setattr(probe, "LEGACY_OBSERVER_HASHES", {probe.digest(old_observer)})
+    else:
+        manifest["observer_sha256"] = probe.digest(old_observer)
+    (owner / "manifest.json").write_bytes(probe.json_bytes(manifest))
+    manifest_bytes = (owner / "manifest.json").read_bytes()
+    hooks_bytes = (home / "hooks.json").read_bytes()
+    assert probe.upgrade(home, owner)["observer_upgraded"] is True
+    assert (owner / "probe.py").read_bytes() == Path(probe.__file__).read_bytes()
+    assert (owner / "observer.before-upgrade.py").read_bytes() == old_observer
+    assert (owner / "hooks.original").read_bytes() == original_hooks
+    assert (owner / "manifest.json").read_bytes() == manifest_bytes
+    assert (home / "hooks.json").read_bytes() == hooks_bytes
+    assert probe.upgrade(home, owner, rollback=True)["observer_rolled_back"] is True
+    assert (owner / "probe.py").read_bytes() == old_observer
+    assert (owner / "manifest.json").read_bytes() == manifest_bytes
+    assert (owner / "hooks.original").read_bytes() == original_hooks
+    probe.restore(home, owner)
+    assert (home / "hooks.json").read_bytes() == original_hooks
+
+
+@pytest.mark.parametrize("changed", ["probe.py", "hooks.original", "hooks.json"])
+def test_upgrade_refuses_changed_script_hooks_or_original_snapshot(installation, changed):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    path = home / changed if changed == "hooks.json" else owner / changed
+    path.write_bytes(b"concurrent user edit")
+    with pytest.raises(ValueError):
+        probe.upgrade(home, owner)
+    assert path.read_bytes() == b"concurrent user edit"
+
+
+def test_upgrade_refuses_unrecognized_legacy_observer(installation):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    manifest = probe.load_manifest(owner)
+    del manifest["observer_sha256"]
+    (owner / "manifest.json").write_bytes(probe.json_bytes(manifest))
+    (owner / "probe.py").write_bytes(b"arbitrary user script")
+    with pytest.raises(ValueError, match="verified legacy copy"):
+        probe.upgrade(home, owner)
+    assert (owner / "probe.py").read_bytes() == b"arbitrary user script"
+
+
+@pytest.mark.parametrize("changed", ["probe.py", "manifest.json", "hooks.json"])
+def test_upgrade_rechecks_concurrent_edits_after_backup(installation, monkeypatch, changed):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    path = home / changed if changed == "hooks.json" else owner / changed
+    exclusive = probe.exclusive_snapshot
+
+    def snapshot_then_edit(target, data):
+        exclusive(target, data)
+        if target.name == "observer-upgrade.json":
+            path.write_bytes(path.read_bytes() + b"\n")
+
+    monkeypatch.setattr(probe, "exclusive_snapshot", snapshot_then_edit)
+    with pytest.raises(ValueError, match="changed"):
+        probe.upgrade(home, owner)
+    assert path.read_bytes().endswith(b"\n\n")
+
+
+def test_rollback_refuses_user_changes_to_upgraded_observer(installation):
+    home, owner, args = installation
+    probe.install(args, home, owner)
+    probe.upgrade(home, owner)
+    (owner / "probe.py").write_bytes(b"new user edit")
+    with pytest.raises(ValueError, match="changed"):
+        probe.upgrade(home, owner, rollback=True)
+    assert (owner / "probe.py").read_bytes() == b"new user edit"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"prompt": "gAAAAABciphertext==", "message": "Actual assignment"},
+        {"description": "Actual assignment", "message": "A lower-priority assignment"},
+        {"prompt": " ", "message": "Actual assignment"},
+        {"message": {"encoded": "unknown representation"}},
+    ],
+)
+def test_observer_candidate_matches_production_field_precedence(arguments):
+    from ucode.smart_routing.routing import spawn_assignment
+
+    assert probe.routing_assignment(arguments) == spawn_assignment(arguments)
+
+
+def test_observer_does_not_route_a_different_field_when_first_is_encoded():
+    from ucode.smart_routing.routing import spawn_assignment
+
+    arguments = {"prompt": '"encoded first field"', "message": "Other field"}
+    assert spawn_assignment(arguments) == arguments["prompt"]
+    assert probe.routing_assignment(arguments) is None

@@ -29,6 +29,29 @@ DIAGNOSE_DIRECTORY_LIMIT = 512
 DIAGNOSE_BYTE_LIMIT = 16_000_000
 SAFE_ID = re.compile(r"[A-Za-z0-9_.:/\[\]-]{1,256}\Z")
 OWNER_NAME = "codex-desktop-routing-probe"
+LEGACY_OBSERVER_HASHES = {"96773b370beefefbdade5b3667930cb4f1cebef99a793b76c75406f79fc70e36"}
+ARGUMENT_FIELDS = (
+    "prompt",
+    "description",
+    "message",
+    "items",
+    "task_name",
+    "model",
+    "reasoning_effort",
+    "agent_type",
+    "fork_turns",
+    "fork_context",
+)
+VALUE_TYPES = {"null", "string", "array", "object", "boolean", "number"}
+STRING_ENCODINGS = {
+    "empty",
+    "fernet_like",
+    "redacted_placeholder",
+    "json_encoded_string",
+    "json_encoded_object",
+    "json_encoded_array",
+    "text_candidate",
+}
 
 
 def digest(data: bytes) -> str:
@@ -169,7 +192,8 @@ def install(args, home: Path, owner: Path) -> dict:
         value = secrets.token_hex(3)
     atomic_write(input_file, (value + "\n").encode())
     atomic_write(owner / "hooks.original", original or b"")
-    atomic_write(owner / "probe.py", Path(__file__).read_bytes())
+    observer = Path(__file__).read_bytes()
+    atomic_write(owner / "probe.py", observer)
     command = shlex.join(
         [
             sys.executable,
@@ -204,6 +228,7 @@ def install(args, home: Path, owner: Path) -> dict:
         "original_sha256": digest(original or b""),
         "original_mode": mode,
         "installed_sha256": digest(installed),
+        "observer_sha256": digest(observer),
     }
     atomic_write(owner / "manifest.json", json_bytes(manifest))
     if current_hooks(home) != original:
@@ -239,6 +264,81 @@ def restore(home: Path, owner: Path) -> dict:
     manifest["state"] = "restored"
     atomic_write(owner / "manifest.json", json_bytes(manifest))
     return {"state": "restored", "snapshot_retained": True}
+
+
+def verify_probe_unchanged(home: Path, owner: Path, manifest: dict) -> None:
+    current = current_hooks(home)
+    if (
+        manifest["state"] != "installed"
+        or current is None
+        or digest(current) != manifest["installed_sha256"]
+        or stat.S_IMODE((home / "hooks.json").stat().st_mode) != manifest["original_mode"]
+    ):
+        raise ValueError("Installed hooks changed; refusing observer update")
+    if digest(read_bytes(owner / "hooks.original")) != manifest["original_sha256"]:
+        raise ValueError("Original hook snapshot changed; refusing observer update")
+
+
+def exclusive_snapshot(path: Path, data: bytes) -> None:
+    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(descriptor, "wb") as output:
+        output.write(data)
+        output.flush()
+        os.fsync(output.fileno())
+
+
+def upgrade(home: Path, owner: Path, rollback: bool = False) -> dict:
+    manifest_bytes = read_bytes(owner / "manifest.json")
+    manifest = load_manifest(owner, home)
+    verify_probe_unchanged(home, owner, manifest)
+    observer_path = owner / "probe.py"
+    current = read_bytes(observer_path)
+    backup = owner / "observer.before-upgrade.py"
+    upgrade_path = owner / "observer-upgrade.json"
+    if rollback:
+        state = json.loads(read_bytes(upgrade_path))
+        replacement = read_bytes(backup)
+        if (
+            state["manifest_sha256"] != digest(manifest_bytes)
+            or state["after_sha256"] != digest(current)
+            or state["before_sha256"] != digest(replacement)
+        ):
+            raise ValueError("Observer or upgrade state changed; refusing rollback")
+        mode = state["mode"]
+    else:
+        if upgrade_path.exists() or backup.exists():
+            raise ValueError("Observer upgrade snapshot already exists; refusing overwrite")
+        expected = manifest.get("observer_sha256")
+        if digest(current) != expected and not (
+            expected is None and digest(current) in LEGACY_OBSERVER_HASHES
+        ):
+            raise ValueError(
+                "Observer is not the recorded probe or verified legacy copy; refusing overwrite"
+            )
+        replacement = Path(__file__).read_bytes()
+        mode = stat.S_IMODE(observer_path.stat().st_mode)
+        state = {
+            "manifest_sha256": digest(manifest_bytes),
+            "before_sha256": digest(current),
+            "after_sha256": digest(replacement),
+            "mode": mode,
+        }
+        exclusive_snapshot(backup, current)
+        exclusive_snapshot(upgrade_path, json_bytes(state))
+    verify_probe_unchanged(home, owner, manifest)
+    if (
+        read_bytes(observer_path) != current
+        or read_bytes(owner / "manifest.json") != manifest_bytes
+        or stat.S_IMODE(observer_path.stat().st_mode) != mode
+    ):
+        raise ValueError("Probe changed during update preparation; refusing overwrite")
+    atomic_write(observer_path, replacement, mode)
+    return {
+        "observer_rolled_back" if rollback else "observer_upgraded": True,
+        "hooks_unchanged": True,
+        "original_hook_snapshot_preserved": True,
+        "observer_backup_retained": True,
+    }
 
 
 def transcript_metadata(payload: dict, home: Path) -> dict:
@@ -297,7 +397,7 @@ def run_production(
         return 124, b"{}", "timeout"
 
 
-def write_receipt(owner: Path, receipt: dict) -> None:
+def write_receipt(owner: Path, receipt: dict) -> Path | None:
     for index in range(MAX_RECEIPTS):
         path = owner / f"receipt-{index:03d}.json"
         try:
@@ -306,7 +406,89 @@ def write_receipt(owner: Path, receipt: dict) -> None:
             continue
         os.close(descriptor)
         atomic_write(path, json_bytes(receipt))
-        return
+        return path
+    return None
+
+
+def value_structure(value) -> dict:
+    kind = (
+        "null"
+        if value is None
+        else "boolean"
+        if isinstance(value, bool)
+        else "string"
+        if isinstance(value, str)
+        else "object"
+        if isinstance(value, dict)
+        else "array"
+        if isinstance(value, list)
+        else "number"
+    )
+    result = {"type": kind}
+    if isinstance(value, str):
+        if not value.strip():
+            encoding = "empty"
+        elif re.fullmatch(r"gAAAAA[A-Za-z0-9_-]+={0,2}", value):
+            encoding = "fernet_like"
+        elif value.strip() in ("[plaintext arguments]", "[redacted]", "<redacted>"):
+            encoding = "redacted_placeholder"
+        else:
+            decoded = None
+            if value.lstrip().startswith(('"', "{", "[")):
+                try:
+                    decoded = json.loads(value)
+                except ValueError:
+                    pass
+            encoding = (
+                "json_encoded_string"
+                if isinstance(decoded, str)
+                else "json_encoded_object"
+                if isinstance(decoded, dict)
+                else "json_encoded_array"
+                if isinstance(decoded, list)
+                else "text_candidate"
+            )
+        result["encoding"] = encoding
+    return result
+
+
+def argument_structure(arguments: dict) -> dict:
+    return {
+        field: value_structure(arguments[field]) for field in ARGUMENT_FIELDS if field in arguments
+    }
+
+
+def safe_structure(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    for field in ARGUMENT_FIELDS:
+        descriptor = value.get(field)
+        if (
+            not isinstance(descriptor, dict)
+            or not isinstance(descriptor.get("type"), str)
+            or descriptor["type"] not in VALUE_TYPES
+        ):
+            continue
+        result[field] = {"type": descriptor["type"]}
+        if (
+            isinstance(descriptor.get("encoding"), str)
+            and descriptor["encoding"] in STRING_ENCODINGS
+        ):
+            result[field]["encoding"] = descriptor["encoding"]
+    return result
+
+
+def routing_assignment(arguments: dict) -> str | None:
+    for field in ("prompt", "description", "message"):
+        value = arguments.get(field)
+        if not isinstance(value, str):
+            continue
+        encoding = value_structure(value)["encoding"]
+        if encoding in ("empty", "fernet_like"):
+            continue
+        return value if encoding == "text_candidate" else None
+    return None
 
 
 def route_hook(data: bytes, home: Path, owner: Path) -> tuple[int, bytes]:
@@ -314,22 +496,49 @@ def route_hook(data: bytes, home: Path, owner: Path) -> tuple[int, bytes]:
     manifest = load_manifest(owner, home)
     tool = payload.get("tool_name", "") if isinstance(payload, dict) else ""
     tool_input = payload.get("tool_input", {}) if isinstance(payload, dict) else {}
-    assignment = next(
-        (
-            tool_input[field]
-            for field in ("prompt", "description", "message")
-            if isinstance(tool_input, dict)
-            and isinstance(tool_input.get(field), str)
-            and tool_input[field].strip()
-        ),
-        "",
-    )
+    if not isinstance(tool_input, dict):
+        return 0, b"{}"
+    assignment = routing_assignment(tool_input)
+    scope_matches = [
+        name
+        for name, value in (
+            ("assignment", assignment),
+            ("task_name", tool_input.get("task_name")),
+            ("items", tool_input.get("items")),
+        )
+        if marker_present(value, manifest["marker"])
+    ]
     if (
         manifest["state"] != "installed"
         or not isinstance(tool, str)
         or not (tool.lower() == "agent" or tool.lower().endswith("spawn_agent"))
-        or manifest["marker"] not in assignment
+        or not scope_matches
     ):
+        return 0, b"{}"
+    receipt = {
+        "session_id": identifier(payload.get("session_id")),
+        "tool_use_id": identifier(payload.get("tool_use_id")),
+        "tool_name": identifier(tool),
+        "original_model": identifier(tool_input.get("model")),
+        "updated_model": None,
+        "assignment_sha256": digest(assignment.encode()) if assignment is not None else None,
+        "assignment_length": len(assignment) if assignment is not None else None,
+        "hook_invoked": True,
+        "production_attempted": assignment is not None,
+        "phase": "forwarding_to_ug" if assignment is not None else "skipped_no_plaintext_candidate",
+        "scope_matches": scope_matches,
+        "argument_structure": argument_structure(tool_input),
+        "returncode": None,
+        "failure": None,
+        "at": time.time(),
+        **transcript_metadata(payload, home),
+    }
+    try:
+        receipt_path = write_receipt(owner, receipt)
+    except OSError:
+        receipt_path = None
+        print("Probe observation unavailable", file=sys.stderr)
+    if assignment is None:
         return 0, b"{}"
     environment = without_routing_environment(dict(os.environ))
     environment["SMART_ROUTER_CONFIG_VERSION"] = "subagent_only_v1"
@@ -353,22 +562,17 @@ def route_hook(data: bytes, home: Path, owner: Path) -> tuple[int, bytes]:
         updated = response.get("hookSpecificOutput", {}).get("updatedInput", {})
     except (ValueError, AttributeError):
         updated = {}
-    receipt = {
-        "session_id": identifier(payload.get("session_id")),
-        "tool_use_id": identifier(payload.get("tool_use_id")),
-        "original_model": identifier(tool_input.get("model")),
-        "updated_model": identifier(updated.get("model")) if isinstance(updated, dict) else None,
-        "assignment_sha256": digest(assignment.encode()),
-        "assignment_length": len(assignment),
-        "returncode": returncode,
-        "failure": failure,
-        "at": time.time(),
-        **transcript_metadata(payload, home),
-    }
-    try:
-        write_receipt(owner, receipt)
-    except OSError:
-        print("Probe receipt unavailable; production hook result preserved", file=sys.stderr)
+    receipt.update(
+        phase="production_returned",
+        returncode=returncode,
+        failure=failure,
+        updated_model=identifier(updated.get("model")) if isinstance(updated, dict) else None,
+    )
+    if receipt_path is not None:
+        try:
+            atomic_write(receipt_path, json_bytes(receipt))
+        except OSError:
+            print("Probe receipt unavailable; production hook result preserved", file=sys.stderr)
     return returncode, output
 
 
@@ -432,6 +636,7 @@ def safe_receipt(record: dict) -> dict:
             "original_model",
             "updated_model",
             "model_provider",
+            "tool_name",
         )
     }
     assignment_hash = record.get("assignment_sha256")
@@ -452,6 +657,21 @@ def safe_receipt(record: dict) -> dict:
         if isinstance(originator, str) and re.fullmatch(r"[A-Za-z0-9 ._-]{1,64}", originator)
         else None
     )
+    for key in ("hook_invoked", "production_attempted"):
+        receipt[key] = record.get(key) if type(record.get(key)) is bool else None
+    receipt["phase"] = (
+        record.get("phase")
+        if record.get("phase")
+        in ("forwarding_to_ug", "production_returned", "skipped_no_plaintext_candidate")
+        else None
+    )
+    scopes = record.get("scope_matches")
+    receipt["scope_matches"] = [
+        scope
+        for scope in ("assignment", "task_name", "items")
+        if isinstance(scopes, list) and scope in scopes
+    ]
+    receipt["argument_structure"] = safe_structure(record.get("argument_structure"))
     return receipt
 
 
@@ -607,13 +827,12 @@ def native_rollout_summary(records: list[dict], marker: str) -> dict:
             is_spawn = bool(
                 name and (name.lower() == "agent" or name.lower().endswith("spawn_agent"))
             )
-            plaintext = next(
-                (
-                    arguments[field]
-                    for field in ("prompt", "description", "message")
-                    if isinstance(arguments.get(field), str) and arguments[field].strip()
-                ),
-                "",
+            assignment = routing_assignment(arguments)
+            plaintext = assignment or ""
+            scoped = (
+                marker in plaintext
+                or marker_present(arguments.get("task_name"), marker)
+                or marker_present(arguments.get("items"), marker)
             )
             key = call_id or f"unidentified-{len(calls)}"
             calls[key] = {
@@ -627,10 +846,25 @@ def native_rollout_summary(records: list[dict], marker: str) -> dict:
                 "marker_in_items": marker_present(arguments.get("items"), marker),
                 "marker_in_task_name": marker_present(arguments.get("task_name"), marker),
                 "encrypted_arguments_present": bool(payload.get("encrypted_function_args")),
+                "encrypted_arguments_state": "absent"
+                if "encrypted_function_args" not in payload
+                else "null"
+                if payload["encrypted_function_args"] is None
+                else "empty_array"
+                if payload["encrypted_function_args"] == []
+                else "nonempty_array"
+                if isinstance(payload["encrypted_function_args"], list)
+                else "other_type",
+                "argument_structure": argument_structure(arguments),
                 "arguments_representation": "json_object"
                 if parsed_arguments is not None
                 else "unavailable_or_redacted",
-                "probe_guard_matches_visible_arguments": is_spawn and marker in plaintext
+                "probe_scope_matches_visible_arguments": is_spawn and scoped
+                if parsed_arguments is not None
+                else None,
+                "probe_guard_matches_visible_arguments": is_spawn
+                and scoped
+                and assignment is not None
                 if parsed_arguments is not None
                 else None,
                 "response_status": "not_observed",
@@ -751,7 +985,15 @@ def diagnose(home: Path, owner: Path) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("install", "status", "restore", "diagnose", "_hook"):
+    for name in (
+        "install",
+        "status",
+        "restore",
+        "upgrade",
+        "rollback-upgrade",
+        "diagnose",
+        "_hook",
+    ):
         command = commands.add_parser(name)
         command.add_argument(
             "--codex-home",
@@ -787,6 +1029,8 @@ def main() -> int:
             if args.command == "restore"
             else diagnose(home, owner)
             if args.command == "diagnose"
+            else upgrade(home, owner, rollback=args.command == "rollback-upgrade")
+            if args.command in ("upgrade", "rollback-upgrade")
             else status(home, owner)
         )
         print(json.dumps(result, indent=2))

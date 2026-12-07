@@ -41,9 +41,17 @@ new conversation. Approval is manual. The helper does not change v1/v2 or code-m
 features; missing native functionality is evidence to investigate, not a reason for
 an automatic runtime upgrade.
 
-Only a spawn assignment containing this installation's unique marker invokes production
-`ug codex-router-hook route-subagent`. Other calls immediately return no override before
-any production command/authentication. The matching subprocess strips inherited routing
+Only a spawn tagged by this installation's unique marker is observed. The tag may be in
+the actual assignment, `task_name`, or structured `items`. Unrelated tasks produce no
+receipt and immediately return no override before any production command/authentication.
+A tagged callback records whitelisted argument types/encodings before production starts.
+If the actual `prompt`, `description`, or `message` contains a text candidate, the helper
+invokes production `ug codex-router-hook route-subagent` with the original input bytes.
+The marker never replaces or augments the assignment. Recognized Fernet-like strings,
+redaction placeholders, JSON-encoded wrappers, and non-string/missing assignments are
+observed and skipped without production/authentication. These are conservative observer
+checks; a generic string is only a text candidate, not proof of readable task semantics.
+The matching subprocess strips inherited routing
 and session controls, then explicitly selects `SMART_ROUTER_CONFIG_VERSION=subagent_only_v1`.
 Its hook stdin and production stdout pass through unchanged. Production failures retain
 their exit status; a bounded timeout records failure and emits no override.
@@ -55,8 +63,8 @@ Read the limited evidence using the copied standalone script:
   --codex-home "$HOME/.codex"
 ```
 
-Status includes at most 64 receipts: session/call IDs, original/updated model, assignment
-hash/length, exit status, and native originator/provider when a readable transcript
+Status includes at most 64 receipts: session/call IDs, original/updated model, candidate
+assignment hash/length, exit status, and native originator/provider when a readable transcript
 metadata record matches the session. An absent originator remains unverified; a hook
 receipt alone does not establish Desktop execution. Relevant decisions are selected by
 session, call and assignment identity from the recent bounded production decision log;
@@ -65,6 +73,47 @@ rationale, prompts, headers and credentials are omitted. Status always says
 model selection, successful child file read, completion, and unchanged parent model.
 No decision after a hook invocation can indicate a production routing fallback; no receipt
 can indicate no matching plaintext assignment, unapproved hooks, or missing native support.
+Amended observer receipts distinguish callback entry (`hook_invoked`), a tagged skip
+(`skipped_no_plaintext_candidate`), an attempted production call (`forwarding_to_ug`),
+and its return (`production_returned`). The initial receipt is saved before the process
+starts and updated in place on return. Production return does not establish that a
+gateway routing request occurred; a correlated decision remains separate evidence.
+Encoded assignments have no candidate-assignment hash. Neither prompt text, ciphertext,
+tokens nor arbitrary errors are included. Historical receipts may lack these fields.
+
+## Explicit observer upgrade and rollback
+
+The copied private hook is pinned independently from the source helper. To install this
+amended observer, close Desktop and use the updated source helper explicitly:
+
+```bash
+/absolute/path/to/python3 /path/to/updated/codex_desktop_routing_probe.py upgrade \
+  --codex-home "$HOME/.codex"
+```
+
+Upgrade replaces only this probe's private `probe.py`. It preserves exact manifest bytes,
+the ORIGINAL `hooks.original` snapshot, installed hooks, marker, input file, profile,
+model candidates and all native trust state. It verifies the installed hook fingerprint,
+permissions and original snapshot, then requires the observer to match its recorded hash.
+For the legacy manifest without that hash, the sole accepted legacy body is the script
+from commit `7780907`, SHA-256
+`96773b370beefefbdade5b3667930cb4f1cebef99a793b76c75406f79fc70e36`.
+An arbitrary or edited script is refused. Upgrade keeps an exclusive pre-upgrade observer
+snapshot and rechecks concurrent edits before replacing the observer atomically.
+No trust approval is seeded or bypassed; restart Desktop and honor any native review.
+
+This is one reversible observer upgrade per probe. Existing upgrade backups are never
+overwritten. To roll back that observer change, close Desktop and run the updated source:
+
+```bash
+/absolute/path/to/python3 /path/to/updated/codex_desktop_routing_probe.py rollback-upgrade \
+  --codex-home "$HOME/.codex"
+```
+
+Rollback requires the manifest, hooks, original snapshot, upgraded observer and saved
+observer backup still to match their recorded identities. Concurrent edits cause refusal.
+Backups remain private and retained. Ordinary `restore` continues to restore the ORIGINAL
+hook configuration from before installation, including after an observer upgrade.
 
 ## Read-only diagnosis when receipts are empty
 
@@ -90,11 +139,16 @@ For native `response_item` function calls, output contains only tool/call identi
 supplied model, marker-location booleans, paired response status and a finite known-error
 classification. Prompts, code, output text, file contents and arbitrary errors are omitted.
 An outer code-execution call mentioning `spawn_agent` is not reported as an actual spawn.
-Assistant prose alone produces no tool invocation or error classification. Redacted
+Assistant prose alone produces no tool invocation or error classification. Argument
+structure now lists relevant field names/types and string encoding classes without values.
+Top-level encryption metadata distinguishes absent, null, empty-array and nonempty-array
+states; the older `encrypted_arguments_present=false` conflated the first three.
+Redacted
 arguments remain unknown: a visible-argument guard mismatch does not prove that the
-actual hook input lacked plaintext. V1 structured `items` can contain the marker while
-this hook-only prototype's plaintext-field guard does not match; diagnosis reports that
-distinction without changing the installed guard.
+actual hook input lacked plaintext. A task-name tag can select this amended observer even
+when the marker is absent from the assignment. V1 structured `items` may tag observation
+while still supplying no production-readable text candidate. Diagnose reports both scope
+and candidate checks; it does not modify the installed observer.
 
 Native model/provider/originator metadata is included when available. Child context
 models and task-complete events may include inherited parent history and are labelled
@@ -124,6 +178,20 @@ These source facts do not establish which path the user's alpha binary took. UG 
 does not by itself establish the exact native spawn model list. After native approval is
 confirmed, empty receipts still leave actual invocation, marker visibility and native
 response unverified; inspect diagnosis before changing a model spelling or feature.
+
+For the v2 message contract, production UG's `spawn_assignment` reads only nonempty
+`prompt`, `description`, or `message` strings and explicitly excludes Fernet-like tokens;
+it does not use task names or structured items as replacement route prompts. Upstream
+[V2 schema](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/core/src/tools/handlers/multi_agents_spec.rs#L647)
+marks `message` as encryption-capable. The native
+[logging path](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/core/src/tools/router.rs#L56)
+also replaces the whole argument log with `[plaintext arguments]` for the specific
+`collaboration`/empty-encryption-vector source; otherwise function payload logging returns
+its argument string. This means journal and runtime hook input need not be interchangeable.
+That whole-argument redaction is not established by a JSON-object journal record. Compare
+the new read-only structure report with an actual tagged callback receipt before deciding
+whether this call supplied plaintext, encoding, or another representation. The observer
+never decrypts, decodes, fabricates or substitutes an assignment for routing.
 
 Close Desktop and restore using:
 
