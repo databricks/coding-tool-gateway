@@ -22,7 +22,11 @@ ALL_MCP_CLIENTS = ["claude", "codex", "gemini", "opencode", "copilot"]
 @pytest.fixture(autouse=True)
 def _healthy_mcp_service_connections(monkeypatch):
     # Adding an mcp-service GETs its connection status; keep that lookup off the network.
-    monkeypatch.setattr(mcp, "mcp_service_connection_problem", lambda *a, **k: (None, None))
+    monkeypatch.setattr(
+        mcp,
+        "mcp_service_connection_problem",
+        lambda *a, **k: mcp.McpConnectionCheck(None, None),
+    )
 
 
 class TestMcpChangeSummary:
@@ -2233,7 +2237,7 @@ class TestAddWarnsAboutBrokenConnections:
 
         def fake_problem(workspace, token, full_name):
             checked.append(full_name)
-            return problems.get(full_name, (None, None))
+            return mcp.McpConnectionCheck(*problems.get(full_name, (None, None)))
 
         _stub_location_base(
             monkeypatch,
@@ -2337,7 +2341,7 @@ class TestAddWarnsAboutBrokenConnections:
 
         def fake_problem(workspace, token, full_name):
             checked.append(full_name)
-            return "its connection was deleted", None
+            return mcp.McpConnectionCheck("its connection was deleted", None)
 
         monkeypatch.setattr(mcp, "mcp_service_connection_problem", fake_problem)
         monkeypatch.setattr(mcp, "configure_client_mcp_server", lambda *a, **kw: [])

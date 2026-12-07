@@ -28,6 +28,7 @@ from ucode.databricks import (
     AIGW_MCP_SERVICES_SEGMENT,
     INCOMPLETE_LISTING_PREFIX,
     AuthTokenError,
+    McpConnectionCheck,
     PermissionDeniedError,
     apply_pat_environment,
     build_mcp_proxy_argv,
@@ -2614,20 +2615,20 @@ def _warn_broken_mcp_service_connections(
         print_note(f"Couldn't check the connection status of: {', '.join(connections)}.")
         return
 
-    def lookup(name: str) -> tuple[str | None, str | None]:
+    def lookup(name: str) -> McpConnectionCheck:
         return mcp_service_connection_problem(workspace, token, name)
 
     with spinner("Checking MCP service connections..."):
         with ThreadPoolExecutor(max_workers=min(8, len(connections))) as pool:
             results = list(pool.map(lookup, connections))
     unchecked: list[str] = []
-    for name, (problem, reason) in zip(connections, results, strict=True):
-        if problem:
+    for name, check in zip(connections, results, strict=True):
+        if check.problem:
             print_warning(
-                f"MCP service `{name}`: {problem}; its tools may fail until the connection "
-                "is fixed."
+                f"MCP service `{name}`: {check.problem}; its tools may fail until the "
+                "connection is fixed."
             )
-        elif reason:
+        elif check.lookup_error:
             unchecked.append(name)
     if unchecked:
         print_note(f"Couldn't check the connection status of: {', '.join(unchecked)}.")
