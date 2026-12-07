@@ -285,6 +285,16 @@ def _explanation_model_id(model: str) -> str:
     return model if len(model.split(".")) >= 3 else model.removesuffix("[1m]")
 
 
+def _explanation_model_aliases(models: list[str]) -> dict[str, str]:
+    """Map explanation IDs to offered IDs; a catalog name's trailing [1m] is Claude Code's
+    1M-context hint, which the gateway omits, but an exact name always wins."""
+    ids = [_explanation_model_id(model) for model in models]
+    aliases = {model: model for model in ids}
+    for model in ids:
+        aliases.setdefault(model.removesuffix("[1m]"), model)
+    return aliases
+
+
 def _safe_explanation_text(value: Any, limit: int) -> str | None:
     if not isinstance(value, str):
         return None
@@ -349,10 +359,11 @@ def _parse_routing_explanation(
         if not text:
             return None
         normalized_task_understanding.append(text)
+    aliases = _explanation_model_aliases([routed_model, *(model for model, _ in offered_routes)])
     if (
         not isinstance(selected_model, str)
         or not _EXPLANATION_MODEL_ID_RE.fullmatch(selected_model)
-        or selected_model != _explanation_model_id(routed_model)
+        or aliases.get(selected_model) != _explanation_model_id(routed_model)
         or not summary
         or not isinstance(models, list)
         or len(models) < 1
@@ -416,9 +427,10 @@ def _parse_routing_explanation(
         )
         normalized_models.append(normalized_candidate)
 
+    resolved_ids = {aliases.get(model_id) for model_id in model_ids}
     if (
         len(model_ids) != len(offered_models)
-        or set(model_ids) != offered_models
+        or resolved_ids != offered_models
         or len(model_ids) != len(set(model_ids))
         or selected_ids != [selected_model]
     ):

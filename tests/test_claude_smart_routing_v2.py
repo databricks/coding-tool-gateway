@@ -550,6 +550,28 @@ def test_explanation_sanitizes_allowlisted_fields_without_mutating_input():
     assert normalized_null_identity["evidence"] == {"session_id": None, "tool_use_id": None}
 
 
+def test_explanation_prefers_exact_catalog_name_over_dropped_context_hint():
+    offered = (("custom.catalog.model[1m]", "claude"), ("custom.catalog.model", "claude"))
+
+    def explanation(selected):
+        return {
+            **_EXPLANATION,
+            "selected_model": selected,
+            "models": [
+                {**_EXPLANATION["models"][0], "id": "custom.catalog.model[1m]"},
+                {**_EXPLANATION["models"][1], "id": "custom.catalog.model"},
+            ],
+        }
+
+    selected = explanation("custom.catalog.model[1m]")
+    selected["models"][0]["selected"], selected["models"][1]["selected"] = True, False
+    assert routing._parse_routing_explanation(selected, "custom.catalog.model[1m]", offered)
+    other = explanation("custom.catalog.model")
+    other["models"][0]["selected"], other["models"][1]["selected"] = False, True
+    other["models"][1]["considered"] = True
+    assert routing._parse_routing_explanation(other, "custom.catalog.model[1m]", offered) is None
+
+
 @pytest.mark.parametrize(
     ("selected", "execution_model", "explanation_id"),
     [
@@ -588,6 +610,11 @@ def test_explanation_sanitizes_allowlisted_fields_without_mutating_input():
             "custom.catalog.gpt-5.4.1[1m]",
             "custom.catalog.gpt-5.4.1[1m]",
             "custom.catalog.gpt-5.4.1[1m]",
+        ),
+        (
+            "custom.catalog.gpt-5.4.1[1m]",
+            "custom.catalog.gpt-5.4.1[1m]",
+            "custom.catalog.gpt-5.4.1",
         ),
     ],
 )

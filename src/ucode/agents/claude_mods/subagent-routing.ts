@@ -60,6 +60,21 @@ const canonicalModel = (model: string): string => {
   return original.split('.').length === 3 ? original : original.replace(/\[1m\]$/, '')
 }
 
+// A catalog name may contain literal brackets, so exact IDs win; otherwise a trailing [1m]
+// is Claude Code's 1M-context hint, which the gateway's explanation and launch omit.
+const explanationAliases = (models: readonly string[]): Map<string, string> => {
+  const ids = models.map(explanationModelId)
+  const aliases = new Map(ids.map((id) => [id, id]))
+  for (const id of ids) {
+    const bare = id.replace(/\[1m\]$/, '')
+    if (!aliases.has(bare)) aliases.set(bare, id)
+  }
+  return aliases
+}
+
+const sameModel = (left: string, right: string): boolean =>
+  canonicalModel(left).replace(/\[1m\]$/, '') === canonicalModel(right).replace(/\[1m\]$/, '')
+
 function matchesIdentityFields(value: Record<string, any>, sessionId?: string, toolUseId?: string): boolean {
   for (const [field, expected] of [['session_id', sessionId], ['tool_use_id', toolUseId]] as const) {
     const actual = value[field]
@@ -83,9 +98,10 @@ export function parseRoutingExplanation(
       || !matchesRequestIdentity(value, sessionId, toolUseId)) return undefined
   const selectedModel = value.selected_model
   const summary = safeText(value.summary, 2000)
+  const aliases = explanationAliases([routedModel, ...(offeredModels ?? [])])
   if (typeof selectedModel !== 'string' || selectedModel.trim() !== selectedModel
       || !/^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,159}$/.test(selectedModel)
-      || selectedModel !== explanationModelId(routedModel) || !summary
+      || aliases.get(selectedModel) !== explanationModelId(routedModel) || !summary
       || !Array.isArray(value.models) || value.models.length < 1
       || !Array.isArray(value.task_understanding) || value.task_understanding.length > 8) return undefined
 
@@ -121,7 +137,8 @@ export function parseRoutingExplanation(
       || !models.some((model) => model.id === selectedModel && model.selected)) return undefined
   if (offeredModels) {
     const offeredIds = new Set(offeredModels.map(explanationModelId))
-    if (ids.size !== offeredIds.size || [...offeredIds].some((id) => !ids.has(id))) return undefined
+    const resolved = new Set([...ids].map((id) => aliases.get(id)))
+    if (ids.size !== offeredIds.size || [...offeredIds].some((id) => !resolved.has(id))) return undefined
   }
   const formula = value.formula === undefined ? undefined : safeText(value.formula, 500)
   if (value.formula !== undefined && !formula) return undefined
@@ -135,7 +152,7 @@ export const routedModels = {
   model(agentId?: string) {
     const child = agentId ? children.get(agentId) : undefined
     const resolved = child?.spawned?.model
-    return child && resolved && canonicalModel(resolved) === canonicalModel(child.model)
+    return child && resolved && sameModel(resolved, child.model)
       ? resolved : child?.model
   },
   reset() { children.clear() },
@@ -165,7 +182,7 @@ const shortModel = (model: string): string => {
 }
 // The selected model is only a prediction until the spawn receipt names the launched one.
 const differs = (selected: string, launched: string): boolean =>
-  canonicalModel(launched) !== canonicalModel(selected)
+  !sameModel(launched, selected)
 // The launch line of a card: the launched model, flagged when it is not the selected one.
 const launchNote = (selected: string, launched?: string): string => {
   if (!launched) return 'Launch model not reported; labels cannot be verified'
