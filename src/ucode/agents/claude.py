@@ -3552,11 +3552,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     ):
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
-    discovery_catalog = (
-        _refresh_gateway_models_cache(state, options.claude_gateway_catalog)
-        if options.claude_gateway_catalog is not None
-        else _refresh_gateway_models_cache(state)
-    )
+    discovery_catalog = _refresh_gateway_models_cache(state, options.claude_gateway_catalog)
     if relayed and not options.launch_smart_routing:
         # The relayed settings don't pin a picked or launch-only model, so pass it the way the
         # gateway path does: Claude Code's own `--model`, unless the caller forwarded one.

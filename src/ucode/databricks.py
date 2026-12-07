@@ -171,14 +171,14 @@ def _anthropic_request_identity(
 
 
 def anthropic_catalog_matches(
-    capture: AnthropicModelCatalog, workspace: str, token: str, headers: dict[str, str]
+    catalog: AnthropicModelCatalog, workspace: str, token: str, headers: dict[str, str]
 ) -> bool:
     """Check that a complete captured page matches the refresh request."""
     url = _anthropic_models_url(workspace)
     request = _http_get_request(url, token, headers=_json_request_headers(headers))
     return (
-        capture.raw_models is not None
-        and capture.request_identity == _anthropic_request_identity(request)
+        catalog.raw_models is not None
+        and catalog.request_identity == _anthropic_request_identity(request)
     )
 
 

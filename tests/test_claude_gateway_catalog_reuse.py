@@ -94,7 +94,7 @@ def _write_headers(*headers):
     )
 
 
-def _launch_with_capture(state, scope):
+def _launch_with_catalog(state, scope):
     speculation = cli._SpeculativePickerCatalog.start(state, state.get("profile"), **scope)
     catalog = cli._picker_catalog(speculation, state, state.get("profile"), scope)
     claude._launch_configured_claude(
@@ -171,7 +171,7 @@ def test_mismatched_request_fetches_live(
 def test_truncated_catalog_fetches_all_pages(gateway, launch_setup):
     url, requests, pages = gateway
     pages["first"].update(has_more=True, last_id="model-b")
-    _launch_with_capture({"workspace": url, "profile": "test"}, {})
+    _launch_with_catalog({"workspace": url, "profile": "test"}, {})
     assert [query for _, query, _ in requests] == [
         {"limit": ["1000"]},
         {"limit": ["1000"]},
@@ -196,7 +196,7 @@ def test_failed_speculation_uses_live_token(gateway, launch_setup, monkeypatch):
         raise RuntimeError("speculation failed")
 
     monkeypatch.setattr(cli, "fetch_databricks_token_untimed", fail)
-    _launch_with_capture({"workspace": url, "profile": "test"}, {})
+    _launch_with_catalog({"workspace": url, "profile": "test"}, {})
     assert len(requests) == 1
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
 
@@ -294,7 +294,7 @@ def test_cli_launch_threads_catalog_to_claude(
 def test_failed_speculative_http_request_refetches(gateway, launch_setup):
     url, requests, pages = gateway
     pages["fail_first"] = True
-    _launch_with_capture({"workspace": url, "profile": "test"}, {})
+    _launch_with_catalog({"workspace": url, "profile": "test"}, {})
     assert len(requests) == 2
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
 
@@ -311,7 +311,7 @@ def test_matching_custom_headers_are_reused(gateway, launch_setup, monkeypatch, 
         _write_headers("x-custom: value", "x-databricks-use-coding-agent-mode: false")
     else:
         _write_headers("x-custom: value")
-    _launch_with_capture({"workspace": url, "profile": "test"}, {})
+    _launch_with_catalog({"workspace": url, "profile": "test"}, {})
     assert len(requests) == 1
     headers = {name.lower(): value for name, value in requests[0][2].items()}
     assert headers["x-custom"] == "value"

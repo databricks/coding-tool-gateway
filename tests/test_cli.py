@@ -13257,7 +13257,7 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
 
 
 @pytest.mark.parametrize("handoff", ["return", "error", "exit"])
-def test_claude_launch_cleans_transient_catalog_after_handoff(handoff):
+def test_claude_launch_keeps_catalog_out_of_persisted_state(handoff):
     with _launch_policy_patches(None) as calls:
         catalog = db_mod.AnthropicModelCatalog(
             model_ids=["catalog-model"],
