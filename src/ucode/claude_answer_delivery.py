@@ -467,26 +467,32 @@ def _stream_live(stdout: IO[bytes], captured: IO[bytes]) -> int:
                 and event["session_id"]
             ):
                 session_id = event["session_id"]
-            if held and held_free:
-                for pending in held:
-                    _emit(pending)
-                emitted += len(held)
-                held = []
-            if held:
-                held.append(event)
-            elif (
-                session_id is not None
-                and _is_root(event, session_id)
-                and (text := _text(event)) is not None
-            ):
-                held, held_free = [event], parse_selection(text) == (None, None)
-            else:
-                _emit(event)
-                emitted += 1
+            try:
+                if held and held_free:
+                    for pending in held:
+                        _emit(pending)
+                    emitted += len(held)
+                    held = []
+                if held:
+                    held.append(event)
+                elif (
+                    session_id is not None
+                    and _is_root(event, session_id)
+                    and (text := _text(event)) is not None
+                ):
+                    held, held_free = [event], parse_selection(text) == (None, None)
+                else:
+                    _emit(event)
+                    emitted += 1
+            except BrokenPipeError:
+                # The reader is gone; keep capturing so the child runs to completion and is reaped.
+                parsing = False
+                break
     return emitted
 
 
-def _write_stdin(pipe: IO[bytes], prompt: bytes) -> None:
+def _write_stdin(pipe: IO[bytes], prompt: bytes, failures: list[OSError]) -> None:
+    # Like subprocess.communicate, a child that exits before reading its prompt is not an error.
     try:
         with pipe:
             pipe.write(prompt)
@@ -494,20 +500,31 @@ def _write_stdin(pipe: IO[bytes], prompt: bytes) -> None:
         pass
     except OSError as exc:
         if exc.errno != errno.EINVAL:
-            raise
+            failures.append(exc)
 
 
 def _relay_live(proc: Any, stdin_prompt: bytes | None, captured: IO[bytes]) -> int:
     # Writing the prompt on its own thread keeps a large prompt from blocking on a full stdout pipe.
     writer = None
+    failures: list[OSError] = []
     if stdin_prompt is not None:
-        writer = threading.Thread(target=_write_stdin, args=(proc.stdin, stdin_prompt), daemon=True)
+        writer = threading.Thread(
+            target=_write_stdin, args=(proc.stdin, stdin_prompt, failures), daemon=True
+        )
         writer.start()
-    emitted = _stream_live(proc.stdout, captured)
+    try:
+        emitted = _stream_live(proc.stdout, captured)
+    except Exception:
+        # Nothing reads the child's output any more, so stop it rather than leave it running.
+        proc.kill()
+        proc.wait()
+        raise
     proc.stdout.close()
     if writer is not None:
         writer.join()
     proc.wait()
+    if failures:
+        raise failures[0]
     return emitted
 
 

@@ -8,9 +8,11 @@ import io
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
+from unittest.mock import Mock
 
 import pytest
 
@@ -384,6 +386,10 @@ def _argv(tmp_path, steps, *extra):
     return [sys.executable, "-c", _CHILD, str(plan), str(tmp_path / "gate"), *extra]
 
 
+def _newlines(text):
+    return text.replace("\r\n", "\n")
+
+
 def _buffered_stdout(events):
     """Bytes the buffered launcher printed for these events: deliver_events, then every event."""
     rewritten, _, _ = output.deliver_events(_stdout(events))
@@ -476,7 +482,7 @@ def test_stream_json_bytes_match_buffered_output_and_receipts(tmp_path, capfd, e
     captured = capfd.readouterr()
     _, expected_receipts, _ = _reference(events)
     assert rc == (1 if expected_receipts and expected_receipts[0]["status"] == "rejected" else 0)
-    assert captured.out == _buffered_stdout(events)
+    assert _newlines(captured.out) == _buffered_stdout(events)
     receipts = json.loads((tmp_path / "claude-answer-delivery-receipts.json").read_text())
     assert receipts == expected_receipts
     assert captured.err == ""
@@ -537,7 +543,7 @@ def test_stream_input_passes_child_stdout_through_untouched(tmp_path, capfd):
         session_path=tmp_path / "env.json",
         stdin_prompt=None,
     )
-    assert rc == 0 and capfd.readouterr().out == "not json, passed through\n"
+    assert rc == 0 and _newlines(capfd.readouterr().out) == "not json, passed through\n"
     assert not marker.exists()
 
 
@@ -636,8 +642,8 @@ def test_failures_match_buffered_message_and_emit_nothing_after_them(tmp_path, c
     )
     captured = capfd.readouterr()
     assert rc == 1
-    assert captured.err == f"Claude answer delivery failed: {expected.value}\n"
-    assert captured.out == "".join(line + "\n" for line in _lines(early))
+    assert _newlines(captured.err) == f"Claude answer delivery failed: {expected.value}\n"
+    assert _newlines(captured.out) == "".join(line + "\n" for line in _lines(early))
     assert not (tmp_path / output.CAPABILITY_FILE).exists()
 
 
@@ -656,35 +662,6 @@ def test_rejected_selection_emits_remaining_events_from_the_returned_list(tmp_pa
     assert out_lines[:3] == events[:3]
     assert out_lines[-1]["is_error"] is True and out_lines[-1]["errors"] == rewritten[-1]["errors"]
     assert out_lines[-1]["ug_answer_delivery"]["status"] == "rejected"
-
-
-@pytest.mark.skipif(
-    sys.platform == "win32", reason="os.kill(SIGINT) terminates the process on Windows"
-)
-def test_sigint_during_a_held_event_keeps_the_interrupt_status(tmp_path, monkeypatch):
-    _sink(monkeypatch)
-    steps = (
-        _lines([_init(), _root_text("held when interrupted")]) + [None] + _lines([_RESULT.copy()])
-    )
-
-    def interrupt_once_paused():
-        _wait_until(lambda: (tmp_path / "paused").exists())
-        os.kill(os.getpid(), signal.SIGINT)
-
-    # Background-launched parents can inherit an ignored SIGINT; the launcher's KeyboardInterrupt
-    # path needs Python's default handler.
-    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
-    try:
-        threading.Thread(target=interrupt_once_paused, daemon=True).start()
-        rc = output.run(
-            _argv(tmp_path, steps, "--output-format", "stream-json"),
-            session_path=tmp_path / "env.json",
-            stdin_prompt=None,
-        )
-    finally:
-        signal.signal(signal.SIGINT, previous)
-    assert rc == 130
-    assert not (tmp_path / output.CAPABILITY_FILE).exists()
 
 
 class _ClosingPipe:
@@ -709,21 +686,78 @@ class _ClosingPipe:
     ids=["broken-pipe", "einval"],
 )
 def test_stdin_writer_ignores_closed_pipe_errors_on_flush(error):
-    output._write_stdin(_ClosingPipe(error), b"prompt")
+    failures: list[OSError] = []
+    output._write_stdin(_ClosingPipe(error), b"prompt", failures)
+    assert failures == []
 
 
-def test_stdin_writer_surfaces_other_os_errors():
+def test_stdin_writer_reports_other_os_errors():
+    failures: list[OSError] = []
+    output._write_stdin(_ClosingPipe(OSError(errno.EIO, "io")), b"prompt", failures)
+    assert [exc.errno for exc in failures] == [errno.EIO]
+
+
+def test_unexpected_emit_failure_stops_the_child(tmp_path, monkeypatch):
+    pid_file = tmp_path / "child.pid"
+    script = (
+        "import os, sys, time; from pathlib import Path\n"
+        f"Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        "sys.stdout.write(sys.argv[1] + '\\n'); sys.stdout.flush()\n"
+        "time.sleep(60)\n"
+    )
+    monkeypatch.setattr(output, "_emit", Mock(side_effect=OSError(errno.ENOSPC, "full")))
     with pytest.raises(OSError):
-        output._write_stdin(_ClosingPipe(OSError(errno.EIO, "io")), b"prompt")
+        output.run(
+            [sys.executable, "-c", script, json.dumps(_init()), "--output-format", "stream-json"],
+            session_path=tmp_path / "env.json",
+            stdin_prompt=None,
+        )
+    child = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(child, 0)
 
 
-def _raise_timeout(signum, frame):
-    raise TimeoutError("run() did not return after the interrupt")
+_LAUNCHER = """
+import json, signal, sys
+from pathlib import Path
+from ucode import claude_answer_delivery as output
+signal.signal(signal.SIGINT, signal.default_int_handler)
+sys.exit(output.run(json.loads(sys.argv[1]), session_path=Path(sys.argv[2]), stdin_prompt=None))
+"""
+
+
+def _interrupt_launch(tmp_path, child_argv):
+    """Interrupt the launcher, in its own process, while the child is paused; return its status."""
+    launcher = subprocess.Popen(
+        [sys.executable, "-c", _LAUNCHER, json.dumps(child_argv), str(tmp_path / "env.json")],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        assert _wait_until(lambda: (tmp_path / "paused").exists())
+        launcher.send_signal(signal.SIGINT)
+        launcher.communicate(timeout=60)
+    finally:
+        if launcher.poll() is None:
+            launcher.kill()
+            launcher.communicate()
+    return launcher.returncode
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="os.kill(SIGINT) terminates the process on Windows"
+)
+def test_sigint_during_a_held_event_keeps_the_interrupt_status(tmp_path):
+    steps = (
+        _lines([_init(), _root_text("held when interrupted")]) + [None] + _lines([_RESULT.copy()])
+    )
+    rc = _interrupt_launch(tmp_path, _argv(tmp_path, steps, "--output-format", "stream-json"))
+    assert rc == 130
+    assert not (tmp_path / output.CAPABILITY_FILE).exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX signals")
-def test_interrupt_does_not_block_on_child_output_written_during_shutdown(tmp_path, monkeypatch):
-    _sink(monkeypatch)
+def test_interrupt_does_not_block_on_child_output_written_during_shutdown(tmp_path):
     plan = tmp_path / "plan.json"
     plan.write_text(
         json.dumps(_lines([_init(), _root_text("held when interrupted")])), encoding="utf-8"
@@ -744,34 +778,8 @@ for line in json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")):
 Path(sys.argv[2]).with_name("paused").touch()
 time.sleep(60)
 """
-
-    def interrupt_once_paused():
-        _wait_until(lambda: (tmp_path / "paused").exists())
-        os.kill(os.getpid(), signal.SIGINT)
-
-    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
-    previous_alarm = signal.signal(signal.SIGALRM, _raise_timeout)
-    signal.alarm(60)
-    try:
-        threading.Thread(target=interrupt_once_paused, daemon=True).start()
-        rc = output.run(
-            [
-                sys.executable,
-                "-c",
-                script,
-                str(plan),
-                str(tmp_path / "gate"),
-                "--output-format",
-                "stream-json",
-            ],
-            session_path=tmp_path / "env.json",
-            stdin_prompt=None,
-        )
-    finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, previous_alarm)
-        signal.signal(signal.SIGINT, previous)
-    assert rc == 130
+    child = [sys.executable, "-c", script, str(plan), str(tmp_path / "gate")]
+    assert _interrupt_launch(tmp_path, [*child, "--output-format", "stream-json"]) == 130
 
 
 def test_large_prompt_with_chatty_child_does_not_deadlock(tmp_path, capfd):
@@ -783,20 +791,15 @@ def test_large_prompt_with_chatty_child_does_not_deadlock(tmp_path, capfd):
         "data = sys.stdin.buffer.read()\n"
         "print(json.dumps({'type': 'result', 'result': str(len(data)), 'session_id': 's'}))\n"
     )
-    outcome = {}
-    thread = threading.Thread(
-        target=lambda: outcome.update(
-            rc=output.run(
-                [sys.executable, "-c", script, "--output-format", "stream-json"],
-                session_path=tmp_path / "env.json",
-                stdin_prompt=prompt,
-            )
-        ),
-        daemon=True,
+    thread, outcome = _start(
+        lambda: output.run(
+            [sys.executable, "-c", script, "--output-format", "stream-json"],
+            session_path=tmp_path / "env.json",
+            stdin_prompt=prompt,
+        )
     )
-    thread.start()
     thread.join(120)
     assert not thread.is_alive(), "stdin prompt and child stdout deadlocked"
-    assert outcome["rc"] == 0
+    assert "exc" not in outcome and outcome["rc"] == 0
     lines = capfd.readouterr().out.splitlines()
     assert len(lines) == 20001 and json.loads(lines[-1])["result"] == str(len(prompt))
