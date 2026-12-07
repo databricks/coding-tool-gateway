@@ -45,6 +45,10 @@ has component/native-host coverage and awaits a fresh Desktop UI run. macOS comm
 decode HTML entities before comparing transcript output with visible model names. Component
 regressions cover context hints, underscores and ampersands in both native transcript formats,
 while still rejecting wrong model output and inference during local commands.
+The macOS toggle journey checks recorded readable model labels in detail output, with
+decoded model IDs for older records without labels. Component regressions cover both
+native transcript formats and reject missing or incorrect labels; live Desktop verification
+of this assertion change remains pending.
 The after-off reader journey checks that long multiline assignments use the same
 bounded preview in list and detail views. JSON detail coverage across Claude Code,
 Codex and Cowork verifies that history stores only the preview, digest and length,
@@ -883,8 +887,15 @@ permissions, failure handling and Claude subagent wiring; these are local compon
 not live agent, Windows, or gateway coverage.
 Record-shape assertions live here; missing/unreadable reader behavior is covered through
 the CLI tests below. Filesystem failure cases cover directory creation, opening, and locking.
-`test_smart_router_logs_cli.py` covers the hidden `ug smart-router-logs` JSON reader:
-overview shape/order, malformed/foreign-version/unknown-type line skipping, missing and unreadable sessions,
+`test_smart_router_logs_cli.py` covers the hidden `ug smart-router-logs` JSON reader.
+Python supplies `selected_model_display_name` for overview/detail selections and `display_name`
+for detail candidates and validation options through additive response fields. Component cases cover numeric and
+legacy aliases, context hints, custom names and malformed aliases without changing stored
+JSONL, raw model IDs or recorded Desktop labels. Native pane cases consume reader names,
+retain raw candidate/explanation identity even when labels collide, and fall back to prefix
+stripping when optional display fields are absent or invalid. Desktop Markdown still prefers
+recorded profile labels; these checks do not establish a live Desktop UI pass.
+Coverage also includes overview shape/order, malformed/foreign-version/unknown-type line skipping, missing and unreadable sessions,
 and `--decision` hit/miss; local component checks only. Native logs-pane tests cover rendering and
 launch gating with a fake logs reader, drill-down into preview-only decision details (metadata,
 stale-request handling, Back navigation, detail-load failures and their error envelopes), reader
@@ -1659,6 +1670,13 @@ existing Isaac server when no GPT model is available. These component tests mock
 external discovery and the Claude CLI; they do not establish live search coverage.
 `TestResolveWebSearchModel` in `test_agent_claude.py` checks malformed saved model entries,
 including blank/non-string names, whitespace normalization, and an entirely invalid list.
+
+`test_metrics.py` covers interactive prompt labels on nested configuration/dependency timings
+and startup handoff/finish, non-interactive input, terminal/nonterminal sudo, and unmarked
+root/dry-run sudo paths. `test_interactive_picker.py` drives the real Questionary checkbox
+with space/Enter input and checks startup/configuration wait labels, nonterminal input,
+and unmarked construction/skipped questions. These component checks do not verify live
+telemetry uploads.
 
 `test_agent_claude.py`, `test_agent_codex.py`, and `test_managed_files.py` cover headless repair of
 conflicting managed settings, compatible/absent no-ops, policy and backup preservation, denied
@@ -2505,6 +2523,30 @@ retrieval-only drift, configure-only sudo selection, Windows ProgramData install
 with a stubbed `icacls` (elevated only, administrator hint otherwise, linked folders refused),
 Windows launch/revert rules, per-user cache only for `UG_SKIP_OS_SETTINGS`, deferred-update warning/fallback, matching
 removal, workspace isolation, fingerprint invalidation, and dry-run behavior.
+Policy-read authentication cases in `test_managed_config.py` drive a PATH-isolated fake
+`databricks` CLI (argv logged per invocation) shared from `tests/conftest.py`: the profile cases
+serve the managed-config GET from a real loopback HTTP server (machine policy and per-user cache
+paths, custom-OAuth and workspace profiles, asserting the `Authorization: Bearer` token on the
+wire and that the next launch replays the recorded outcome without another token or HTTP call),
+the re-auth cases fake the GET at the HTTP transport boundary over a CLI whose `auth token` fails
+until `auth login --no-browser` signs in (bare `ug`, explicit configure, the spec check, and the
+`ug agents add/remove/list` commands re-authenticate; `ug <agent>` launches never do, and a cold
+unauthenticated machine degrades to "no policy" reporting only a recovered `ug_cli_error`), and
+the read's fetch is timed once even when a later timed fetch reuses the token. `test_cli.py`
+runs a real bare `ug` launch against the loopback server and the recovery CLI, asserting the
+sign-in and the re-authenticated bearer on the wire, and `test_agents_commands.py` does the same
+for the agents commands.
+Startup-path profile cases share `tests/conftest.py`'s profile-bound fake CLI (`auth token`
+serves only the custom-OAuth profile; every other one fails like the credential-less default):
+the relay lookup, the Claude launch's exported `OAUTH_TOKEN`, the budget recommendation, the
+skills refresh, and the provider-service resolutions each assert the `--profile` on the token
+fetch's argv, the Codex web-search overlay asserts it on the registered proxy argv, the relayed
+launch's proxy token provider and the Gemini, Pi, OpenCode, and Kilo config writes assert the
+launch profile reaches their token provider or fetch, the Pi and OpenCode/Kilo auth-helper
+commands assert it on the rendered `auth-token` argv, and a warm `ug claude` launch replays a
+cached policy with a verified gateway record so every in-process `auth token` invocation in its
+log carries the launch profile. These are component checks of the subprocess and HTTP
+boundaries; they do not establish live sign-in or gateway latency.
 Pending-change regressions cover one warning across rechecks, distinct-change warnings,
 retrieval/key-order stability, removal, and clearing after remote/MDM/configure reconciliation.
 Workspace-lock regressions in `test_managed_config.py` and `test_cli.py` refuse foreign workspaces
@@ -2674,6 +2716,15 @@ estimates, and the default-hidden estimates control. Invalid explanation data le
 selected route and rationale visible. These checks do not establish deployed-service
 explanation availability. See the Claude mod guide for the optional service response
 contract.
+
+The Claude `/smart-router logs` pane and Codex table decode Claude Desktop's numeric model
+aliases and Claude's legacy gateway aliases for display. Cowork Markdown logs use the same
+`display_model` and profile `labelOverride` names as the delegated-task display, including
+candidate labels when available, with the normal `system.ai.` display prefix removed; older
+records and candidates without labels fall back to decoded model names. Decision IDs remain
+stored as routing IDs, and malformed aliases remain
+unchanged. Component checks cover overview rows, selected-model details, candidates, and
+Codex/Cowork output; they do not establish native Desktop or terminal rendering.
 
 Routed child identity regressions cover model-visible launch context, original-result
 preservation, reversed parallel completion, missing model information, denied/failed

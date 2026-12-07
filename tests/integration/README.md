@@ -4,6 +4,8 @@ Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setu
 loaded from the workflow revision. The integration container installs the CLI in its image
 because host tools do not enter containers.
 
+Component-only startup wait assertions are in [test_metrics.py](../test_metrics.py) and [test_interactive_picker.py](../test_interactive_picker.py).
+
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
@@ -25,6 +27,11 @@ configure component fixtures do not depend on a globally installed `ug` executab
 The existing HTTP recorder now pairs routing requests/responses in the delayed-upstream
 component test; live Desktop traffic recording and downstream usage remain separate verification.
 
+Python supplies decoded JSON display names to the Claude Code logs pane.
+Component cases preserve raw IDs and history while native pane cases check display fields,
+colliding labels and compatibility with older JSON responses. Desktop Markdown continues
+using recorded profile labels. These checks do not establish live Desktop UI coverage.
+
 Cowork logs have local reader and native command coverage for overview/detail, session
 isolation, history after off and rejected arguments. Native process checks correlate
 populated list/detail output with recorded child decisions and require zero model
@@ -40,6 +47,10 @@ fresh Desktop UI verification of the new presentation is pending. macOS local-co
 decode HTML entities in the Markdown transcript before comparing visible text. Component
 regressions cover escaped context hints and model punctuation in both native transcript formats,
 including rejection of wrong models and unexpected inference; they are not live Desktop tests.
+The macOS toggle journey expects recorded readable labels in detail output and falls back
+to decoded model IDs for older records. Component regressions accept these labels in both
+native transcript formats and reject missing or wrong labels. Live Desktop verification
+of this assertion change remains pending.
 Component coverage verifies bounded prompt previews in Cowork list and detail views,
 with the same preview-only history and JSON details as Claude Code and Codex.
 
