@@ -57,7 +57,6 @@ from ucode.custom_oauth import (
 )
 from ucode.databricks import (
     ANTHROPIC_FAMILIES,
-    AnthropicCatalogCapture,
     AnthropicModelCatalog,
     RelayLookup,
     _debug,
@@ -3333,8 +3332,9 @@ def _rewrite_relayed_port(state: dict, port: int) -> None:
         write_json_file(CLAUDE_SETTINGS_PATH, settings)
 
 
-def _refresh_gateway_models_cache(state: dict) -> AnthropicModelCatalog | None:
-    capture = state.pop("_claude_launch_catalog", None)
+def _refresh_gateway_models_cache(
+    state: dict, catalog: AnthropicModelCatalog | None = None
+) -> AnthropicModelCatalog | None:
     if os.environ.get(GATEWAY_MODEL_DISCOVERY_ENV_VAR) != "1" or not state.get("workspace"):
         return None
     workspace = state["workspace"]
@@ -3373,14 +3373,12 @@ def _refresh_gateway_models_cache(state: dict) -> AnthropicModelCatalog | None:
             }
         }
         headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
-    if isinstance(capture, AnthropicCatalogCapture) and anthropic_catalog_matches(
-        capture, workspace, token, headers
-    ):
+    if catalog is not None and anthropic_catalog_matches(catalog, workspace, token, headers):
         metrics.bind(workspace, token)
         with metrics.measure(
             metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS, workspace=workspace, cache_hit=True
         ):
-            models, reason = capture.models, None
+            models, reason = catalog.raw_models, None
     else:
         models, reason = fetch_anthropic_gateway_models(workspace, token, headers=headers)
     if models is None:
@@ -3529,8 +3527,6 @@ def launch(
     *,
     options: LaunchOptions,
 ) -> None:
-    # Relay startup can persist state after binding a replacement port.
-    capture = state.pop("_claude_launch_catalog", None)
     tool_args = _external_web_search_args(state, tool_args)
     workspace = state.get("workspace")
     ensure_hooks_modules_gate()
@@ -3541,12 +3537,7 @@ def launch(
         # than persisting it in Claude's private or OS-managed settings.
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
     with _relayed_proxy(state) if state.get("claude_relayed") else nullcontext():
-        if capture is not None:
-            state["_claude_launch_catalog"] = capture
-        try:
-            _launch_configured_claude(state, tool_args, options=options)
-        finally:
-            state.pop("_claude_launch_catalog", None)
+        _launch_configured_claude(state, tool_args, options=options)
 
 
 def _launch_configured_claude(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
@@ -3561,7 +3552,11 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     ):
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
-    discovery_catalog = _refresh_gateway_models_cache(state)
+    discovery_catalog = (
+        _refresh_gateway_models_cache(state, options.claude_gateway_catalog)
+        if options.claude_gateway_catalog is not None
+        else _refresh_gateway_models_cache(state)
+    )
     if relayed and not options.launch_smart_routing:
         # The relayed settings don't pin a picked or launch-only model, so pass it the way the
         # gateway path does: Claude Code's own `--model`, unless the caller forwarded one.

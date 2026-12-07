@@ -22,10 +22,9 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
-from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -147,30 +146,10 @@ class AnthropicModelCatalog:
     # (max_input_tokens, max_tokens) for the models the gateway reports limits for; it reports 0
     # for unknown ones.
     model_id_to_limits: dict[str, tuple[int, int]] = field(default_factory=dict)
-
-
-@dataclass
-class AnthropicCatalogCapture:
-    """Launch-scoped catalog and request identity for a possible cache refresh."""
-
-    request: tuple[str, tuple[tuple[str, str], ...]] | None = field(default=None, repr=False)
-    models: list[dict] | None = None
-
-
-_anthropic_catalog_capture: contextvars.ContextVar[AnthropicCatalogCapture | None] = (
-    contextvars.ContextVar("anthropic_catalog_capture", default=None)
-)
-
-
-@contextmanager
-def capture_anthropic_catalog() -> Iterator[AnthropicCatalogCapture]:
-    """Capture the current thread's picker request and complete model page."""
-    capture = AnthropicCatalogCapture()
-    reset = _anthropic_catalog_capture.set(capture)
-    try:
-        yield capture
-    finally:
-        _anthropic_catalog_capture.reset(reset)
+    raw_models: list[dict] | None = field(default=None, repr=False, compare=False)
+    request_identity: tuple[str, tuple[tuple[str, str], ...]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 def _anthropic_request_identity(
@@ -192,12 +171,15 @@ def _anthropic_request_identity(
 
 
 def anthropic_catalog_matches(
-    capture: AnthropicCatalogCapture, workspace: str, token: str, headers: dict[str, str]
+    capture: AnthropicModelCatalog, workspace: str, token: str, headers: dict[str, str]
 ) -> bool:
     """Check that a complete captured page matches the refresh request."""
     url = _anthropic_models_url(workspace)
     request = _http_get_request(url, token, headers=_json_request_headers(headers))
-    return capture.models is not None and capture.request == _anthropic_request_identity(request)
+    return (
+        capture.raw_models is not None
+        and capture.request_identity == _anthropic_request_identity(request)
+    )
 
 
 class CodexMpsModelCatalogUnavailable(RuntimeError):
@@ -667,6 +649,7 @@ def _http_get_bytes(
     timeout: float = 10,
     max_retries: int = 0,
     headers: dict[str, str] | None = None,
+    request: urllib_request.Request | None = None,
 ) -> tuple[bytes | None, str | None]:
     """GET raw bytes. Returns (body, None) on success, (None, reason) on failure.
 
@@ -679,10 +662,7 @@ def _http_get_bytes(
     if max_retries < 0:
         raise ValueError("max_retries must be non-negative")
 
-    request = _http_get_request(url, token, headers=headers)
-    capture = _anthropic_catalog_capture.get()
-    if capture is not None:
-        capture.request = _anthropic_request_identity(request)
+    request = request or _http_get_request(url, token, headers=headers)
     operation = metrics.api_operation(url)
     for attempt in range(max_retries + 1):
         request_started = time.perf_counter()
@@ -768,6 +748,7 @@ def _http_get_json(
     timeout: float = 10,
     max_retries: int = 0,
     headers: dict[str, str] | None = None,
+    request: urllib_request.Request | None = None,
 ) -> tuple[dict | list | None, str | None]:
     """GET a JSON endpoint via `_http_get_bytes`, sharing its retries and failure reasons.
 
@@ -779,6 +760,7 @@ def _http_get_json(
         timeout=timeout,
         max_retries=max_retries,
         headers=_json_request_headers(headers),
+        **({"request": request} if request is not None else {}),
     )
     if body is None:
         return None, reason
@@ -4732,19 +4714,23 @@ def _get_anthropic_models_json(
     params: dict[str, str] | None = None,
     timeout: float = 10,
     max_retries: int = _ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
-) -> tuple[dict | list | None, str | None]:
+) -> tuple[dict | list | None, str | None, tuple[str, tuple[tuple[str, str], ...]]]:
     if provider is not None:
         headers = {**(headers or {}), MODEL_PROVIDER_SERVICE_HEADER: provider}
     elif parent_schema is not None:
         headers = {**(headers or {}), MODEL_SERVICE_PARENT_SCHEMA_HEADER: parent_schema}
     url = _anthropic_models_url(workspace, params)
-    return _http_get_json(
+    request = _http_get_request(url, token, headers=_json_request_headers(headers))
+    identity = _anthropic_request_identity(request)
+    payload, reason = _http_get_json(
         url,
         token,
         max_retries=max_retries,
+        request=request,
         **({"timeout": timeout} if timeout != 10 else {}),
         **({"headers": headers} if headers is not None else {}),
     )
+    return payload, reason, identity
 
 
 @metrics.timed(
@@ -4795,7 +4781,7 @@ def _fetch_anthropic_gateway_models(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return None, "Claude gateway model catalog refresh deadline exceeded"
-        payload, reason = _get_anthropic_models_json(
+        payload, reason, _ = _get_anthropic_models_json(
             workspace, token, headers=headers, params=params, timeout=remaining, max_retries=0
         )
         if payload is None:
@@ -4842,7 +4828,7 @@ def list_anthropic_model_catalog(
     provider: str | None = None,
 ) -> AnthropicModelCatalog:
     """Return advertised Anthropic model ids and their optional display metadata."""
-    payload, reason = _get_anthropic_models_json(
+    payload, reason, identity = _get_anthropic_models_json(
         workspace,
         token,
         parent_schema=parent_schema,
@@ -4852,13 +4838,13 @@ def list_anthropic_model_catalog(
         return AnthropicModelCatalog(model_ids=[], model_id_to_display_name={}, error_msg=reason)
 
     data = cast(dict, payload) if isinstance(payload, dict) else {}
-    capture = _anthropic_catalog_capture.get()
     page = data.get("data")
-    if capture is not None and isinstance(page, list) and not data.get("has_more"):
+    catalog = anthropic_model_catalog_from_models(data.get("data", []))
+    if isinstance(page, list) and not data.get("has_more"):
         models = _valid_anthropic_models(page)
         if models:
-            capture.models = models
-    return anthropic_model_catalog_from_models(data.get("data", []))
+            return replace(catalog, raw_models=models, request_identity=identity)
+    return catalog
 
 
 def anthropic_model_catalog_from_models(models: list) -> AnthropicModelCatalog:
@@ -4905,7 +4891,7 @@ def discover_claude_models(workspace: str, token: str) -> tuple[dict[str, str], 
     describes why the dict is empty (HTTP error, network error, or no models
     matching the expected naming convention).
     """
-    payload, reason = _get_anthropic_models_json(workspace, token)
+    payload, reason, _ = _get_anthropic_models_json(workspace, token)
     if payload is None:
         return {}, reason
 

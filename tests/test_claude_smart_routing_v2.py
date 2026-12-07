@@ -1262,14 +1262,22 @@ class TestV2Launch:
             "claude_relayed": True,
             "relayed_proxy_port": reserved_listener.getsockname()[1],
             "claude_server_side_web_search": True,
-            "_claude_launch_catalog": databricks.AnthropicCatalogCapture(
-                request=databricks._anthropic_request_identity(request),
-                models=[{"id": "catalog-model"}],
-            ),
         }
+        catalog = databricks.AnthropicModelCatalog(
+            model_ids=["catalog-model"],
+            model_id_to_display_name={},
+            request_identity=databricks._anthropic_request_identity(request),
+            raw_models=[{"id": "catalog-model"}],
+        )
         try:
             with pytest.raises(SystemExit) as exc:
-                claude.launch(state, [], options=LaunchOptions(launch_smart_routing=True))
+                claude.launch(
+                    state,
+                    [],
+                    options=LaunchOptions(
+                        launch_smart_routing=True, claude_gateway_catalog=catalog
+                    ),
+                )
             assert exc.value.code == 0
             login.assert_called_once()
             assert len(servers) == 1

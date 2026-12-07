@@ -1949,9 +1949,10 @@ prerequisite; the live check must pass on each run.
 Loopback component coverage in `../test_claude_gateway_catalog_reuse.py` checks one Claude
 models request when the picker catalog matches the cache refresh, full model dictionaries,
 and live-fetch fallback with changed headers, credentials and workspace selectors on the wire,
-plus pagination. Reuse ignores coding-agent-mode for this models endpoint. `../test_claude_smart_routing_v2.py::TestV2Launch::test_relayed_setup_fallback_reuses_listener_and_releases_port`
-checks relay port reassignment and state persistence without transient catalog credentials. CLI
-component cases check later persistence after normal and failed handoffs. These checks use
+plus pagination and an unrelated HTTP request between discovery and launch. Reuse ignores
+coding-agent-mode for this models endpoint. `../test_claude_smart_routing_v2.py::TestV2Launch::test_relayed_setup_fallback_reuses_listener_and_releases_port`
+checks relay port reassignment and state persistence without invocation-only catalog credentials.
+CLI component cases check persistence during and after normal and failed handoffs. These checks use
 isolated settings and stubbed authentication and agent handoff; they do not establish a live gateway
 or native agent pass.
 

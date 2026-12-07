@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from tests.conftest import metric_observations
-from ucode import cli, metrics, workspace
+from ucode import cli, databricks, metrics, workspace
 from ucode.agents import LaunchOptions, claude
 from ucode.constants import (
     MODEL_PROVIDER_SERVICE_HEADER,
@@ -95,12 +95,11 @@ def _write_headers(*headers):
 
 
 def _launch_with_capture(state, scope):
-    captures = []
     speculation = cli._SpeculativePickerCatalog.start(state, state.get("profile"), **scope)
-    cli._picker_catalog(speculation, state, state.get("profile"), scope, captures)
-    if captures:
-        state["_claude_launch_catalog"] = captures[-1]
-    claude._launch_configured_claude(state, [], options=LaunchOptions())
+    catalog = cli._picker_catalog(speculation, state, state.get("profile"), scope)
+    claude._launch_configured_claude(
+        state, [], options=LaunchOptions(claude_gateway_catalog=catalog)
+    )
 
 
 def _cached_models(path):
@@ -135,11 +134,10 @@ def test_mismatched_request_fetches_live(
 ):
     url, requests, pages = gateway
     state = {"workspace": url, "profile": "test"}
-    captures = []
     if mismatch == "workspace":
         workspace.activate(url, "111")
     spec = cli._SpeculativePickerCatalog.start(state, "test")
-    cli._picker_catalog(spec, state, "test", {}, captures)
+    catalog = cli._picker_catalog(spec, state, "test", {})
     if mismatch == "custom-header":
         _write_headers("X-Custom: value")
     elif mismatch == "token":
@@ -153,8 +151,9 @@ def test_mismatched_request_fetches_live(
     elif mismatch == "workspace":
         workspace.activate(url, "222")
     pages["first"]["data"][0]["extra"] = {"updated": True}
-    state["_claude_launch_catalog"] = captures[-1]
-    claude._launch_configured_claude(state, [], options=LaunchOptions())
+    claude._launch_configured_claude(
+        state, [], options=LaunchOptions(claude_gateway_catalog=catalog)
+    )
     assert len(requests) == 2
     for request, expected in zip(requests, (before, after), strict=True):
         assert request[0] == "/ai-gateway/anthropic/v1/models"
@@ -261,6 +260,9 @@ def test_cli_launch_threads_catalog_to_claude(
     launched_states = []
 
     def launch(_tool, configured, args, *, options):
+        assert options.claude_gateway_catalog.raw_models == pages["first"]["data"][:3]
+        assert options.claude_gateway_catalog.request_identity is not None
+        assert "authorization" not in repr(options)
         claude.launch(configured, args, options=options)
         launched_states.append(configured)
 
@@ -317,6 +319,27 @@ def test_matching_custom_headers_are_reused(gateway, launch_setup, monkeypatch, 
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
 
 
+def test_catalog_survives_unrelated_http_request(gateway, launch_setup):
+    url, requests, pages = gateway
+    catalog = databricks.list_anthropic_model_catalog(url, "token")
+    assert catalog.raw_models == pages["first"]["data"][:3]
+    assert list(catalog.raw_models[0]) == list(pages["first"]["data"][0])
+    assert catalog.request_identity is not None
+    assert "token" not in repr(catalog)
+    assert catalog == databricks.AnthropicModelCatalog(
+        model_ids=["model-a", "model-b"], model_id_to_display_name={"model-a": "A"}
+    )
+    payload, reason = databricks._http_get_json(f"{url}/unrelated", "other-token")
+    assert reason is None and payload is not None
+    claude._launch_configured_claude(
+        {"workspace": url, "profile": "test"},
+        [],
+        options=LaunchOptions(claude_gateway_catalog=catalog),
+    )
+    assert [request[0] for request in requests] == ["/ai-gateway/anthropic/v1/models", "/unrelated"]
+    assert _cached_models(launch_setup) == pages["first"]["data"][:3]
+
+
 @pytest.mark.parametrize("changed", ["profile", "workspace_id"])
 def test_changed_launch_identity_refetches_picker(gateway, launch_setup, changed):
     url, requests, pages = gateway
@@ -330,10 +353,10 @@ def test_changed_launch_identity_refetches_picker(gateway, launch_setup, changed
     else:
         state["workspace_id"] = "222"
         workspace.activate(url, "222")
-    captures = []
-    cli._picker_catalog(spec, state, state["profile"], {}, captures)
-    state["_claude_launch_catalog"] = captures[-1]
-    claude._launch_configured_claude(state, [], options=LaunchOptions())
+    catalog = cli._picker_catalog(spec, state, state["profile"], {})
+    claude._launch_configured_claude(
+        state, [], options=LaunchOptions(claude_gateway_catalog=catalog)
+    )
     assert len(requests) == 2
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
 

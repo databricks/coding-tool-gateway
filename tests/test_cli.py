@@ -13259,9 +13259,24 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
 @pytest.mark.parametrize("handoff", ["return", "error", "exit"])
 def test_claude_launch_cleans_transient_catalog_after_handoff(handoff):
     with _launch_policy_patches(None) as calls:
+        catalog = db_mod.AnthropicModelCatalog(
+            model_ids=["catalog-model"],
+            model_id_to_display_name={},
+            raw_models=[{"id": "catalog-model", "extra": "catalog-only"}],
+            request_identity=(
+                "https://example.com/models",
+                (("authorization", "Bearer test-secret"),),
+            ),
+        )
+        calls["list_catalog"].return_value = catalog
 
         def launch(_tool, state, _args, *, options):
-            assert isinstance(state.get("_claude_launch_catalog"), db_mod.AnthropicCatalogCapture)
+            assert options.claude_gateway_catalog is catalog
+            assert "_claude_launch_catalog" not in state
+            real_save_state(state)
+            persisted = state_mod.STATE_PATH.read_text()
+            assert "test-secret" not in persisted
+            assert "catalog-only" not in persisted
             if handoff == "error":
                 raise RuntimeError("launch failed")
             if handoff == "exit":

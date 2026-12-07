@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager, nullcontext, redirect_stdout
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from importlib import metadata
 from pathlib import Path
@@ -84,13 +84,11 @@ from ucode.custom_oauth import (
 )
 from ucode.databricks import (
     SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION,
-    AnthropicCatalogCapture,
     AnthropicModelCatalog,
     DatabricksLoginRequiredError,
     apply_pat_environment,
     build_shared_base_urls,
     cached_model_service_entries,
-    capture_anthropic_catalog,
     databricks_cli_installed,
     discover_claude_models,
     discover_codex_models,
@@ -4730,14 +4728,12 @@ class _SpeculativePickerCatalog:
     workspace_id: str | None
     profile: str | None
     catalog_kwargs: dict[str, str | None]
-    captured: list[AnthropicCatalogCapture]
 
     @classmethod
     def start(
         cls, state: dict, profile: str | None, **catalog_kwargs: str | None
     ) -> _SpeculativePickerCatalog:
         workspace = state["workspace"]
-        captured: list[AnthropicCatalogCapture] = []
 
         def fetch() -> AnthropicModelCatalog:
             # The undecorated fetch: a failure here is reported by the join's fallback
@@ -4748,10 +4744,7 @@ class _SpeculativePickerCatalog:
             # doubles configure's own fetch. Its exception rides the future; the join site
             # falls back to the serial fetch on the live token.
             token = fetch_databricks_token_untimed(workspace, profile)
-            with capture_anthropic_catalog() as capture:
-                result = list_anthropic_model_catalog(workspace, token, **catalog_kwargs)
-            captured.append(capture)
-            return result
+            return list_anthropic_model_catalog(workspace, token, **catalog_kwargs)
 
         return cls(
             _start_in_background(fetch),
@@ -4759,7 +4752,6 @@ class _SpeculativePickerCatalog:
             state.get("workspace_id"),
             profile,
             catalog_kwargs,
-            captured,
         )
 
     def result(
@@ -4807,22 +4799,17 @@ def _picker_catalog(
     state: dict,
     profile: str | None,
     scope: dict[str, str | None],
-    captured: list[AnthropicCatalogCapture],
 ) -> AnthropicModelCatalog:
     """The speculative picker catalog when its identity and scope still match, else the
     serial fetch on the live token — one join-then-fallback for every reader."""
     picker_catalog = speculation.result(state, profile, **scope) if speculation else None
     if picker_catalog is None:
         token = get_databricks_token(state["workspace"], profile)
-        with capture_anthropic_catalog() as capture:
-            picker_catalog = list_anthropic_model_catalog(
-                state["workspace"],
-                token,
-                **scope,
-            )
-        captured.append(capture)
-    elif speculation is not None:
-        captured.extend(speculation.captured)
+        picker_catalog = list_anthropic_model_catalog(
+            state["workspace"],
+            token,
+            **scope,
+        )
     return picker_catalog
 
 
@@ -5051,7 +5038,7 @@ def _launch_tool(
         # `configure_shared_state` runs. A launch shape whose routing wouldn't read the catalog
         # abandons the request on its daemon thread.
         picker_catalog_speculation: _SpeculativePickerCatalog | None = None
-        captured_catalog: list[AnthropicCatalogCapture] = []
+        launch_catalog: AnthropicModelCatalog | None = None
         launch_only_auto_picker = (
             tool == AGENT_CLAUDE
             and smart_routing_config.auto_mode_enabled()
@@ -5252,8 +5239,8 @@ def _launch_tool(
                 state,
                 catalog_profile,
                 picker_catalog_scope,
-                captured_catalog,
             )
+            launch_catalog = picker_catalog
             error = picker_catalog.error_msg
             if error:
                 if provider:
@@ -5365,8 +5352,8 @@ def _launch_tool(
                 state,
                 catalog_profile,
                 picker_catalog_scope,
-                captured_catalog,
             )
+            launch_catalog = discovered
             if discovered.model_ids:
                 picker_catalog = claude_agent.default_model_picker_catalog(
                     state.get("claude_models") or {},
@@ -5501,17 +5488,11 @@ def _launch_tool(
             # session_model is set for claude only.
             launch_model=managed_model if tool == "copilot" else session_model,
         )
+        if tool == AGENT_CLAUDE:
+            launch_options = replace(launch_options, claude_gateway_catalog=launch_catalog)
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
-        if tool == AGENT_CLAUDE and captured_catalog:
-            state["_claude_launch_catalog"] = captured_catalog[-1]
-        try:
-            with _smart_routing_v2_flag(
-                True if managed_smart_routing_applies else None, agent=tool
-            ):
-                launch_agent(tool, state, ctx.args, options=launch_options)
-        finally:
-            if tool == AGENT_CLAUDE:
-                state.pop("_claude_launch_catalog", None)
+        with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
+            launch_agent(tool, state, ctx.args, options=launch_options)
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))

@@ -449,6 +449,8 @@ class TestDiscoverClaudeModels:
         }
 
         def fake_get(url, token, **kwargs):
+            request = kwargs.pop("request")
+            assert request.full_url == url
             captured["request"] = (url, token, kwargs)
             return payload, None
 
@@ -498,6 +500,11 @@ class TestDiscoverClaudeModels:
         requests = []
 
         def fake_get(url, token, **kwargs):
+            request = kwargs.pop("request")
+            actual_headers = {name.lower(): value for name, value in request.header_items()}
+            assert all(
+                actual_headers[name.lower()] == value for name, value in expected_headers.items()
+            )
             requests.append((url, token, kwargs))
             return payload, None
 
