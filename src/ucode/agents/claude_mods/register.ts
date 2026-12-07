@@ -2053,6 +2053,86 @@ async function closeUsagePane($: EngineInterface): Promise<void> {
   }
 }
 
+type SavingsUi = ReturnType<EngineInterface['ui']['resolve']>;
+
+function renderUsageHeader(ui: SavingsUi, current: Estimate | null, context?: string, elapsed?: string) {
+  const { Box, Text } = ui;
+  const usage = current?.usage;
+  return [
+    ...(context || elapsed ? [Box({ flexDirection: 'column', children: [
+      ...(elapsed ? [Text({ children: [elapsed] })] : []),
+      ...(context ? [Text({ children: [context] })] : []),
+    ] })] : []),
+    Text({ dimColor: true, children: ['Completed work while Smart Routing was enabled.'] }),
+    ...(usage && current ? [
+      Text({ children: [`Total cost: ${usageCost(usage.actual)} (gateway estimate)`] }),
+      Box({ backgroundColor: current.saved ? '#163124' : '#3b3018', paddingX: 1, children: [
+        Text({ color: current.saved ? 'green' : 'yellow', children: [
+          `Smart Routing   Est. ${current.saved ? 'saved' : 'extra cost'} ${current.amount} (${current.percent})`,
+        ] }),
+      ] }),
+    ] : [Text({ dimColor: true, children: ['A usage estimate is not available yet.'] })]),
+  ];
+}
+
+function renderUsageRequests(ui: SavingsUi, usage: UsageSummary, columns: number, now?: number) {
+  const { Box, Text } = ui;
+  const requests = usage.requests ?? [];
+  const headers = ['When', 'Model', 'Baseline', 'Would cost', 'Actual', 'Saved'];
+  const rows = requests.map(row => [
+    row.at !== null && now !== undefined ? age(row.at, now) : 'Unknown',
+    row.model, row.baseline_model, requestCost(row.baseline), requestCost(row.actual), requestCost(row.saved),
+  ]);
+  const widths = headers.map((header, i) => Math.max(header.length, ...rows.map(row => row[i].length)));
+  const modelWidth = Math.floor((columns - widths[0] - widths[3] - widths[4] - widths[5] - 10) / 2);
+  widths[1] = widths[2] = modelWidth;
+  const requestRow = (cells: string[], index: number) => {
+    const heading = index < 0;
+    const saving = heading ? 0 : Number(requests[index].saved);
+    let color: 'green' | 'yellow' | undefined;
+    if (saving > 0) color = 'green';
+    else if (saving < 0) color = 'yellow';
+    if (modelWidth < 12 && !heading) return Box({ flexDirection: 'column', marginBottom: 1, children: [
+      Text({ children: [`${cells[0]}  ${cells[1]}`] }),
+      Text({ dimColor: true, children: [`Baseline: ${cells[2]}`] }),
+      Text({ children: [`Would cost: ${cells[3]}  Actual: ${cells[4]}`] }),
+      Text({ color, children: [`Saved: ${cells[5]}`] }),
+    ] });
+    return Box({ flexDirection: 'row', gap: 2, children: cells.map((cell, i) =>
+      Box({ width: widths[i], flexShrink: 0, children: [
+        Text({ bold: heading, dimColor: heading || i === 0 || i === 2,
+          color: i === 5 ? color : undefined, children: [cell] }),
+      ] })),
+    });
+  };
+  return Box({ flexDirection: 'column', children: [
+    Text({ bold: true, children: ['Requests (completed responses; newest last)'] }),
+    ...(rows.length ? [
+      ...(modelWidth >= 12 ? [requestRow(headers, -1)] : []),
+      ...rows.map((row, i) => requestRow(row, i)),
+      Text({ dimColor: true, children: ['Would cost uses the same tokens at the baseline model\'s rates.'] }),
+    ] : [Text({ dimColor: true, children: ['Per-request history is unavailable for this snapshot.'] })]),
+    ...(usage.request_history_complete !== true ? [Text({ dimColor: true, children: [
+      'Older or unavailable requests are not shown; their retained totals are included above.',
+    ] })] : []),
+  ] });
+}
+
+function renderUsageModels(ui: SavingsUi, usage: UsageSummary) {
+  const { Box, Text } = ui;
+  return Box({ flexDirection: 'column', children: [
+    Text({ bold: true, children: ['Usage by model'] }),
+    ...usage.models.map(row => Box({ flexDirection: 'column', children: [
+      Text({ children: [`${row.model} (${usageCost(row.cost)})`] }),
+      Text({ dimColor: true, children: [
+        `  ${row.tokens.input.toLocaleString('en-US')} input, ${row.tokens.output.toLocaleString('en-US')} output, `
+        + `${row.tokens.cache_read.toLocaleString('en-US')} cache read, `
+        + `${(row.tokens.cache_write_5m + row.tokens.cache_write_1h).toLocaleString('en-US')} cache write`,
+      ] }),
+    ] })),
+  ] });
+}
+
 function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): void {
   if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') return;
   const raw = options as Record<string, unknown>;
@@ -2135,52 +2215,13 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     if (session !== sessionUsage) context = elapsed = undefined;
     const current = currentSavingsEstimate();
     const usage = current?.usage;
-    const { Box, Text, Button } = $.ui.resolve(e);
+    const ui = $.ui.resolve(e);
+    const { Box, Text, Button } = ui;
     // A close can be denied or a toggle can finish during the native context read.
     if (!savingsSessionActive || !savingsActive) return Box({ children: [] });
-    const requests = usage?.requests ?? [];
     const columns = Number.isFinite(e.props.bodyColumns) ? e.props.bodyColumns : 80;
-    const headers = ['When', 'Model', 'Baseline', 'Would cost', 'Actual', 'Saved'];
-    const rows = requests.map(row => [
-      row.at !== null && now !== undefined ? age(row.at, now) : 'Unknown',
-      row.model, row.baseline_model, requestCost(row.baseline), requestCost(row.actual), requestCost(row.saved),
-    ]);
-    const widths = headers.map((header, i) => Math.max(header.length, ...rows.map(row => row[i].length)));
-    const modelWidth = Math.floor((columns - widths[0] - widths[3] - widths[4] - widths[5] - 10) / 2);
-    widths[1] = widths[2] = modelWidth;
-    const requestRow = (cells: string[], index: number) => {
-      const heading = index < 0;
-      const saving = heading ? 0 : Number(requests[index].saved);
-      let color: 'green' | 'yellow' | undefined;
-      if (saving > 0) color = 'green';
-      else if (saving < 0) color = 'yellow';
-      if (modelWidth < 12 && !heading) return Box({ flexDirection: 'column', marginBottom: 1, children: [
-        Text({ children: [`${cells[0]}  ${cells[1]}`] }),
-        Text({ dimColor: true, children: [`Baseline: ${cells[2]}`] }),
-        Text({ children: [`Would cost: ${cells[3]}  Actual: ${cells[4]}`] }),
-        Text({ color, children: [`Saved: ${cells[5]}`] }),
-      ] });
-      return Box({ flexDirection: 'row', gap: 2, children: cells.map((cell, i) =>
-        Box({ width: widths[i], flexShrink: 0, children: [
-          Text({ bold: heading, dimColor: heading || i === 0 || i === 2,
-            color: i === 5 ? color : undefined, children: [cell] }),
-        ] })),
-      });
-    };
     return Box({ flexDirection: 'column', gap: 1, children: [
-      ...(context || elapsed ? [Box({ flexDirection: 'column', children: [
-        ...(elapsed ? [Text({ children: [elapsed] })] : []),
-        ...(context ? [Text({ children: [context] })] : []),
-      ] })] : []),
-      Text({ dimColor: true, children: ['Completed work while Smart Routing was enabled.'] }),
-      ...(usage && current ? [
-        Text({ children: [`Total cost: ${usageCost(usage.actual)} (gateway estimate)`] }),
-        Box({ backgroundColor: current.saved ? '#163124' : '#3b3018', paddingX: 1, children: [
-          Text({ color: current.saved ? 'green' : 'yellow', children: [
-            `Smart Routing   Est. ${current.saved ? 'saved' : 'extra cost'} ${current.amount} (${current.percent})`,
-          ] }),
-        ] }),
-      ] : [Text({ dimColor: true, children: ['A usage estimate is not available yet.'] })]),
+      ...renderUsageHeader(ui, current, context, elapsed),
       Box({ flexDirection: 'column', children: [
         Text({ dimColor: true, children: [
           "Press U for Claude's cost, API/wall durations, code changes and limits.",
@@ -2194,30 +2235,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
           },
         }),
       ] }),
-      ...(usage ? [
-        Box({ flexDirection: 'column', children: [
-          Text({ bold: true, children: ['Requests (completed responses; newest last)'] }),
-          ...(rows.length ? [
-            ...(modelWidth >= 12 ? [requestRow(headers, -1)] : []),
-            ...rows.map((row, i) => requestRow(row, i)),
-            Text({ dimColor: true, children: ['Would cost uses the same tokens at the baseline model\'s rates.'] }),
-          ] : [Text({ dimColor: true, children: ['Per-request history is unavailable for this snapshot.'] })]),
-          ...(usage.request_history_complete !== true ? [Text({ dimColor: true, children: [
-            'Older or unavailable requests are not shown; their retained totals are included above.',
-          ] })] : []),
-        ] }),
-        Box({ flexDirection: 'column', children: [
-          Text({ bold: true, children: ['Usage by model'] }),
-          ...usage.models.map(row => Box({ flexDirection: 'column', children: [
-            Text({ children: [`${row.model} (${usageCost(row.cost)})`] }),
-            Text({ dimColor: true, children: [
-              `  ${row.tokens.input.toLocaleString('en-US')} input, ${row.tokens.output.toLocaleString('en-US')} output, `
-              + `${row.tokens.cache_read.toLocaleString('en-US')} cache read, `
-              + `${(row.tokens.cache_write_5m + row.tokens.cache_write_1h).toLocaleString('en-US')} cache write`,
-            ] }),
-          ] })),
-        ] }),
-      ] : []),
+      ...(usage ? [renderUsageRequests(ui, usage, columns, now), renderUsageModels(ui, usage)] : []),
     ] });
   });
 

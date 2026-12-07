@@ -61,6 +61,7 @@ test('a denied savings read preserves orchestration, startup and model requests'
 
 type SavedUsageFile = 'missing' | 'unreadable' | 'unreadable_metadata' | 'unknown_mtime' | 'malformed' | 'unsupported' | 'invalid_entry' | 'mismatched_session' | 'invalid_routed_agents';
 type SavingsFixture = {
+  expectEstimate?: boolean;
   saved?: boolean;
   validForMs?: number;
   incompleteUsage?: boolean;
@@ -268,12 +269,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   const row = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'Pane', requestId: 'smart-routing-usage', props: {} });
   await clock.advance(1);
   expect(JSON.stringify(await banner.drawn())).not.toContain('$0.18');
-  const expectsEstimate = (env.ENABLE_SMART_ROUTING_V2 === '1' || env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '1')
-    && fixture.launchOptions?.ENABLE_SMART_ROUTING_SAVINGS !== '0' && fixture.usageSummary === undefined
-    && !incompleteUsage && !pendingSteps && !legacyBaseline && !legacyChild && !legacySession
-    && usageFile === undefined && invalidSavedUsage === undefined
-    && (fixture.usageAgeMs ?? 0) < 30 * 24 * 60 * 60 * 1000;
-  expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe(expectsEstimate);
+  expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe(fixture.expectEstimate ?? true);
   return { state, clock, row, banner, env, files };
 }
 
@@ -311,7 +307,7 @@ test('/usage keeps a full request log inside a bounded scrollable pane', { optio
   expect(state.paneRows).toBeGreaterThan(0);
   expect(state.paneRows).toBeLessThan(requestRows.length);
   const tree = JSON.stringify(await row.drawn());
-  for (const request of requestRows) expect(tree).toContain(request.model);
+  for (const request of requestRows) expect(tree).toContain(JSON.stringify(request.model));
 });
 
 test('request history stays bounded across resume without reducing totals, and clear isolates it', { options }, async ($, on) => {
@@ -377,8 +373,6 @@ for (const saved of [true, false]) {
     expect(tree).toContain('claude-sonnet-4-6');
     expect(tree).toContain('100 input, 10 output, 2,000 cache read, 5,000 cache write');
     expect(tree).toContain('while Smart Routing was enabled');
-    expect(tree).toContain('Press U');
-    expect(tree).toContain("Open Claude's Usage screen");
     expect(state.prices).toBe(prices);
     expect(state.writes).toBe(writes);
     await row.press({ key: 'native-usage' });
@@ -495,13 +489,13 @@ for (const usageSummary of [null, { actual: '0.12', baseline: '0.30', models: []
   test(`/usage preserves native usage when the detailed report is unavailable: ${JSON.stringify(usageSummary)}`, { options }, async ($, on) => {
     const native = { text: 'native usage' };
     on('command.run', { command: 'usage' }, () => native);
-    const { state } = await savingsFixture($, on, { usageSummary });
+    const { state } = await savingsFixture($, on, { usageSummary, expectEstimate: false });
     expect(await $.command.run({ command: 'usage' })).toEqual(native);
     expect(state.openedPanes).toBe(0);
   });
 }
 
-for (const fixture of [{ incompleteUsage: true }, { usageFile: 'missing' }, { validForMs: 5 }] as const) {
+for (const fixture of [{ incompleteUsage: true, expectEstimate: false }, { usageFile: 'missing', expectEstimate: false }, { validForMs: 5 }] as const) {
   test(`/usage preserves native usage without a reliable estimate: ${JSON.stringify(fixture)}`, { options }, async ($, on) => {
     const native = { ref: 1, text: 'native usage', context: ['native context'] };
     on('command.run', { command: 'usage' }, () => native);
@@ -562,7 +556,7 @@ const disabledSavingsOptions = { ...options, ENABLE_SMART_ROUTING_SAVINGS: '0' }
 test('/usage remains native when savings were not enabled at launch', { options: disabledSavingsOptions }, async ($, on) => {
   const native = { text: 'native usage' };
   on('command.run', { command: 'usage' }, () => native);
-  const { state } = await savingsFixture($, on, { launchOptions: disabledSavingsOptions });
+  const { state } = await savingsFixture($, on, { launchOptions: disabledSavingsOptions, expectEstimate: false });
   expect(await $.command.run({ command: 'usage' })).toEqual(native);
   expect(state.openedPanes).toBe(0);
   expect(state.logs).toEqual([]);
@@ -575,7 +569,7 @@ test('/usage remains native when routing is off even with savings enabled', { op
     expect(e.args).toBe('details');
     return native;
   });
-  const { state, row } = await savingsFixture($, on, { launchOptions: disabledRoutingOptions });
+  const { state, row } = await savingsFixture($, on, { launchOptions: disabledRoutingOptions, expectEstimate: false });
   expect(await $.command.run({ command: 'usage', args: 'details' })).toEqual(native);
   expect(state.openedPanes).toBe(0);
   expect(JSON.stringify(await row.drawn())).not.toContain('Smart Routing');
@@ -1021,7 +1015,7 @@ for (const agentId of [undefined, 'child-without-usage']) {
 }
 
 test('an incomplete saved snapshot remains hidden after module initialization', { options }, async ($, on) => {
-  const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true });
+  const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true, expectEstimate: false });
   await $.turn.step({ turnId: 'later', index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
@@ -1134,7 +1128,7 @@ for (const failed of [false, true]) {
 }
 
 test('legacy child usage without routing attribution is retained and hides the estimate', { options }, async ($, on) => {
-  const { state, clock, row } = await savingsFixture($, on, { legacyChild: true });
+  const { state, clock, row } = await savingsFixture($, on, { legacyChild: true, expectEstimate: false });
   await $.turn.step({ turnId: 'later', index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
@@ -1282,7 +1276,7 @@ test('known full routing preserves accounting when the subagent flag is unreadab
 
 for (const reason of ['clear', 'resume'] as const) {
   test(reason + ' starts distinct session totals without old baselines or unknown usage', { options }, async ($, on) => {
-    const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true });
+    const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true, expectEstimate: false });
     state.selectedModel = 'claude-sonnet-4-6';
     await $.turn.step({ turnId: 'old', index: 0, messageCount: 1, model: state.selectedModel }).next();
     await $.turn.complete({ answer: 'done', isAborted: false });
@@ -1367,7 +1361,7 @@ test('process exit records an admitted request that has not completed', { option
 });
 
 test('reloading the same identified session preserves totals and accounting uncertainty' , { options }, async ($, on) => {
-  const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true });
+  const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true, expectEstimate: false });
   const saved = JSON.stringify(state.usage);
   await $.session.end({ reason: 'other' });
   await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/session' });
@@ -1377,7 +1371,7 @@ test('reloading the same identified session preserves totals and accounting unce
 });
 
 test('unidentified legacy session totals remain retained but cannot claim an estimate', { options }, async ($, on) => {
-  const { state, row } = await savingsFixture($, on, { legacySession: true });
+  const { state, row } = await savingsFixture($, on, { legacySession: true, expectEstimate: false });
   expect(state.usage.incomplete_usage).toBe(true);
   expect(state.usage.entries[0].usage.input_tokens).toBe(100);
   expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
@@ -1489,7 +1483,7 @@ test('an ordinary prompt resumes the same session and retains its late request',
 });
 
 test('renders without an estimate do not read savings controls', { options }, async ($, on) => {
-  const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true });
+  const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true, expectEstimate: false });
   const reads = state.savingsFlagReads;
   const another = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'AbovePrompt', props: {} });
   await clock.advance(1);
@@ -1501,7 +1495,7 @@ test('renders without an estimate do not read savings controls', { options }, as
 
 for (const usageFile of ['unreadable', 'unreadable_metadata', 'unknown_mtime', 'malformed', 'unsupported', 'invalid_entry', 'mismatched_session', 'invalid_routed_agents'] as const) {
   test('an ' + usageFile + ' usage snapshot is retained while ordinary requests complete', { options }, async ($, on) => {
-    const { state, clock, row } = await savingsFixture($, on, { usageFile });
+    const { state, clock, row } = await savingsFixture($, on, { usageFile, expectEstimate: false });
     await $.prompt.submit({ text: 'Continue this session.' });
     const result = await $.turn.step({ turnId: 'ordinary', index: 0, messageCount: 1, model: state.selectedModel }).next();
     expect(result.value.answer).toBe('done');
@@ -1515,7 +1509,7 @@ for (const usageFile of ['unreadable', 'unreadable_metadata', 'unknown_mtime', '
 
 for (const restored of [{ pendingSteps: 1 }, { legacyBaseline: true }]) {
   test('restored ' + Object.keys(restored)[0] + ' retains counts but hides unknown accounting', { options }, async ($, on) => {
-    const { state, clock, row } = await savingsFixture($, on, restored);
+    const { state, clock, row } = await savingsFixture($, on, { ...restored, expectEstimate: false });
     await $.turn.complete({ answer: 'done', isAborted: false });
     await clock.advance(1);
     expect(state.usage.version).toBe(2);
@@ -1547,11 +1541,14 @@ for (const snapshot of [
   });
 }
 
-for (const idleDays of [29, 40]) {
+for (const { idleDays, expectEstimate } of [
+  { idleDays: 29, expectEstimate: true },
+  { idleDays: 40, expectEstimate: false },
+]) {
   test(`a snapshot idle for ${idleDays} days restores only unexpired accounting`, { options }, async ($, on) => {
-    const expired = idleDays > 30;
+    const expired = !expectEstimate;
     const { state, clock } = await savingsFixture($, on, {
-      usageAgeMs: idleDays * 24 * 60 * 60 * 1000, selectedModel: 'claude-sonnet-4-6',
+      usageAgeMs: idleDays * 24 * 60 * 60 * 1000, selectedModel: 'claude-sonnet-4-6', expectEstimate,
     });
     await $.prompt.submit({ text: 'Continue after an idle period.' });
     await $.turn.step({ turnId: 'after-idle', index: 0, messageCount: 1, model: state.selectedModel }).next();
@@ -1567,7 +1564,7 @@ for (const idleDays of [29, 40]) {
 }
 
 test('a missing usage file starts fresh accounting' , { options }, async ($, on) => {
-  const { state, clock } = await savingsFixture($, on, { usageFile: 'missing' });
+  const { state, clock } = await savingsFixture($, on, { usageFile: 'missing', expectEstimate: false });
   await $.turn.step({ turnId: 'first', index: 0, messageCount: 1, model: state.selectedModel }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
@@ -1580,7 +1577,7 @@ test('a missing usage file starts fresh accounting' , { options }, async ($, on)
 test('a routed child retains attribution after its first response is excluded and it resumes', {
   options: { ...options, ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' },
 }, async ($, on) => {
-  const { state, clock } = await savingsFixture($, on, { usageFile: 'missing' });
+  const { state, clock } = await savingsFixture($, on, { usageFile: 'missing', expectEstimate: false });
   state.routeModel = 'claude-sonnet-4-6';
   const child = await spawnChild($, 'off-first-child', state.selectedModel);
   expect(child.model).toBe(state.routeModel);
@@ -1769,7 +1766,7 @@ test('a first prompt after clearing while OFF preserves the baseline for later O
 });
 
 test('cache-write totals survive a split-only response and reload', { options }, async ($, on) => {
-  const { state, clock, files } = await savingsFixture($, on, { usageFile: 'missing' });
+  const { state, clock, files } = await savingsFixture($, on, { usageFile: 'missing', expectEstimate: false });
   state.responseUsage = { cache_creation: { ephemeral_1h_input_tokens: 3, ephemeral_5m_input_tokens: 2 } };
   await $.turn.step({ turnId: 'split-only', index: 0, messageCount: 1, model: state.selectedModel }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
@@ -1809,7 +1806,7 @@ for (const [label, usage] of [
   ['split exceeds total', { cache_creation_input_tokens: 1, cache_creation: { ephemeral_1h_input_tokens: 1000 } }],
 ] as const) {
   test('a saved ' + label + ' token count hides the estimate without replacing the snapshot', { options }, async ($, on) => {
-    const { state, clock, row, files } = await savingsFixture($, on, { invalidSavedUsage: usage });
+    const { state, clock, row, files } = await savingsFixture($, on, { invalidSavedUsage: usage, expectEstimate: false });
     const result = await $.turn.step({ turnId: 'ordinary', index: 0, messageCount: 1, model: state.selectedModel }).next();
     expect(result.value.answer).toBe('done');
     await $.turn.complete({ answer: 'done', isAborted: false });
@@ -1866,7 +1863,7 @@ for (const staticCatalog of [false, true]) {
     const expected = autoModels[1].model;
     const selected = staticCatalog ? autoModels[0].autoModel : autoModels[1].autoModel;
     const { state, clock } = await savingsFixture($, on, {
-      usageFile: 'missing', launchOptions, selectedModel: selected, savedMainModel: expected,
+      usageFile: 'missing', expectEstimate: false, launchOptions, selectedModel: selected, savedMainModel: expected,
     });
     await $.prompt.submit({ text: 'Inspect the parser.' });
     await $.turn.step({ turnId: 'main', index: 0, messageCount: 1, model: selected }).next();
@@ -1892,7 +1889,7 @@ const staticSavingsOptions = {
 };
 test('saving a static Auto model away and back retains the intervening switch', { options: staticSavingsOptions }, async ($, on) => {
   const { state, clock } = await savingsFixture($, on, {
-    usageFile: 'missing', launchOptions: staticSavingsOptions, selectedModel: autoPicker.model,
+    usageFile: 'missing', expectEstimate: false, launchOptions: staticSavingsOptions, selectedModel: autoPicker.model,
   });
   await $.turn.step({ turnId: 'main', index: 0, messageCount: 1, model: state.selectedModel }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });

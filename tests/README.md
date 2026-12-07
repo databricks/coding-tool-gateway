@@ -2929,7 +2929,7 @@ history is labeled rather than reconstructed from totals. These are component ch
 not a live request-log demonstration.
 Native startup checks verify resolved model aliases and an empty, complete request
 history without rejecting additive snapshot metadata.
-A full request log retains every row in a bounded, scrollable pane.
+A full request log retains each distinct response in a bounded, scrollable pane.
 
 Native savings component tests cover the on-demand `/usage` pane, its savings and
 extra-cost colors, total and per-model gateway costs and token counts, explicit enabled-work

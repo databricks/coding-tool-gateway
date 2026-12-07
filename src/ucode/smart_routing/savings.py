@@ -187,7 +187,7 @@ class _UsagePrice:
 
 
 @dataclass(frozen=True)
-class EntryPrice:
+class _EntryPrice:
     """One validated comparison, shared by cumulative totals and request rows."""
 
     actual: Decimal
@@ -199,9 +199,9 @@ class EntryPrice:
     tokens: TokenUsage
 
 
-def price_usage_entry(
+def _price_usage_entry(
     document: dict, entry: object, cached: dict[str, tuple[ModelPrice, float]]
-) -> EntryPrice | None:
+) -> _EntryPrice | None:
     if not isinstance(entry, dict):
         return None
     usage, served, agent = entry.get("usage"), entry.get("served"), entry.get("agent")
@@ -216,14 +216,16 @@ def price_usage_entry(
     routed = entry.get("routed")
     baseline = served if agent != "main" and routed is False else entry.get("baseline")
     if not any(tokens):
-        return EntryPrice(
-            Decimal(0),
-            Decimal(0),
-            model_key(baseline) if isinstance(baseline, str) and baseline else model_key(served),
-            float("inf"),
-            False,
-            model_key(served),
-            tokens,
+        return _EntryPrice(
+            actual=Decimal(0),
+            baseline_cost=Decimal(0),
+            baseline_model=(
+                model_key(baseline) if isinstance(baseline, str) and baseline else model_key(served)
+            ),
+            expires_at=float("inf"),
+            rerouted=False,
+            served_model=model_key(served),
+            tokens=tokens,
         )
     if agent != "main" and not isinstance(routed, bool):
         return None
@@ -244,14 +246,14 @@ def price_usage_entry(
     would_cost = token_cost(baseline_price[0], tokens)
     if actual is None or would_cost is None:
         return None
-    return EntryPrice(
-        actual,
-        would_cost,
-        baseline_key,
-        min(served_price[1], baseline_price[1]),
-        served_key != baseline_key,
-        served_key,
-        tokens,
+    return _EntryPrice(
+        actual=actual,
+        baseline_cost=would_cost,
+        baseline_model=baseline_key,
+        expires_at=min(served_price[1], baseline_price[1]),
+        rerouted=served_key != baseline_key,
+        served_model=served_key,
+        tokens=tokens,
     )
 
 
@@ -270,7 +272,7 @@ def _read_usage_price(
     rerouted = False
     models: dict[str, tuple[Decimal, TokenUsage]] = {}
     for entry in entries:
-        result = price_usage_entry(document, entry, cached)
+        result = _price_usage_entry(document, entry, cached)
         if result is None:
             return None
         if not any(result.tokens):
@@ -303,7 +305,7 @@ def _read_usage_price(
             if at is not None and (type(at) not in (int, float) or not math.isfinite(at) or at < 0):
                 complete = False
                 continue
-            result = price_usage_entry(document, request.get("entry"), cached)
+            result = _price_usage_entry(document, request.get("entry"), cached)
             if result is None:
                 complete = False
                 continue

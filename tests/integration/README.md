@@ -3035,7 +3035,7 @@ including denied closes followed by price expiry and routing off.
 Those component cases include session end, routing toggles and unplaced panes.
 The request log's endpoint pricing, sub-cent amounts, history limit and resume/clear
 behavior have component coverage. Its current layout still needs the separate native
-recording with live model calls. Component checks retain all request rows while
+recording with live model calls. Component checks identify every request row while
 bounding the pane height.
 Native component startup checks cover resolved aliases and empty initial request history;
 they do not make live model calls.
