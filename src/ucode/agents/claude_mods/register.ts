@@ -281,26 +281,18 @@ async function refreshRoutingLogsPane($: EngineInterface, options: PluginOptions
   if (note) $.ui.log(note, { to: 'debug' });
 }
 
-// The record path mirrors Python's Path.with_suffix: a dot-led name has no suffix to replace.
-function installedSkillRecordPath(controls: string): string {
-  const base = controls.slice(Math.max(controls.lastIndexOf('/'), controls.lastIndexOf('\\')) + 1);
-  const dot = base.lastIndexOf('.');
-  const stemLength = dot > 0 && dot < base.length - 1 ? controls.length - base.length + dot : controls.length;
-  return `${controls.slice(0, stemLength)}.installed-skills.json`;
-}
-
-// The routing hooks record an installed skill beside the session controls, since the mod
-// cannot read the transcript itself. A record for another transcript belongs to an earlier
-// session, such as one before /clear or a resume, and says nothing about this one.
 // Once a session's transcript invoked an installed skill, the result stays true for that session.
 let installedSkillSession: string | undefined;
-async function installedSkillActive($: EngineInterface): Promise<boolean> {
+// The routing hooks record an installed skill at the path the launch passes in, since the mod
+// cannot read the transcript itself. A record for another transcript belongs to an earlier
+// session, such as one before /clear or a resume, and says nothing about this one.
+async function installedSkillActive($: EngineInterface, options: PluginOptions): Promise<boolean> {
+  const recordPath = options.installedSkillRecord as string | undefined;
+  if (!recordPath) return false;
   const sessionId = await $.session.id();
   if (installedSkillSession === sessionId) return true;
-  const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
-  if (!sessionFile) return false;
   try {
-    const record = JSON.parse(await $.fs.read(installedSkillRecordPath(sessionFile)));
+    const record = JSON.parse(await $.fs.read(recordPath));
     const transcript = typeof record?.transcript === 'string' ? record.transcript : '';
     const active = record?.installed === true && transcript.split(/[\\/]/).pop() === `${sessionId}.jsonl`;
     if (active) installedSkillSession = sessionId;
@@ -315,7 +307,7 @@ async function readOrchestratorState($: EngineInterface, options: PluginOptions,
   const current = snapshot ?? await readSessionEnvironment($);
   // An installed skill supersedes the orchestrator workflow, so its advice steps aside.
   return isRoutingEnabled(current) && current.ENABLE_SMART_ROUTER_ORCHESTRATOR === '1'
-    && !await installedSkillActive($);
+    && !await installedSkillActive($, options);
 }
 
 async function writeEnvironment($: EngineInterface, env: Environment): Promise<void> {

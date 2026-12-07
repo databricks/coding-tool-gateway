@@ -3441,6 +3441,14 @@ class TestInstalledSkillYield:
         assert len(writes) == 1
         assert writes[0]["transcript"] == str(transcript.resolve())
 
+    def test_record_path_follows_the_suffix_rule_for_dot_led_names(self):
+        assert orchestrator.installed_skill_record_path(Path("/s/env.json")) == Path(
+            "/s/env.installed-skills.json"
+        )
+        assert orchestrator.installed_skill_record_path(Path("/s/.env")) == Path(
+            "/s/.env.installed-skills.json"
+        )
+
     def test_user_skills_come_from_the_configured_claude_directory(
         self, skill_session, monkeypatch
     ):

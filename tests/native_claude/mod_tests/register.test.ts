@@ -295,6 +295,7 @@ test('the band is gone by the second turn after either toggle', { options: ROUTE
 });
 
 const ORCHESTRATED = { ...ROUTED, orchestratorInstructions: 'Delegate under the orchestrator.' };
+const RECORDED = { ...ORCHESTRATED, installedSkillRecord: '/session/env.installed-skills.json' };
 const CONTINUE = 'To continue a previously spawned agent, use SendMessage';
 const ROUTING_GUIDANCE = "Smart Router selects the execution model for each task-role subagent. This tool's built-in model choices are not Smart Router's model catalog. Do not infer that a requested model is unavailable because it is absent from this tool's choices. For a requested name outside those choices, launch a general-purpose subagent without the model argument. Do not refuse a requested spawn on that basis. After launch, use the launch receipt to identify the model actually used. In ordinary progress updates and answers, identify only the model actually launched. Do not repeat or contrast the requested model, or discuss model availability or tool limitations, unless the user explicitly asks about that difference.";
 
@@ -484,9 +485,8 @@ for (const skip of [undefined, '0', '1', 'true']) {
   });
 }
 
-test('an installed skill replaces the orchestrator advice with the routing guidance', { options: ORCHESTRATED }, async ($, on) => {
-  const { env } = setup(on);
-  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+test('an installed skill replaces the orchestrator advice with the routing guidance', { options: RECORDED }, async ($, on) => {
+  setup(on);
   let installed = false;
   on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, transcript: '/projects/p/session-1.jsonl' }) : '{}' }));
   on('tool.describe', ($, e) => ({ description: e.description }));
@@ -497,9 +497,8 @@ test('an installed skill replaces the orchestrator advice with the routing guida
   expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
 });
 
-test('an unreadable or foreign installed-skill record keeps the orchestrator advice', { options: ORCHESTRATED }, async ($, on) => {
-  const { env } = setup(on);
-  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+test('an unreadable or foreign installed-skill record keeps the orchestrator advice', { options: RECORDED }, async ($, on) => {
+  setup(on);
   let record: string | Error = '{not json';
   on('fs.read', () => {
     if (record instanceof Error) throw record;
@@ -514,19 +513,9 @@ test('an unreadable or foreign installed-skill record keeps the orchestrator adv
   expect(await describe()).toContain('Delegate under the orchestrator.');
 });
 
-test('a dot-led session file reads its record beside it, with no suffix to replace', { options: ORCHESTRATED }, async ($, on) => {
-  const { env } = setup(on);
-  env.UCODE_SESSION_ENV_FILE = '/session/.env';
-  const reads: string[] = [];
-  on('fs.read', ($, e) => { reads.push(e.path); return { value: JSON.stringify({ installed: true, transcript: '/projects/p/session-1.jsonl' }) }; });
-  on('tool.describe', ($, e) => ({ description: e.description }));
-  await $.tool.describe({ tool: 'Agent', description: 'Native.' });
-  expect(reads).toContain('/session/.env.installed-skills.json');
-});
 
-test('Windows-style session and record paths resolve the installed-skill record', { options: ORCHESTRATED }, async ($, on) => {
-  const { env } = setup(on);
-  env.UCODE_SESSION_ENV_FILE = 'C:\\sessions\\session-1\\env.json';
+test('Windows-style record paths are read as given', { options: { ...ORCHESTRATED, installedSkillRecord: 'C:\\sessions\\session-1\\env.installed-skills.json' } }, async ($, on) => {
+  setup(on);
   const reads: string[] = [];
   on('fs.read', ($, e) => {
     reads.push(e.path);
@@ -539,9 +528,8 @@ test('Windows-style session and record paths resolve the installed-skill record'
   expect(reads.some(path => path.endsWith('C:\\sessions\\session-1\\env.installed-skills.json'))).toBe(true);
 });
 
-test('a positive installed-skill result is kept for the session and not re-read', { options: ORCHESTRATED }, async ($, on) => {
-  const { env } = setup(on);
-  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+test('a positive installed-skill result is kept for the session and not re-read', { options: RECORDED }, async ($, on) => {
+  setup(on);
   let installed = true;
   let reads = 0;
   on('fs.read', ($, e) => {

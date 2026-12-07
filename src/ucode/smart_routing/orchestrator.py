@@ -318,6 +318,11 @@ def _read_skill_state(path: Path) -> dict[str, Any]:
     return state if isinstance(state, dict) else {}
 
 
+def installed_skill_record_path(controls: Path) -> Path:
+    """The sidecar that records an installed skill beside the session controls."""
+    return controls.with_suffix(_SKILL_STATE_SUFFIX)
+
+
 def _session_transcript(session_id: object) -> str | None:
     """The main transcript Claude Code writes for a session, found by its id.
 
@@ -347,7 +352,7 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
         controls = session_env_path()
     except RuntimeError:
         return False
-    state_path = controls.with_suffix(_SKILL_STATE_SUFFIX)
+    state_path = installed_skill_record_path(controls)
     cwd = payload.get("cwd")
     if not isinstance(cwd, str) or not cwd:
         cwd = os.getcwd()

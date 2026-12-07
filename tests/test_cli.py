@@ -48,7 +48,7 @@ from ucode.databricks import GatewayProbe
 from ucode.managed_config import ManagedConfigResult, normalize_managed_config
 from ucode.mcp import McpRevertResult
 from ucode.smart_routing import config as smart_routing_config
-from ucode.smart_routing import session_log
+from ucode.smart_routing import orchestrator, session_log
 from ucode.smart_routing.claude_hooks import ROUTE_VALIDATION_MOD_EVENT
 from ucode.state import save_state as real_save_state
 
@@ -13475,7 +13475,5 @@ def test_claude_hook_refuses_an_installed_skill_spawn_without_a_router_token():
             input=spawn,
         )
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output) == {
-        "deny": "an installed skill is directing this session; use its own agents or general-purpose"
-    }
+    assert json.loads(result.output) == {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
     token.assert_not_called()

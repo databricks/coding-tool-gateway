@@ -443,6 +443,12 @@ def _claude_mod_launch_options(
             if orchestrator.enabled(source, agent=AGENT_CLAUDE)
             else ""
         ),
+        # The native mod cannot read the transcript, so it reads this record the hooks keep.
+        "installedSkillRecord": (
+            str(orchestrator.installed_skill_record_path(Path(source[SESSION_ENV_VAR])))
+            if source.get(SESSION_ENV_VAR)
+            else ""
+        ),
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
@@ -659,6 +665,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": "",
                     "title": "Orchestrator delegation instructions",
                     "description": "Agent tool guidance for an eligible orchestration launch",
+                },
+                "installedSkillRecord": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Installed skill record",
+                    "description": "Sidecar path where the routing hooks record an installed skill",
                 },
                 "isaacExecutable": {
                     "type": "string",

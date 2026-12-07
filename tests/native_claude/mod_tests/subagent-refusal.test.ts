@@ -1,0 +1,92 @@
+import { expect, test } from 'claude-code/testing';
+
+// Kept apart from subagent-routing.test.ts: the harness caps each file's run at 30 seconds.
+const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
+
+async function collectParentTurn($: any, turnId: string, index = 1) {
+  const stream = $.turn.step({
+    turnId, index, model: 'parent-model', messageCount: 3, agentId: undefined,
+  });
+  const chunks: any[] = [];
+  let item = await stream.next();
+  while (!item.done) {
+    chunks.push(item.value);
+    item = await stream.next();
+  }
+  return {
+    chunks,
+    result: item.value,
+    text: chunks.filter((chunk) => chunk.kind === 'text').map((chunk) => chunk.text).join(''),
+  };
+}
+
+test('a router refusal denies the spawn without running it', async ($, on) => {
+  const reason = 'an installed skill is directing this session; use its own agents or general-purpose';
+  const calls: any[] = [];
+  on('session.id', () => ({ value: 'session-1' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ deny: reason }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['original Agent row'] }));
+  on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
+  const answer = await $.tool.call({ tool: 'Agent', tool_use_id: 'call-refused', ...originalInput, subagent_type: 'ug-smart-router:sonnet' });
+  expect(answer).toEqual({ deny: reason });
+  expect(calls.length).toBe(0);
+});
+
+test('a refusal recorded on the stream rewrite path still denies the spawn at tool.call', async ($, on) => {
+  const reason = 'an installed skill is directing this session; use its own agents or general-purpose';
+  const call = { prompt: 'Check the parser.', description: 'Check parser', subagent_type: 'ug-smart-router:sonnet' };
+  let routerCalls = 0;
+  let hostCalls = 0;
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_AGENT_LABELS_DIR' ? '/plugin-data' : undefined }));
+  on('process.run', () => { routerCalls += 1; return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ deny: reason }) } }; });
+  on('ui.log', () => ({ value: undefined }));
+  on('tool.call', () => { hostCalls += 1; return { result: 'launched' }; });
+  on('turn.step', async function* ($, e) {
+    yield { kind: 'tool', index: 0, id: 'refused-stream-0', name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(call) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await collectParentTurn($, 'refused-stream', 0);
+  expect(routerCalls).toBe(1);
+  expect(await $.tool.call({ tool: 'Agent', tool_use_id: 'refused-stream-0', ...call })).toEqual({ deny: reason });
+  expect(routerCalls).toBe(1);
+  expect(hostCalls).toBe(0);
+});
+
+test('a refusal without a tool_use_id still denies the spawn', async ($, on) => {
+  const reason = 'an installed skill is directing this session; use its own agents or general-purpose';
+  let hostCalls = 0;
+  on('session.id', () => ({ value: 'session-1' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ deny: reason }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('tool.call', () => { hostCalls += 1; return { result: 'launched' }; });
+  expect(await $.tool.call({ tool: 'Agent', ...originalInput, subagent_type: 'ug-smart-router:sonnet' })).toEqual({ deny: reason });
+  expect(hostCalls).toBe(0);
+});
+
+test('an aborted turn drops a refusal whose call never ran', async ($, on) => {
+  const call = { prompt: 'Check the parser.', description: 'Check parser', subagent_type: 'ug-smart-router:sonnet' };
+  let routerCalls = 0;
+  let hostCalls = 0;
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_AGENT_LABELS_DIR' ? '/plugin-data' : undefined }));
+  on('process.run', () => { routerCalls += 1; return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ deny: 'refused' }) } }; });
+  on('ui.log', () => ({ value: undefined }));
+  on('turn.complete', () => ({ text: '' }));
+  on('tool.call', () => { hostCalls += 1; return { result: 'launched' }; });
+  on('turn.step', async function* ($, e) {
+    yield { kind: 'tool', index: 0, id: 'aborted-0', name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(call) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await collectParentTurn($, 'aborted-refusal', 0);
+  await $.turn.complete({ answer: '', isAborted: true });
+  // The aborted turn's refusal is gone: a later spawn is routed afresh, and refused afresh.
+  expect(await $.tool.call({ tool: 'Agent', tool_use_id: 'aborted-1', ...call })).toEqual({ deny: 'refused' });
+  expect(routerCalls).toBe(2);
+  expect(hostCalls).toBe(0);
+});
