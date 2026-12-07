@@ -4560,7 +4560,7 @@ class TestGatewayModelsCache:
         claude.launch(state, [], options=LaunchOptions())
         self.fetch.return_value = ([{"id": "claude-replacement"}], None)
         claude.launch(state, [], options=LaunchOptions())
-        self.fetch.assert_called_with(WS, "token", headers=headers)
+        self.fetch.assert_called_with(WS, "token", headers=headers, catalog=None)
         assert self.fetch.call_count == 2
         assert os.environ["OAUTH_TOKEN"] == "token"
         assert snapshots[0]["models"] == self.models
@@ -4600,7 +4600,7 @@ class TestGatewayModelsCache:
         routed.assert_called_once()
         assert json.loads(self.cache_path.read_text())["models"] == self.models
         assert claude.exec_or_spawn.call_count == (outcome == "fallback")
-        self.fetch.assert_called_once_with(WS, "token", headers={})
+        self.fetch.assert_called_once_with(WS, "token", headers={}, catalog=None)
 
     def test_custom_oauth_tolerates_extra_saved_state(self, monkeypatch):
         from ucode import custom_oauth
@@ -4617,7 +4617,7 @@ class TestGatewayModelsCache:
         }
         claude._refresh_gateway_models_cache(state)
         assert json.loads(self.cache_path.read_text())["models"] == self.models
-        self.fetch.assert_called_once_with(WS, "custom", headers={})
+        self.fetch.assert_called_once_with(WS, "custom", headers={}, catalog=None)
 
     def test_discovery_disabled_leaves_cache_untouched(self, monkeypatch):
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "0")
@@ -4675,7 +4675,7 @@ class TestGatewayModelsCache:
         server.shutdown.assert_called_once()
         cache.stop.assert_called_once()
         client.close.assert_called_once()
-        self.fetch.assert_called_once_with(WS, "token", headers={})
+        self.fetch.assert_called_once_with(WS, "token", headers={}, catalog=None)
 
 
 class TestWriteToolConfigPrunesStaleModelEnv:

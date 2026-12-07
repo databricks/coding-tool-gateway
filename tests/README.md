@@ -1792,6 +1792,9 @@ The picker request retains its original headers. For the models endpoint, reuse 
 coding-agent-mode header from request identity comparison; it does not remove it from requests.
 Other header mismatches still trigger a live refresh. The tests check HTTP and refresh metric
 counts and `cache_hit` labels for reuse and fallback, including 401/200 recovery. A real loopback
+response changes ambient headers to verify the catalog keeps the sent request's identity;
+another check verifies credential, workspace, provider and Accept precedence on the wire.
+The shared decorated fetch measures both reuse and live refresh. A real loopback
 request between discovery and launch verifies an unrelated HTTP call cannot replace the catalog
 identity, whose digest contains no raw authorization header. The
 complete catalog travels in launch options, and a CLI lifecycle case verifies it never enters state

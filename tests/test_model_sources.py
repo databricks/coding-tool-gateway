@@ -43,7 +43,7 @@ class TestProviderWildcardCatalogSelection:
                     },
                 }, None
             if "/anthropic/" in url:
-                headers = {name.lower(): value for name, value in kwargs["request"].header_items()}
+                headers = {name.lower(): value for name, value in kwargs["headers"].items()}
                 assert headers[db_mod.MODEL_PROVIDER_SERVICE_HEADER.lower()] == service
                 return {
                     "data": [

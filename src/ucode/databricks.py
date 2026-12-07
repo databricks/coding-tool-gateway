@@ -151,30 +151,28 @@ class AnthropicModelCatalog:
     request_identity: str | None = field(default=None, repr=False, compare=False)
 
 
-def _anthropic_request_identity(request: urllib_request.Request) -> str:
+def _anthropic_request_identity(url: str, headers: dict[str, str]) -> str:
     # The models metadata endpoint does not use the inference coding-agent-mode header.
-    ignored = (
-        "x-databricks-use-coding-agent-mode"
-        if urlparse(request.full_url).path == ANTHROPIC_MODELS_PATH
-        else None
+    request = urllib_request.Request(url, headers=headers)
+    normalized_headers = sorted(
+        (name.lower(), value)
+        for name, value in request.header_items()
+        if name.lower() != "x-databricks-use-coding-agent-mode"
     )
-    headers = sorted(
-        (name.lower(), value) for name, value in request.header_items() if name.lower() != ignored
+    identity = json.dumps((request.full_url, normalized_headers), separators=(",", ":")).encode(
+        "utf-8"
     )
-    identity = json.dumps((request.full_url, headers), separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(identity).hexdigest()
 
 
-def anthropic_catalog_matches(
-    catalog: AnthropicModelCatalog, workspace: str, token: str, headers: dict[str, str]
-) -> bool:
-    """Check that a complete captured page matches the refresh request."""
-    url = _anthropic_models_url(workspace)
-    request = _http_get_request(url, token, headers=_json_request_headers(headers))
-    return (
-        catalog.raw_models is not None
-        and catalog.request_identity == _anthropic_request_identity(request)
-    )
+def _anthropic_request_headers(url: str, token: str, headers: dict[str, str]) -> dict[str, str]:
+    return {
+        **ug_headers(),
+        **workspace_headers(url),
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+        **headers,
+    }
 
 
 class CodexMpsModelCatalogUnavailable(RuntimeError):
@@ -628,14 +626,6 @@ def _http_open(request: urllib_request.Request, *, timeout: float):
     return pooled_response
 
 
-def _http_get_request(
-    url: str, token: str, *, headers: dict[str, str] | None = None
-) -> urllib_request.Request:
-    request_headers = {**ug_headers(), **workspace_headers(url), "Authorization": f"Bearer {token}"}
-    request_headers.update(headers or {})
-    return urllib_request.Request(url, headers=request_headers)
-
-
 @metrics.http_result
 def _http_get_bytes(
     url: str,
@@ -644,7 +634,6 @@ def _http_get_bytes(
     timeout: float = 10,
     max_retries: int = 0,
     headers: dict[str, str] | None = None,
-    request: urllib_request.Request | None = None,
 ) -> tuple[bytes | None, str | None]:
     """GET raw bytes. Returns (body, None) on success, (None, reason) on failure.
 
@@ -657,7 +646,9 @@ def _http_get_bytes(
     if max_retries < 0:
         raise ValueError("max_retries must be non-negative")
 
-    request = request or _http_get_request(url, token, headers=headers)
+    request_headers = {**ug_headers(), **workspace_headers(url), "Authorization": f"Bearer {token}"}
+    request_headers.update(headers or {})
+    request = urllib_request.Request(url, headers=request_headers)
     operation = metrics.api_operation(url)
     for attempt in range(max_retries + 1):
         request_started = time.perf_counter()
@@ -732,10 +723,6 @@ def _http_get_bytes(
     raise AssertionError("unreachable")
 
 
-def _json_request_headers(headers: dict[str, str] | None) -> dict[str, str]:
-    return {"Accept": "application/json", **(headers or {})}
-
-
 def _http_get_json(
     url: str,
     token: str,
@@ -743,7 +730,6 @@ def _http_get_json(
     timeout: float = 10,
     max_retries: int = 0,
     headers: dict[str, str] | None = None,
-    request: urllib_request.Request | None = None,
 ) -> tuple[dict | list | None, str | None]:
     """GET a JSON endpoint via `_http_get_bytes`, sharing its retries and failure reasons.
 
@@ -754,8 +740,7 @@ def _http_get_json(
         token,
         timeout=timeout,
         max_retries=max_retries,
-        headers=_json_request_headers(headers),
-        request=request,
+        headers={"Accept": "application/json", **(headers or {})},
     )
     if body is None:
         return None, reason
@@ -4715,13 +4700,13 @@ def _get_anthropic_models_json(
     elif parent_schema is not None:
         headers = {**(headers or {}), MODEL_SERVICE_PARENT_SCHEMA_HEADER: parent_schema}
     url = _anthropic_models_url(workspace, params)
-    request = _http_get_request(url, token, headers=_json_request_headers(headers))
-    identity = _anthropic_request_identity(request)
+    headers = _anthropic_request_headers(url, token, headers or {})
+    identity = _anthropic_request_identity(url, headers)
     payload, reason = _http_get_json(
         url,
         token,
         max_retries=max_retries,
-        request=request,
+        headers=headers,
         **({"timeout": timeout} if timeout != 10 else {}),
     )
     return payload, reason, identity
@@ -4734,9 +4719,19 @@ def _get_anthropic_models_json(
     cache_hit=False,
 )
 def fetch_anthropic_gateway_models(
-    workspace: str, token: str, *, headers: dict[str, str]
+    workspace: str,
+    token: str,
+    *,
+    headers: dict[str, str],
+    catalog: AnthropicModelCatalog | None = None,
 ) -> tuple[list[dict] | None, str | None]:
     """Fetch every page without holding launch beyond the refresh deadline."""
+    if catalog is not None and catalog.raw_models is not None:
+        url = _anthropic_models_url(workspace)
+        request_headers = _anthropic_request_headers(url, token, headers)
+        if catalog.request_identity == _anthropic_request_identity(url, request_headers):
+            metrics.annotate(cache_hit=True)
+            return catalog.raw_models, None
     deadline = time.monotonic() + 2.0
     result: Future[tuple[list[dict] | None, str | None]] = Future()
 

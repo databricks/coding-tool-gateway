@@ -1198,9 +1198,7 @@ class TestV2Launch:
         login = Mock()
         monkeypatch.setattr(claude, "_ensure_subscription_login", login)
         monkeypatch.setattr(claude, "get_databricks_token", lambda *_a, **_kw: "test-secret")
-        monkeypatch.setattr(
-            claude, "fetch_anthropic_gateway_models", Mock(side_effect=AssertionError)
-        )
+        monkeypatch.setattr(databricks, "_http_open", Mock(side_effect=AssertionError))
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
@@ -1249,11 +1247,6 @@ class TestV2Launch:
 
         monkeypatch.setattr(claude.subprocess_cross_os, "popen", native_launch)
         url = "https://example.com"
-        request = databricks._http_get_request(
-            f"{url}/ai-gateway/anthropic/v1/models?limit=1000",
-            "test-secret",
-            headers={"Accept": "application/json"},
-        )
         reserved_listener = socket.socket()
         reserved_listener.bind(("127.0.0.1", 0))
         reserved_listener.listen()
@@ -1266,7 +1259,10 @@ class TestV2Launch:
         catalog = databricks.AnthropicModelCatalog(
             model_ids=["catalog-model"],
             model_id_to_display_name={},
-            request_identity=databricks._anthropic_request_identity(request),
+            request_identity=databricks._anthropic_request_identity(
+                f"{url}/ai-gateway/anthropic/v1/models?limit=1000",
+                {"Authorization": "Bearer test-secret", "Accept": "application/json"},
+            ),
             raw_models=[{"id": "catalog-model"}],
         )
         try:

@@ -40,6 +40,8 @@ def gateway(monkeypatch):
         def do_GET(self):
             parsed = urlsplit(self.path)
             requests.append((parsed.path, parse_qs(parsed.query), dict(self.headers)))
+            if on_request := pages.pop("on_request", None):
+                on_request()
             if pages.pop("fail_first", False):
                 body = b"Invalid Token"
                 pages["statuses"].append(401)
@@ -342,6 +344,51 @@ def test_catalog_survives_unrelated_http_request(gateway, launch_setup):
     )
     assert [request[0] for request in requests] == ["/ai-gateway/anthropic/v1/models", "/unrelated"]
     assert _cached_models(launch_setup) == pages["first"]["data"][:3]
+
+
+def test_catalog_identity_uses_headers_sent_before_response(gateway, launch_setup, monkeypatch):
+    url, requests, pages = gateway
+    monkeypatch.setenv("UG_HEADERS", "X-Custom: before")
+    pages["on_request"] = lambda: monkeypatch.setenv("UG_HEADERS", "X-Custom: after\nX-New: added")
+    catalog = databricks.list_anthropic_model_catalog(url, "token")
+    pages["first"]["data"][0]["extra"] = {"updated": True}
+    claude._launch_configured_claude(
+        {"workspace": url, "profile": "test"},
+        [],
+        options=LaunchOptions(claude_gateway_catalog=catalog),
+    )
+    assert len(requests) == 2
+    before, after = ({name.lower(): value for name, value in req[2].items()} for req in requests)
+    assert before["x-custom"] == "before"
+    assert "x-new" not in before
+    assert after["x-custom"] == "after"
+    assert after["x-new"] == "added"
+    assert _cached_models(launch_setup) == pages["first"]["data"][:3]
+
+
+def test_catalog_header_precedence_matches_sent_request(gateway, monkeypatch):
+    url, requests, pages = gateway
+    workspace.activate(url, "111")
+    monkeypatch.setenv(
+        "UG_HEADERS",
+        "authorization: ignored\naccept: text/plain\nX-databricks-org-id: ignored\n"
+        "x-custom: value\nDatabricks-Model-Provider-Service: ignored",
+    )
+    catalog = databricks.list_anthropic_model_catalog(url, "token", provider="main.models.mps")
+    assert databricks.fetch_anthropic_gateway_models(
+        url,
+        "token",
+        headers={MODEL_PROVIDER_SERVICE_HEADER: "main.models.mps"},
+        catalog=catalog,
+    ) == (pages["first"]["data"][:3], None)
+    assert len(requests) == 1
+    headers = {name.lower(): value for name, value in requests[0][2].items()}
+    assert headers["authorization"] == "Bearer token"
+    assert headers["accept"] == "application/json"
+    assert headers["x-databricks-org-id"] == "111"
+    assert headers["x-databricks-workspace-id"] == "111"
+    assert headers["x-custom"] == "value"
+    assert headers[MODEL_PROVIDER_SERVICE_HEADER.lower()] == "main.models.mps"
 
 
 @pytest.mark.parametrize("changed", ["profile", "workspace_id"])

@@ -60,7 +60,6 @@ from ucode.databricks import (
     AnthropicModelCatalog,
     RelayLookup,
     _debug,
-    anthropic_catalog_matches,
     anthropic_model_catalog_from_models,
     build_auth_shell_command,
     build_otel_headers_shell_command,
@@ -3373,14 +3372,9 @@ def _refresh_gateway_models_cache(
             }
         }
         headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
-    if catalog is not None and anthropic_catalog_matches(catalog, workspace, token, headers):
-        metrics.bind(workspace, token)
-        with metrics.measure(
-            metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS, workspace=workspace, cache_hit=True
-        ):
-            models, reason = catalog.raw_models, None
-    else:
-        models, reason = fetch_anthropic_gateway_models(workspace, token, headers=headers)
+    models, reason = fetch_anthropic_gateway_models(
+        workspace, token, headers=headers, catalog=catalog
+    )
     if models is None:
         # Claude's own startup discovery still refreshes the cache, as it does without this step.
         print_warning(f"Couldn't refresh Claude's model list before launch: {reason}.")

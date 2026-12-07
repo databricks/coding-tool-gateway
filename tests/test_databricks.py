@@ -388,7 +388,7 @@ class TestFetchAnthropicGatewayModels:
         ]
         assert all(
             request[1] == "token"
-            and {name.lower(): value for name, value in request[2]["request"].header_items()}[
+            and {name.lower(): value for name, value in request[2]["headers"].items()}[
                 "databricks-model-provider-service"
             ]
             == headers["Databricks-Model-Provider-Service"]
@@ -452,8 +452,6 @@ class TestDiscoverClaudeModels:
         }
 
         def fake_get(url, token, **kwargs):
-            request = kwargs.pop("request")
-            assert request.full_url == url
             captured["request"] = (url, token, kwargs)
             return payload, None
 
@@ -470,7 +468,10 @@ class TestDiscoverClaudeModels:
         assert captured["request"] == (
             f"{WS}/ai-gateway/anthropic/v1/models?limit=1000",
             "token",
-            {"max_retries": 2},
+            {
+                "max_retries": 2,
+                "headers": {"Authorization": "Bearer token", "Accept": "application/json"},
+            },
         )
 
     @pytest.mark.parametrize(
@@ -503,11 +504,6 @@ class TestDiscoverClaudeModels:
         requests = []
 
         def fake_get(url, token, **kwargs):
-            request = kwargs.pop("request")
-            actual_headers = {name.lower(): value for name, value in request.header_items()}
-            assert all(
-                actual_headers[name.lower()] == value for name, value in expected_headers.items()
-            )
             requests.append((url, token, kwargs))
             return payload, None
 
@@ -525,6 +521,11 @@ class TestDiscoverClaudeModels:
                 "token",
                 {
                     "max_retries": 2,
+                    "headers": {
+                        "Authorization": "Bearer token",
+                        "Accept": "application/json",
+                        **expected_headers,
+                    },
                 },
             )
         ]
