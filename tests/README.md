@@ -2924,34 +2924,37 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 Request-log tests check per-response endpoint prices against cumulative totals, including
 sub-cent GLM costs, cache TTL splits, unrouted children and negative savings. Native
 component tests cover completion ages, precise amounts, history retention through resume,
-the 200-row limit without reducing totals, and fresh history after clear. Missing older
+the 200-row limit without reducing totals, out-of-order completion timestamps, and
+fresh history after clear. Missing older
 history is labeled rather than reconstructed from totals. These are component checks,
 not a live request-log demonstration.
 Native startup checks verify resolved model aliases and an empty, complete request
 history without rejecting additive snapshot metadata.
 A full request log retains each distinct response in a bounded, scrollable pane.
 
-Native savings component tests cover the on-demand `/usage` pane, its savings and
+Native savings component tests cover the on-demand `/smart-router usage` pane, its savings and
 extra-cost colors, actual and baseline gateway cost totals, per-model costs and token
 counts, and Claude's cached context figures without token-count requests. Session elapsed
 uses the native start time across resume and clear; missing, invalid or future start times
 are omitted. Missing, invalid or denied native context leaves savings available. The pane
 shows both cost totals only while the estimate is reliable. Its labeled U button opens
-Claude's built-in Usage screen with the original arguments even if closing the pane is denied.
+Claude's built-in Usage screen even if closing the pane is denied. Direct `/usage`
+keeps its original arguments and response when savings are available.
 `test_smart_routing_savings.py` checks that grouped model costs sum to the same
 actual total used for savings, including an unrouted child's unchanged baseline.
-Disabled, unreadable, incomplete, expired and pending data preserve the
-built-in command; denied or unplaced panes also fall back. Clear closes the pane and
+Disabled, unreadable, incomplete, expired and pending data produce an unavailable
+message that points to `/usage`; denied or unplaced panes do the same. The new command
+leaves routing controls unchanged and works in Auto mode. Clear closes the pane and
 cannot show the previous session's total. Opening the command does not save or reprice
-usage; missing or malformed breakdowns preserve native Usage. Native placement and
+usage; missing or malformed breakdowns cannot display a savings report. Native placement and
 keyboard navigation need separate TUI validation.
 Routing-off launches retain native Usage even when the savings flag is on. Native
 and file-based off toggles close an open pane, including after prices expire, and
 suppress its routing content even if closing is denied. Re-enabling routing restores
-the pane on the next `/usage` when its estimate remains valid.
+the pane on the next `/smart-router usage` when its estimate remains valid.
 If closing is denied while opening native Usage, the pane keeps watching for routing
 off after its estimate expires, even with the prompt hidden.
-Denied-close cases cover native Usage navigation, fallback and unplaced panes,
+Denied-close cases cover native Usage navigation, unavailable and unplaced panes,
 session end and routing toggles with an expired estimate and hidden prompt.
 Launch options are checked against the native declared defaults.
 

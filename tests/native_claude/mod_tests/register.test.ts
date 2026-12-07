@@ -106,9 +106,9 @@ test('a launch without routing keeps the command inert', { options: { ...ROUTED,
 
   expect(reply.text).toContain('was not enabled');
   const explain = await $.command.run({ command: 'smart-router', args: 'explain on' });
-  expect(explain.text).toBe('Usage: /smart-router on|off|logs');
+  expect(explain.text).toBe('Usage: /smart-router on|off|logs|usage');
   const invalidExplain = await $.command.run({ command: 'smart-router', args: 'explain invalid' });
-  expect(invalidExplain.text).toBe('Usage: /smart-router on|off|logs');
+  expect(invalidExplain.text).toBe('Usage: /smart-router on|off|logs|usage');
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);
 });
 
@@ -408,7 +408,7 @@ test('--feedback-collected is accepted only after off', { options: ROUTED }, asy
     'on --feedback-collected', 'off --feedback-collected now', 'off --feedback', '--feedback-collected',
   ]) {
     expect(parseSmartRouterCommand(args)).toBeUndefined();
-    expect((await $.command.run({ command: 'smart-router', args })).text).toBe('Usage: /smart-router on|off|logs');
+    expect((await $.command.run({ command: 'smart-router', args })).text).toBe('Usage: /smart-router on|off|logs|usage');
   }
   expect(env).toEqual(initial);
   expect(writes).toEqual([]);

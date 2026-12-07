@@ -766,6 +766,8 @@ export function register(on: On, options: PluginOptions): void {
                 const entry = accumulate(state, agent ?? 'main', base, served, beforeUserSwitch, routed, usage);
                 state.requests.push({ entry, at: requestCompleted === undefined ? undefined : requestCompleted / 1000 });
                 if (state.requests.length > REQUEST_HISTORY_LIMIT) {
+                  // Async control reads can append responses out of completion order.
+                  state.requests.sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
                   state.requests.splice(0, state.requests.length - REQUEST_HISTORY_LIMIT);
                   state.requestHistoryComplete = false;
                 }
@@ -1352,7 +1354,7 @@ export function register(on: On, options: PluginOptions): void {
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
     if (auto) return { text: 'Choose Auto in /model to enable Smart Routing, or choose a model to turn it off. Use /model auto to customize the main agent model.' };
-    if (!command) return {text: 'Usage: /smart-router on|off|logs'};
+    if (!command) return {text: 'Usage: /smart-router on|off|logs|usage'};
     if (!launchedEnabled) return {text: 'Smart Router was not enabled for this session.'};
     if (command.action === 'off') {
       feedback.readRoutingEnabled = async () => isRoutingEnabled(await readEnvironment($));
@@ -1485,7 +1487,6 @@ let savingsActivation: string | null = null;
 let statuslinePublishing: Promise<void> | undefined;
 let statuslineRequested = false;
 let savingsConfigured = false;
-let usageArgs = '';
 let usagePaneOpen = false;
 let savingsSessionActive = true;
 let savingsActive = false;
@@ -1646,9 +1647,10 @@ async function loadUsage($: any, state: SessionUsage): Promise<void> {
     if (typeof saved.session_id === 'string' && saved.session_id !== state.sessionId) return;
     state.canPersist = true;
     const requests = Array.isArray(saved.requests) ? saved.requests : [];
-    const kept = requests.filter((item: any) => validEntry(item?.entry)
+    const kept: SessionUsage['requests'] = requests.filter((item: any) => validEntry(item?.entry)
       && (item.at === undefined || (typeof item.at === 'number' && Number.isFinite(item.at) && item.at >= 0)));
-    state.requests = kept.slice(-REQUEST_HISTORY_LIMIT);
+    state.requests = kept.sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity))
+      .slice(-REQUEST_HISTORY_LIMIT);
     state.requestHistoryComplete = (saved.request_history_complete === true || saved.entries.length === 0)
       && kept.length === requests.length && kept.length <= REQUEST_HISTORY_LIMIT
       && (saved.entries.length === 0 || kept.length > 0);
@@ -2135,25 +2137,18 @@ function renderUsageModels(ui: SavingsUi, usage: UsageSummary) {
 }
 
 function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): void {
-  if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') return;
-  const raw = options as Record<string, unknown>;
-  pricer =
-    Array.isArray(raw.savings_pricer) && raw.savings_pricer.every(arg => typeof arg === 'string')
-      ? (raw.savings_pricer as string[])
-      : [];
-  usageDirectory = str(raw.savings_usage_dir);
-  savingsStatuslineReceipt = str(raw.savings_statusline_receipt);
-  savingsPublicationTtlMs = num(raw.savings_publication_ttl_ms);
-  savingsConfigured = pricer.length > 0 && usageDirectory !== null;
-  // Native's Usage tab has no render site. Show gateway-priced usage in a native
-  // pane, with access to the complete Claude Usage screen.
-  on('command.run', { command: 'usage' }, async ($, e, next) => {
+  // Handle usage before the routing controls, including when savings is disabled.
+  // Claude's native /usage command remains unchanged.
+  on('command.run', { command: 'smart-router' }, async ($, e, next) => {
+    if (e.args.trim().toLowerCase() !== 'usage') return next(e);
+    if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') {
+      return { text: 'Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.' };
+    }
     try {
       if (await ready($)) {
         await expireEstimate($);
         const usage = currentSavingsEstimate()?.usage;
         if (usage) {
-          usageArgs = e.args;
           const pane = await $.ui.open({
             id: SAVINGS_PANE, title: 'Usage', focus: true, closeOnEscape: true, placement: 'full',
             // Bound the viewport; native scrolling retains long histories and wrapped rows.
@@ -2170,11 +2165,22 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
         }
       }
     } catch {
-      // An unavailable estimate or pane preserves the built-in command.
+      // A missing estimate or unavailable pane must not reach the routing controls.
     }
     if (usagePaneOpen) await closeUsagePane($);
-    return next(e);
+    return { text: 'A Smart Routing usage estimate is not available yet. Use /usage for Claude usage and limits.' };
   });
+
+  if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') return;
+  const raw = options as Record<string, unknown>;
+  pricer =
+    Array.isArray(raw.savings_pricer) && raw.savings_pricer.every(arg => typeof arg === 'string')
+      ? (raw.savings_pricer as string[])
+      : [];
+  usageDirectory = str(raw.savings_usage_dir);
+  savingsStatuslineReceipt = str(raw.savings_statusline_receipt);
+  savingsPublicationTtlMs = num(raw.savings_publication_ttl_ms);
+  savingsConfigured = pricer.length > 0 && usageDirectory !== null;
 
   on('ui.close', { id: SAVINGS_PANE }, async ($, e, next) => {
     const result = await next(e);
@@ -2231,8 +2237,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
           key: 'native-usage', label: "Open Claude's Usage screen", hotkey: 'u',
           onPress: async () => {
             await closeUsagePane($);
-            // Native API calls skip this plugin's own hooks, so this cannot reopen us.
-            await $.command.run({ command: 'usage', args: usageArgs });
+            await $.command.run({ command: 'usage' });
           },
         }),
       ] }),

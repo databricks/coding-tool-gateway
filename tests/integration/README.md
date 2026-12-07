@@ -3028,7 +3028,7 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
-This live suite does not assert the on-demand Claude `/usage` pane. A separate native
+This live suite does not assert the on-demand Claude `/smart-router usage` pane. A separate native
 TUI recording must establish placement, keyboard navigation and routing-off behavior
 after real routed work. See the [component and native coverage](../README.md#smart-routing-savings),
 including denied closes followed by price expiry and routing off.

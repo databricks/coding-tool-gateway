@@ -1,9 +1,9 @@
 ---
 name: smart-router
-description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in.
+description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in. In Claude, view opt-in savings with /smart-router usage.
 allowed-tools: ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
 metadata:
-  version: "1.12.0"
+  version: "1.13.0"
 ---
 
 # Smart Router
@@ -13,6 +13,12 @@ skill usage, cite instructions, or show skill names, file paths, or internal too
 names unless the user asks about the implementation. Asking for a feedback reason
 is ordinary user input within the requested toggle, not a permission or approval
 request. Ask the user directly without explaining which instruction requires it.
+
+In Claude, `/smart-router usage` opens the native Smart Routing usage pane when
+routing and savings are enabled. It shows cached cost totals, savings and the latest
+request log without changing routing. `/usage` keeps Claude's original screen. If
+`usage` reaches this skill fallback, ask the user to restart with an updated Unity
+Gateway; do not estimate costs or run a toggle command. This command is Claude-only.
 
 In Codex, only the explicit `$smart-router off` skill command may start the off
 flow. A natural-language request must leave routing unchanged; tell the user to
@@ -98,7 +104,7 @@ failure without re-enabling routing. This requirement applies outside Omnigent
 when Isaac sets `ISAAC_SMART_ROUTER_FEEDBACK` to `1`, `true`, `yes`, or `on`
 (case-insensitive); do not change that flag to bypass it.
 
-With no argument, explain that only `on`, `off`, and (in Codex) `logs` and `logs --id <ID>` are accepted. Do not edit the state file.
+With no argument, explain that `on`, `off`, and `logs` are accepted; Claude also supports `usage`, and Codex supports `logs --id <ID>`. Do not edit the state file.
 This affects subsequent subagent model selection in the current session, not the root model
 or first prompt. In sessions launched with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`, it also controls Smart Router
 Orchestrator. When turned off, earlier Smart Router Orchestrator instructions
@@ -108,7 +114,7 @@ native tools and normal harness model selection, without Smart Router Orchestrat
 Existing children can finish. When turned on, apply the `smart-router-orchestrator`
 skill to further work only if the session was launched with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`.
 For Claude launches with `ENABLE_SMART_ROUTING_SAVINGS=1`, off/on also disables/restores
-savings tracking and its display row. The savings presets are
+savings tracking and its usage pane. The savings presets are
 `subagent_orch_savings_v0_blind_subagent_model` for blinded subagent routing with orchestration,
 `subagent_auto_savings_v0` for Claude and Codex Auto,
 and `subagent_auto_savings_v0_claude_only` for Claude Auto only. Other presets disable savings.

@@ -278,7 +278,27 @@ const publicationOptions = {
   savings_publication_ttl_ms: 2500,
 };
 
-test('/usage shows request prices, baselines, completion ages and signed sub-cent savings', { options }, async ($, on) => {
+test('/usage keeps the native view and arguments even when savings are available', { options }, async ($, on) => {
+  const native = { ref: 1, text: 'native usage', context: ['native context'] };
+  const calls: string[] = [];
+  on('command.run', { command: 'usage' }, (_, e) => { calls.push(e.args); return native; });
+  const { state, env } = await savingsFixture($, on);
+  const controls = JSON.stringify(env);
+  const writes = state.writes;
+  const prices = state.prices;
+  for (const args of ['', 'details']) {
+    expect(await $.command.run({ command: 'usage', args })).toEqual(native);
+  }
+  expect(calls).toEqual(['', 'details']);
+  expect(state.openedPanes).toBe(0);
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  expect(state.openedPanes).toBe(1);
+  expect(state.writes).toBe(writes);
+  expect(state.prices).toBe(prices);
+  expect(JSON.stringify(env)).toBe(controls);
+});
+
+test('/smart-router usage shows request prices, baselines, completion ages and signed sub-cent savings', { options }, async ($, on) => {
   const { row, state } = await savingsFixture($, on, {
     clockNow: 3_600_000,
     requestRows: [
@@ -289,7 +309,7 @@ test('/usage shows request prices, baselines, completion ages and signed sub-cen
     ],
   });
   const prices = state.prices;
-  expect(await $.command.run({ command: 'usage' })).toEqual({});
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
   const tree = JSON.stringify(await row.drawn());
   for (const text of ['Requests', 'Would cost', 'Actual', 'Saved', 'glm-5-3-flash',
     'claude-sonnet-5', '10m ago', 'Unknown', '$0.000118', '$0.005882', '-$0.1830', 'yellow',
@@ -297,13 +317,13 @@ test('/usage shows request prices, baselines, completion ages and signed sub-cen
   expect(state.prices).toBe(prices);
 });
 
-test('/usage keeps a full request log inside a bounded scrollable pane', { options }, async ($, on) => {
+test('/smart-router usage keeps a full request log inside a bounded scrollable pane', { options }, async ($, on) => {
   const requestRows = Array.from({ length: 200 }, (_, i) => ({
     at: i, model: `served-model-${i}`, baseline_model: 'claude-opus-4-8',
     actual: '0.001', baseline: '0.002', saved: '0.001',
   }));
   const { state, row } = await savingsFixture($, on, { requestRows });
-  expect(await $.command.run({ command: 'usage' })).toEqual({});
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
   expect(state.paneRows).toBeGreaterThan(0);
   expect(state.paneRows).toBeLessThan(requestRows.length);
   const tree = JSON.stringify(await row.drawn());
@@ -314,6 +334,8 @@ test('request history stays bounded across resume without reducing totals, and c
   const entry = { agent: 'child', baseline: 'claude-opus-4-8', served: 'claude-sonnet-4-6',
     before_user_switch: true, routed: true, usage: { input_tokens: 1, output_tokens: 1 } };
   const history = Array.from({ length: 200 }, (_, i) => ({ entry, at: i + 1 }));
+  // Async completion handlers can persist an older response after a newer one.
+  [history[0], history[1]] = [history[1], history[0]];
   const { state, clock, files } = await savingsFixture($, on, {
     clockNow: 201_000,
     storedUsage: { requests: history, request_history_complete: true,
@@ -345,11 +367,11 @@ test('request history stays bounded across resume without reducing totals, and c
 });
 
 for (const saved of [true, false]) {
-  test(`/usage shows priced tokens and ${saved ? 'savings' : 'extra cost'} with access to native usage`, { options: publicationOptions }, async ($, on) => {
+  test(`/smart-router usage shows priced tokens and ${saved ? 'savings' : 'extra cost'} with access to native usage`, { options: publicationOptions }, async ($, on) => {
     let nativeCalls = 0;
     on('command.run', { command: 'usage' }, (_, e) => {
       nativeCalls++;
-      expect(e.args).toBe('details');
+      expect(e.args).toBe('');
       return { text: 'native usage' };
     });
     const { state, row } = await savingsFixture($, on, {
@@ -358,7 +380,7 @@ for (const saved of [true, false]) {
     });
     const prices = state.prices;
     const writes = state.writes;
-    expect(await $.command.run({ command: 'usage', args: 'details' })).toEqual({});
+    expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
     expect(state.openedPanes).toBe(1);
     expect(nativeCalls).toBe(0);
     expect(state.logs).toEqual([]);
@@ -381,11 +403,11 @@ for (const saved of [true, false]) {
   });
 }
 
-test('/usage reads elapsed time from native across resume and clear', { options }, async ($, on) => {
+test('/smart-router usage reads elapsed time from native across resume and clear', { options }, async ($, on) => {
   const { state, clock, row } = await savingsFixture($, on, {
     clockNow: 10_000_000, nativeStartedAt: 6_277_000,
   });
-  expect(await $.command.run({ command: 'usage' })).toEqual({});
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
   expect(JSON.stringify(await row.drawn())).toContain('Session elapsed: 1h 2m 3s (includes time away)');
   await clock.advance(2000);
   expect(JSON.stringify(await row.drawn())).toContain('Session elapsed: 1h 2m 5s (includes time away)');
@@ -403,7 +425,7 @@ test('/usage reads elapsed time from native across resume and clear', { options 
 for (const [label, nativeStartedAt] of [
   ['missing', undefined], ['invalid', NaN], ['negative', -1], ['future', 20_000],
 ] as const) {
-  test(`/usage omits ${label} native start time without losing cost or context`, { options }, async ($, on) => {
+  test(`/smart-router usage omits ${label} native start time without losing cost or context`, { options }, async ($, on) => {
     const { row } = await savingsFixture($, on, { clockNow: 10_000, nativeStartedAt });
     const tree = JSON.stringify(await row.drawn());
     expect(tree).not.toContain('Session elapsed:');
@@ -413,7 +435,7 @@ for (const [label, nativeStartedAt] of [
 }
 
 for (const nativeContext of [{ window: 200000 }, { tokens: -1, window: 200000 }, { tokens: 12345, window: 0 }]) {
-  test(`/usage omits unavailable native context: ${JSON.stringify(nativeContext)}`, { options }, async ($, on) => {
+  test(`/smart-router usage omits unavailable native context: ${JSON.stringify(nativeContext)}`, { options }, async ($, on) => {
     const { row } = await savingsFixture($, on, { nativeContext });
     const tree = JSON.stringify(await row.drawn());
     expect(tree).not.toContain('Context:');
@@ -421,19 +443,19 @@ for (const nativeContext of [{ window: 200000 }, { tokens: -1, window: 200000 },
   });
 }
 
-test('/usage keeps savings available when native usage is denied', { options }, async ($, on) => {
+test('/smart-router usage keeps savings available when native usage is denied', { options }, async ($, on) => {
   const { row } = await savingsFixture($, on, { denyNativeUsage: true });
-  expect(await $.command.run({ command: 'usage' })).toEqual({});
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
   const tree = JSON.stringify(await row.drawn());
   expect(tree).not.toContain('Context:');
   expect(tree).toContain('$0.18 (60%)');
 });
 
-test('/usage opens native usage even if closing its pane is denied', { options }, async ($, on) => {
+test('/smart-router usage opens native usage even if closing its pane is denied', { options }, async ($, on) => {
   let nativeCalls = 0;
   on('command.run', { command: 'usage' }, () => { nativeCalls++; return { text: 'native usage' }; });
   const { state, row } = await savingsFixture($, on);
-  expect(await $.command.run({ command: 'usage' })).toEqual({});
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
   state.denyPaneClose = true;
   await row.press({ key: 'native-usage' });
   expect(nativeCalls).toBe(1);
@@ -441,22 +463,22 @@ test('/usage opens native usage even if closing its pane is denied', { options }
 
 // Each action reaches a distinct close path. A hidden prompt and an expired estimate
 // ensure a redraw or a fresh estimate cannot mask lost pane tracking.
-for (const action of ['native button', 'native fallback', 'unplaced pane', 'clear', 'routing toggle'] as const) {
-  test(`/usage observes routing off after a denied close and expired estimate: ${action}`, { options }, async ($, on) => {
+for (const action of ['native button', 'unavailable pane', 'unplaced pane', 'clear', 'routing toggle'] as const) {
+  test(`/smart-router usage observes routing off after a denied close and expired estimate: ${action}`, { options }, async ($, on) => {
     let nativeCalls = 0;
     on('command.run', { command: 'usage' }, () => { nativeCalls++; return { text: 'native usage' }; });
     const { state, row, clock, banner } = await savingsFixture($, on, { validForMs: 5 });
     if (action === 'unplaced pane') {
       state.placePane = false;
       state.denyPaneClose = true;
-      expect((await $.command.run({ command: 'usage', args: '' })).text).toBe('native usage');
-    } else expect(await $.command.run({ command: 'usage', args: '' })).toEqual({});
+      expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+    } else expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
     await banner.unmount();
     state.denyPaneClose = true;
     if (action === 'native button') await row.press({ key: 'native-usage' });
-    else if (action === 'native fallback') {
+    else if (action === 'unavailable pane') {
       state.denyPane = true;
-      expect((await $.command.run({ command: 'usage', args: '' })).text).toBe('native usage');
+      expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
     } else if (action === 'clear') {
       await $.session.end({ reason: action, sessionId: state.sessionId });
     } else if (action === 'routing toggle') {
@@ -465,7 +487,7 @@ for (const action of ['native button', 'native fallback', 'unplaced pane', 'clea
       state.controls = {};
       await clock.advance(1000);
     }
-    expect(nativeCalls).toBe(['native button', 'native fallback', 'unplaced pane'].includes(action) ? 1 : 0);
+    expect(nativeCalls).toBe(action === 'native button' ? 1 : 0);
     expect(state.closedPanes).toBeGreaterThan(0);
     state.denyPaneClose = false;
     const closedPanes = state.closedPanes;
@@ -486,46 +508,52 @@ for (const usageSummary of [null, { actual: '0.12', baseline: '0.30', models: []
   actual: '0.12', baseline: '0.30', models: [{ model: 'claude-sonnet-4-6', cost: '0.12',
     tokens: { input: -1, output: 10, cache_read: 0, cache_write_5m: 0, cache_write_1h: 0 } }],
 }]) {
-  test(`/usage preserves native usage when the detailed report is unavailable: ${JSON.stringify(usageSummary)}`, { options }, async ($, on) => {
+  test(`/smart-router usage reports unavailable details: ${JSON.stringify(usageSummary)}`, { options }, async ($, on) => {
     const native = { text: 'native usage' };
     on('command.run', { command: 'usage' }, () => native);
     const { state } = await savingsFixture($, on, { usageSummary, expectEstimate: false });
-    expect(await $.command.run({ command: 'usage' })).toEqual(native);
+    expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+    expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
     expect(state.openedPanes).toBe(0);
   });
 }
 
 for (const fixture of [{ incompleteUsage: true, expectEstimate: false }, { usageFile: 'missing', expectEstimate: false }, { validForMs: 5 }] as const) {
-  test(`/usage preserves native usage without a reliable estimate: ${JSON.stringify(fixture)}`, { options }, async ($, on) => {
+  test(`/smart-router usage rejects an unreliable estimate: ${JSON.stringify(fixture)}`, { options }, async ($, on) => {
     const native = { ref: 1, text: 'native usage', context: ['native context'] };
     on('command.run', { command: 'usage' }, () => native);
     const { state, clock } = await savingsFixture($, on, fixture);
     if ('validForMs' in fixture) await clock.advance(10);
-    expect(await $.command.run({ command: 'usage' })).toEqual(native);
+    expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+    expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
     expect(state.openedPanes).toBe(0);
     expect(state.logs).toEqual([]);
   });
 }
 
 for (const condition of ['disabled savings', 'unreadable savings flag', 'denied pane', 'unplaced pane'] as const) {
-  test(`/usage preserves the native command with ${condition}`, { options }, async ($, on) => {
+  test(`/smart-router usage leaves routing unchanged with ${condition}`, { options }, async ($, on) => {
     let nativeCalls = 0;
     const native = { ref: 1, text: 'native usage', context: ['native context'] };
     on('command.run', { command: 'usage' }, () => { nativeCalls++; return native; });
     const { state } = await savingsFixture($, on);
-    expect(await $.command.run({ command: 'usage' })).toEqual({});
+    expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
     expect(state.openedPanes).toBe(1);
     if (condition === 'disabled savings') state.controls.ENABLE_SMART_ROUTING_SAVINGS = '0';
     if (condition === 'unreadable savings flag') state.denySavingsRead = true;
     if (condition === 'denied pane') state.denyPane = true;
     if (condition === 'unplaced pane') state.placePane = false;
-    expect(await $.command.run({ command: 'usage' })).toEqual(native);
+    const controls = JSON.stringify(state.controls);
+    expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+    expect(nativeCalls).toBe(0);
+    expect(JSON.stringify(state.controls)).toBe(controls);
+    expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
     expect(nativeCalls).toBe(1);
     expect(state.logs).toEqual([]);
   });
 }
 
-test('/usage never waits for pending pricing or reports the previous session', { options }, async ($, on) => {
+test('/smart-router usage never waits for pending pricing or reports the previous session', { options }, async ($, on) => {
   const native = { ref: 1, text: 'native usage', context: ['native context'] };
   on('command.run', { command: 'usage' }, () => native);
   const { state, clock, row } = await savingsFixture($, on);
@@ -534,43 +562,46 @@ test('/usage never waits for pending pricing or reports the previous session', {
   state.amount = '$0.25';
   await $.prompt.submit({ text: 'next' });
   await $.turn.step({ turnId: 'next', index: 0, messageCount: 1, model: state.selectedModel }).next();
-  expect(await $.command.run({ command: 'usage' })).toEqual(native);
+  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
-  expect(await $.command.run({ command: 'usage' })).toEqual(native);
+  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+  expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
   expect(state.openedPanes).toBe(0);
   finishPricing();
   await clock.advance(1);
-  expect(await $.command.run({ command: 'usage' })).toEqual({});
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
   expect(JSON.stringify(await row.drawn())).toContain('$0.25');
   expect(state.openedPanes).toBe(1);
   await $.session.end({ reason: 'clear' });
   expect(state.closedPanes).toBe(1);
   state.sessionId = 'new-session';
-  expect(await $.command.run({ command: 'usage' })).toEqual(native);
+  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
   expect(state.openedPanes).toBe(1);
   expect(JSON.stringify(await row.drawn())).not.toContain('$0.25');
 });
 
 const disabledSavingsOptions = { ...options, ENABLE_SMART_ROUTING_SAVINGS: '0' };
-test('/usage remains native when savings were not enabled at launch', { options: disabledSavingsOptions }, async ($, on) => {
+test('/smart-router usage stays opt-in when savings were not enabled at launch', { options: disabledSavingsOptions }, async ($, on) => {
   const native = { text: 'native usage' };
   on('command.run', { command: 'usage' }, () => native);
   const { state } = await savingsFixture($, on, { launchOptions: disabledSavingsOptions, expectEstimate: false });
-  expect(await $.command.run({ command: 'usage' })).toEqual(native);
+  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+  expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
   expect(state.openedPanes).toBe(0);
   expect(state.logs).toEqual([]);
 });
 
 const disabledRoutingOptions = { ...options, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' };
-test('/usage remains native when routing is off even with savings enabled', { options: disabledRoutingOptions }, async ($, on) => {
+test('/smart-router usage leaves routing off even with savings enabled', { options: disabledRoutingOptions }, async ($, on) => {
   const native = { text: 'native usage' };
   on('command.run', { command: 'usage' }, (_, e) => {
-    expect(e.args).toBe('details');
+    expect(e.args).toBe('');
     return native;
   });
   const { state, row } = await savingsFixture($, on, { launchOptions: disabledRoutingOptions, expectEstimate: false });
-  expect(await $.command.run({ command: 'usage', args: 'details' })).toEqual(native);
+  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+  expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
   expect(state.openedPanes).toBe(0);
   expect(JSON.stringify(await row.drawn())).not.toContain('Smart Routing');
   expect(state.prices).toBe(0);
@@ -578,16 +609,16 @@ test('/usage remains native when routing is off even with savings enabled', { op
 });
 
 for (const change of ['command', 'session controls', 'denied close', 'expired estimate'] as const) {
-  test(`/usage removes routing content after routing is disabled: ${change}`, { options }, async ($, on) => {
+  test(`/smart-router usage removes routing content after routing is disabled: ${change}`, { options }, async ($, on) => {
     const native = { text: 'native usage' };
     on('command.run', { command: 'usage' }, (_, e) => {
-      expect(e.args).toBe('details');
+      expect(e.args).toBe('');
       return native;
     });
     const { state, row, clock, banner } = await savingsFixture($, on, {
       validForMs: change === 'expired estimate' ? 5 : undefined,
     });
-    expect(await $.command.run({ command: 'usage', args: 'details' })).toEqual({});
+    expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
     expect(JSON.stringify(await row.drawn())).toContain('Smart Routing');
     if (change === 'expired estimate') {
       // A full-window Usage pane must not depend on the hidden prompt redrawing.
@@ -607,7 +638,7 @@ for (const change of ['command', 'session controls', 'denied close', 'expired es
     await clock.advance(1000);
     expect(state.closedPanes).toBeGreaterThan(0);
     expect(JSON.stringify(await row.drawn())).not.toContain('Smart Routing');
-    expect(await $.command.run({ command: 'usage', args: 'details' })).toEqual(native);
+    expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
     expect(state.prices).toBe(prices);
     expect(state.writes).toBe(writes);
     expect(state.logs).toEqual([]);
@@ -616,7 +647,7 @@ for (const change of ['command', 'session controls', 'denied close', 'expired es
       if (change === 'command') await $.command.run({ command: 'smart-router', args: 'on' });
       else state.controls = {};
       await clock.advance(1000);
-      expect(await $.command.run({ command: 'usage', args: 'details' })).toEqual({});
+      expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
       expect(JSON.stringify(await row.drawn())).toContain('$0.18');
     }
   });
@@ -697,7 +728,7 @@ for (const timing of ['foreground', 'before completion', 'after completion']) {
   const background = timing !== 'foreground';
   test(background ? `background steps starting ${timing} refresh the savings report` : 'the savings report hides amounts across a long request', { options: publicationOptions }, async ($, on) => {
     const { state, clock, row, env } = await savingsFixture($, on, { launchOptions: publicationOptions });
-    await $.command.run({ command: 'usage' });
+    await $.command.run({ command: 'smart-router', args: 'usage' });
     await $.prompt.submit({ text: 'next' });
     await clock.advance(1000);
     expect(JSON.stringify(await row.drawn())).toContain('$0.18');
@@ -1880,6 +1911,9 @@ for (const staticCatalog of [false, true]) {
     expect(recorded.served).toBe('claude-haiku-4-5');
     expect(recorded.routed).toBe(true);
     expect(JSON.stringify(state.usage)).not.toContain('ug-auto-');
+    expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+    expect(state.openedPanes).toBe(1);
+    expect(state.selectedModel).toBe(selected);
   });
 }
 

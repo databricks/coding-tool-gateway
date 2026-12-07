@@ -418,7 +418,7 @@ Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing f
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
 `--enable-smart-routing` and managed routing default to `subagent_orch_v0_blind_subagent_model`
 unless another known version is selected.
-Savings amounts appear on demand. `/usage` opens a UG pane with actual and baseline
+Savings amounts appear on demand. `/smart-router usage` opens a UG pane with actual and baseline
 estimated gateway costs and a request log. Each completed response shows its completion
 age, served model, baseline model, would-cost, actual cost and savings. Positive savings use green;
 negative savings use yellow. Sub-cent request costs keep six decimal places (amounts
@@ -434,16 +434,17 @@ The log retains the latest 200 responses, oldest first. Older totals are preserv
 the pane labels missing history, including sessions created before request recording.
 Requests that use their baseline model still appear with zero savings. Would-cost uses
 the same accepted tokens at the baseline model's cached endpoint rates, not an estimate
-of how many tokens that model would have generated. There is no separate `/smart-router usage` command.
+of how many tokens that model would have generated. Claude's `/usage` always opens its
+built-in screen, with its original arguments and behavior.
 Press **U** or select **Open Claude's Usage screen**
 to see Claude's full Usage screen, including its API and wall durations, code-change
 counts, plan limits and own price estimates. Esc closes the pane. Claude exposes no
-render site inside that tab, so the UG pane is separate. When routing or savings are
-disabled, `/usage` opens the built-in screen without Smart Routing content. Turning
-routing off closes an open UG pane, including after its estimate has expired.
-Without a reliable estimate and matching usage breakdown, `/usage` also opens the
-built-in screen directly. A pane that cannot be placed also falls
-back to the built-in command. UG requests full-window placement; Claude chooses
+render site inside that tab, so the UG pane is separate. Turning routing off closes
+an open UG pane, including after its estimate has expired.
+Without routing, savings opt-in, a reliable estimate and matching usage breakdown,
+`/smart-router usage` reports that usage is unavailable and points to `/usage`.
+An unavailable pane does the same. The command does not change routing settings.
+UG requests full-window placement; Claude chooses
 the supported layout and scrolls overflowing content. The request-log layout has
 been previewed on Claude 2.1.337 without model calls. Placement and keyboard
 navigation after live routed work remain unverified for the current request log.
@@ -453,7 +454,7 @@ validation warnings and the prompt's routing indicator retain their native place
 Session off/on excludes disabled turns from the totals. Missing, incomplete, expired
 or not-yet-priced usage suppresses the amount, including while a request or accounting
 update is pending. The background pricer computes the breakdown and savings from
-the same saved usage and price-cache snapshot. Opening `/usage` makes no model,
+the same saved usage and price-cache snapshot. Opening `/smart-router usage` makes no model,
 token-count or price-refresh request and never waits for a pricing calculation.
 
 Rate refresh runs in the background; failure to start its optional worker preserves
