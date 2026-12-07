@@ -51,9 +51,13 @@ DENY_REASON_UNCHANGED_OUTPUT = (
     "background task output unchanged across repeated polls; wait for the completion notification"
 )
 
-_TASK_DONE_MARKER = re.compile(rb"\[exited with code -?\d+\]")
+# The harness ends a task's output with "[killed]" for a stopped task, or with
+# "[exited with code N]" where N is "unknown" when no exit code is recorded.
+_TASK_DONE_MARKER = re.compile(rb"\[(?:killed|exited with code (?:-?\d+|unknown))\]")
 _TASK_DONE_BYTES = 256
 _READ_COMMANDS = frozenset({"cat", "head", "tail", "wc"})
+# Options whose next token is a value, not a file: "tail -n 20" reads the last 20 lines.
+_VALUE_OPTIONS = {"head": frozenset({"-n", "-c"}), "tail": frozenset({"-n", "-c"})}
 _SEGMENT_SPLIT = re.compile(r";|&&|\|\|")
 # Output that differs only by wall-clock text still reads as unchanged.
 _TIMESTAMP_TEXT = re.compile(
@@ -164,11 +168,22 @@ def _read_command_path(tokens: list[str], session_id: str) -> Path | None:
     if any(_is_follow_flag(token) for token in tokens[1:]):
         # `tail -f` blocks inside the tool call; it is waiting, not polling.
         return None
-    operands = [token for token in tokens[1:] if not token.startswith("-")]
-    paths = [operand for operand in operands if _task_output_path(operand, session_id) is not None]
-    others = [operand for operand in operands if _task_output_path(operand, session_id) is None]
-    if len(paths) != 1 or any(not operand.isdigit() for operand in others):
-        # Extra operands (another file, a glob) mean the call does other work.
+    value_options = _VALUE_OPTIONS.get(tokens[0], frozenset())
+    paths: list[str] = []
+    remaining = iter(tokens[1:])
+    for token in remaining:
+        if token in value_options:
+            value = next(remaining, "")
+            if not value.isdigit():
+                return None
+        elif token.startswith("-"):
+            continue
+        elif _task_output_path(token, session_id) is None:
+            # Any other file or number operand means the call does other work.
+            return None
+        else:
+            paths.append(token)
+    if len(paths) != 1:
         return None
     return _task_output_path(paths[0], session_id)
 
@@ -369,9 +384,15 @@ def _decide(
         reason = _backstop_reason(agent, prior, path)
         if reason is not None:
             # Denials wait out the hold ceiling first: an instant denial would let a
-            # looping subagent make model calls faster than the hold it replaces.
-            _wait(path, baseline=None, min_deadline=0.0, now=now, sleep=sleep)
+            # looping subagent make model calls faster than the hold it replaces. The
+            # wait keeps the observed baseline, so fresh output releases it at the
+            # minimum spacing, and the denial is rechecked against the output it then sees.
+            baseline, min_deadline = _observed_release(prior) or (None, 0.0)
+            _wait(path, baseline=baseline, min_deadline=min_deadline, now=now, sleep=sleep)
             if _task_done(path) or not _routing_enabled(strict=True):
+                return None
+            reason = _backstop_reason(agent, prior, path)
+            if reason is None:
                 return None
             return deny_output(reason)
     # The hold never holds the state lock: sibling subagents keep their own polls.
@@ -412,21 +433,28 @@ def _backstop_reason(agent: dict, prior: dict, path: Path) -> str | None:
     return None
 
 
+def _observed_release(prior: dict | None) -> tuple[tuple, float] | None:
+    """The output baseline and earliest release time of a prior observation, or None if incomplete."""
+    if not isinstance(prior, dict):
+        return None
+    last_release = prior.get("last_release")
+    size = prior.get("last_size")
+    if not isinstance(last_release, (int, float)) or not isinstance(size, int):
+        return None
+    return (size, prior.get("last_mtime")), last_release + MIN_HOLD_SECONDS
+
+
 def _hold(prior: dict | None, path: Path, *, now: Clock, sleep: Callable[[float], None]) -> None:
     """Block until the task exits, its output changes past ``min_hold``, ``max_hold``, or routing turns off.
 
     The first poll of a task is never held: there is no earlier observation to
     compare against, and the model may be reading the task's first lines.
     """
-    if prior is None:
+    observed = _observed_release(prior)
+    if observed is None:
         return
-    last_release = prior.get("last_release")
-    baseline = (prior.get("last_size"), prior.get("last_mtime"))
-    if not isinstance(last_release, (int, float)) or not isinstance(baseline[0], int):
-        return
-    _wait(
-        path, baseline=baseline, min_deadline=last_release + MIN_HOLD_SECONDS, now=now, sleep=sleep
-    )
+    baseline, min_deadline = observed
+    _wait(path, baseline=baseline, min_deadline=min_deadline, now=now, sleep=sleep)
 
 
 def _wait(

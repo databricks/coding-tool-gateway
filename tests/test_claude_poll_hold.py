@@ -14,6 +14,7 @@ import os
 import shlex
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,16 @@ class TaskClock(FakeClock):
             self._exited = True
             with open(self._task_file, "a", encoding="utf-8") as handle:
                 handle.write("\n[exited with code 0]\n")
+
+
+# The completion trailers the harness writes: a stopped task, and an exit code that
+# is either a number or "unknown".
+TASK_TRAILERS = [
+    "[exited with code 0]",
+    "[exited with code -1]",
+    "[exited with code unknown]",
+    "[killed]",
+]
 
 
 def _task_file(tmp_path: Path, task_id: str = "bench1", content: str = "build started\n") -> Path:
@@ -183,7 +194,8 @@ def test_unchanged_running_task_poll_held_to_max_hold(tmp_path):
     assert entry["last_release"] == clock.now()
 
 
-def test_poll_released_as_soon_as_task_exits_even_inside_min_hold(tmp_path):
+@pytest.mark.parametrize("trailer", TASK_TRAILERS)
+def test_poll_released_as_soon_as_task_exits_even_inside_min_hold(tmp_path, trailer):
     path = _task_file(tmp_path)
     state_path = tmp_path / "env.poll-holds.json"
     hold.decide(
@@ -198,7 +210,7 @@ def test_poll_released_as_soon_as_task_exits_even_inside_min_hold(tmp_path):
             super().sleep(seconds)
             if self._now >= 1003.0 and not path.read_text(encoding="utf-8").endswith("]\n"):
                 with open(path, "a", encoding="utf-8") as handle:
-                    handle.write("\n[exited with code 0]\n")
+                    handle.write(f"\n{trailer}\n")
 
     clock = ExitingClock()
     output = hold.decide(_payload(path), now=clock.now, sleep=clock.sleep, state_path=state_path)
@@ -317,6 +329,9 @@ def test_poll_matcher_recognises_every_shape(tool_name, tool_input, expected_key
             },
         ),
         ("Bash", {"command": "cat /tmp/harness/session-1/tasks/bench1.output && echo done"}),
+        ("Bash", {"command": "cat /tmp/harness/session-1/tasks/bench1.output 123"}),
+        ("Bash", {"command": "tail -n 5 /tmp/harness/session-1/tasks/bench1.output 123"}),
+        ("Bash", {"command": "head /tmp/harness/session-1/tasks/bench1.output 123"}),
         (
             "Bash",
             {
@@ -630,11 +645,78 @@ def test_reading_a_finished_task_lifts_the_backstop_lockout(tmp_path):
     )
 
 
-def test_backstop_never_denies_a_finished_tasks_output(tmp_path):
+def _exhausted_backstop_state(state_path: Path, path: Path, last_release: float) -> None:
+    _seed_state(
+        state_path,
+        tasks={
+            f"{SESSION_ID}/{AGENT_ID}/bench1#-": {**_observed(path), "last_release": last_release}
+        },
+        agents={
+            f"{SESSION_ID}/{AGENT_ID}": {
+                "identical": 0,
+                "poll_turns": hold.POLL_TURN_LIMIT,
+            }
+        },
+    )
+
+
+def _growing_sleep(path: Path, clock: FakeClock, seconds: float) -> Callable[[float], None]:
+    """A sleep that makes the task's output grow once the wait has slept ``seconds``."""
+    advance = clock.sleep
+    grown: list[bool] = []
+
+    def sleep(duration: float) -> None:
+        advance(duration)
+        if not grown and clock.slept >= seconds:
+            grown.append(True)
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write("build progress line\n")
+
+    return sleep
+
+
+def test_growth_during_the_delayed_denial_releases_the_poll(tmp_path):
+    path = _task_file(tmp_path)
+    state_path = tmp_path / "env.poll-holds.json"
+    _exhausted_backstop_state(state_path, path, last_release=0.0)
+    clock = FakeClock(start=1000.0)
+    # The output grows while the denial waits. Its minimum spacing has already passed,
+    # so the poll is released as soon as the growth is seen, not denied as unchanged.
+    output = hold.decide(
+        _payload(path),
+        now=clock.now,
+        sleep=_growing_sleep(path, clock, seconds=5),
+        state_path=state_path,
+    )
+
+    assert output is None
+    # The wait reached the growth at 5 s and released there, well inside the ceiling.
+    assert 5 <= clock.slept < hold.MAX_HOLD_SECONDS
+
+
+def test_growth_before_the_minimum_spacing_waits_for_it(tmp_path):
+    path = _task_file(tmp_path)
+    state_path = tmp_path / "env.poll-holds.json"
+    _exhausted_backstop_state(state_path, path, last_release=1000.0)
+    clock = FakeClock(start=1000.0)
+    output = hold.decide(
+        _payload(path),
+        now=clock.now,
+        sleep=_growing_sleep(path, clock, seconds=5),
+        state_path=state_path,
+    )
+
+    # Growth at 5 s is not a release until the minimum spacing after the last release.
+    assert output is None
+    assert hold.MIN_HOLD_SECONDS <= clock.slept < hold.MAX_HOLD_SECONDS
+
+
+@pytest.mark.parametrize("trailer", TASK_TRAILERS)
+def test_backstop_never_denies_a_finished_tasks_output(tmp_path, trailer):
     tasks = tmp_path / SESSION_ID / "tasks"
     tasks.mkdir(parents=True)
     finished = tasks / "bench1.output"
-    finished.write_text("build finished\n\n[exited with code 0]\n", encoding="utf-8")
+    finished.write_text(f"build finished\n\n{trailer}\n", encoding="utf-8")
     state_path = tmp_path / "env.poll-holds.json"
     # A prior observation of the same read, so the first-read exemption cannot pass it.
     _seed_state(

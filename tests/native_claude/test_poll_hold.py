@@ -38,7 +38,23 @@ def _is_tool_result(message: dict) -> bool:
     )
 
 
-def _scripted_model(request: dict, subagent_requests: list[tuple[str, int, float, list]]) -> dict:
+def _await_recorder(state_path: Path) -> bool:
+    """Whether the asynchronous recorder wrote the subagent's counters within a deadline."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if state_path.exists() and json.loads(state_path.read_text(encoding="utf-8"))["agents"]:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _scripted_model(
+    request: dict,
+    subagent_requests: list[tuple[str, int, float, list]],
+    *,
+    state_path: Path,
+    recorder_checks: list[bool],
+) -> dict:
     messages = request["messages"]
     first = json.dumps(messages[0])
     if "poll-marker" not in first:
@@ -78,6 +94,9 @@ def _scripted_model(request: dict, subagent_requests: list[tuple[str, int, float
             )
         )
     reads = 3 if phase == "on" else 2
+    if phase == "on" and step == 2:
+        # The first running-task read has completed; its recorder entry must land before the next poll.
+        recorder_checks.append(_await_recorder(state_path))
     if step <= reads:
         path = TASK_OUTPUT_PATH.search(json.dumps(messages)).group(0)
         return _reply(_tool("Read", {"file_path": path}, step))
@@ -122,9 +141,15 @@ def test_native_subagent_poll_is_held_until_exit_and_passes_once_routing_is_off(
     state_path = hold.hold_state_path(controls)
     env = {"UCODE_SESSION_ENV_FILE": str(controls), **ROUTING_ON}
     subagent_requests: list[tuple[str, int, float, list]] = []
+    recorder_checks: list[bool] = []
 
     def model(request: dict) -> dict:
-        return _scripted_model(request, subagent_requests)
+        return _scripted_model(
+            request,
+            subagent_requests,
+            state_path=state_path,
+            recorder_checks=recorder_checks,
+        )
 
     with (
         messages_api(model) as (api, _),
@@ -142,6 +167,8 @@ def test_native_subagent_poll_is_held_until_exit_and_passes_once_routing_is_off(
         controls.write_text(json.dumps(ROUTING_OFF), encoding="utf-8")
         session.send("PHASE-OFF: delegate the background build to a subagent.", timeout=120)
 
+    # The recorder must have written the first read before the second poll was issued.
+    assert recorder_checks == [True]
     # Routing on: the second poll is held until the harness appends the exit marker,
     # which the next model request then carries. Release at the exit, not at the
     # 540 s ceiling, is what the upper bound checks.
