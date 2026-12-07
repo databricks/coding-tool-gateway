@@ -108,8 +108,11 @@ def main() -> None:
         ).items():
             stale.append(f"{system}: {path}: recorded {previous} cases, measured {count}")
     if stale:
-        raise SystemExit(
-            "::error::Unit test weights are stale; refresh tests/unit_test_times.json "
+        # Stale weights only skew shard balancing; they cannot hide a lost or repeated test,
+        # which the coverage audit above already fails on. Warn instead of blocking every PR
+        # that adds tests, until the refreshed artifact is committed.
+        print(
+            "::warning::Unit test weights are stale; refresh tests/unit_test_times.json "
             "from this run's unit-test-times artifact:\n" + "\n".join(stale)
         )
 
