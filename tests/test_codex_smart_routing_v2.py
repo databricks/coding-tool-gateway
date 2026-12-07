@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -1788,3 +1789,46 @@ def test_codex_session_routing_under_default_and_auto_versions(
     # Routing is never switched off for the session; subagent routing and orchestration stay on.
     assert session_updates == []
     assert os.environ.get("ENABLE_SMART_ROUTING_SUBAGENT_ONLY") != "0"
+
+
+class TestFirstTurnPolicyVersion:
+    def _decision(self, monkeypatch, policy=None):
+        if policy is not None:
+            monkeypatch.setenv("ROUTER_POLICIES_VERSION", policy)
+        else:
+            monkeypatch.delenv("ROUTER_POLICIES_VERSION", raising=False)
+        captured = {}
+
+        def fake_urlopen(request, timeout):
+            captured["body"] = json.loads(request.data)
+            first_option = captured["body"]["route_options"][0]
+            return io.BytesIO(
+                json.dumps({"route_selection": [{"route_option": first_option}]}).encode()
+            )
+
+        monkeypatch.setattr(codex_routing.urllib.request, "urlopen", fake_urlopen)
+        decide = codex_interposer._first_turn_route_decision(
+            WS,
+            lambda: "token",
+            ["system.ai.gpt-5-6-sol"],
+            log=lambda _message: None,
+        )
+        decision, error = decide("Fix the parser")
+        assert error is None
+        assert decision is not None
+        return captured["body"]
+
+    def test_first_turn_carries_the_policy_and_the_prompt_when_a_preset_enabled_it(
+        self, monkeypatch
+    ):
+        body = self._decision(monkeypatch, policy="router-policies-v1")
+
+        assert body["route_selector"]["config"]["smart_router"] == {
+            "policy_version": "router-policies-v1",
+            "latest_user_instruction": "Fix the parser",
+        }
+
+    def test_first_turn_keeps_the_shape_of_today_without_the_policy_env(self, monkeypatch):
+        body = self._decision(monkeypatch)
+
+        assert body["route_selector"] == {"router_name": codex_routing.routing.ROUTER_NAME}

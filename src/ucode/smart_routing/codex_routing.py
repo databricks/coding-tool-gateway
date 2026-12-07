@@ -107,9 +107,7 @@ def request_routing_decision(
                 {"model": model, "harness": harness} for model, harness in route_options
             ],
             "task": {"prompt": task},
-            "route_selector": routing.route_selector(
-                router_name, policy_version=policy_version
-            ),
+            "route_selector": routing.route_selector(router_name, policy_version=policy_version),
         }
         url = workspace.rstrip("/") + ROUTING_PATH
         log(f"[ROUTE] request POST {url}: {json.dumps(payload, separators=(',', ':'))}")

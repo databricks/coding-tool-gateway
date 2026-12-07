@@ -923,9 +923,7 @@ def route_claude_subagent(
     # task text; any transcript failure just leaves the field out. The transcript is
     # only read when the policy layer is opted into.
     policy_version = routing.configured_policy_version()
-    user_instruction = (
-        claude_routing.latest_user_instruction(payload) if policy_version else None
-    )
+    user_instruction = claude_routing.latest_user_instruction(payload) if policy_version else None
     route = routing.resolve_spawn_route(
         payload,
         is_spawn_agent=claude_routing.is_spawn_agent_tool,

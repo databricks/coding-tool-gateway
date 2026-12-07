@@ -137,9 +137,7 @@ def _user_message_text(line: str) -> str | None:
         # A tool_result block marks the turn as a tool reply, not user words.
         if not blocks or any(block.get("type") == "tool_result" for block in blocks):
             return None
-        text = "\n".join(
-            block["text"] for block in blocks if isinstance(block.get("text"), str)
-        )
+        text = "\n".join(block["text"] for block in blocks if isinstance(block.get("text"), str))
     elif isinstance(content, str):
         text = content
     else:

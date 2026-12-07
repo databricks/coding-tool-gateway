@@ -219,6 +219,35 @@ class _Session:
         return []
 
 
+def _first_turn_route_decision(
+    workspace: str,
+    token_provider: TokenProvider,
+    available_models: list[str],
+    *,
+    log: Callable[[str], None],
+    provider: str | None = None,
+) -> RouteDecisionFn:
+    """Route the first human turn, attaching the policy layer when a preset enabled it."""
+
+    def route_decision(prompt: str):
+        try:
+            token = token_provider()
+        except RuntimeError as exc:
+            return None, f"could not refresh workspace auth: {exc}"
+        return codex_routing.request_routing_decision(
+            workspace,
+            token,
+            prompt,
+            available_models,
+            log=log,
+            policy_version=routing.configured_policy_version(),
+            latest_user_instruction=prompt,
+            **({"provider": provider} if provider else {}),
+        )
+
+    return route_decision
+
+
 async def _handle_tui(
     tui,
     upstream_uri: str,
@@ -240,23 +269,10 @@ async def _handle_tui(
     log(f"[CONN] TUI connected (path={path}); dialing app-server {uri}")
     route_decision: RouteDecisionFn | None = None
     if workspace is not None and token_provider is not None:
-
-        def route_decision(prompt: str):
-            try:
-                token = token_provider()
-            except RuntimeError as exc:
-                return None, f"could not refresh workspace auth: {exc}"
-            return codex_routing.request_routing_decision(
-                workspace,
-                token,
-                prompt,
-                list(available_models or []),
-                log=log,
-                # The first turn is the human's latest message; subagent spawns use `task`.
-                policy_version=routing.configured_policy_version(),
-                latest_user_instruction=prompt,
-                **({"provider": provider} if provider else {}),
-            )
+        # The first turn is the human's latest message; subagent spawns use `task`.
+        route_decision = _first_turn_route_decision(
+            workspace, token_provider, list(available_models or []), log=log, provider=provider
+        )
 
     def record_user_instruction(instruction: str) -> None:
         # Only track turns while the policy layer is opted into, so the default

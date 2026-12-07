@@ -612,62 +612,49 @@ def select_route(
             latest_user_instruction=latest_user_instruction,
         ),
     }
-
-    def post(request_body: dict[str, Any], *, attempt: int) -> tuple[Any, str | None, int | None]:
-        request = urllib.request.Request(
-            workspace.rstrip("/") + ROUTING_PATH,
-            data=json.dumps(request_body).encode("utf-8"),
-            headers={
-                **(attribution_headers or {}),
-                **ug_headers(),
-                **workspace_headers(workspace),
-                **({MODEL_PROVIDER_SERVICE_HEADER: provider} if provider else {}),
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        request_started = time.perf_counter()
-        status = None
+    request = urllib.request.Request(
+        workspace.rstrip("/") + ROUTING_PATH,
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            **(attribution_headers or {}),
+            **ug_headers(),
+            **workspace_headers(workspace),
+            **({MODEL_PROVIDER_SERVICE_HEADER: provider} if provider else {}),
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    request_started = time.perf_counter()
+    status = None
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = getattr(response, "status", None)
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        detail = ""
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                status = getattr(response, "status", None)
-                return json.loads(response.read().decode("utf-8")), None, status
-        except urllib.error.HTTPError as exc:
-            status = exc.code
-            detail = ""
-            try:
-                detail = exc.read().decode("utf-8", errors="replace").strip()
-            except OSError:
-                pass
-            reason = f"router returned HTTP {exc.code}"
-            if detail:
-                reason = f"{reason}: {detail[:300]}"
-            return None, reason, status
-        except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
-            return None, f"router request failed: {exc}", status
-        finally:
-            metrics.record(
-                metrics.HTTP_REQUEST_DURATION_MS,
-                (time.perf_counter() - request_started) * 1000,
-                workspace=workspace,
-                api_operation=metrics.api_operation(request.full_url),
-                http_method="POST",
-                http_status_code=status,
-                attempt=attempt,
-            )
-            metrics.annotate(http_status_code=status)
-
-    payload, reason, status = post(body, attempt=1)
-    if reason and status == 400 and "config" in body["route_selector"]:
-        # Older AI Gateway builds (pre-2026-12-01) 400 on the smart_router policy key:
-        # local Scala routers reject the unknown key and the Python router rejects unknown
-        # policy versions. One config-less retry keeps routing working on them.
-        payload, reason, status = post(
-            {**body, "route_selector": {"router_name": router_name}}, attempt=2
-        )
-    if reason is not None:
+            detail = exc.read().decode("utf-8", errors="replace").strip()
+        except OSError:
+            pass
+        reason = f"router returned HTTP {exc.code}"
+        if detail:
+            reason = f"{reason}: {detail[:300]}"
         return None, reason
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
+        return None, f"router request failed: {exc}"
+    finally:
+        metrics.record(
+            metrics.HTTP_REQUEST_DURATION_MS,
+            (time.perf_counter() - request_started) * 1000,
+            workspace=workspace,
+            api_operation=metrics.api_operation(request.full_url),
+            http_method="POST",
+            http_status_code=status,
+            attempt=1,
+        )
+        metrics.annotate(http_status_code=status)
 
     model = _selected_model(payload)
     if model is None:

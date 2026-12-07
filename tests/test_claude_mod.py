@@ -35,7 +35,9 @@ def test_plugin_contains_mod_entry_point(tmp_path):
     for name in filenames:
         assert (tmp_path / "hooks" / name).read_bytes() == (mods / name).read_bytes()
     setters = set(re.findall(r"\$\.env\.set\('([^']+)'", (mods / "register.ts").read_text()))
-    assert set(SMART_ROUTING_ENV_KEYS) <= setters
+    # ROUTER_POLICIES_VERSION is preset-scoped config, not a mod toggle, so the mod
+    # never rewrites it; the launch options still render it through.
+    assert set(SMART_ROUTING_ENV_KEYS) - {"ROUTER_POLICIES_VERSION"} <= setters
     assert {path.name for path in (tmp_path / "hooks").iterdir()} == {*filenames, "hooks.json"}
     settings = json.loads((tmp_path / "settings.json").read_text())
     assert settings == {
@@ -196,6 +198,7 @@ def test_launch_options_preserve_empty_and_absent_values():
         "ENABLE_SMART_ROUTING_SAVINGS": "",
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "",
+        "ROUTER_POLICIES_VERSION": "",
         "unset": [
             key
             for key in SMART_ROUTING_ENV_KEYS

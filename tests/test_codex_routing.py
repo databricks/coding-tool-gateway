@@ -164,9 +164,7 @@ def test_without_a_policy_version_the_selector_keeps_the_shape_of_today(monkeypa
 def test_policy_version_is_sent_without_a_user_instruction_when_none_is_available(monkeypatch):
     # When no human message is reliably available the field is omitted, never
     # fabricated from the subagent task text.
-    body = _capture_select_body(
-        monkeypatch, policy_version="router-policies-v1"
-    )
+    body = _capture_select_body(monkeypatch, policy_version="router-policies-v1")
 
     assert body["route_selector"]["config"]["smart_router"] == {
         "policy_version": "router-policies-v1"
@@ -202,114 +200,6 @@ def test_logged_request_body_omits_the_users_latest_instruction(monkeypatch):
     logged = next(line for line in lines if line.startswith("[ROUTE]"))
     assert "policy_version" in logged
     assert instruction not in logged
-
-
-def _reject_with_status(status):
-    def fake_urlopen(request, timeout):
-        raise urllib.error.HTTPError(request.full_url, status, "rejected", {}, None)
-
-    return fake_urlopen
-
-
-def test_select_retries_once_without_config_when_the_policy_layer_is_rejected(monkeypatch):
-    monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
-    bodies = []
-
-    def fake_urlopen(request, timeout):
-        bodies.append(json.loads(request.data))
-        if len(bodies) == 1:
-            raise urllib.error.HTTPError(request.full_url, 400, "unknown policy version", {}, None)
-        return _Response(
-            {"route_selection": [{"route_option": {"model": "system.ai.gpt-5-6-sol"}}]}
-        )
-
-    monkeypatch.setattr(codex_routing.urllib.request, "urlopen", fake_urlopen)
-
-    decision, error = codex_routing.request_routing_decision(
-        WS,
-        "token",
-        "Refactor the parser",
-        ["system.ai.gpt-5-6-sol"],
-        policy_version="router-policies-v1",
-        latest_user_instruction="Use GPT 6.1 Sol for this",
-    )
-
-    assert error is None
-    assert decision is not None
-    assert len(bodies) == 2
-    assert bodies[0]["route_selector"]["config"]["smart_router"]["policy_version"] == (
-        "router-policies-v1"
-    )
-    # The config-less retry drops the whole smart_router object, instruction included.
-    assert bodies[1]["route_selector"] == {"router_name": codex_routing.routing.ROUTER_NAME}
-
-
-def test_select_fails_open_when_the_configless_retry_also_400s(monkeypatch):
-    monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
-    calls = []
-    rejecting = _reject_with_status(400)
-
-    def fake_urlopen(request, timeout):
-        calls.append(request)
-        rejecting(request, timeout)
-
-    monkeypatch.setattr(codex_routing.urllib.request, "urlopen", fake_urlopen)
-
-    decision, error = codex_routing.request_routing_decision(
-        WS,
-        "token",
-        "Refactor the parser",
-        ["system.ai.gpt-5-6-sol"],
-        policy_version="router-policies-v1",
-    )
-
-    assert decision is None
-    assert error == "router returned HTTP 400"
-    assert len(calls) == 2
-
-
-def test_select_does_not_retry_a_400_on_a_configless_request(monkeypatch):
-    monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
-    calls = []
-    rejecting = _reject_with_status(400)
-
-    def fake_urlopen(request, timeout):
-        calls.append(request)
-        rejecting(request, timeout)
-
-    monkeypatch.setattr(codex_routing.urllib.request, "urlopen", fake_urlopen)
-
-    decision, error = codex_routing.request_routing_decision(
-        WS, "token", "Refactor the parser", ["system.ai.gpt-5-6-sol"]
-    )
-
-    assert decision is None
-    assert error == "router returned HTTP 400"
-    assert len(calls) == 1
-
-
-def test_select_does_not_retry_non_400_errors(monkeypatch):
-    monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
-    calls = []
-    rejecting = _reject_with_status(500)
-
-    def fake_urlopen(request, timeout):
-        calls.append(request)
-        rejecting(request, timeout)
-
-    monkeypatch.setattr(codex_routing.urllib.request, "urlopen", fake_urlopen)
-
-    decision, error = codex_routing.request_routing_decision(
-        WS,
-        "token",
-        "Refactor the parser",
-        ["system.ai.gpt-5-6-sol"],
-        policy_version="router-policies-v1",
-    )
-
-    assert decision is None
-    assert error == "router returned HTTP 500"
-    assert len(calls) == 1
 
 
 def test_router_pick_that_was_not_offered_fails_open(monkeypatch):
@@ -932,8 +822,6 @@ def test_route_pre_tool_use_keeps_the_shape_of_today_without_the_policy_env(monk
     )
 
     assert output is not None
-    assert captured["body"]["route_selector"] == {
-        "router_name": codex_routing.routing.ROUTER_NAME
-    }
+    assert captured["body"]["route_selector"] == {"router_name": codex_routing.routing.ROUTER_NAME}
     # The shared latest-instruction state is not even read when the policy is off.
     assert reads == []

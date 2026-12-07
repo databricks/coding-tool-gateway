@@ -129,6 +129,10 @@ _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V
     **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
     ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
 }
+_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1] = {
+    **_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
+    ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
+}
 _EXPECTED_CODEX_ROUTING_OFF = {
     **dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
@@ -213,6 +217,7 @@ def test_absent_or_unknown_selector_is_a_no_op(selector):
         config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
         config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1,
+        config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
     ],
 )
 def test_smart_routing_config_precedence(agent, legacy_values, SMART_ROUTER_CONFIG_VERSION):
@@ -853,3 +858,13 @@ def test_enabling_routing_clears_an_exported_policy_version():
     assert exported[ROUTER_POLICIES_VERSION_ENV_VAR] == ""
     v2.restore_smart_routing_env(previous, exported)
     assert exported[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+
+
+def test_first_prompt_preset_routes_and_attaches_the_policy_layer():
+    source = {
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1
+    }
+    resolved = config.resolve_environment(source, agent=AGENT_CLAUDE)
+    assert resolved[ENABLE_SMART_ROUTING_ENV_VAR] == "1"
+    assert resolved[ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "0"
+    assert resolved[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"

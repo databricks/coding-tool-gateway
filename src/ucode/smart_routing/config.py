@@ -47,6 +47,12 @@ SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1 = (
     "subagent_orch_v0_blind_subagent_model_router_policies_v1"
 )
 
+# first_prompt_and_subagent_orch_v0 with the router-policies-v1 policy layer, so
+# first-prompt and subagent selects both carry the policy.
+FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1 = (
+    "first_prompt_and_subagent_orch_v0_router_policies_v1"
+)
+
 # Kept as an alias of subagent_orch_v1: the Codex orchestration runtime relay this
 # preset selected was removed, so both agents get the V1 behavior.
 SUBAGENT_ORCH_V2 = "subagent_orch_v2"
@@ -149,6 +155,10 @@ _BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
     ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
 }
+_BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1] = {
+    **_BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
+    ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
+}
 
 # Agent-specific opt-out for versions that route only the other agent.
 _ROUTING_OFF = {
@@ -244,6 +254,11 @@ _VERSIONS = {
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1],
+    },
+    # Both agents keep first_prompt_and_subagent_orch_v0 and attach the policy layer.
+    FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1: {
+        AGENT_CLAUDE: _BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1],
+        AGENT_CODEX: _BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1],
     },
 }
 
