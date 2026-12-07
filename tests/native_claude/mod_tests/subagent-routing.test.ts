@@ -1464,3 +1464,26 @@ test('a refusal without a tool_use_id still denies the spawn', async ($, on) => 
   expect(await $.tool.call({ tool: 'Agent', ...originalInput, subagent_type: 'ug-smart-router:sonnet' })).toEqual({ deny: reason });
   expect(hostCalls).toBe(0);
 });
+
+test('an aborted turn drops a refusal whose call never ran', async ($, on) => {
+  const call = { prompt: 'Check the parser.', description: 'Check parser', subagent_type: 'ug-smart-router:sonnet' };
+  let hostCalls = 0;
+  on('session.id', () => ({ value: 'session-1' }));
+  on('clock.now', () => ({ value: 10_000 }));
+  on('clock.every', () => ({ value: { cancel: () => {} } }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_AGENT_LABELS_DIR' ? '/plugin-data' : undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ deny: 'refused' }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('turn.complete', () => ({ text: '' }));
+  on('tool.call', () => { hostCalls += 1; return { result: 'launched' }; });
+  on('turn.step', async function* ($, e) {
+    yield { kind: 'tool', index: 0, id: 'aborted-0', name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(call) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await collectParentTurn($, 'aborted-refusal', 0);
+  await $.turn.complete({ answer: '', isAborted: true });
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'aborted-0', ...call });
+  expect(hostCalls).toBe(1);
+});
