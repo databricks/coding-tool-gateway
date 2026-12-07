@@ -307,17 +307,19 @@ test('routing changes the matching spawn model while preserving the task and its
 });
 
 const opus = 'catalog.schema.claude-opus-5-5';
-for (const [selected, launched, offered, warns] of [
-  [`${opus}[1m]`, opus, [`${opus}[1m]`, 'catalog.schema.other'], false],
-  [opus, `${opus}[1m]`, [opus], true],
+// The exact-match route runs first, so a later route without it shows its state does not leak.
+for (const [selected, launched, exact, warns] of [
   // A literal [1m] service beside the bare one: the bare launch reached the other service.
-  [`${opus}[1m]`, opus, [`anthropic-aigw-c442a48-${opus}`, `${opus}[1m]`], true],
+  [`${opus}[1m]`, opus, true, true],
+  ['main.default.claude-sonnet-4.5[1m]', 'main.default.claude-sonnet-4.5', true, true],
+  [`${opus}[1m]`, opus, false, false],
+  [opus, `${opus}[1m]`, false, true],
 ] as const) {
-  test(`a catalog launch of ${launched} for ${selected} among ${offered.length} offered ${
+  test(`a catalog launch of ${launched} for ${selected}${exact ? ' beside its bare twin' : ''} ${
     warns ? 'differs' : 'matches'}`, async ($, on) => {
     on('session.id', () => ({ value: 'session-1' }));
     on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: selected, rationale: 'Selected for the task', offered,
+      model: selected, rationale: 'Selected for the task', ...(exact ? { exact_launch_match: true } : {}),
     }) } }));
     on('tool.call', () => ({ result: 'ok' }));
     on('agent.spawn', () => ({ model: launched, agentId: 'child-1m' }));
@@ -331,9 +333,8 @@ for (const [selected, launched, offered, warns] of [
       background: true, fork: false, permissionMode: 'default', cwd: '/workspace',
     });
     const card = await $.ui.mount(row('call-1m'));
-    expect(await card.find({ type: 'Text', text: warns
-      ? '⚠ Launched Model: claude-opus-5-5 (differs from the selected model)'
-      : 'Launched Model: claude-opus-5-5' })).toBeDefined();
+    expect(Boolean(await card.find({ type: 'Text', text: /^Launched Model: / }))).toBe(!warns);
+    expect(Boolean(await card.find({ type: 'Text', text: /\(differs from the selected model\)$/ }))).toBe(warns);
     await card.unmount();
   });
 }

@@ -963,12 +963,15 @@ def route_claude_subagent(
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
     }
-    offered = [model for model, _ in route.decision.route_options]
-    names = {routing.unwrap_anthropic_gateway_model(model, hosted_only=False) for model in offered}
-    # Claude Code drops a trailing [1m] as a context tag, so the mod checks launches against
-    # the offered names only when a literal `<name>[1m]` sits beside `<name>`.
-    if any(name.endswith("[1m]") and name.removesuffix("[1m]") in names for name in names):
-        output["offered"] = offered
+    offered = {
+        routing.unwrap_anthropic_gateway_model(model, hosted_only=False)
+        for model, _ in route.decision.route_options
+    }
+    selected = routing.unwrap_anthropic_gateway_model(route.routed_model, hosted_only=False)
+    # Claude Code drops a trailing [1m] as a context tag, so a literal `<name>[1m]` offered
+    # beside `<name>` launches as `<name>`; the mod then reports that launch as differing.
+    if selected.endswith("[1m]") and selected.removesuffix("[1m]") in offered:
+        output["exact_launch_match"] = True
     return output
 
 

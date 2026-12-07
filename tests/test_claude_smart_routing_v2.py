@@ -666,6 +666,47 @@ def test_gateway_wrappers_and_context_hint_preserve_valid_explanation(
     assert records[0]["explanation"] == explanation
 
 
+@pytest.mark.parametrize(
+    ("selected", "offered", "exact"),
+    [
+        ("main.default.claude-sonnet-4.5[1m]", ["main.default.claude-sonnet-4.5"], True),
+        (
+            "anthropic-aigw-01234567-c.s.model[1m]",
+            ["anthropic-aigw-c442a48-c.s.model"],
+            True,
+        ),
+        ("c.s.model[1m]", ["c.s.other"], False),
+        ("c.s.model", ["c.s.model[1m]"], False),
+    ],
+)
+def test_literal_1m_selection_beside_its_bare_twin_requires_an_exact_launch(
+    tmp_path, monkeypatch, selected, offered, exact
+):
+    def reply(request, timeout):
+        return io.BytesIO(
+            json.dumps(
+                {"route_selection": [{"route_option": {"model": selected}}], "rationale": "r"}
+            ).encode()
+        )
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", reply)
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+    result = v2.route_claude_subagent(
+        {
+            "session_id": "s",
+            "tool_use_id": "t",
+            "tool_name": "Agent",
+            "tool_input": {"prompt": "p"},
+        },
+        workspace="https://example.com",
+        token="token",
+        available_models=[selected, *offered],
+    )
+
+    assert result["model"] == selected
+    assert result.get("exact_launch_match", False) is exact
+
+
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_custom_twenty_model_menu_keeps_preselector_filtered_rows(tmp_path, monkeypatch, wrapped):
     model_ids = [f"custom.catalog.model-{index:02d}" for index in range(20)]
@@ -732,12 +773,7 @@ def test_custom_twenty_model_menu_keeps_preselector_filtered_rows(tmp_path, monk
         audit_decision=True,
     )
 
-    # Literal [1m] twins are offered, so the mod receives the names to check the launch.
-    assert result == {
-        "model": selected_model,
-        "rationale": "Selected from the custom catalog.",
-        "offered": offered_models,
-    }
+    assert result == {"model": selected_model, "rationale": "Selected from the custom catalog."}
     assert len(calls) == 1
     assert calls[0]["route_options"] == [
         {"model": model_id, "harness": "claude"} for model_id in offered_models
