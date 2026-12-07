@@ -476,17 +476,14 @@ jobs:
     name: Cowork desktop tasks · macOS · ${{ matrix.source.name }}
     runs-on: macos-15-intel
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    # One leg per source runs its checks back to back, as the Windows job does;
-    # the ceiling covers the sum of the check steps: the 38-minute inference
-    # step (onboarding plus the folded-in file check), the 19-minute skill and
-    # MCP steps, and the two 38-minute routing checks on the Databricks Hosted
-    # leg, plus setup and teardown margin.
-    timeout-minutes: 190
+    # Each source's ceiling covers the sum of its check steps plus setup margin.
+    timeout-minutes: ${{ matrix.source.timeout }}
     strategy:
       fail-fast: false
       # Each leg completes first-launch onboarding once, then runs its source's
       # checks sequentially; the skill check also needs the account directory
-      # created by the inference step above it.
+      # created by the inference step above it. The MCP check runs last so the
+      # desktop policy it applies cannot color any other check's evidence.
       matrix:
         source:
           - id: databricks
@@ -495,38 +492,38 @@ jobs:
             model: system.ai.claude-haiku-4-5
             relay: false
             checks: [file, skill, mcp, routing-on, routing-off]
+            timeout: 190
           - id: anthropic
             name: Anthropic MPS
             provider: main.ucode.ci_e2e_anthropic_nonrelay_mps
             model: claude-haiku-4-5-20251001
             relay: false
             checks: [file, skill, mcp]
+            timeout: 110
           - id: anthropic-relay
             name: Anthropic relay MPS
             provider: main.ucode.ci_e2e_anthropic_relay_mps
             model: claude-haiku-4-5-20251001
             relay: true
             checks: [file, skill, mcp]
-        include:
-          - source:
-              id: databricks-gpt
-              name: Databricks Hosted GPT
-              budget_name: Databricks Hosted
-              provider: ''
-              model: system.ai.gpt-6-luna
-              relay: false
-              checks: [file]
-          - source:
-              id: databricks-oss
-              name: Databricks Hosted OSS
-              budget_name: Databricks Hosted
-              provider: ''
-              model: system.ai.glm-5-3-flash
-              relay: false
-              checks: [file]
+            timeout: 110
+          - id: databricks-gpt
+            name: Databricks Hosted GPT
+            provider: ''
+            model: system.ai.gpt-6-luna
+            relay: false
+            checks: [file]
+            timeout: 75
+          - id: databricks-oss
+            name: Databricks Hosted OSS
+            provider: ''
+            model: system.ai.glm-5-3-flash
+            relay: false
+            checks: [file]
+            timeout: 75
     env:
       BUDGET_WORKFLOW: integration
-      BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}
+      BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.name }}
       UG_COWORK_PROVIDER: ${{ matrix.source.provider }}
       UG_COWORK_MODEL: ${{ matrix.source.model }}
       UG_COWORK_VERIFY_MODEL: ${{ matrix.source.model }}
@@ -670,25 +667,19 @@ jobs:
       - *budget-setup-done
       - name: Configure and assert Cowork inference through macOS Accessibility
         id: cowork-inference
-        # Onboarding plus the folded-in file check share one owned Desktop
-        # process, as the pre-consolidation file lanes did; the combined journey
-        # keeps the 38-minute ceiling, onboarding alone keeps 19.
-        timeout-minutes: ${{ contains(matrix.source.checks, 'file') && 38 || 19 }}
+        # Onboarding and the file check share one owned Desktop session; the
+        # combined journey needs the 38-minute ceiling.
+        timeout-minutes: 38
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-          COWORK_FOLD_FILE_CHECK: ${{ contains(matrix.source.checks, 'file') }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
-          if [ "$COWORK_FOLD_FILE_CHECK" = true ]; then
-            "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability inference-file
-            exit $?
-          fi
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability inference-file
       - name: Assert Cowork file read
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'file') }}
         timeout-minutes: 19
@@ -711,19 +702,6 @@ jobs:
             trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability skill
-      - name: Assert Cowork MCP web search
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'mcp') }}
-        timeout-minutes: 19
-        env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
-            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
-          fi
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability mcp
       - name: Assert Cowork global Smart Routing on
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'routing-on') }}
         timeout-minutes: 38
@@ -753,6 +731,21 @@ jobs:
           fi
           "$(dirname "$UG_COWORK_PYTHON")/ug" cowork-smart-routing on
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-off
+      - name: Assert Cowork MCP web search
+        # Last so the desktop policy it applies cannot color another check's
+        # evidence; the restore step below cleans it once Desktop has exited.
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'mcp') }}
+        timeout-minutes: 19
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability mcp
       - name: Stop desktop processes
         id: cowork-stop
         if: always()

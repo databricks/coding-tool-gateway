@@ -50,7 +50,7 @@ to resolve to that selection. Missing or mismatched UG request records still fai
 Two additional macOS file-task sources select `system.ai.gpt-6-luna` and
 `system.ai.glm-5-3-flash` through their numeric Desktop IDs. Each runs baseline inference
 and reads a hidden file through the native UI, requiring completed inference and successful
-file-read evidence. They use the existing Databricks Hosted time budget.
+file-read evidence. Each keeps its own blocking time budget, as the other sources do.
 
 The test installs a signed, SHA256-pinned Claude MSIX and drives the real app
 through Windows UI Automation. `--force-renderer-accessibility` exposes the app's

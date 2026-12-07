@@ -3022,6 +3022,7 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
         # own step with the lane's workspace credentials.
         assert "--capability mcp\n" in step
         assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in step
+        assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in step
     else:
         assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in step
         assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in step
@@ -4413,10 +4414,16 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         entry = job.split(marker, 1)[1]
         assert entry.split("checks: ", 1)[1].startswith(checks + "\n")
     inference = job.index("      - name: Configure and assert Cowork inference")
-    # Onboarding plus the folded-in file check share one owned Desktop process,
-    # as the pre-consolidation file lanes ran; onboarding alone keeps 19 minutes.
-    assert "timeout-minutes: ${{ contains(matrix.source.checks, 'file') && 38 || 19 }}" in job
-    assert "COWORK_FOLD_FILE_CHECK: ${{ contains(matrix.source.checks, 'file') }}" in job
+    # Every source folds the file check into its onboarding Desktop session, so
+    # the inference step always runs the combined journey on a 38-minute clock.
+    assert "file" in {
+        check for checks in expected_checks.values() for check in checks.strip("[]").split(", ")
+    }
+    inference_step = job.split("      - name: Configure and assert Cowork inference", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "timeout-minutes: 38" in inference_step
+    assert "--capability inference-file\n" in inference_step
     for capability, name in (
         ("file", "file read"),
         ("skill", "skill execution"),
@@ -4431,7 +4438,6 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         ) in step
         if capability == "file":
             assert "macos-cowork-evidence/file/result.json" in step
-            assert "--capability inference-file\n" in job
         else:
             assert f"--capability {capability}\n" in step
         assert "timeout-minutes: 19" in step
@@ -4447,10 +4453,18 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     # The off check starts from routing enabled, as its standalone leg did.
     off = job.split("      - name: Assert Cowork global Smart Routing off\n", 1)[1]
     assert "cowork-smart-routing on\n" in off.split("      - name: ", 1)[0]
+    # The MCP check runs last so the desktop policy it applies cannot color
+    # another check's evidence; the restore step cleans it after Desktop exits.
+    routing_off_end = job.index("      - name: Assert Cowork global Smart Routing off\n")
+    mcp_start = job.index("      - name: Assert Cowork MCP web search\n")
+    assert routing_off_end < mcp_start
     # A failing check does not hide the others: every check step runs after
     # an earlier sibling failure and still fails the job on its own result.
     assert job.count("if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success'") == 5
-    assert job.count("scripts/cowork-inference/macos/terminal.py\n") == 1
+    # Exactly one probe run per capability: the folded onboarding+file journey,
+    # then one terminal session per remaining check.
+    for capability in ("inference-file", "skill", "mcp", "routing-on", "routing-off"):
+        assert job.count(f"--capability {capability}\n") == 1
     assert "cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}" not in job
     assert "name: cowork-inference-macos-${{ matrix.source.id }}\n" in job
     restore = job.split("      - name: Restore Cowork MCP policy\n", 1)[1].split(
@@ -4459,10 +4473,9 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     assert "contains(matrix.source.checks, 'mcp')" in restore
     assert "steps.cowork-stop.outcome" in restore
     assert restore.index("steps.cowork-stop.outcome") < restore.index("desktop-policy.py restore")
-    assert (
-        "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}\n"
-        in job
-    )
+    assert "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.name }}\n" in job
+    # Each source's job ceiling covers the sum of its own check steps.
+    assert "timeout-minutes: ${{ matrix.source.timeout }}\n" in job
 
 
 def test_macos_cowork_caches_only_dependency_state_before_checkout_install():

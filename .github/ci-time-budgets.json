@@ -672,6 +672,16 @@
         "setup": 775,
         "run": 2250,
         "total": 3025
+      },
+      "Cowork desktop tasks · macOS · Databricks Hosted GPT": {
+        "setup": 320,
+        "run": 480,
+        "total": 800
+      },
+      "Cowork desktop tasks · macOS · Databricks Hosted OSS": {
+        "setup": 340,
+        "run": 600,
+        "total": 940
       }
     },
     "cowork-inference-staging": {
@@ -2030,7 +2040,7 @@
           "total": 415.0
         },
         "limited_sample": true,
-        "total_only": 2
+        "total_only": 0
       },
       "integration/cowork-inference-macos/Cowork desktop tasks · macOS · Anthropic relay MPS": {
         "samples": 9,
@@ -2086,7 +2096,63 @@
           "total": 808.0
         },
         "limited_sample": true,
-        "total_only": 1
+        "total_only": 0
+      },
+      "integration/cowork-inference-macos/Cowork desktop tasks · macOS · Databricks Hosted GPT": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C24",
+        "run_ids": [47177803426, 47361549112, 47364208110],
+        "p50": {
+          "setup": 137.0,
+          "run": 163.0,
+          "total": 300.0
+        },
+        "p95": {
+          "setup": 138.0,
+          "run": 215.0,
+          "total": 353.0
+        },
+        "p99": {
+          "setup": 138.0,
+          "run": 215.0,
+          "total": 353.0
+        },
+        "observed_max": {
+          "setup": 138.0,
+          "run": 215.0,
+          "total": 353.0
+        },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "integration/cowork-inference-macos/Cowork desktop tasks · macOS · Databricks Hosted OSS": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C25",
+        "run_ids": [47177803426, 47361549112, 47364208110],
+        "p50": {
+          "setup": 111.0,
+          "run": 233.0,
+          "total": 378.0
+        },
+        "p95": {
+          "setup": 145.0,
+          "run": 267.0,
+          "total": 378.0
+        },
+        "p99": {
+          "setup": 145.0,
+          "run": 267.0,
+          "total": 378.0
+        },
+        "observed_max": {
+          "setup": 145.0,
+          "run": 267.0,
+          "total": 378.0
+        },
+        "limited_sample": true,
+        "total_only": 0
       },
       "integration/cowork-inference-staging/Cowork desktop tasks · Staging Anthropic MPS": {
         "samples": 5,

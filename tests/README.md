@@ -538,10 +538,12 @@ Accessibility for each model source: Databricks Hosted, the Anthropic MPS, and t
 Anthropic relay MPS (see `scripts/cowork-inference/README.md`). Both jobs block the
 integration gate. Each macOS model source is one matrix leg that completes first-launch
 onboarding and the folded-in file read in one owned Desktop session, then runs that
-source's remaining capability checks sequentially: skill execution and MCP web search,
-plus the separate Smart Routing on and off checks for Databricks Hosted; the hosted GPT
-and OSS sources keep their file-read-only coverage, mirroring the Windows job's
-per-source legs. The skill task's account directory stays on
+source's remaining capability checks sequentially: skill execution, the separate Smart
+Routing on and off checks for Databricks Hosted, and MCP web search last so the desktop
+policy it applies cannot color another check's evidence. The hosted GPT and OSS sources
+keep their file-read-only coverage, mirroring the Windows job's per-source legs, and
+each source keeps its own blocking time budget and job ceiling. The skill task's account
+directory stays on
 the same runner; every check is its own step, so one failure does not hide the others,
 each check keeps its own evidence under the leg's single artifact, and each source
 retains its blocking time budget. Contract coverage in
