@@ -159,7 +159,7 @@ export const routedModels = {
   model(agentId?: string) {
     const child = agentId ? children.get(agentId) : undefined
     const resolved = child?.spawned?.model
-    return child && resolved && launchedSelected(child.model, resolved, child.exactLaunch)
+    return child && resolved && canonicalModel(resolved) === canonicalModel(child.model)
       ? resolved : child?.model
   },
   reset() { children.clear() },
@@ -419,7 +419,7 @@ async function routeCall($: any, e: any): Promise<void> {
         model: route.model,
         rationale: route.rationale,
         seconds,
-        ...(route.exact_launch_match === true ? { exactLaunch: true as const } : {}),
+        ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
       })
     }
     $.ui.invalidate('ui.render')

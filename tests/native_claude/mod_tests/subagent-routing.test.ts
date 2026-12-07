@@ -306,38 +306,42 @@ test('routing changes the matching spawn model while preserving the task and its
   expect(logs).toEqual(['Could not persist the subagent display label; native labels remain where unavailable.']);
 });
 
-const opus = 'catalog.schema.claude-opus-5-5';
-// The exact-match route runs first, so a later route without it shows its state does not leak.
-for (const [selected, launched, exact, warns] of [
-  // A literal [1m] service beside the bare one: the bare launch reached the other service.
-  [`${opus}[1m]`, opus, true, true],
-  ['main.default.claude-sonnet-4.5[1m]', 'main.default.claude-sonnet-4.5', true, true],
-  [`${opus}[1m]`, opus, false, false],
-  [opus, `${opus}[1m]`, false, true],
-] as const) {
-  test(`a catalog launch of ${launched} for ${selected}${exact ? ' beside its bare twin' : ''} ${
-    warns ? 'differs' : 'matches'}`, async ($, on) => {
-    on('session.id', () => ({ value: 'session-1' }));
-    on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: selected, rationale: 'Selected for the task', ...(exact ? { exact_launch_match: true } : {}),
-    }) } }));
-    on('tool.call', () => ({ result: 'ok' }));
-    on('agent.spawn', () => ({ model: launched, agentId: 'child-1m' }));
-    on('fs.write', () => ({ value: undefined }));
-    on('ui.render', ($, e) => ({ type: 'Text', props: {}, children: [e.props.tool] }));
-    await $.tool.call({ tool: 'Agent', tool_use_id: 'call-1m', ...originalInput });
-    await (await $.ui.mount(row('call-1m'))).unmount();
+test('a bare catalog launch matches its [1m] selection unless that route requires an exact launch', async ($, on) => {
+  const opus = 'catalog.schema.claude-opus-5-5';
+  // An exact route comes first, so the later cases also show the flag stays on its own route.
+  const cases = [
+    // A literal [1m] service beside the bare one: the bare launch reached the other service.
+    [`${opus}[1m]`, opus, true, true],
+    ['main.default.claude-sonnet-4.5[1m]', 'main.default.claude-sonnet-4.5', true, true],
+    [`${opus}[1m]`, opus, false, false],
+    [opus, `${opus}[1m]`, false, true],
+  ] as const;
+  let index = 0;
+  on('session.id', () => ({ value: 'session-1' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: cases[index][0], rationale: 'Selected for the task',
+    ...(cases[index][2] ? { requires_exact_launch: true } : {}),
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', () => ({ model: cases[index][1], agentId: `child-1m-${index}` }));
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.render', ($, e) => ({ type: 'Text', props: {}, children: [e.props.tool] }));
+  for (index = 0; index < cases.length; index++) {
+    const warns = cases[index][3];
+    const id = `call-1m-${index}`;
+    await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
+    await (await $.ui.mount(row(id))).unmount();
     await $.agent.spawn({
-      tool_use_id: 'call-1m', prompt: originalInput.prompt, description: originalInput.description,
+      tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
       subagentType: originalInput.subagent_type, parentModel: 'parent', provider: { plugin: 'engine', tier: 'core' },
       background: true, fork: false, permissionMode: 'default', cwd: '/workspace',
     });
-    const card = await $.ui.mount(row('call-1m'));
+    const card = await $.ui.mount(row(id));
     expect(Boolean(await card.find({ type: 'Text', text: /^Launched Model: / }))).toBe(!warns);
     expect(Boolean(await card.find({ type: 'Text', text: /\(differs from the selected model\)$/ }))).toBe(warns);
     await card.unmount();
-  });
-}
+  }
+});
 
 test('a restored label keeps only a true exact-launch verdict', () => {
   const saved = { session_id: 's', agent_id: 'a', name: 'n', description: 'd', animal: 'Otter', title: 't',

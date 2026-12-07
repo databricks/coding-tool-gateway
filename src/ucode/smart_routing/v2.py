@@ -971,7 +971,7 @@ def route_claude_subagent(
     # Claude Code drops a trailing [1m] as a context tag, so a literal `<name>[1m]` offered
     # beside `<name>` launches as `<name>`; the mod then reports that launch as differing.
     if selected.endswith("[1m]") and selected.removesuffix("[1m]") in offered:
-        output["exact_launch_match"] = True
+        output["requires_exact_launch"] = True
     return output
 
 

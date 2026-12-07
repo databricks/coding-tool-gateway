@@ -704,7 +704,7 @@ def test_literal_1m_selection_beside_its_bare_twin_requires_an_exact_launch(
     )
 
     assert result["model"] == selected
-    assert result.get("exact_launch_match", False) is exact
+    assert result.get("requires_exact_launch", False) is exact
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
