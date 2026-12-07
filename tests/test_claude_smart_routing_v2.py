@@ -2851,7 +2851,8 @@ class TestV2HeadlessClaude:
             assert "argv" not in launched
             assert argv[argv.index("--model") + 1] == "system.ai.claude-sonnet-5[1m]"
             assert delivery.call_args.kwargs["stdin_prompt"] == b"fix the parser\n"
-            assert delivery.call_args.kwargs["session_path"].name == "env.json"
+            session_path = delivery.call_args.kwargs["session_path"]
+            assert session_path.name == "env.json" and session_path.is_relative_to(tmp_path)
         else:
             delivery.assert_not_called()
             assert launched["stdin_bytes"] == b"fix the parser\n"

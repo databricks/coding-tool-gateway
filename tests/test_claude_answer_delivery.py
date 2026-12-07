@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -684,6 +685,36 @@ def test_sigint_during_a_held_event_keeps_the_interrupt_status(tmp_path, monkeyp
         signal.signal(signal.SIGINT, previous)
     assert rc == 130
     assert not (tmp_path / output.CAPABILITY_FILE).exists()
+
+
+class _ClosingPipe:
+    """Stdin stand-in whose close fails the way a pipe to an exited child does."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def write(self, data):
+        return len(data)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [BrokenPipeError(), OSError(errno.EINVAL, "closed pipe")],
+    ids=["broken-pipe", "einval"],
+)
+def test_stdin_writer_ignores_closed_pipe_errors_on_flush(error):
+    output._write_stdin(_ClosingPipe(error), b"prompt")
+
+
+def test_stdin_writer_surfaces_other_os_errors():
+    with pytest.raises(OSError):
+        output._write_stdin(_ClosingPipe(OSError(errno.EIO, "io")), b"prompt")
 
 
 def _raise_timeout(signum, frame):
