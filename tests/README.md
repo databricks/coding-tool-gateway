@@ -716,15 +716,9 @@ missing tool results, and a follow-up set with no real resume or with more than 
 resumed child. Run it with
 Claude 2.1.314+; description-only component checks do not prove continuation.
 
-CUJ7's `test_ug_claude_gemini_messages_completes_file_task` configures Claude Code
-through the public CLI, opens its native picker, and requires `system.ai.gemini-*`
-in its discovery cache and a numbered native picker row. It selects the first
-visible canonical Gemini ID alphabetically and runs a print-mode file task. Success requires the hidden answer, a matched
-successful native Read/result, selected-model output tokens, paired Messages HTTP
-200 responses, and no routing. Discovery, selection, native records, and HTTP
-protocol/timing artifacts are retained, including on failure. CUJ3's unsupported
-`ug_e2e.models.gemini_flash` remains excluded. Collection and offline checks do
-not establish a live pass.
+CUJ7 covers Claude Code discovery, a visible Gemini picker row, and a completed
+Messages file task. See the [Gemini Messages journey](e2e_cuj/README.md#gemini-messages-in-cuj7)
+for its evidence requirements and fixture boundary.
 
 CUJ3 expects GPT Luna in both agents' catalogs and pickers, including Claude's gateway alias,
 and covers an explicit Claude headless task on that model.

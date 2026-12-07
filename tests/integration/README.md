@@ -623,15 +623,9 @@ offline cases reject any other prompt changes and retain exact Codex matching.
 Offline CUJ cases also cover Codex delegated-turn completion and task-request matching;
 see `../e2e_cuj/README.md` for the evidence requirements.
 
-CUJ7's `test_ug_claude_gemini_messages_completes_file_task` configures Claude Code
-through the public CLI, opens its native picker, and requires `system.ai.gemini-*`
-in its discovery cache and a numbered native picker row. It selects the first
-visible canonical Gemini ID alphabetically and runs a print-mode file task. Success requires the hidden answer, a matched
-successful native Read/result, selected-model output tokens, paired Messages HTTP
-200 responses, and no routing. Discovery, selection, native records, and HTTP
-protocol/timing artifacts are retained, including on failure. CUJ3's unsupported
-`ug_e2e.models.gemini_flash` remains excluded. Collection and offline checks do
-not establish a live pass.
+CUJ7 covers Claude Code discovery, a visible Gemini picker row, and a completed
+Messages file task. See the [Gemini Messages journey](../e2e_cuj/README.md#gemini-messages-in-cuj7)
+for its evidence requirements and fixture boundary.
 
 The [catalog discovery journey](../e2e_cuj/README.md) uses the CUJ3 workspace to check
 agent-compatible pickers (including GPT Luna for both agents), schema exclusions, configured

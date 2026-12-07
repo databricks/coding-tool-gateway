@@ -415,24 +415,26 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         evidence = SessionEvidence(session.home, CLAUDE)
         checkpoint = request_recorder.checkpoint()
         request_recorder.prepare_launch()
-        result = session.run(
-            CLAUDE,
-            "--",
-            "-p",
-            task.prompt,
-            "--output-format",
-            "json",
-            "--allowedTools",
-            "Read",
-            "--model",
-            native_model,
-            timeout=240,
-        )
+        try:
+            result = session.run(
+                CLAUDE,
+                "--",
+                "-p",
+                task.prompt,
+                "--output-format",
+                "json",
+                "--allowedTools",
+                "Read",
+                "--model",
+                native_model,
+                timeout=240,
+            )
+        finally:
+            sessions = agent_sessions(session, CLAUDE)
+            session.record("gemini-messages-native.json", sessions)
         task.assert_headless_answer(CLAUDE, result)
         assert evidence.completed(task), "No completed native turn matched the Gemini file task"
         assert_claude_headless_model(result, native_model)
-        sessions = agent_sessions(session, CLAUDE)
-        session.record("gemini-messages-native.json", sessions)
         reads = parent_tool_calls(sessions, {"Read"})
         file_reads = {
             call_id
