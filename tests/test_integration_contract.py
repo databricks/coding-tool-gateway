@@ -2952,7 +2952,13 @@ def test_cowork_ci_permissions_and_required_gate(job_name):
         "github.event.pull_request.head.repo.full_name == github.repository) }}"
     )
     assert "id-token:" not in job
-    assert "continue-on-error:" not in job
+    # The lane stays required: the job itself is never softened, and only the
+    # quarantine flags may keep one quarantined assert step from failing it
+    # (docs/flaky-test-quarantine.md).
+    assert not re.search(r"(?m)^    continue-on-error:", job)
+    softened = re.findall(r"(?m)^        continue-on-error: (.+)$", job)
+    assert softened
+    assert all(s.startswith("${{ steps.quarantine.outputs.") for s in softened)
     needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
     assert needs is not None
     assert job_name in {name.strip() for name in needs.group(1).split(",")}
@@ -3029,6 +3035,55 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in revoke
     # configure selects the MCP service for Desktop's connectors.
     assert "      UG_COWORK_MCP: true\n" in job
+
+
+@pytest.mark.parametrize(
+    ("job_name", "ids"),
+    [
+        (
+            "cowork-inference-windows",
+            [
+                "inference=cowork::windows::${{ matrix.source.id }}::inference",
+                "file=cowork::windows::${{ matrix.source.id }}::file",
+                "skill=cowork::windows::${{ matrix.source.id }}::skill",
+                "mcp=cowork::windows::${{ matrix.source.id }}::mcp",
+                "routing=cowork::windows::${{ matrix.source.id }}::routing",
+            ],
+        ),
+        (
+            "cowork-inference-macos",
+            ["quarantined=cowork::macos::${{ matrix.source.id }}::${{ matrix.check }}"],
+        ),
+        (
+            "cowork-inference-staging",
+            ["quarantined=cowork::staging::anthropic::${{ matrix.check.id }}"],
+        ),
+    ],
+)
+def test_cowork_lanes_quarantine_only_their_assert_steps(job_name, ids):
+    """The Cowork lanes are UI automation, not pytest, so the plugin cannot skip them:
+    the check step maps their cowork:: ids onto flags that soften exactly the assert
+    steps, never the setup, cleanup or evidence steps
+    (docs/flaky-test-quarantine.md)."""
+    job = _integration_jobs()[job_name]
+    for pair in ids:
+        assert pair in job, pair
+    # The first Cowork job defines the shared step; the others reference it.
+    check = re.search(r"(?m)^      - [&*]cowork-quarantine-check$", job)
+    assert check is not None, job_name
+    assert job.index("- *quarantine-download\n") < check.start(), job_name
+    first_assert = re.search(r"(?m)^      - name: (?:Configure and assert|Assert) Cowork", job)
+    assert first_assert is not None, job_name
+    assert check.end() < first_assert.start(), job_name
+    softened = re.findall(
+        r"(?m)^        continue-on-error: \$\{\{ steps\.quarantine\.outputs\.", job
+    )
+    assert len(softened) == len(
+        re.findall(r"(?m)^      - name: (?:Configure and assert|Assert) Cowork", job)
+    ), job_name
+    for step in re.split(r"(?m)^      - ", job)[1:]:
+        if re.search(r"(?m)^        continue-on-error: \$\{\{ steps\.quarantine\.outputs\.", step):
+            assert re.match(r"name: (?:Configure and assert|Assert) Cowork", step.split("\n", 1)[0])
 
 
 def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners():
@@ -4460,6 +4515,13 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     inference = job.index("      - name: Configure and assert Cowork inference")
     assert cli_restore < cli_install < cli_save < inference
     assert runtime_restore < runtime_install < runtime_save < checkout_install < inference
+    checkout_step = job.split("      - name: Install UG checkout\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert (
+        "COWORK_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-cache.outputs.cache-hit }}"
+        in checkout_step
+    )
     for name in ("Restore pinned Claude CLI", "Restore desktop runtime dependencies"):
         step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
         assert "inputs.ref == ''" in step
@@ -4520,7 +4582,19 @@ def test_macos_cowork_setup_reuses_exact_trusted_caches():
     assert "steps.cowork-runtime-cache.outputs.cache-matched-key != ''" in job
     assert "steps.cowork-runtime-legacy-cache.outputs.cache-matched-key != ''" in job
     assert job.index("Restore verified Claude app") < job.index("Discard partial Claude app")
-    assert job.index("Discard partial Claude app") < job.index("Cache the pinned Claude app")
+    assert job.index("Discard partial Claude app") < job.index("Restore pinned Claude archive")
+    archive_restore = job.split("      - name: Restore pinned Claude archive\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "actions/cache/restore@" in archive_restore
+    archive_save = job.split("      - name: Save pinned Claude archive\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "actions/cache/save@" in archive_save
+    assert "github.event_name == 'schedule'" in archive_save
+    assert "github.ref == 'refs/heads/main'" in archive_save
+    assert "inputs.ref == ''" in archive_save
+    assert job.index("Install and verify Claude Desktop") < job.index("Save pinned Claude archive")
     assert "steps.cowork-app-cache.outputs.cache-matched-key != ''" in job
     assert "steps.cowork-app-cache.outputs.cache-hit != 'true'" in job
     assert job.index("Install and verify Claude Desktop") < job.index("Save verified Claude app")
@@ -4537,6 +4611,32 @@ def test_macos_cowork_setup_reuses_exact_trusted_caches():
     ).read_text()
     assert "--require-hashes" in dependencies
     assert "pip install --disable-pip-version-check uv==0.13.5" not in dependencies
+
+
+def test_macos_cowork_reinstalls_an_unverifiable_app_cache():
+    installer = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-desktop.sh"
+    ).read_text()
+    cache_branch, rest = installer.split('if [ "${COWORK_VERIFIED_APP_CACHE_HIT:-}"', 1)[1].split(
+        "\nelse\n", 1
+    )
+    assert "&&" in cache_branch
+    assert (
+        "/usr/bin/codesign --verify --deep --strict /Applications/Claude.app; then" in cache_branch
+    )
+    reinstall, verify = rest.split("\nfi\n", 1)
+    assert (
+        reinstall.index("shasum -a 256 --check")
+        < reinstall.index("rm -rf /Applications/Claude.app")
+        < reinstall.index("/usr/bin/ditto -x -k")
+    )
+    for check in (
+        "/usr/bin/codesign --verify --deep --strict",
+        "TeamIdentifier=Q6L2SF6YDW",
+        "/usr/sbin/spctl --assess",
+        'test "$(cat "$evidence/version.txt")" = 4.23118.0',
+    ):
+        assert check in verify
 
 
 @pytest.mark.parametrize(
@@ -4765,7 +4865,8 @@ def test_unit_timing_audit_detects_materially_stale_weights():
     assert stale_file_weights(recorded, measured) == {"tests/test_stale.py": (90, 135)}
 
 
-def test_unit_test_times_rejects_materially_stale_weights(tmp_path):
+def test_unit_test_times_warns_on_materially_stale_weights(tmp_path):
+    """Case-count drift only skews shard balancing, so it warns without failing the job."""
     from tests import shard
 
     files = shard.test_files()
@@ -4779,6 +4880,8 @@ def test_unit_test_times_rejects_materially_stale_weights(tmp_path):
             tmp_path / "shards", system, first_file_cases=cases, first_file_collected=count
         )
     result, output = _audit_unit_shards(tmp_path)
-    assert result.returncode != 0
-    assert f"{files[0]}: recorded" in result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "::warning::Unit test weights are stale" in result.stdout
+    assert f"{files[0]}: recorded" in result.stdout
+    assert f"measured {count}" in result.stdout
     assert output.is_file()
