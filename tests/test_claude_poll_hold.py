@@ -513,6 +513,23 @@ def test_paging_through_a_running_task_is_not_held(tmp_path):
     )
 
 
+def test_routing_gate_does_not_load_the_cli_routing_module(tmp_path):
+    # Every matched poll pays the gate's imports, so it must stay off v2's import chain.
+    script = (
+        "import sys\n"
+        "from ucode.smart_routing import claude_poll_hold as hold\n"
+        "hold._routing_enabled(strict=False)\n"
+        "print('ucode.smart_routing.v2' in sys.modules)\n"
+    )
+    env = {**os.environ, "UCODE_SESSION_ENV_FILE": str(tmp_path / "env.json")}
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, env=env, timeout=60
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False"
+
+
 def test_hold_ceiling_ends_the_hold_when_the_clock_steps_backwards(tmp_path):
     path = _task_file(tmp_path)
     state_path = tmp_path / "env.poll-holds.json"
@@ -538,7 +555,10 @@ def test_hold_ceiling_ends_the_hold_when_the_clock_steps_backwards(tmp_path):
 
 def test_marker_at_the_start_of_a_long_outputs_tail_is_still_task_output(tmp_path):
     # Only the file's own start begins a line; the tail window of a longer output does not.
-    path = _task_file(tmp_path, content="x" * 300 + "[exited with code 0]\n")
+    marker = "[exited with code 0]"
+    tail = marker + " " * (hold._TASK_DONE_BYTES - len(marker) - 1) + "\n"
+    path = _task_file(tmp_path, content="x" * 100 + tail)
+    assert path.read_bytes()[-hold._TASK_DONE_BYTES :].startswith(marker.encode())
 
     assert not hold._task_done(path)
 
@@ -673,7 +693,6 @@ def test_task_entries_are_capped_at_the_most_recent_reads(tmp_path):
     ]
 
     for path in paths:
-        # Each file's first poll records a release; the second would hold, so use no hold.
         hold.decide(_payload(path), now=clock.now, sleep=clock.sleep, state_path=state_path)
 
     tasks = _read_state(state_path)["tasks"]
@@ -872,31 +891,12 @@ def test_marker_text_in_a_running_output_is_still_denied_when_exhausted(tmp_path
     # The output is still running, so the exhausted backstop waits and denies.
     assert output == hold.deny_output(hold.DENY_REASON)
     assert clock.slept >= hold.MAX_HOLD_SECONDS
-
-
-@pytest.mark.parametrize("content", RUNNING_WITH_MARKER_TEXT)
-def test_marker_text_in_a_running_output_keeps_the_backstop_counters(tmp_path, content):
-    path = _task_file(tmp_path, content=content)
-    state_path = tmp_path / "env.poll-holds.json"
-    _seed_state(
-        state_path,
-        agents={
-            f"{SESSION_ID}/{AGENT_ID}": {
-                "last_read": BENCH1_READ,
-                "identical": hold.IDENTICAL_DENY_THRESHOLD,
-                "poll_turns": 0,
-            }
-        },
-    )
-
+    # A read of it is recorded as an ordinary read, so the counters stay in place.
     hold.record(
         _payload(path, hook_event_name="PostToolUse", tool_response={"stdout": "build step 1"}),
         state_path=state_path,
     )
-
-    # A running task's read is recorded as an ordinary read, not as a finished one.
-    agents = _read_state(state_path)["agents"]
-    assert f"{SESSION_ID}/{AGENT_ID}" in agents
+    assert f"{SESSION_ID}/{AGENT_ID}" in _read_state(state_path)["agents"]
 
 
 @pytest.mark.parametrize("output_text", ["build finished\n\n", ""], ids=["output", "no-output"])

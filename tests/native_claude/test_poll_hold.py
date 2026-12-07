@@ -119,6 +119,7 @@ def _settled_state_text(state_path: Path) -> str:
     The recorder runs asynchronously, so the session can return before it writes the
     finished read's reset.
     """
+    assert state_path.exists(), "the poll hooks never wrote their state"
     deadline = time.monotonic() + 30
     text = state_path.read_text(encoding="utf-8")
     while json.loads(text)["agents"] and time.monotonic() < deadline:

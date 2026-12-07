@@ -54,9 +54,8 @@ DENY_REASON_UNCHANGED_OUTPUT = (
 
 # The harness ends a task's output with "[killed]" for a stopped task, or with
 # "[exited with code N]" where N is "unknown" when no exit code is recorded.
-# The trailer is the output's final line: the harness writes it after a newline, or
-# as the whole file when the task printed nothing, and nothing but whitespace
-# follows. Text that merely contains a marker is task output.
+# Only a final-line trailer marks completion, including a trailer that is the whole
+# file because the task printed nothing; marker text elsewhere is task output.
 _TASK_DONE_MARKER = re.compile(rb"\n\[(?:killed|exited with code (?:-?\d+|unknown))\]\s*\Z")
 _TASK_DONE_BYTES = 256
 _READ_COMMANDS = frozenset({"cat", "head", "tail", "wc"})
@@ -312,9 +311,11 @@ def _routing_enabled(*, strict: bool) -> bool:
     stand, so routing counts as on. A strict read raises on unreadable controls,
     which releases a hold; a lenient read falls back to the process environment.
     """
+    # The flag check comes from config, not v2: v2's import chain costs most of a
+    # second, which every matched poll would pay.
     from ucode.constants import AGENT_CLAUDE
+    from ucode.smart_routing.config import smart_routing_enabled
     from ucode.smart_routing.session_env import effective_environment, session_env_path
-    from ucode.smart_routing.v2 import smart_routing_enabled
 
     try:
         session_env_path()
