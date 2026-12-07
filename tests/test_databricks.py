@@ -348,6 +348,78 @@ class TestBuildSkillsMcpUrl:
         )
 
 
+class TestFetchAnthropicGatewayModels:
+    def test_stops_before_accepting_an_unbounded_catalog(self, monkeypatch):
+        pages = iter(range(101))
+
+        def fetch(*args, **kwargs):
+            cursor = str(next(pages))
+            return {"data": [{"id": cursor}], "has_more": True, "last_id": cursor}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fetch)
+        models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+        assert models is None
+        assert "100 pages" in reason
+
+    def test_preserves_metadata_and_scope_across_pages(self, monkeypatch):
+        first = {"id": "claude/first", "display_name": "First", "description": "Model"}
+        second = {"id": "claude-second"}
+        requests = []
+        pages = iter(
+            [
+                {"data": [first], "has_more": True, "last_id": first["id"]},
+                {"data": [second], "has_more": False},
+            ]
+        )
+
+        def fetch(url, token, **kwargs):
+            requests.append((url, token, kwargs))
+            return next(pages), None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fetch)
+        headers = {"Databricks-Model-Provider-Service": "main.default.mps"}
+        assert db_mod.fetch_anthropic_gateway_models(WS, "token", headers=headers) == (
+            [first, second],
+            None,
+        )
+        assert [request[0] for request in requests] == [
+            f"{WS}/ai-gateway/anthropic/v1/models?limit=1000",
+            f"{WS}/ai-gateway/anthropic/v1/models?limit=1000&after_id=claude%2Ffirst",
+        ]
+        assert all(
+            request[1] == "token"
+            and request[2]["headers"] == headers
+            and request[2]["max_retries"] == 0
+            and 0 < request[2]["timeout"] <= 2
+            for request in requests
+        )
+
+    def test_skips_malformed_entries_without_rejecting_the_catalog(self, monkeypatch):
+        valid = {"id": "claude-valid", "display_name": "Valid"}
+        payload = {"data": [valid, {"id": ""}, {"id": None}, {"name": "no id"}, "claude-bare"]}
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda *args, **kwargs: (payload, None))
+        assert db_mod.fetch_anthropic_gateway_models(WS, "token", headers={}) == ([valid], None)
+
+    @pytest.mark.parametrize(
+        "responses",
+        [
+            [({"data": []}, None)],
+            [({"data": [{"id": ""}]}, None)],
+            [({"data": [{"id": "claude"}], "has_more": True, "last_id": "claude"}, None)] * 2,
+            [
+                ({"data": [{"id": "claude"}], "has_more": True, "last_id": "claude"}, None),
+                (None, "HTTP 403"),
+            ],
+        ],
+    )
+    def test_rejects_failed_or_invalid_catalog(self, monkeypatch, responses):
+        pages = iter(responses)
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda *args, **kwargs: next(pages))
+        models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+        assert models is None
+        assert reason
+
+
 class TestDiscoverClaudeModels:
     def test_preserves_explicit_origin(self, monkeypatch):
         captured = {}
@@ -7742,6 +7814,85 @@ class TestModelServicesNeedSubscriptionRelay:
         assert lookup("https://ws", "tok", f"{name}.claude-haiku-5-5") is db_mod.RelayLookup.RELAYED
         assert lookup("https://ws", "tok", name) is db_mod.RelayLookup.NOT_RELAYED
 
+    def test_codex_and_claude_relay_caches_are_independent(self, monkeypatch):
+        self._patch(
+            monkeypatch,
+            {
+                "main.default.gpt": self._service(
+                    "main.default.gpt", self._external("main.default.chatgpt")
+                )
+            },
+            {"main.default.chatgpt"},
+            openai=frozenset({"main.default.chatgpt"}),
+        )
+        assert not db_mod.model_services_need_subscription_relay(
+            "https://ws", "tok", ["main.default.gpt"]
+        )
+
+        assert (
+            db_mod.codex_model_service_relay_lookup(
+                "https://ws",
+                "tok",
+                "main.default.gpt",
+                use_cache=True,
+            )
+            is db_mod.RelayLookup.RELAYED
+        )
+
+    @pytest.mark.parametrize("budget", [False, True])
+    def test_codex_seat_only_in_fallback(self, monkeypatch, budget):
+        service = self._service("main.default.gpt", self._hosted("system.ai.gpt"))
+        fallback = self._external("main.default.chatgpt")
+        routing = service["config"]["routing"]
+        if budget:
+            routing["budget_fallbacks"] = [{"destination": fallback}]
+        else:
+            routing["fallback"] = {"destinations": [fallback]}
+        self._patch(
+            monkeypatch,
+            {"main.default.gpt": service},
+            {"main.default.chatgpt"},
+            openai=frozenset({"main.default.chatgpt"}),
+        )
+        assert (
+            db_mod.codex_model_service_relay_lookup(
+                "https://ws",
+                "tok",
+                "main.default.gpt",
+                use_cache=True,
+            )
+            is db_mod.RelayLookup.RELAYED
+        )
+
+    def test_codex_refreshes_relay_detection_on_expiry_or_configure(self, monkeypatch):
+        from ucode.agents import codex
+
+        monkeypatch.setattr(codex, "_launch_token", lambda *_: "tok")
+        name = "main.default.gpt"
+        provider = "main.default.chatgpt"
+        relayed = set()
+        services = {name: self._service(name, self._external(provider))}
+        calls = self._patch(monkeypatch, services, relayed, openai=frozenset({provider}))
+        now = 1000.0
+        monkeypatch.setattr(db_mod.time, "time", lambda: now)
+        monkeypatch.setattr(db_mod.time, "monotonic", lambda: now)
+        state = {"workspace": "https://ws"}
+
+        def discover(configuring):
+            return codex.relay_model_services(state, [name], configuring=configuring)
+
+        assert discover(False) == []
+        relayed.add(provider)
+        now += 24 * 60 * 60 - 1
+        assert discover(False) == []
+        assert len(calls) == 1
+        now += 1
+        assert discover(False) == [name]
+        assert len(calls) == 2
+        relayed.clear()
+        assert discover(True) == []
+        assert len(calls) == 3
+
 
 def test_model_service_backing_model_reads_the_first_live_foundation_model():
     from ucode.databricks import model_service_backing_model
@@ -8273,3 +8424,32 @@ class TestWindowsUgExe:
         assert db_mod.windows_ug_exe(r"C:\tools\ug.cmd", r"C:\uv\bin\UG.EXE") == r"C:\uv\bin\UG.EXE"
         assert db_mod.windows_ug_exe("ug", r"C:\tools\ug.cmd") is None
         assert db_mod.windows_ug_exe("ug", None) is None
+
+
+def test_gateway_catalog_refresh_is_bounded_when_request_stalls(monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(db_mod, "_http_get_json", lambda *args, **kwargs: (release.wait(10), None))
+    started = time.monotonic()
+    try:
+        models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+        assert models is None
+        assert reason
+        assert time.monotonic() - started < 3
+    finally:
+        release.set()
+
+
+def test_gateway_catalog_refresh_has_its_own_duration_metric(monkeypatch, metrics_recorder):
+    monkeypatch.setattr(
+        db_mod, "_http_get_json", lambda *args, **kwargs: ({"data": [{"id": "a"}]}, None)
+    )
+    db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+    assert metric_observations(metrics_recorder, "claude_gateway_catalog_refresh_duration_ms")
+    assert not metric_observations(metrics_recorder, metrics.MODEL_SERVICE_DISCOVERY_DURATION_MS)
+
+
+def test_gateway_catalog_invalid_utf8_returns_failure(monkeypatch):
+    monkeypatch.setattr(db_mod, "_http_get_bytes", lambda *args, **kwargs: (b"\xff", None))
+    models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+    assert models is None
+    assert reason and "UTF-8" in reason

@@ -66,6 +66,13 @@ uv run pytest -c tests/e2e_cuj/pytest.ini --confcutdir=tests/e2e_cuj \
 
 ## Model sources in CUJ9
 
+During the Bedrock Runtime cutover, CUJ2 and CUJ9 accept either the existing Anthropic
+provider and its Haiku target or the Bedrock Runtime provider and its Haiku target. Each
+workspace's published configuration selects the pair; Claude and Copilot must agree.
+CUJ7 always uses Bedrock Runtime. After the test change merges, update the CUJ2 and CUJ9
+published configurations and retain the old provider for several days for rollback. Remove
+the temporary Anthropic compatibility path after the rollback window.
+
 `test_cuj9_model_sources.py` uses
 `https://dbc-93fdd3cb-4b13.cloud.databricks.com`, workspace `7474659962444308`.
 Its 14 cases cover native discovery and default inference for Claude Code, Codex,
@@ -79,9 +86,9 @@ Re-enable it once that route is fixed (AIGTWY-5588).
 
 | Agent | Explicit MPS deep link | Explicit model service | Wildcard |
 | --- | --- | --- | --- |
-| Claude Code | `ug_e2e.providers.anthropic.claude-haiku-5-5` | `ug_e2e.models.claude_sonnet` | `ug_e2e.other_models.*` includes both aliases |
+| Claude Code | `ug_e2e.providers.bedrock_runtime.us.anthropic.claude-haiku-5-5` | `ug_e2e.models.claude_sonnet` | `ug_e2e.other_models.*` includes both aliases |
 | Codex | `ug_e2e.providers.openai.gpt-6-luna` | `ug_e2e.models.gpt_luna` | `ug_e2e.other_models.*` includes only `codex_decoy` |
-| Copilot CLI | `ug_e2e.providers.anthropic.claude-haiku-5-5` | `system.ai.gpt-6-luna` (hosted) | `ug_e2e.providers.openai.*` adds the qualified GPT model |
+| Copilot CLI | `ug_e2e.providers.bedrock_runtime.us.anthropic.claude-haiku-5-5` | `system.ai.gpt-6-luna` (hosted) | `ug_e2e.providers.openai.*` adds the qualified GPT model |
 
 Each source contributes distinct models, so wildcard expansion cannot hide a
 missing explicit source. Claude and Codex default to their custom model services;
@@ -105,6 +112,8 @@ for all three agents, and Copilot VS Code integration is off. The suite reads an
 validates this live configuration; it does not load a local configuration artifact.
 The CUJ service principal needs access to the workspace and named services.
 Tests never change the published configuration, services, or grants.
+Claude discovery requires the exact source-model picker inventory with no Auto row
+under the managed default preset.
 
 Direct API probes on 2026-11-16 verified inference with the Anthropic catalog's
 `anthropic-aigw-e6dfbcac-ug_e2e.other_models.codex_decoy` alias when the request
@@ -134,8 +143,8 @@ published CodingAgentConfig without `UCODE_MANAGED_CONFIG_STUB`. They enable thi
 before their existing installed `ug configure`, then compare the entire profile and metadata
 JSON with the expected structure and values. This includes model labels, helper arguments and
 refresh settings, headers, discovery settings, and CUJ1's OTLP fields. The profile uses either
-the published Databricks-hosted Claude models or the Anthropic provider service and selected model.
-CUJ2 requires `Claude Haiku 5.5` for its `claude-haiku-5-5` Anthropic target, including when discovery
+the published Databricks-hosted Claude models or the Bedrock provider service and selected model.
+CUJ2 requires `Claude Haiku 5.5` for its `us.anthropic.claude-haiku-5-5` target, including when discovery
 echoes that target ID as the display name. Actual and expected profile JSON are retained in
 `desktop-profile.json` for failures.
 Both also require the personal profile's bytes to survive and metadata to retain its entry.
@@ -153,8 +162,8 @@ native parent turn matching that prompt, a nonempty answer, the expected provide
 its paired HTTP 200 response. Random request IDs correlate traffic without requiring models
 to repeat them. File, skill, MCP and subagent tasks keep their expected-value assertions.
 
-CUJ2's Copilot CLI entry uses the Anthropic MPS, `ug_e2e.providers.anthropic`, with VS Code
-integration on. Its headless file task, with no `--model`, must start on `claude-haiku-5-5`,
+CUJ2's Copilot CLI entry uses the Bedrock Runtime MPS, `ug_e2e.providers.bedrock_runtime`, with VS Code
+integration on. Its headless file task, with no `--model`, must start on `us.anthropic.claude-haiku-5-5`,
 send the provider header on every Messages request that carries the task, and get a non-empty
 HTTP 200 for each.
 
@@ -307,7 +316,7 @@ HTTP evidence and no router request. It never seeds Auto aliases in shared setti
 
 CUJ7 includes independent Claude and Codex saved-provider smart-routing journeys. Its existing
 before/after checks require no published CodingAgentConfig. Each journey configures its agent
-with the shared Anthropic or OpenAI provider, then launches the real TUI with only
+with the shared Bedrock Runtime or OpenAI provider, then launches the real TUI with only
 `--enable-smart-routing`. A routed native child reads a hidden local file; both child and parent
 must return its value. Recorded requests require the saved provider header on routing and
 inference, successful paired responses, and a selected offered model applied to the child.

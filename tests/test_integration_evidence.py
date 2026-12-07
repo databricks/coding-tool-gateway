@@ -294,6 +294,28 @@ def test_codex_session_footer_accepts_the_warning_badge(change, shown):
 
 
 @pytest.mark.parametrize(
+    ("footer", "shown"),
+    [
+        ("smart router ON · Auto (system.ai.gpt-6-1-sol) · project with spaces", True),
+        ("gpt-6.1-sol · project with spaces", True),
+        ("smart router ON · Auto (system.ai.gpt-6-1-sol) · other project", False),
+        ("← for agents · ? for shortcuts", False),
+        ("", False),
+    ],
+)
+def test_codex_session_footer_accepts_0_174_input_dividers(footer, shown):
+    screen = (
+        ">_ OpenAI Codex (v0.174.0)\n\n"
+        "────────────────────────────────────────────────────────────\n"
+        "› Ask Codex to do anything\n"
+        "────────────────────────────────────────────────────────────\n"
+        f"  {footer}\n"
+        "  ← for agents · ? for shortcuts                 ⚠ 1 warning · f2 to view"
+    )
+    assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
+
+
+@pytest.mark.parametrize(
     "missing_message",
     ['"SMART_ROUTER_ENV_UNSET"', "'MISSING_SMART_ROUTER_ENV'", '"$(Remove-Item important.txt)"'],
 )
@@ -1607,3 +1629,10 @@ def test_wrong_final_answer_ignores_a_child_session(monkeypatch):
     ]
     monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"child.jsonl": child})
     assert task.wrong_final_answer(None, "codex") is None
+
+
+def test_codex_routing_slugs_follow_the_mapper_contract():
+    offered = ["system.ai.gpt-6-sol", "system.ai.gpt-6-1-sol", "system.ai.gpt-6-luna"]
+    assert codex.routing_native_slugs(offered) == {"gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna"}
+    # Non-GPT gateway models keep their id: ug's mapper leaves them unchanged.
+    assert codex.routing_native_slugs(["system.ai.glm-5-2"]) == {"system.ai.glm-5-2"}
