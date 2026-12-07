@@ -6,7 +6,9 @@ Each artifact holds one shard's JUnit XML and its report from tests/conftest.py:
 owned (slow tests and file chunks) and how many tests each of its files collected. For every OS,
 every unit must be owned exactly once, every test must run in exactly one shard, the tests
 run per file must equal that file's collected count, and both OSes' shards must be present;
-anything else fails this job. The output has tests/unit_test_times.json's shape.
+anything else fails this job. A recorded file whose collected cases have grown by more than
+ten only draws a warning, because stale weights skew shard balancing without hiding a lost
+or repeated test. The output has tests/unit_test_times.json's shape.
 """
 
 import collections
@@ -108,8 +110,11 @@ def main() -> None:
         ).items():
             stale.append(f"{system}: {path}: recorded {previous} cases, measured {count}")
     if stale:
-        raise SystemExit(
-            "::error::Unit test weights are stale; refresh tests/unit_test_times.json "
+        # Stale weights only skew shard balancing; they cannot hide a lost or repeated test,
+        # which the coverage audit above already fails on. Warn instead of blocking every PR
+        # that adds tests, until the refreshed artifact is committed.
+        print(
+            "::warning::Unit test weights are stale; refresh tests/unit_test_times.json "
             "from this run's unit-test-times artifact:\n" + "\n".join(stale)
         )
 
