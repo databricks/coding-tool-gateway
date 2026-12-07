@@ -66,11 +66,13 @@ must belong directly to this session and have completed its latest revision succ
 A `SendMessage` resume invalidates its previous answer. Background answers must match
 their completion notification. Invalid selections fail with a nonzero exit status.
 
-The launcher buffers native stream-json output until exit, then renders the requested
-text, JSON or stream-json format. It rewrites the final root text and result, retaining
-usage, costs, stderr and exit status. Partial events stay raw. The result's
-`ug_answer_delivery` field and session-local `claude-answer-delivery-receipts.json`
-record selection receipts with hashes, without answer bodies.
+The launcher relays native stream-json output as it arrives. It holds back only the latest
+root text message and the result until the session ends, or until later output shows the
+message is not the final answer. Text and JSON output are rendered after the session exits.
+The final root text and result are rewritten, retaining usage, costs, stderr and exit status.
+Partial events stay raw. The result's `ug_answer_delivery` field and session-local
+`claude-answer-delivery-receipts.json` record selection receipts with hashes, without answer
+bodies.
 
 `--input-format stream-json` bypasses delivery and first-prompt routing so native control
 responses and multi-turn input remain live. Interactive Claude and Codex also retain

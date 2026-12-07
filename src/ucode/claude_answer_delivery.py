@@ -7,9 +7,10 @@ import json
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Any
+from typing import IO, Any
 
 from ucode import metrics
 from ucode.config_io import atomic_write_json
@@ -422,12 +423,101 @@ def deliver_events(stdout: str) -> tuple[list[dict], list[dict], bool]:
     return events, [receipt], error is not None
 
 
+def _emit(event: dict) -> None:
+    print(json.dumps(event, ensure_ascii=False), file=sys.__stdout__, flush=True)
+
+
+def _stream_live(stdout: IO[bytes], captured: IO[bytes]) -> int:
+    """Emit events that deliver_events cannot rewrite, and return how many were emitted.
+
+    deliver_events rewrites only the last root text event and the terminal result, so each
+    other event is emitted as it arrives. A root text event waits for the next event: a message
+    without a directive followed by more output is not the final answer. A message with a
+    directive waits until the end. Every raw line is also captured for deliver_events.
+    """
+    emitted = 0
+    held: list[dict] = []
+    held_free = False
+    session_id: str | None = None
+    parsing = True
+    for raw in stdout:
+        captured.write(raw)
+        if not parsing:
+            continue
+        try:
+            lines = raw.decode("utf-8").splitlines()
+        except UnicodeError:
+            parsing = False
+            continue
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                parsing = False
+                break
+            if not isinstance(event, dict) or event.get("type") == "result":
+                parsing = False
+                break
+            if (
+                session_id is None
+                and isinstance(event.get("session_id"), str)
+                and event["session_id"]
+            ):
+                session_id = event["session_id"]
+            if held and held_free:
+                for pending in held:
+                    _emit(pending)
+                emitted += len(held)
+                held = []
+            if held:
+                held.append(event)
+            elif (
+                session_id is not None
+                and _is_root(event, session_id)
+                and (text := _text(event)) is not None
+            ):
+                held, held_free = [event], parse_selection(text) == (None, None)
+            else:
+                _emit(event)
+                emitted += 1
+    return emitted
+
+
+def _write_stdin(pipe: IO[bytes], prompt: bytes) -> None:
+    with pipe:
+        try:
+            pipe.write(prompt)
+        except BrokenPipeError:
+            pass
+
+
+def _relay_live(proc: Any, stdin_prompt: bytes | None, captured: IO[bytes]) -> int:
+    # Writing the prompt on its own thread keeps a large prompt from blocking on a full stdout pipe.
+    writer = None
+    if stdin_prompt is not None:
+        writer = threading.Thread(target=_write_stdin, args=(proc.stdin, stdin_prompt), daemon=True)
+        writer.start()
+    emitted = _stream_live(proc.stdout, captured)
+    proc.stdout.close()
+    if writer is not None:
+        writer.join()
+    proc.wait()
+    return emitted
+
+
 def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> int:
-    """Buffer headless output, validate selection, then render the requested format."""
+    """Validate the selection, then render the requested format.
+
+    Stream-json output is relayed live except for the events deliver_events may still rewrite;
+    text and json output are buffered until the child exits.
+    """
     buffered = not has_streaming_input(argv)
     output_format, verbose = "text", False
     if buffered:
         argv, output_format, verbose = stream_arguments(argv)
+    live = buffered and output_format == "stream-json"
     marker = session_path.parent / CAPABILITY_FILE
     if buffered:
         marker.touch()
@@ -437,10 +527,14 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
             proc = subprocess_cross_os.popen(
                 argv,
                 stdin=subprocess.PIPE if stdin_prompt is not None else None,
-                stdout=captured if buffered else None,
+                stdout=subprocess.PIPE if live else (captured if buffered else None),
             )
+            emitted = 0
             try:
-                proc.communicate(input=stdin_prompt)
+                if live:
+                    emitted = _relay_live(proc, stdin_prompt, captured)
+                else:
+                    proc.communicate(input=stdin_prompt)
             except KeyboardInterrupt:
                 proc.send_signal(signal.SIGINT)
                 proc.wait()
@@ -463,8 +557,8 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
         atomic_write_json(session_path.parent / "claude-answer-delivery-receipts.json", receipts)
         results = [event for event in events if event.get("type") == "result"]
         if output_format == "stream-json":
-            for event in events:
-                print(json.dumps(event, ensure_ascii=False), file=sys.__stdout__, flush=True)
+            for event in events[emitted:]:
+                _emit(event)
         elif output_format == "json":
             print(
                 json.dumps(events if verbose else results[-1], ensure_ascii=False),

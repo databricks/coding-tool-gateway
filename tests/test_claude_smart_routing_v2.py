@@ -2833,6 +2833,26 @@ class TestV2HeadlessClaude:
         assert "router timed out" not in output.out + output.err
         assert "router timed out" in caplog.text
 
+    @pytest.mark.parametrize("orchestrator_enabled", ["0", "1"])
+    def test_answer_delivery_handles_only_orchestrated_print_launches(
+        self, tmp_path, monkeypatch, orchestrator_enabled
+    ):
+        session_file = tmp_path / "env.json"
+        session_file.write_text("{}")
+        monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(session_file))
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", orchestrator_enabled)
+        delivery = Mock(return_value=0)
+        monkeypatch.setattr(v2.claude_answer_delivery, "run", delivery)
+
+        launched, _ = self._launch(monkeypatch, tmp_path, ["-p", "fix the parser"])
+
+        if orchestrator_enabled == "1":
+            delivery.assert_called_once()
+            assert "-p" in delivery.call_args.args[0] and "argv" not in launched
+        else:
+            delivery.assert_not_called()
+            assert launched["argv"][-2:] == ["-p", "fix the parser"]
+
 
 def test_routing_hook_command_keeps_posix_quoting_on_windows(monkeypatch):
     """Claude Code runs hooks through Git Bash on Windows, which strips unquoted backslashes."""
