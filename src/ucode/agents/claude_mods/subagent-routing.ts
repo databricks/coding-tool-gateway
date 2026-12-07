@@ -303,10 +303,8 @@ const grouped = new Set<string>()
 const records = new Map<string, RoutingRecord>()
 // Calls the router has already been asked about, so a failed answer is not asked for again.
 const attempted = new Set<string>()
-// Spawns the router refuses, by tool_use_id, with the agent that made the call. A stream rewrite
-// may route a call before tool.call sees it, so the refusal is kept here rather than returned
-// from routeCall. It lives as long as the call's `attempted` mark, which is what keeps a repeated
-// tool.call refused, until the turn of the agent that made the call ends.
+// Refusals by tool_use_id, so a call the stream rewrite routed is still refused at tool.call;
+// each goes with its `attempted` mark when the calling agent's turn ends.
 const denials = new Map<string, { reason: string; owner: string }>()
 // The reply each batch is drawn above.
 const anchors = new Map<string, string[]>()

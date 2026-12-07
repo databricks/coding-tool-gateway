@@ -3519,6 +3519,18 @@ class TestInstalledSkillYield:
         transcript = _write_lines(skill_session / "t.jsonl", _skill_call(name))
         assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is installed
 
+    def test_a_slash_prompt_that_cannot_be_resolved_fails_open(self, skill_session, monkeypatch):
+        def no_home():
+            raise RuntimeError("could not determine home directory")
+
+        transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
+        monkeypatch.setattr(orchestrator, "_claude_config_dir", no_home)
+        payload = _prompt_payload(transcript, prompt=f"/{_INSTALLED_SKILL}")
+        assert orchestrator._prompt_invokes_installed_skill(payload) is False
+        long_name = _prompt_payload(transcript, prompt="/" + "x" * 5000)
+        monkeypatch.undo()
+        assert orchestrator._prompt_invokes_installed_skill(long_name) is False
+
     def test_plain_plugin_command_does_not_count(self, skill_session):
         transcript = _write_lines(
             skill_session / "t.jsonl", *_slash_command("tools:deploy", skill=False)

@@ -295,10 +295,17 @@ def _installed_skill_by_name(name: object, cwd: str) -> bool:
         return False
 
 
-def _prompt_invokes_installed_skill(prompt: object, cwd: str) -> bool:
+def _prompt_invokes_installed_skill(payload: Mapping[str, Any]) -> bool:
     """Whether a submitted prompt is a slash invocation of an installed skill."""
+    prompt = payload.get("prompt")
     match = _SLASH_PROMPT.match(prompt.lstrip()) if isinstance(prompt, str) else None
-    return match is not None and _installed_skill_by_name(match.group(1), cwd)
+    if match is None:
+        return False
+    try:
+        return _installed_skill_by_name(match.group(1), payload.get("cwd") or os.getcwd())
+    except (OSError, RuntimeError, ValueError):
+        # An unresolvable home, a removed cwd or an overlong name fails open.
+        return False
 
 
 def _activates_installed_skill(entry: object, cwd: str) -> bool:
@@ -547,12 +554,7 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             return None
         if agent == AGENT_CLAUDE and (
             installed_skill_active(payload)
-            or (
-                event == "UserPromptSubmit"
-                and _prompt_invokes_installed_skill(
-                    payload.get("prompt"), payload.get("cwd") or os.getcwd()
-                )
-            )
+            or (event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload))
         ):
             context = INSTALLED_SKILL_CONTEXT
         if agent == AGENT_CLAUDE:
