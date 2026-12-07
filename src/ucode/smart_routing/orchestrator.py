@@ -83,6 +83,8 @@ _SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
 _SKILL_MARKERS = (b'"Skill"', b'"invoked_skills"', b'"invokedSkill"', b"<command-name>/")
 # The user message Claude Code writes for a slash command; invokedSkill metadata is optional.
 _SLASH_COMMAND = re.compile(r"<command-name>/([^<\s]+)</command-name>")
+# A prompt that starts a slash command; the hook sees it before the transcript records it.
+_SLASH_PROMPT = re.compile(r"/([^\s/]+)")
 # Claude Code prefixes a skill's body with this line; a plain command's body lacks it.
 _SKILL_BODY_MARKER = "Base directory for this skill: "
 
@@ -271,6 +273,24 @@ def _installed_skill(name: object, path: object, cwd: str) -> bool:
         return False
     roots = (_claude_config_dir() / "skills", Path(cwd) / ".claude" / "skills")
     return any((root / name / "SKILL.md").is_file() for root in roots)
+
+
+def _prompt_invokes_installed_skill(prompt: object, cwd: str) -> bool:
+    """Whether a submitted prompt is a slash invocation of an installed skill."""
+    match = _SLASH_PROMPT.match(prompt.lstrip()) if isinstance(prompt, str) else None
+    if match is None or not _installed_skill(match.group(1), None, cwd):
+        return False
+    plugin, _, skill = match.group(1).partition(":")
+    if not skill:
+        return True
+    # A plugin command shares the slash form, so only a skill installed in the plugin cache counts.
+    if _SKILL_NAME.fullmatch(plugin) is None or _SKILL_NAME.fullmatch(skill) is None:
+        return False
+    try:
+        cache = _claude_config_dir() / "plugins" / "cache"
+        return any(cache.glob(f"*/{plugin}/*/skills/{skill}/SKILL.md"))
+    except (OSError, RuntimeError):
+        return False
 
 
 def _activates_installed_skill(entry: object, cwd: str) -> bool:
@@ -517,7 +537,15 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         context = active_context(agent)
         if context is None:
             return None
-        if agent == AGENT_CLAUDE and installed_skill_active(payload):
+        if agent == AGENT_CLAUDE and (
+            installed_skill_active(payload)
+            or (
+                event == "UserPromptSubmit"
+                and _prompt_invokes_installed_skill(
+                    payload.get("prompt"), payload.get("cwd") or os.getcwd()
+                )
+            )
+        ):
             context = INSTALLED_SKILL_CONTEXT
         elif agent == AGENT_CLAUDE:
             marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE

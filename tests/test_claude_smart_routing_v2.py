@@ -3483,6 +3483,24 @@ class TestInstalledSkillYield:
         transcript = _write_lines(skill_session / "t.jsonl", *_slash_command(name))
         assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False
 
+    def test_slash_prompt_on_the_same_turn_supersedes(self, skill_session):
+        # UserPromptSubmit fires before the transcript records the command.
+        transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
+        payload = _prompt_payload(transcript, prompt=f"/{_INSTALLED_SKILL} go")
+        assert _context(payload) == orchestrator.INSTALLED_SKILL_CONTEXT
+
+    @pytest.mark.parametrize(
+        ("prompt", "installed"),
+        [("/tools:review now", True), ("/tools:deploy", False), ("/model", False)],
+    )
+    def test_slash_prompt_counts_only_an_installed_skill(self, skill_session, prompt, installed):
+        skill = skill_session / "home" / ".claude" / "plugins" / "cache" / "market" / "tools"
+        (skill / "1.0.0" / "skills" / "review").mkdir(parents=True)
+        (skill / "1.0.0" / "skills" / "review" / "SKILL.md").write_text("# review\n")
+        transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
+        expected = orchestrator.INSTALLED_SKILL_CONTEXT if installed else _todays_context()
+        assert _context(_prompt_payload(transcript, prompt=prompt)) == expected
+
     def test_plain_plugin_command_does_not_count(self, skill_session):
         transcript = _write_lines(
             skill_session / "t.jsonl", *_slash_command("tools:deploy", skill=False)
