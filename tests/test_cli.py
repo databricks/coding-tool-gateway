@@ -3602,6 +3602,23 @@ class TestMcpSubcommands:
         mock_add.assert_called_once_with(location=None, services={"system.ai.github"}, agents=None)
         mock_sync.assert_called_once_with()
 
+    def test_mcp_add_reports_agent_cli_timeout_without_traceback(self, monkeypatch):
+        from ucode.agents import claude as claude_agent
+
+        def hang(args, **kwargs):
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+        monkeypatch.setattr(claude_agent.subprocess, "run", hang)
+        with patch(
+            "ucode.cli.add_mcp_command",
+            side_effect=lambda **_: claude_agent.remove_claude_mcp_server("exa", "local"),
+        ):
+            result = runner.invoke(app, ["mcp", "add", "--names", "system.ai.exa"])
+
+        assert result.exit_code == 1, result.output
+        assert "Timed out removing MCP server 'exa'" in " ".join(result.output.split())
+        assert not isinstance(result.exception, subprocess.TimeoutExpired)
+
     def test_mcp_remove_syncs_claude_cowork(self):
         with (
             patch("ucode.cli.remove_mcp_command") as mock_remove,

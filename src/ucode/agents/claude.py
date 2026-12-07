@@ -1088,6 +1088,8 @@ def add_claude_mcp_server(
             text=True,
             timeout=30,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Timed out adding MCP server '{name}' via claude CLI.") from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
             f"Failed to add MCP server '{name}' via claude CLI: "
@@ -1134,6 +1136,8 @@ def add_claude_http_mcp_server(
             text=True,
             timeout=30,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Timed out adding HTTP MCP server '{name}' via claude CLI.") from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
             f"Failed to add HTTP MCP server '{name}' via claude CLI: "
@@ -1156,6 +1160,10 @@ def remove_claude_mcp_server(name: str, scope: str) -> bool:
             timeout=30,
         )
         return True
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Timed out removing MCP server '{name}' from {scope} scope via claude CLI."
+        ) from exc
     except subprocess.CalledProcessError as exc:
         output = f"{exc.stderr or ''}\n{exc.stdout or ''}"
         if _is_missing_mcp_server_output(output):

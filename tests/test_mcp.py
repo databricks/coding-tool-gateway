@@ -272,6 +272,36 @@ def test_silent_add_mcp_server_failure_reports_the_exit_code(monkeypatch, add):
     assert "code 3" in str(raised.value)
 
 
+_MCP_SERVER_CLI_HELPERS = {
+    **_ADD_MCP_SERVER_HELPERS,
+    "claude-add-json": lambda: claude.add_claude_mcp_server("exa", {"command": "x", "env": {}}),
+    "claude-always-load": lambda: claude.add_claude_mcp_server(
+        "exa", _proxy_argv(), always_load=True
+    ),
+    **{
+        f"claude-remove-{scope}": lambda scope=scope: claude.remove_claude_mcp_server("exa", scope)
+        for scope in mcp.MCP_CLEANUP_SCOPES
+    },
+    "codex-remove": lambda: mcp.remove_codex_mcp_server("exa"),
+    "gemini-remove": lambda: mcp.remove_gemini_mcp_server("exa"),
+}
+
+
+@pytest.mark.parametrize("call", _MCP_SERVER_CLI_HELPERS.values(), ids=_MCP_SERVER_CLI_HELPERS)
+def test_agent_cli_timeout_is_reported_as_an_error(monkeypatch, call):
+    def hang(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    monkeypatch.setattr(mcp.subprocess, "run", hang)
+
+    with pytest.raises(RuntimeError, match="Timed out") as raised:
+        call()
+
+    assert "'exa'" in str(raised.value)
+    assert "mcp-proxy" not in str(raised.value)
+    assert GH_URL not in str(raised.value)
+
+
 def test_long_add_mcp_server_failure_output_is_bounded(monkeypatch):
     def fail(args, **kwargs):
         raise subprocess.CalledProcessError(1, args, output="", stderr="x" * 5000)
