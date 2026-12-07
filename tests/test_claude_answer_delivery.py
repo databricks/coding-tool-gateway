@@ -507,7 +507,7 @@ def test_text_and_json_output_stay_buffered_until_the_child_exits(tmp_path, monk
         assert sink.getvalue() == ""
     finally:
         (tmp_path / "gate").touch()
-    thread.join(30)
+        thread.join(30)
     assert not thread.is_alive()
     assert "exc" not in outcome and outcome["rc"] == 0
     if "text" in flags:
@@ -542,7 +542,7 @@ def test_live_stream_emits_events_before_the_held_root_text_while_child_is_pause
         assert sink.getvalue() == "".join(line + "\n" for line in _lines([_init(), _root_tool()]))
     finally:
         (tmp_path / "gate").touch()
-    thread.join(30)
+        thread.join(30)
     assert not thread.is_alive()
     assert "exc" not in outcome and outcome["rc"] == 0
 
@@ -569,7 +569,7 @@ def test_root_text_is_released_when_a_root_tool_use_arrives(tmp_path, monkeypatc
         )
     finally:
         (tmp_path / "gate").touch()
-    thread.join(30)
+        thread.join(30)
     assert not thread.is_alive()
     assert "exc" not in outcome and outcome["rc"] == 0
 
@@ -599,7 +599,7 @@ def test_subagent_events_after_a_released_root_text_are_emitted_immediately(tmp_
         )
     finally:
         (tmp_path / "gate").touch()
-    thread.join(30)
+        thread.join(30)
     assert not thread.is_alive()
     assert "exc" not in outcome and outcome["rc"] == 0
 
@@ -623,7 +623,7 @@ def test_newer_root_text_releases_a_superseded_directive_batch(tmp_path, monkeyp
         assert sink.getvalue() == "".join(line + "\n" for line in _lines(events[:2]))
     finally:
         (tmp_path / "gate").touch()
-    thread.join(30)
+        thread.join(30)
     assert not thread.is_alive()
     assert "exc" not in outcome and outcome["rc"] == 0
     assert sink.getvalue() == _buffered_stdout(events)
