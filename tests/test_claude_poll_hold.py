@@ -487,6 +487,25 @@ def test_paging_through_a_running_task_is_not_held(tmp_path):
     )
 
 
+def test_turn_limit_never_denies_a_task_whose_output_grew(tmp_path):
+    path = _task_file(tmp_path)
+    state_path = tmp_path / "env.poll-holds.json"
+    prior = _observed(path)
+    prior["last_release"] = 0.0
+    _seed_state(
+        state_path,
+        tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": prior},
+        agents={f"{SESSION_ID}/{AGENT_ID}": {"identical": 0, "poll_turns": hold.POLL_TURN_LIMIT}},
+    )
+    path.write_text("build started\nmore output\n", encoding="utf-8")
+    clock = FakeClock(start=1000.0)
+
+    output = hold.decide(_payload(path), now=clock.now, sleep=clock.sleep, state_path=state_path)
+
+    assert output is None
+    assert clock.slept == 0
+
+
 def test_tripped_backstop_never_denies_a_tasks_first_poll(tmp_path):
     path = _task_file(tmp_path)
     state_path = tmp_path / "env.poll-holds.json"
@@ -886,8 +905,9 @@ def test_backstop_denies_past_the_threshold_not_before(tmp_path, identical, poll
     output = hold.decide(_payload(path), now=clock.now, sleep=clock.sleep, state_path=state_path)
 
     if denies:
-        assert output == hold.deny_output()
-        assert output["hookSpecificOutput"]["permissionDecisionReason"] == hold.DENY_REASON
+        # Each trigger names its own cause, so the subagent is told why it waits.
+        reason = hold.DENY_REASON if identical else hold.DENY_REASON_UNCHANGED_OUTPUT
+        assert output == hold.deny_output(reason)
         # A denial waits out the hold ceiling, so a denied loop is paced like held polls.
         assert clock.slept >= hold.MAX_HOLD_SECONDS
     else:
@@ -1111,6 +1131,8 @@ def test_installed_hook_commands_run_the_poll_entrypoint(tmp_path):
     assert record_argv[-1] == hold.RECORD_EVENT
     groups = claude_hooks._routing_hook_groups({"workspace": "https://example.com"})
     assert groups["PreToolUse"][0]["hooks"][0]["timeout"] == hold.HOOK_TIMEOUT_SECONDS
+    # A held call says why it waits, so the subagent's wait is visible on screen.
+    assert groups["PreToolUse"][0]["hooks"][0]["statusMessage"]
 
     env = {**os.environ, "UCODE_SESSION_ENV_FILE": str(controls)}
 

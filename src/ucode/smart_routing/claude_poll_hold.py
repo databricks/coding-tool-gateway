@@ -57,7 +57,10 @@ POLL_TURN_LIMIT = 300
 # Recent reads kept per session; older ones are forgotten, so a long session that
 # pages through logs keeps the state file, and each poll's rewrite, small.
 TASK_ENTRY_LIMIT = 64
-DENY_REASON = "background task output unchanged; wait for the completion notification"
+DENY_REASON = "background task poll results unchanged; wait for the completion notification"
+DENY_REASON_UNCHANGED_OUTPUT = (
+    "background task output unchanged across repeated polls; wait for the completion notification"
+)
 
 _TASK_DONE_MARKER = re.compile(rb"\[exited with code -?\d+\]")
 _TASK_DONE_BYTES = 256
@@ -314,12 +317,12 @@ def _stat(path: Path) -> tuple[int, float] | None:
     return (info.st_size, info.st_mtime)
 
 
-def deny_output() -> dict:
+def deny_output(reason: str = DENY_REASON) -> dict:
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": DENY_REASON,
+            "permissionDecisionReason": reason,
         }
     }
 
@@ -372,18 +375,16 @@ def _decide(
         agent = {}
     key = _task_key(session_id, agent_id, poll_key)
     prior = state.get("tasks", {}).get(key)
-    tripped = (
-        agent.get("identical", 0) >= IDENTICAL_DENY_THRESHOLD
-        or agent.get("poll_turns", 0) >= POLL_TURN_LIMIT
-    )
     # A task's first poll is never held or denied: there is no observation yet.
-    if tripped and isinstance(prior, dict):
-        # Denials wait out the hold ceiling first: an instant denial would let a
-        # looping subagent make model calls faster than the hold it replaces.
-        _wait(path, baseline=None, min_deadline=0.0, now=now, sleep=sleep)
-        if _task_done(path) or not _routing_enabled(strict=True):
-            return None
-        return deny_output()
+    if isinstance(prior, dict):
+        reason = _backstop_reason(agent, prior, path)
+        if reason is not None:
+            # Denials wait out the hold ceiling first: an instant denial would let a
+            # looping subagent make model calls faster than the hold it replaces.
+            _wait(path, baseline=None, min_deadline=0.0, now=now, sleep=sleep)
+            if _task_done(path) or not _routing_enabled(strict=True):
+                return None
+            return deny_output(reason)
     # The hold never holds the state lock: sibling subagents keep their own polls.
     _hold(prior if isinstance(prior, dict) else None, path, now=now, sleep=sleep)
     with _locked_state(_state_path(state_path)) as fresh:
@@ -402,6 +403,23 @@ def _decide(
                 del tasks[next(iter(tasks))]
             fresh.setdefault("task_dirs", {})[session_id] = str(path.parent)
         atomic_write_json(_state_path(state_path), fresh)
+    return None
+
+
+def _backstop_reason(agent: dict, prior: dict, path: Path) -> str | None:
+    """Why a running task's poll is denied, or None when the backstop does not trip.
+
+    Identical results trip on their own. Repeated polls trip only while the output
+    is still the one the last release saw, so a chatty log that keeps growing is
+    never denied for showing new output.
+    """
+    if agent.get("identical", 0) >= IDENTICAL_DENY_THRESHOLD:
+        return DENY_REASON
+    if agent.get("poll_turns", 0) >= POLL_TURN_LIMIT and (
+        prior.get("last_size"),
+        prior.get("last_mtime"),
+    ) == _stat(path):
+        return DENY_REASON_UNCHANGED_OUTPUT
     return None
 
 

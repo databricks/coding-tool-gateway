@@ -67,7 +67,11 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
             {
                 "matcher": claude_poll_hold.POLL_TOOL_MATCHER,
                 "hooks": [
-                    _routing_command_hook(hold_argv, timeout=claude_poll_hold.HOOK_TIMEOUT_SECONDS)
+                    _routing_command_hook(
+                        hold_argv,
+                        timeout=claude_poll_hold.HOOK_TIMEOUT_SECONDS,
+                        status="Waiting for background task output",
+                    )
                 ],
             }
         ],
