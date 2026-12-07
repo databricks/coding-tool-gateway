@@ -107,7 +107,8 @@ async function apply(
   if (flags === undefined) flags = await routingFlags($);
   const launchModel = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
   // A ug launch carries routing flags or its launch-model marker; neither means the
-  // session is not ug's, and its body is left alone.
+  // session is not ug's, and its body is left alone. The marker is inherited by a plain
+  // claude subprocess of a ug session, which counts as part of that session.
   if (flags === null && typeof launchModel !== 'string') return;
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
   let body: Record<string, unknown>;

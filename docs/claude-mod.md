@@ -222,10 +222,13 @@ would have used. The mod reads it once, at session start; Auto sessions report t
 model, which the launch resolves from the alias Claude selects. A static-Auto launch that
 pins no model starts on the saved main model, which only the routing mod holds, so it omits
 the field rather than guess. ug owns the field like the recipe, so any launch the mod manages
-without the opt-in drops it, inherited or not, and a session ug did not launch is left
-untouched. A resumed session is the same session: it keeps the model it first launched with,
-even when the resume passes a different `--model`; the reload and resume guarantee covers the
-8 most recent gated sessions.
+without the opt-in drops it, inherited or not, and a session carrying neither ug's routing
+flags nor its marker is left untouched. The marker lives in ug's own environment: a plain
+`claude` started under a ug session — a script, a hook, a `claude -p` one-liner — inherits
+it, counts as part of that session, and reports the parent's launch model, while a nested
+`ug claude` sets its own. A resumed session is the same session: it keeps the model it first
+launched with, even when the resume passes a different `--model`; the reload and resume
+guarantee covers the 8 most recent gated sessions.
 The field stays off by default: a gateway that predates `default_model` rejects the request with
 HTTP 400 (`default_model: Extra inputs are not permitted`), so enable it only once every gateway
 accepts it. The managed mod files changed, so run `ug configure` once after upgrading.

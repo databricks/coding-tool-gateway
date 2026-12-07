@@ -3587,7 +3587,9 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     # The recipe mod sends default_model for any ug-launched session with the opt-in, so it
     # needs to tell a ug launch from a foreign one and to resolve Auto's alias; this marker,
     # empty when the launch pins no model, carries both. The relay forwards to the gateway,
-    # so relayed launches carry it the same way.
+    # so relayed launches carry it the same way. It lives in ug's own environment, so a
+    # plain claude subprocess of this session inherits it and reports this launch's model;
+    # a nested `ug claude` sets its own.
     os.environ["UG_CLAUDE_LAUNCH_MODEL"] = start_model or ""
     if relayed:
         _launch_relayed(

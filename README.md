@@ -299,9 +299,11 @@ Relayed launches are unaffected.
 A launch with `UG_CLAUDE_SEND_DEFAULT_MODEL=1` in its environment — a nested `ug claude`
 inherits the variable from its parent — gets its session's launch model added to the request
 body as `default_model`, routed or not, so the gateway can compare spend with the model the
-session would have used; Auto sessions report their main model. Enable it only once every
-gateway accepts the field: one that predates `default_model` rejects the request with HTTP
-400. The managed mod files changed, so run `ug configure` once after upgrading.
+session would have used; Auto sessions report their main model, though a static-Auto launch
+that pins no model omits the field, since its saved main model lives with the routing mod.
+Enable it only once every gateway accepts the field: one that predates `default_model`
+rejects the request with HTTP 400. The managed mod files changed, so run `ug configure` once
+after upgrading.
 
 ### TLS certificates behind an inspection proxy
 
@@ -790,10 +792,11 @@ Existing subagents keep running with their original attribution; new children,
 including descendants spawned by an old child, get the latest state through the
 spawn hook. Repeating the current state leaves session controls unchanged.
 
-Backend attribution uses JSON in `x-codex-turn-metadata`. Every `ug codex` launch adds
-`default_model` (the model the session starts on, fixed at launch as a static `-c` entry —
-a native `/model` switch never rewrites it — and, unlike Claude's field, always sent with
-no opt-in); every routed launch also adds `smart_router_recipe_name`. Main turns add
+Backend attribution uses JSON in `x-codex-turn-metadata`. A `ug codex` launch that
+resolves a starting model adds `default_model` (the model the session starts on, fixed at
+launch as a static `-c` entry — a native `/model` switch never rewrites it — and, unlike
+Claude's field, sent with no opt-in); every routed launch also adds
+`smart_router_recipe_name`. Main turns add
 `smart_router_state` (`on` or `off`), except under a routed `ug codex app-server`, which
 has no interposer.
 The hook stamps child task names with `__sr_on` or `__sr_off`, which Codex places in
