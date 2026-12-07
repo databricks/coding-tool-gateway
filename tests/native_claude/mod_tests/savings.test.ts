@@ -367,12 +367,11 @@ for (const saved of [true, false]) {
     expect(tree).toContain(saved ? 'green' : 'yellow');
     expect(tree).toContain('$0.18 (60%)');
     expect(tree).toContain(saved ? '$0.1200' : '$0.4800');
-    expect(tree).toContain(`Total cost: ${saved ? '$0.1200' : '$0.4800'} (gateway estimate)`);
-    expect(tree).not.toContain('Baseline cost:');
+    expect(tree).toContain(`Actual estimated cost:   ${saved ? '$0.1200' : '$0.4800'}`);
+    expect(tree).toContain('Baseline estimated cost: $0.3000');
     expect(tree).toContain('12,345 / 200,000 tokens (6% used)');
     expect(tree).toContain('claude-sonnet-4-6');
     expect(tree).toContain('100 input, 10 output, 2,000 cache read, 5,000 cache write');
-    expect(tree).toContain('while Smart Routing was enabled');
     expect(state.prices).toBe(prices);
     expect(state.writes).toBe(writes);
     await row.press({ key: 'native-usage' });
@@ -397,7 +396,8 @@ test('/usage reads elapsed time from native across resume and clear', { options 
   await clock.advance(1);
   const cleared = JSON.stringify(await row.drawn());
   expect(cleared).toContain('Session elapsed: 0s (includes time away)');
-  expect(cleared).not.toContain('Total cost:');
+  expect(cleared).not.toContain('Actual estimated cost:');
+  expect(cleared).not.toContain('Baseline estimated cost:');
 });
 
 for (const [label, nativeStartedAt] of [
@@ -407,7 +407,7 @@ for (const [label, nativeStartedAt] of [
     const { row } = await savingsFixture($, on, { clockNow: 10_000, nativeStartedAt });
     const tree = JSON.stringify(await row.drawn());
     expect(tree).not.toContain('Session elapsed:');
-    expect(tree).toContain('Total cost: $0.1200');
+    expect(tree).toContain('Actual estimated cost:   $0.1200');
     expect(tree).toContain('Context:');
   });
 }

@@ -2932,12 +2932,12 @@ history without rejecting additive snapshot metadata.
 A full request log retains each distinct response in a bounded, scrollable pane.
 
 Native savings component tests cover the on-demand `/usage` pane, its savings and
-extra-cost colors, total and per-model gateway costs and token counts, explicit enabled-work
-scope, and Claude's cached context figures without token-count requests. Session elapsed
+extra-cost colors, actual and baseline gateway cost totals, per-model costs and token
+counts, and Claude's cached context figures without token-count requests. Session elapsed
 uses the native start time across resume and clear; missing, invalid or future start times
 are omitted. Missing, invalid or denied native context leaves savings available. The pane
-omits the baseline cost total. Its labeled U button opens Claude's built-in Usage screen with the
-original arguments even if closing the pane is denied.
+shows both cost totals only while the estimate is reliable. Its labeled U button opens
+Claude's built-in Usage screen with the original arguments even if closing the pane is denied.
 `test_smart_routing_savings.py` checks that grouped model costs sum to the same
 actual total used for savings, including an unrouted child's unchanged baseline.
 Disabled, unreadable, incomplete, expired and pending data preserve the

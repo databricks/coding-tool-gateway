@@ -2063,9 +2063,11 @@ function renderUsageHeader(ui: SavingsUi, current: Estimate | null, context?: st
       ...(elapsed ? [Text({ children: [elapsed] })] : []),
       ...(context ? [Text({ children: [context] })] : []),
     ] })] : []),
-    Text({ dimColor: true, children: ['Completed work while Smart Routing was enabled.'] }),
     ...(usage && current ? [
-      Text({ children: [`Total cost: ${usageCost(usage.actual)} (gateway estimate)`] }),
+      Box({ flexDirection: 'column', children: [
+        Text({ children: [`Actual estimated cost:   ${usageCost(usage.actual)}`] }),
+        Text({ children: [`Baseline estimated cost: ${usageCost(usage.baseline)}`] }),
+      ] }),
       Box({ backgroundColor: current.saved ? '#163124' : '#3b3018', paddingX: 1, children: [
         Text({ color: current.saved ? 'green' : 'yellow', children: [
           `Smart Routing   Est. ${current.saved ? 'saved' : 'extra cost'} ${current.amount} (${current.percent})`,
@@ -2110,7 +2112,6 @@ function renderUsageRequests(ui: SavingsUi, usage: UsageSummary, columns: number
     ...(rows.length ? [
       ...(modelWidth >= 12 ? [requestRow(headers, -1)] : []),
       ...rows.map((row, i) => requestRow(row, i)),
-      Text({ dimColor: true, children: ['Would cost uses the same tokens at the baseline model\'s rates.'] }),
     ] : [Text({ dimColor: true, children: ['Per-request history is unavailable for this snapshot.'] })]),
     ...(usage.request_history_complete !== true ? [Text({ dimColor: true, children: [
       'Older or unavailable requests are not shown; their retained totals are included above.',
@@ -2145,7 +2146,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
   savingsPublicationTtlMs = num(raw.savings_publication_ttl_ms);
   savingsConfigured = pricer.length > 0 && usageDirectory !== null;
   // Native's Usage tab has no render site. Show gateway-priced usage in a native
-  // pane, with explicit scope and access to the complete Claude Usage screen.
+  // pane, with access to the complete Claude Usage screen.
   on('command.run', { command: 'usage' }, async ($, e, next) => {
     try {
       if (await ready($)) {

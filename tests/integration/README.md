@@ -3032,7 +3032,7 @@ This live suite does not assert the on-demand Claude `/usage` pane. A separate n
 TUI recording must establish placement, keyboard navigation and routing-off behavior
 after real routed work. See the [component and native coverage](../README.md#smart-routing-savings),
 including denied closes followed by price expiry and routing off.
-Those component cases include session end, routing toggles and unplaced panes.
+Those component cases include actual and baseline cost totals, session end, routing toggles and unplaced panes.
 The request log's endpoint pricing, sub-cent amounts, history limit and resume/clear
 behavior have component coverage. Its current layout still needs the separate native
 recording with live model calls. Component checks identify every request row while

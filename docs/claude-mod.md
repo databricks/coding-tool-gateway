@@ -418,9 +418,9 @@ Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing f
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
 `--enable-smart-routing` and managed routing default to `subagent_orch_v0_blind_subagent_model`
 unless another known version is selected.
-Savings amounts appear on demand. `/usage` opens a UG pane with the total estimated
-gateway cost and a request log. Each completed response shows its completion age, served
-model, baseline model, would-cost, actual cost and savings. Positive savings use green;
+Savings amounts appear on demand. `/usage` opens a UG pane with actual and baseline
+estimated gateway costs and a request log. Each completed response shows its completion
+age, served model, baseline model, would-cost, actual cost and savings. Positive savings use green;
 negative savings use yellow. Sub-cent request costs keep six decimal places (amounts
 below one millionth of a dollar are labeled). The table wraps model names and uses
 labeled rows in narrow terminals. A green summary row shows savings;
@@ -435,7 +435,7 @@ the pane labels missing history, including sessions created before request recor
 Requests that use their baseline model still appear with zero savings. Would-cost uses
 the same accepted tokens at the baseline model's cached endpoint rates, not an estimate
 of how many tokens that model would have generated. There is no separate `/smart-router usage` command.
-The pane omits the baseline cost total. Press **U** or select **Open Claude's Usage screen**
+Press **U** or select **Open Claude's Usage screen**
 to see Claude's full Usage screen, including its API and wall durations, code-change
 counts, plan limits and own price estimates. Esc closes the pane. Claude exposes no
 render site inside that tab, so the UG pane is separate. When routing or savings are
