@@ -1,10 +1,10 @@
 # Integration tests
 
-Interactive startup wait labels have component coverage in `../test_metrics.py`; no live telemetry upload is asserted by this suite.
-
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
 loaded from the workflow revision. The integration container installs the CLI in its image
 because host tools do not enter containers.
+
+See [component coverage for startup wait labels](../README.md).
 
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 

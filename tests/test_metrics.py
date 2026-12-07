@@ -808,17 +808,22 @@ def test_prompt_labels_startup_and_enclosing_configuration(
 
 
 @pytest.mark.parametrize(
-    "terminal,expected",
-    [(True, True), (False, False)],
+    "terminal,root,dry_run,expected",
+    [
+        (True, False, False, True),
+        (False, False, False, False),
+        (True, True, False, False),
+        (True, False, True, False),
+    ],
 )
 def test_privileged_command_marks_possible_password_wait(
-    metrics_recorder, monkeypatch, terminal, expected
+    metrics_recorder, monkeypatch, terminal, root, dry_run, expected
 ):
     from ucode import managed_files
 
-    monkeypatch.setattr(managed_files, "_running_as_root", lambda: False)
+    monkeypatch.setattr(managed_files, "_running_as_root", lambda: root)
     monkeypatch.setattr(managed_files, "_sudo_may_prompt", lambda: terminal)
-    monkeypatch.setattr(managed_files, "is_dry_run", lambda: False)
+    monkeypatch.setattr(managed_files, "is_dry_run", lambda: dry_run)
     metrics.start_agent("claude")
     with metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, interactive_wait=False):
         managed_files._sudo_command("true")

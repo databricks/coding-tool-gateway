@@ -1,7 +1,5 @@
 # Test suites and user journeys
 
-Startup telemetry component tests cover interactive prompt propagation to nested configuration and dependency timings, startup handoff and finish, and non-interactive input. Privileged command checks cover terminal and nonterminal sudo paths. These tests do not verify a live telemetry upload.
-
 Host test workflows use `.github/actions/setup-test-tools` to select Node, uv, and the
 Databricks CLI with explicit inputs. Integration jobs load it from the workflow revision;
 container images install tools separately. Workflow contracts check pins, setup order,
@@ -1645,6 +1643,13 @@ existing Isaac server when no GPT model is available. These component tests mock
 external discovery and the Claude CLI; they do not establish live search coverage.
 `TestResolveWebSearchModel` in `test_agent_claude.py` checks malformed saved model entries,
 including blank/non-string names, whitespace normalization, and an entirely invalid list.
+
+`test_metrics.py` covers interactive prompt labels on nested configuration/dependency timings
+and startup handoff/finish, non-interactive input, terminal/nonterminal sudo, and unmarked
+root/dry-run sudo paths. `test_interactive_picker.py` drives the real Questionary checkbox
+with space/Enter input and checks startup/configuration wait labels, nonterminal input,
+and unmarked construction/skipped questions. These component checks do not verify live
+telemetry uploads.
 
 `test_agent_claude.py`, `test_agent_codex.py`, and `test_managed_files.py` cover headless repair of
 conflicting managed settings, compatible/absent no-ops, policy and backup preservation, denied
