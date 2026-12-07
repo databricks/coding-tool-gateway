@@ -4696,6 +4696,34 @@ class TestMcpAddWorkspaceState:
         code_plugin.assert_called_once()
         cowork.assert_called_once()
 
+    def test_workspace_add_without_agents_warns_for_configured_missing_client(self):
+        from ucode.mcp import setup_mcp_clients
+        from ucode.state import load_state
+
+        self._save_workspace(self.WS_A, available_tools=["claude", "codex"])
+
+        def register(**kwargs):
+            setup_mcp_clients(
+                load_state(),
+                "MCP servers",
+                agents=kwargs["agents"],
+                require_auth=False,
+                purge_foreign=False,
+            )
+
+        with (
+            patch("ucode.cli.available_mcp_clients", return_value=["codex"]),
+            patch("ucode.mcp.available_mcp_clients", return_value=["codex"]),
+            patch("ucode.cli.add_mcp_command", side_effect=register),
+            patch("ucode.cli._sync_claude_cowork_plugin"),
+        ):
+            result = runner.invoke(
+                app, ["mcp", "add", "--names", "a.b.c", "--workspace", self.WS_A]
+            )
+
+        assert result.exit_code == 0, result.output
+        assert "Claude Code is configured in ug but not installed" in _strip_ansi(result.output)
+
 
 class TestMcpAddRootWorkspace:
     """`ug --workspace <url> mcp add ...` is forwarded rather than silently ignored."""

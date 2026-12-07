@@ -2519,8 +2519,7 @@ def setup_mcp_clients(
     """Validate the workspace, resolve configured MCP clients, and prepare auth.
 
     Returns ``(workspace, profile, clients)`` and prints the section header, the
-    ``action_note`` line, and, unless ``agents`` is set, a warning per
-    configured-but-uninstalled client.
+    ``action_note`` line, and a warning per configured-but-uninstalled client.
 
     ``require_auth`` forces a Databricks login (needed to register a server); the
     removal path passes ``False`` since unregistering a server is purely local and
@@ -2529,7 +2528,7 @@ def setup_mcp_clients(
     ``agents`` (from ``--agents``) scopes the returned clients to that subset of
     the configured MCP clients, so the operation touches only those agents instead
     of every configured one. Requested agents that aren't configured/installed
-    raise a clear error, and agents outside the subset are not reported.
+    raise a clear error.
 
     ``quiet`` suppresses the section header and the ``action_note`` line so a repeat,
     no-op registration prints nothing; the missing-client warnings are kept.
@@ -2554,6 +2553,7 @@ def setup_mcp_clients(
     clients.extend(
         client for client in MCP_CLIENTS if client in explicit_direct and client not in clients
     )
+    eligible = set(clients)
     if agents is not None:
         missing = sorted(a for a in agents if a not in clients)
         if missing:
@@ -2568,13 +2568,9 @@ def setup_mcp_clients(
             "for Codex, Claude, Gemini, OpenCode, or GitHub Copilot CLI first."
         )
     configured_tools = set(state.get("available_tools") or [])
-    missing_clients = (
-        []
-        if agents is not None
-        else [
-            client for client in MCP_CLIENTS if client in configured_tools and client not in clients
-        ]
-    )
+    missing_clients = [
+        client for client in MCP_CLIENTS if client in configured_tools and client not in eligible
+    ]
 
     profile = state.get("profile")
     if require_auth:
