@@ -1,7 +1,7 @@
 - date: 2026-12-07
 - test: `tests/test_opencode_family.py::TestSharedAuthPlugin::test_plugin_manages_exactly_the_provider_keys[v1]`
 - kind: change detector
-- PR: #0
+- PR: #2205
 
 The test pinned the exact list of provider ids that the auth plugin and `PROVIDER_KEYS` manage:
 `databricks-anthropic`, `databricks-google` and `databricks-oss`. The plugin now also manages

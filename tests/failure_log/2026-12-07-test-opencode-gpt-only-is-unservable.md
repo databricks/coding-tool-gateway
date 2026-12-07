@@ -1,7 +1,7 @@
 - date: 2026-12-07
 - test: `tests/test_managed_resolve.py::TestManagedUnservableModels::test_opencode_gpt_only_is_unservable`
 - kind: change detector
-- PR: #0
+- PR: #2205
 
 The test pinned that a managed OpenCode list naming only `system.ai.gpt-5` was unservable because
 OpenCode had no GPT provider. That described a missing provider, not a requirement. The managed

@@ -1,7 +1,7 @@
 - date: 2026-12-07
 - test: `tests/test_opencode_family_models.py::TestExplicitModel::test_selectors_that_pass_through[databricks-openai/gpt-5-ucode.agents.opencode]`
 - kind: change detector
-- PR: #0
+- PR: #2205
 
 The case pinned that `databricks-openai/gpt-5` passed through unchecked because ug did not manage
 that provider. ug now manages `databricks-openai`, so a selector naming a model the provider does
