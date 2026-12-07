@@ -306,27 +306,33 @@ test('routing changes the matching spawn model while preserving the task and its
   expect(logs).toEqual(['Could not persist the subagent display label; native labels remain where unavailable.']);
 });
 
-test('a catalog model launched without its [1m] context hint matches the selected model', async ($, on) => {
-  on('session.id', () => ({ value: 'session-1' }));
-  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-    model: 'catalog.schema.claude-opus-5-5[1m]', rationale: 'Selected for the task',
-  }) } }));
-  on('tool.call', () => ({ result: 'ok' }));
-  on('agent.spawn', () => ({ model: 'catalog.schema.claude-opus-5-5', agentId: 'child-1m' }));
-  on('fs.write', () => ({ value: undefined }));
-  on('ui.render', ($, e) => ({ type: 'Text', props: {}, children: [e.props.tool] }));
-  await $.tool.call({ tool: 'Agent', tool_use_id: 'call-1m', ...originalInput });
-  await (await $.ui.mount(row('call-1m'))).unmount();
-  await $.agent.spawn({
-    tool_use_id: 'call-1m', prompt: originalInput.prompt, description: originalInput.description,
-    subagentType: originalInput.subagent_type, parentModel: 'parent', provider: { plugin: 'engine', tier: 'core' },
-    background: true, fork: false, permissionMode: 'default', cwd: '/workspace',
+for (const [selected, launched, warns] of [
+  ['catalog.schema.claude-opus-5-5[1m]', 'catalog.schema.claude-opus-5-5', false],
+  ['catalog.schema.claude-opus-5-5', 'catalog.schema.claude-opus-5-5[1m]', true],
+] as const) {
+  test(`a catalog launch of ${launched} for ${selected} ${warns ? 'differs' : 'matches'}`, async ($, on) => {
+    on('session.id', () => ({ value: 'session-1' }));
+    on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: selected, rationale: 'Selected for the task',
+    }) } }));
+    on('tool.call', () => ({ result: 'ok' }));
+    on('agent.spawn', () => ({ model: launched, agentId: 'child-1m' }));
+    on('fs.write', () => ({ value: undefined }));
+    on('ui.render', ($, e) => ({ type: 'Text', props: {}, children: [e.props.tool] }));
+    await $.tool.call({ tool: 'Agent', tool_use_id: 'call-1m', ...originalInput });
+    await (await $.ui.mount(row('call-1m'))).unmount();
+    await $.agent.spawn({
+      tool_use_id: 'call-1m', prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel: 'parent', provider: { plugin: 'engine', tier: 'core' },
+      background: true, fork: false, permissionMode: 'default', cwd: '/workspace',
+    });
+    const card = await $.ui.mount(row('call-1m'));
+    expect(await card.find({ type: 'Text', text: warns
+      ? '⚠ Launched Model: claude-opus-5-5 (differs from the selected model)'
+      : 'Launched Model: claude-opus-5-5' })).toBeDefined();
+    await card.unmount();
   });
-  const launched = await $.ui.mount(row('call-1m'));
-  expect(await launched.find({ type: 'Text', text: 'Launched Model: claude-opus-5-5' })).toBeDefined();
-  expect(await launched.find({ type: 'Text', text: /differs from the selected model/ })).toBeUndefined();
-  await launched.unmount();
-});
+}
 
 test('a lone call ignores extra updatedInput and keeps its decision under its own row', async ($, on) => {
   const calls: any[] = [];

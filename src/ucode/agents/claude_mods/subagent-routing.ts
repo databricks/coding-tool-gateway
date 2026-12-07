@@ -61,7 +61,7 @@ const canonicalModel = (model: string): string => {
 }
 
 // A catalog name may contain literal brackets, so exact IDs win; otherwise a trailing [1m]
-// is Claude Code's 1M-context hint, which the gateway's explanation and launch omit.
+// is Claude Code's 1M-context hint, which the gateway's explanation omits.
 const explanationAliases = (models: readonly string[]): Map<string, string> => {
   const ids = models.map(explanationModelId)
   const aliases = new Map(ids.map((id) => [id, id]))
@@ -72,8 +72,11 @@ const explanationAliases = (models: readonly string[]): Map<string, string> => {
   return aliases
 }
 
-const sameModel = (left: string, right: string): boolean =>
-  canonicalModel(left).replace(/\[1m\]$/, '') === canonicalModel(right).replace(/\[1m\]$/, '')
+// The launch receipt drops the selected name's [1m] hint, never adds one, so exact names win.
+const launchedSelected = (selected: string, launched: string): boolean => {
+  const [want, got] = [canonicalModel(selected), canonicalModel(launched)]
+  return got === want || got === want.replace(/\[1m\]$/, '')
+}
 
 function matchesIdentityFields(value: Record<string, any>, sessionId?: string, toolUseId?: string): boolean {
   for (const [field, expected] of [['session_id', sessionId], ['tool_use_id', toolUseId]] as const) {
@@ -152,7 +155,7 @@ export const routedModels = {
   model(agentId?: string) {
     const child = agentId ? children.get(agentId) : undefined
     const resolved = child?.spawned?.model
-    return child && resolved && sameModel(resolved, child.model)
+    return child && resolved && launchedSelected(child.model, resolved)
       ? resolved : child?.model
   },
   reset() { children.clear() },
@@ -182,7 +185,7 @@ const shortModel = (model: string): string => {
 }
 // The selected model is only a prediction until the spawn receipt names the launched one.
 const differs = (selected: string, launched: string): boolean =>
-  !sameModel(launched, selected)
+  !launchedSelected(selected, launched)
 // The launch line of a card: the launched model, flagged when it is not the selected one.
 const launchNote = (selected: string, launched?: string): string => {
   if (!launched) return 'Launch model not reported; labels cannot be verified'
