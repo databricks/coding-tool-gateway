@@ -2997,7 +2997,6 @@ def test_cowork_ci_covers_each_claude_model_source(job_name):
     artifact = "cowork-inference" if job_name.endswith("windows") else "cowork-inference-macos"
     assert re.findall(r"(?m)^          name: (cowork-inference.*)$", job) == [
         f"{artifact}-${{{{ matrix.source.id }}}}"
-        + ("-${{ matrix.check }}" if job_name.endswith("macos") else "")
     ]
 
 
@@ -3009,7 +3008,9 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     step = job.split("      - name: Assert Cowork MCP web search\n", 1)[1].split(
         "      - name: ", 1
     )[0]
-    check_condition = " && matrix.check == 'mcp'" if job_name.endswith("macos") else ""
+    check_condition = (
+        " && contains(matrix.source.checks, 'mcp')" if job_name.endswith("macos") else ""
+    )
     assert (
         "        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success'"
         + check_condition
@@ -3022,8 +3023,12 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
         )[0]
         assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in inference
         assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in inference
-        assert "--capability 'inference-${{ matrix.check }}'" in job
-        assert "macos-cowork-evidence/mcp/result.json" in step
+        assert "--capability inference-file" in job
+        # The inference step folds in the file check; MCP web search runs in its
+        # own step with the lane's workspace credentials.
+        assert "--capability mcp\n" in step
+        assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in step
+        assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in step
     else:
         assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in step
         assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in step
@@ -3052,7 +3057,13 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
         ),
         (
             "cowork-inference-macos",
-            ["quarantined=cowork::macos::${{ matrix.source.id }}::${{ matrix.check }}"],
+            [
+                "file=cowork::macos::${{ matrix.source.id }}::file",
+                "skill=cowork::macos::${{ matrix.source.id }}::skill",
+                "mcp=cowork::macos::${{ matrix.source.id }}::mcp",
+                "routing-on=cowork::macos::${{ matrix.source.id }}::routing-on",
+                "routing-off=cowork::macos::${{ matrix.source.id }}::routing-off",
+            ],
         ),
         (
             "cowork-inference-staging",
@@ -4448,23 +4459,42 @@ def test_manual_integration_dispatch_keeps_every_lane_input():
 
 def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     job = _integration_jobs()["cowork-inference-macos"]
-    assert "        check: [file, skill, mcp]\n" in job
-    # One leg per check dimension, named after both matrix axes per the
-    # #1906 plain-name convention.
-    assert (
-        "name: Cowork desktop tasks · macOS · ${{ matrix.source.name }} · ${{ matrix.check }}\n"
-        in job
-    )
+    assert "        check: [file, skill, mcp]\n" not in job
+    # One leg per model source runs every check of that source sequentially,
+    # named after the source per the #1906 plain-name convention.
+    assert "name: Cowork desktop tasks · macOS · ${{ matrix.source.name }}\n" in job
+    expected_checks = {
+        "databricks": "[file, skill, mcp, routing-on, routing-off]",
+        "anthropic": "[file, skill, mcp]",
+        "anthropic-relay": "[file, skill, mcp]",
+        "databricks-gpt": "[file]",
+        "databricks-oss": "[file]",
+    }
+    for source_id, checks in expected_checks.items():
+        marker = f"id: {source_id}\n"
+        entry = job.split(marker, 1)[1]
+        assert entry.split("checks: ", 1)[1].startswith(checks + "\n")
     inference = job.index("      - name: Configure and assert Cowork inference")
-    inference_step = job[inference : job.index("      - name: Assert Cowork file read", inference)]
+    # Every source folds the file check into its onboarding Desktop session, so
+    # the inference step always runs the combined journey on a 38-minute clock,
+    # and each source's job ceiling covers the sum of its own step ceilings.
+    check_ceilings = {"file": 19, "skill": 19, "mcp": 19, "routing-on": 38, "routing-off": 38}
+    source_blocks = re.split(r"(?m)^          - id: ", job.split("    steps:", 1)[0])[1:]
+    assert len(source_blocks) == len(expected_checks)
+    for block in source_blocks:
+        checks = block.split("checks: [", 1)[1].split("]", 1)[0].split(", ")
+        assert "file" in checks
+        timeout = int(re.search(r"timeout: (\d+)", block).group(1))
+        assert timeout >= 38 + sum(check_ceilings[check] for check in checks)
+    inference_step = job.split("      - name: Configure and assert Cowork inference", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "timeout-minutes: 38" in inference_step
+    assert "--capability inference-file\n" in inference_step
     assert (
-        "UG_COWORK_ROUTING_BOOTSTRAP: ${{ (matrix.check == 'routing-on' || "
-        "matrix.check == 'routing-off') && 'true' || 'false' }}"
+        "UG_COWORK_ROUTING_BOOTSTRAP: ${{ contains(matrix.source.checks, 'routing-on') || "
+        "contains(matrix.source.checks, 'routing-off') }}"
     ) in inference_step
-    assert (
-        "timeout-minutes: ${{ (matrix.check == 'file' || matrix.check == 'mcp') && 38 || 19 }}"
-        in job
-    )
     for capability, name in (
         ("file", "file read"),
         ("skill", "skill execution"),
@@ -4473,39 +4503,49 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         start = job.index(f"      - name: Assert Cowork {name}\n")
         assert inference < start
         step = job[start:].split("      - name: ", 2)[1]
-        inference_condition = "steps.cowork-inference.outcome == 'success'"
         assert (
-            f"        if: ${{{{ !cancelled() && {inference_condition} && "
-            f"matrix.check == '{capability}' }}}}\n"
+            "        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && "
+            f"contains(matrix.source.checks, '{capability}') }}}}\n"
         ) in step
-        if capability in {"file", "mcp"}:
-            assert f"macos-cowork-evidence/{capability}/result.json" in step
-            assert "--capability 'inference-${{ matrix.check }}'" in job
+        if capability == "file":
+            assert "macos-cowork-evidence/file/result.json" in step
         else:
             assert f"--capability {capability}\n" in step
         assert "timeout-minutes: 19" in step
-    assert job.count("scripts/cowork-inference/macos/terminal.py\n") == 1
-    routing = job.split("      - name: Assert Cowork global Smart Routing\n", 1)[1].split(
-        "      - name: ", 1
-    )[0]
-    assert "steps.cowork-inference.outcome == 'success'" in routing
-    assert "matrix.check == 'routing-on' || matrix.check == 'routing-off'" in routing
-    assert "cowork-smart-routing on" in routing
-    assert "--capability '${{ matrix.check }}'" in routing
-    for mode in ("on", "off"):
-        assert (
-            f"- check: routing-{mode}\n            source:\n              id: databricks\n" in job
-        )
+    for direction, capability in (("on", "routing-on"), ("off", "routing-off")):
+        step = job.split(f"      - name: Assert Cowork global Smart Routing {direction}\n", 1)[
+            1
+        ].split("      - name: ", 1)[0]
+        assert "steps.cowork-inference.outcome == 'success'" in step
+        assert f"contains(matrix.source.checks, '{capability}')" in step
+        assert f"--capability {capability}\n" in step
+        assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in step
+        assert "timeout-minutes: 38" in step
+    # The off check starts from routing enabled, as its standalone leg did.
+    off = job.split("      - name: Assert Cowork global Smart Routing off\n", 1)[1]
+    assert "cowork-smart-routing on\n" in off.split("      - name: ", 1)[0]
+    # The MCP check runs last so the desktop policy it applies cannot color
+    # another check's evidence; the restore step cleans it after Desktop exits.
+    routing_off_end = job.index("      - name: Assert Cowork global Smart Routing off\n")
+    mcp_start = job.index("      - name: Assert Cowork MCP web search\n")
+    assert routing_off_end < mcp_start
+    # A failing check does not hide the others: every check step runs after
+    # an earlier sibling failure and still fails the job on its own result.
+    assert job.count("if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success'") == 5
+    # Exactly one probe run per capability: the folded onboarding+file journey,
+    # then one terminal session per remaining check.
+    for capability in ("inference-file", "skill", "mcp", "routing-on", "routing-off"):
+        assert job.count(f"--capability {capability}\n") == 1
+    # The artifact name is pinned by test_cowork_ci_covers_each_claude_model_source.
     restore = job.split("      - name: Restore Cowork MCP policy\n", 1)[1].split(
         "      - name: ", 1
     )[0]
+    assert "contains(matrix.source.checks, 'mcp')" in restore
     assert "steps.cowork-stop.outcome" in restore
     assert restore.index("steps.cowork-stop.outcome") < restore.index("desktop-policy.py restore")
-    assert "cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}" in job
-    assert (
-        "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}\n"
-        in job
-    )
+    assert "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.name }}\n" in job
+    # Each source's job ceiling covers the sum of its own check steps.
+    assert "timeout-minutes: ${{ matrix.source.timeout }}\n" in job
 
 
 def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
@@ -4813,7 +4853,7 @@ def test_cowork_tasks_enable_expected_response_model_checks():
     for name in ("cowork-inference-windows", "cowork-inference-macos"):
         assert "UG_COWORK_VERIFY_MODEL: ${{ matrix.source.model }}" in jobs[name]
         routing_name = (
-            "Assert Cowork global Smart Routing"
+            "Assert Cowork global Smart Routing on"
             if name.endswith("macos")
             else "Assert Cowork Smart Routing on then off"
         )
@@ -4821,11 +4861,10 @@ def test_cowork_tasks_enable_expected_response_model_checks():
         assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in routing
     assert "UG_COWORK_VERIFY_MODEL: claude-haiku-4-5-20251001" in jobs["cowork-inference-staging"]
     macos = jobs["cowork-inference-macos"]
+    # The hosted GPT and OSS sources keep their file-read-only coverage.
     for model in ("system.ai.gpt-6-luna", "system.ai.glm-5-3-flash"):
-        entry = (
-            macos[: macos.index("    env:")].split("model: " + model)[0].rsplit("- check: ", 1)[1]
-        )
-        assert entry.startswith("file\n")
+        entry = macos[: macos.index("    env:")].split("model: " + model, 1)[1]
+        assert entry.split("checks: ", 1)[1].startswith("[file]\n")
 
 
 def test_all_cowork_desktop_lanes_install_update_policy_before_launch():
@@ -4870,7 +4909,8 @@ def test_unit_timing_audit_detects_materially_stale_weights():
     assert stale_file_weights(recorded, measured) == {"tests/test_stale.py": (90, 135)}
 
 
-def test_unit_test_times_rejects_materially_stale_weights(tmp_path):
+def test_unit_test_times_warns_on_materially_stale_weights(tmp_path):
+    """Case-count drift only skews shard balancing, so it warns without failing the job."""
     from tests import shard
 
     files = shard.test_files()
@@ -4884,6 +4924,8 @@ def test_unit_test_times_rejects_materially_stale_weights(tmp_path):
             tmp_path / "shards", system, first_file_cases=cases, first_file_collected=count
         )
     result, output = _audit_unit_shards(tmp_path)
-    assert result.returncode != 0
-    assert f"{files[0]}: recorded" in result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "::warning::Unit test weights are stale" in result.stdout
+    assert f"{files[0]}: recorded" in result.stdout
+    assert f"measured {count}" in result.stdout
     assert output.is_file()

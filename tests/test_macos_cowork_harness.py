@@ -343,6 +343,10 @@ def harness(monkeypatch, tmp_path):
         "file-setup",
         "file-log",
         "cleanup",
+        "gated-success",
+        "gated-startup-failure",
+        "gated-missing-checkpoint",
+        "gated-missing-shutdown",
     ],
 )
 def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
@@ -358,9 +362,23 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     if failure == "inference-result-cleanup":
         (evidence / "result.json").mkdir()
     events = []
+    gated = failure is not None and failure.startswith("gated-")
+    vm_log = harness.root / harness.probe.VM_LOG
+    if gated:
+        monkeypatch.setenv(harness.probe.ROUTING_BOOTSTRAP_ENV, "true")
+        vm_log.parent.mkdir(parents=True)
+        vm_log.write_text("2026-12-07 01:00:00 [info] [VM:start] Startup complete\n")
+        if failure == "gated-missing-checkpoint":
+            monkeypatch.setattr(harness.probe, "vm_log_checkpoint", lambda _log: None)
 
     class App:
+        stopped = False
+
         def terminate(self):
+            self.stopped = True
+            if gated and failure != "gated-missing-shutdown":
+                with vm_log.open("a") as output:
+                    output.write("2026-12-07 01:02:00 [info] [VM:shutdown] App quit, stopping VM\n")
             events.append("terminate")
             if failure in {"cleanup", "inference-log-cleanup", "inference-result-cleanup"}:
                 raise OSError("termination failed")
@@ -369,11 +387,15 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
             return 0
 
         def poll(self):
-            return 0
+            return None if gated and not self.stopped else 0
 
     def launch(*args, **kwargs):
         events.append("launch")
         kwargs["stdout"].write("inference-only\n")
+        if gated:
+            marker = "Startup failed" if failure == "gated-startup-failure" else "Startup complete"
+            with vm_log.open("a") as output:
+                output.write(f"2026-12-07 01:01:00 [info] [VM:start] {marker}\n")
         return App()
 
     def configure():
@@ -444,7 +466,17 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
         return
     assert harness.probe.run_inference_task(private, "file") == (
         1
-        if failure in {"inference", "inference-log", "inference-log-cleanup", "file-log", "cleanup"}
+        if failure
+        in {
+            "inference",
+            "inference-log",
+            "inference-log-cleanup",
+            "file-log",
+            "cleanup",
+            "gated-startup-failure",
+            "gated-missing-checkpoint",
+            "gated-missing-shutdown",
+        }
         else 0
     )
     assert events == ["launch", "terminate"]
@@ -456,7 +488,19 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
         assert first["logError"] and first["cleanupError"] == "termination failed"
     if failure not in {"inference", "inference-log", "inference-log-cleanup"}:
         second = json.loads((evidence / "file/result.json").read_text())
-        assert second["responseAsserted"] is (failure is None)
+        assert second["responseAsserted"] is (failure in {None, "gated-success"})
+        if gated:
+            assert "vmStartupPhases" not in first
+            if failure == "gated-success":
+                assert second["vmStartupPhases"]["startup-before-stop"]["startupState"] == "ready"
+                names = [item["event"] for item in second["vmStartupAfterCleanup"]["events"]]
+                assert names == ["startup_complete", "shutdown_started"]
+                assert (
+                    second["vmStartupPhases"]["startup-before-stop-recheck"]["startupState"]
+                    == "ready"
+                )
+            else:
+                assert second.get("error") or second.get("vmStartupCleanupError")
         if failure not in {"file-setup", "file-log"}:
             assert (evidence / "native.log").read_text() == "inference-only\n"
             assert (evidence / "file/native.log").read_text() == "file-only\n"

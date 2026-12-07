@@ -38,9 +38,11 @@ automation owns the list: it quarantines a test that fails in at least 2 of the 
   - `cowork::windows::<source.id>::<check>`, one per assert step — checks `inference`,
     `file`, `skill`, `mcp`, `routing` — with the source ids of the Windows matrix
     (`databricks`, `anthropic-relay`);
-  - `cowork::macos::<source.id>::<matrix.check>`, one per matrix leg, with the source ids
-    `databricks`, `databricks-gpt`, `databricks-oss`, `anthropic`, `anthropic-relay` and
-    the checks `file`, `skill`, `mcp`, `routing-on`, `routing-off`;
+  - `cowork::macos::<source.id>::<check>`, one per assert step of each consolidated
+    per-source leg — checks `file`, `skill`, `mcp`, `routing-on`, `routing-off`; the
+    `file` id also covers the inference step, whose run work is the folded-in file
+    check — with the source ids `databricks`, `databricks-gpt`, `databricks-oss`,
+    `anthropic`, `anthropic-relay`;
   - `cowork::staging::anthropic::<check.id>` per matrix leg, with check ids
     `inference-skill`, `file`, `mcp`.
 

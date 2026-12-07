@@ -47,10 +47,10 @@ Routing evidence instead requires each UG decision's `requested_model` to equal 
 `selected_model`, matching the CLI hook integration contract, and the completed native receipt
 to resolve to that selection. Missing or mismatched UG request records still fail.
 
-Two additional macOS file-task legs select `system.ai.gpt-6-luna` and
+Two additional macOS file-task sources select `system.ai.gpt-6-luna` and
 `system.ai.glm-5-3-flash` through their numeric Desktop IDs. Each runs baseline inference
 and reads a hidden file through the native UI, requiring completed inference and successful
-file-read evidence. They use the existing Databricks Hosted time budget.
+file-read evidence. Each keeps its own blocking time budget, as the other sources do.
 
 The test installs a signed, SHA256-pinned Claude MSIX and drives the real app
 through Windows UI Automation. `--force-renderer-accessibility` exposes the app's
@@ -182,26 +182,27 @@ the skill fixture from `task-fixture.json`. File-path comparisons remain case-se
 
 Each platform runs one Smart Routing journey: enable routing, complete a simple delegated
 inference task, disable routing, and complete another delegated task. Windows uses
-`test-task.ps1 -Capability routing`, followed by `-RoutingDisabled`; macOS runs
-`routing-on` and `routing-off` in separate matrix legs. Both select
+`test-task.ps1 -Capability routing`, followed by `-RoutingDisabled`; the consolidated
+macOS Databricks Hosted leg runs `macos/terminal.py --capability routing-on`, followed by
+`routing-off`, as separate check steps. Both select
 Sonnet 4.6 as the parent through the native model picker and toggle routing through
-installed `ug cowork-smart-routing` commands. Each macOS leg first opens Desktop to
-create its native account, then configures routing and reopens Desktop. The off leg
-enables then disables routing before its second launch; the on leg additionally checks
+installed `ug cowork-smart-routing` commands. Each macOS routing check configures routing
+and then reopens Desktop against the account the leg's onboarding created. The off check
+enables then disables routing before its second launch; the on check additionally checks
 off/on toggles within the same task. Their evidence is separate.
 
-For the routing-on/off matrix legs, the first baseline launch also requires current-launch
-`[VM:start] Startup complete` after its successful response and before shutdown. The probe
+For sources that include routing-on/off, the shared baseline/file launch requires current-launch
+`[VM:start] Startup complete` after the successful file task and before shutdown. Its VM-log
+checkpoint is captured before onboarding starts and carried into the file phase. The probe
 rechecks immediately before stopping Desktop, then verifies ordered startup/shutdown evidence
-through cleanup. The second launch requires its own full startup after the successful routing
-task; routing-on session toggles run after that gate. Both launches checkpoint the VM log
-before Desktop starts and use bounded, current-launch events. Missing or rotated evidence,
-startup failure, app exit, or a 600-second timeout fails the gate. Cold rootfs preparation
-can consume four minutes before guest boot, so the gate leaves time for full startup after
-guest readiness. The existing 900-second probe deadline still bounds each launch. File, skill, and MCP legs
-keep their existing shared inference lifetime. Component coverage exercises both routing
-modes; the serial native validation in PR #2164 exercised routing-on only, so routing-off still
-needs live validation.
+through cleanup. Each routing launch requires its own full startup after the successful routing
+task; routing-on session toggles run after that gate. Missing or rotated evidence, startup
+failure, app exit, or a 600-second timeout fails the gate. Cold rootfs preparation can consume
+four minutes before guest boot. The existing 900-second probe deadline bounds each phase.
+Other sources keep their existing shared inference/file lifetime without the startup gate.
+Component coverage exercises shared-session handoff, missing evidence and startup/cleanup
+failures, as well as standalone routing-on/off gates. Native validation must cover the current
+consolidated workflow; earlier separate routing-on/off runs do not validate this sequencing.
 
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,
@@ -300,8 +301,11 @@ outside these tests.
 
 ## macOS
 
-The `cowork-inference-macos` job runs the same inference, file-read, and skill journeys on a disposable
-GitHub-hosted `macos-15-intel` runner. It has the same event guards and
+The `cowork-inference-macos` job runs the same inference, file-read, skill, MCP web-search,
+and (for Databricks Hosted) Smart Routing journeys on a disposable
+GitHub-hosted `macos-15-intel` runner. Each model source is one leg that completes
+onboarding and inference once and then runs its checks sequentially, as the Windows job
+does. It has the same event guards and
 required integration gate as Windows. Apple Silicon hosted runners are not covered:
 Cowork was unavailable on the `macos-15` runner in the feasibility probe.
 No dedicated Mac is required.

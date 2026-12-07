@@ -662,7 +662,7 @@ def stop_desktop_processes():
     raise RuntimeError("Claude Desktop processes did not exit")
 
 
-def main(private, capability="inference", shared_app=None, mcp_state=None):
+def main(private, capability="inference", shared_app=None, mcp_state=None, vm_state=None):
     global EVIDENCE
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
@@ -676,8 +676,9 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
         "relay": RELAY,
         "responseAsserted": False,
     }
-    routing_bootstrap = (
-        capability == "inference" and os.environ.get(ROUTING_BOOTSTRAP_ENV) == "true"
+    routing_bootstrap = os.environ.get(ROUTING_BOOTSTRAP_ENV) == "true" and (
+        (capability == "inference" and shared_app is None)
+        or (capability == "file" and vm_state is not None)
     )
     startup_gate_passed = False
     app = shared_app[0] if shared_app else None
@@ -688,7 +689,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
     raw_log = private / "native.log"
     native_log_offset = int((private / "native-offset.txt").read_text()) if app is not None else 0
     vm_log = Path.home() / VM_LOG
-    vm_checkpoint = None
+    vm_checkpoint = vm_state.get("checkpoint") if vm_state is not None else None
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
     signal.alarm(PROBE_TIMEOUT_SECONDS)
     try:
@@ -740,8 +741,14 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                 else tasks.log_checkpoint(desktop_log)
             )
         if app is None:
-            if routing_bootstrap or capability in {"routing-on", "routing-off"}:
+            if (
+                routing_bootstrap
+                or vm_state is not None
+                or capability in {"routing-on", "routing-off"}
+            ):
                 vm_checkpoint = vm_log_checkpoint(vm_log)
+                if vm_state is not None:
+                    vm_state["checkpoint"] = vm_checkpoint
             with os.fdopen(
                 os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
             ) as log:
@@ -783,6 +790,11 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
                 wait_for_vm_startup(
                     vm_log, vm_checkpoint, app, report, "startup-after-routing-task"
                 )
+            if routing_bootstrap:
+                if not report.get("responseAsserted"):
+                    raise RuntimeError("File task did not succeed before VM startup check")
+                wait_for_vm_startup(vm_log, vm_checkpoint, app, report, "startup-before-stop")
+                startup_gate_passed = True
             if capability == "routing-on":
                 tasks.run_session_toggles(sys.modules[__name__], task, report)
         else:
@@ -925,14 +937,20 @@ def main(private, capability="inference", shared_app=None, mcp_state=None):
 def run_inference_task(private, capability):
     shared_app = []
     mcp_state = {} if capability == "mcp" else None
+    vm_state = (
+        {} if capability == "file" and os.environ.get(ROUTING_BOOTSTRAP_ENV) == "true" else None
+    )
     try:
-        result = main(private, "inference", shared_app, mcp_state)
+        result = main(private, "inference", shared_app, mcp_state, vm_state)
         if result:
             return result
-        main(private, capability, shared_app, mcp_state)
+        main(private, capability, shared_app, mcp_state, vm_state)
         report = json.loads((BASE_EVIDENCE / capability / "result.json").read_text())
         # The capability result is asserted separately; unsafe teardown must block later checks.
-        return int(any(key in report for key in ("cleanupError", "logError", "policyRestoreError")))
+        return int(
+            any(key in report for key in ("cleanupError", "logError", "policyRestoreError"))
+            or (vm_state is not None and not report["responseAsserted"])
+        )
     finally:
         if shared_app:
             pending = sys.exception()
