@@ -96,6 +96,16 @@ def _read_state(state_path: Path) -> dict:
     return json.loads(state_path.read_text(encoding="utf-8"))
 
 
+def _observed(path: Path) -> dict:
+    """A task entry for an earlier release of ``path``, as the hold records one."""
+    return {
+        "last_release": 0.0,
+        "last_size": path.stat().st_size,
+        "last_mtime": path.stat().st_mtime,
+        "path": str(path),
+    }
+
+
 def _single_task_entry(state_path: Path) -> dict:
     (entry,) = _read_state(state_path)["tasks"].values()
     return entry
@@ -477,6 +487,64 @@ def test_paging_through_a_running_task_is_not_held(tmp_path):
     )
 
 
+def test_tripped_backstop_never_denies_a_tasks_first_poll(tmp_path):
+    path = _task_file(tmp_path)
+    state_path = tmp_path / "env.poll-holds.json"
+    _seed_state(
+        state_path,
+        agents={
+            f"{SESSION_ID}/{AGENT_ID}": {
+                "identical": hold.IDENTICAL_DENY_THRESHOLD,
+                "poll_turns": hold.POLL_TURN_LIMIT,
+            }
+        },
+    )
+    clock = FakeClock()
+
+    output = hold.decide(_payload(path), now=clock.now, sleep=clock.sleep, state_path=state_path)
+
+    assert output is None
+    assert clock.slept == 0
+    assert _single_task_entry(state_path)["path"] == str(path)
+
+
+def test_paging_reads_do_not_accumulate_poll_turns(tmp_path):
+    path = _task_file(tmp_path)
+    state_path = tmp_path / "env.poll-holds.json"
+
+    for offset in range(hold.POLL_TURN_LIMIT + 5):
+        hold.record(
+            {
+                "session_id": SESSION_ID,
+                "agent_id": AGENT_ID,
+                "tool_name": "Read",
+                "tool_input": {"file_path": str(path), "offset": offset, "limit": 100},
+                "tool_response": {"file": {"content": f"page {offset}"}},
+            },
+            state_path=state_path,
+        )
+
+    agent = _read_state(state_path)["agents"][f"{SESSION_ID}/{AGENT_ID}"]
+    assert agent["poll_turns"] == 1
+
+
+def test_task_entries_are_capped_at_the_most_recent_reads(tmp_path):
+    state_path = tmp_path / "env.poll-holds.json"
+    clock = FakeClock()
+    paths = [
+        _task_file(tmp_path, task_id=f"task{index}") for index in range(hold.TASK_ENTRY_LIMIT + 3)
+    ]
+
+    for path in paths:
+        # Each file's first poll records a release; the second would hold, so use no hold.
+        hold.decide(_payload(path), now=clock.now, sleep=clock.sleep, state_path=state_path)
+
+    tasks = _read_state(state_path)["tasks"]
+    assert len(tasks) == hold.TASK_ENTRY_LIMIT
+    assert f"{SESSION_ID}/{AGENT_ID}/task{len(paths) - 1}#-" in tasks
+    assert f"{SESSION_ID}/{AGENT_ID}/task0#-" not in tasks
+
+
 def test_reading_a_finished_task_lifts_the_backstop_lockout(tmp_path):
     tasks = tmp_path / SESSION_ID / "tasks"
     tasks.mkdir(parents=True)
@@ -485,6 +553,7 @@ def test_reading_a_finished_task_lifts_the_backstop_lockout(tmp_path):
     state_path = tmp_path / "env.poll-holds.json"
     _seed_state(
         state_path,
+        tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(running)},
         agents={
             f"{SESSION_ID}/{AGENT_ID}": {
                 "identical": hold.IDENTICAL_DENY_THRESHOLD,
@@ -807,6 +876,9 @@ def test_backstop_denies_past_the_threshold_not_before(tmp_path, identical, poll
     state_path = tmp_path / "env.poll-holds.json"
     _seed_state(
         state_path,
+        # The backstop applies only to a task already observed, so a non-tripping
+        # case has no observation and passes at once.
+        tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(path)} if denies else {},
         agents={f"{SESSION_ID}/{AGENT_ID}": {"identical": identical, "poll_turns": poll_turns}},
     )
     clock = FakeClock()

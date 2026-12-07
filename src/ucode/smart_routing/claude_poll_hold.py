@@ -54,6 +54,9 @@ CHECK_INTERVAL_SECONDS = 1.0
 
 IDENTICAL_DENY_THRESHOLD = 20
 POLL_TURN_LIMIT = 300
+# Recent reads kept per session; older ones are forgotten, so a long session that
+# pages through logs keeps the state file, and each poll's rewrite, small.
+TASK_ENTRY_LIMIT = 64
 DENY_REASON = "background task output unchanged; wait for the completion notification"
 
 _TASK_DONE_MARKER = re.compile(rb"\[exited with code -?\d+\]")
@@ -367,29 +370,36 @@ def _decide(
     agent = state.get("agents", {}).get(_agent_key(session_id, agent_id), {})
     if not isinstance(agent, dict):
         agent = {}
-    if (
+    key = _task_key(session_id, agent_id, poll_key)
+    prior = state.get("tasks", {}).get(key)
+    tripped = (
         agent.get("identical", 0) >= IDENTICAL_DENY_THRESHOLD
         or agent.get("poll_turns", 0) >= POLL_TURN_LIMIT
-    ):
+    )
+    # A task's first poll is never held or denied: there is no observation yet.
+    if tripped and isinstance(prior, dict):
         # Denials wait out the hold ceiling first: an instant denial would let a
         # looping subagent make model calls faster than the hold it replaces.
         _wait(path, baseline=None, min_deadline=0.0, now=now, sleep=sleep)
         if _task_done(path) or not _routing_enabled(strict=True):
             return None
         return deny_output()
-    key = _task_key(session_id, agent_id, poll_key)
-    prior = state.get("tasks", {}).get(key)
     # The hold never holds the state lock: sibling subagents keep their own polls.
     _hold(prior if isinstance(prior, dict) else None, path, now=now, sleep=sleep)
     with _locked_state(_state_path(state_path)) as fresh:
         released = _stat(path)
         if released is not None:
-            fresh.setdefault("tasks", {})[key] = {
+            tasks = fresh.setdefault("tasks", {})
+            # Re-inserting moves the key to the end, so the oldest reads are the ones trimmed.
+            tasks.pop(key, None)
+            tasks[key] = {
                 "last_release": now(),
                 "last_size": released[0],
                 "last_mtime": released[1],
                 "path": str(path),
             }
+            while len(tasks) > TASK_ENTRY_LIMIT:
+                del tasks[next(iter(tasks))]
             fresh.setdefault("task_dirs", {})[session_id] = str(path.parent)
         atomic_write_json(_state_path(state_path), fresh)
     return None
@@ -466,7 +476,10 @@ def record(payload: object, *, state_path: Path | None = None) -> None:
                 else:
                     agent["identical"] = 1
                 agent["last_digest"] = digest
-                agent["poll_turns"] = agent.get("poll_turns", 0) + 1
+                # Paging through a log reads a new window each time; only repeats of one read count as turns.
+                same_read = agent.get("last_read") == poll[0]
+                agent["poll_turns"] = agent.get("poll_turns", 0) + 1 if same_read else 1
+                agent["last_read"] = poll[0]
             atomic_write_json(_state_path(state_path), state)
     except Exception:
         # ponytail: recording is best-effort; the backstop must never break a run.

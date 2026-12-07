@@ -217,18 +217,21 @@ then continues with its input unchanged. A poll is one of:
 - a read of the session's background-task output file `…/<session>/tasks/<id>.output`;
 - a Bash command built only from sleeps and `cat`/`tail`/`head`/`wc` of that path.
 
-The first poll of a task is never held, and a finished task's output passes at once even
-past the backstop below. The poll key carries the read window or command, so paging
-through a running task's output is never held; only re-reading the same slice is.
+The first poll of a task is never held or denied, and a finished task's output passes at
+once even past the backstop below. The poll key carries the read window or command, so
+paging through a running task's output is never held; only re-reading the same slice is.
+The hold keeps the 64 most recent reads per session, so an older read's next poll is a
+first poll again.
 
-The recorder runs after each completed poll and counts consecutive byte-identical poll
-results (timestamps and durations stripped) and total poll turns per subagent. A denied
-call skips `PostToolUse`, so it is not counted. After 20 identical results or 300 poll
-turns, the next poll of a running task is held for the hold ceiling and then denied with a
-reason pointing at the completion notification, so a denied loop is paced like held polls.
-Reading a finished task's output clears that subagent's counters, so the denial lasts until
-the subagent reads a completed task, which is what the completion notification leads it to
-do. A task-id poll whose output file cannot be resolved is never
+The recorder runs after each completed poll. It counts consecutive byte-identical poll
+results (timestamps and durations stripped) per subagent, and consecutive polls of the same
+read as turns: paging through a log, which reads a new window each time, never adds turns. A
+denied call skips `PostToolUse`, so it is not counted. After 20 identical results or 300
+turns, the next poll of an already-observed running task is held for the hold ceiling and
+then denied with a reason pointing at the completion notification, so a denied loop is
+paced like held polls. Reading a finished task's output clears that subagent's counters, so
+the denial lasts until the subagent reads a completed task, which is what the completion
+notification leads it to do. A task-id poll whose output file cannot be resolved is never
 denied, since its status is unknown.
 
 Both hooks fail open on any error, unknown shape, or root-session call. A session that

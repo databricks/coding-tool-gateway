@@ -1105,7 +1105,7 @@ def test_smart_routing_claude_hold_background_poll_hook(session):
 
     # The handler commands the installed package writes into Claude's settings.
     # The venv that installed ug provides the interpreter those commands name.
-    interpreter = session.binary.with_name("python")
+    interpreter = session.binary.with_name("python.exe" if os.name == "nt" else "python")
     assert interpreter.is_file(), interpreter
     interpreter_check = session.run(
         "-c",
@@ -1184,9 +1184,11 @@ def test_smart_routing_claude_hold_background_poll_hook(session):
     timer = threading.Timer(5.0, mark_task_done)
     started = time.monotonic()
     timer.start()
-    held = run_poll(running, {**agent, **poll}, timeout=90)
+    try:
+        held = run_poll(running, {**agent, **poll}, timeout=90)
+    finally:
+        timer.cancel()
     elapsed = time.monotonic() - started
-    timer.join()
     assert held.returncode == 0, held
     assert held.stdout == "" and held.stderr == "", held
     assert elapsed >= 5.0, elapsed
