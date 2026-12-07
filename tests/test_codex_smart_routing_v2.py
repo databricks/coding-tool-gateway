@@ -8,6 +8,7 @@ import threading
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -199,18 +200,20 @@ class TestLaunchCodex:
         assert calls[0][1]["start_model"] == "gpt-start"
 
     @pytest.mark.parametrize(
-        "tool_args",
+        ("tool_args", "interactive"),
         [
-            ["exec", "fix this"],
-            ["review"],
-            ["app-server"],
-            ["update"],
-            ["--model", "gpt-5.6-sol"],
-            ["--model", "gpt-5.6-sol", "--", "fix this"],
-            ["fix this"],
+            (["exec", "fix this"], False),
+            (["review"], False),
+            (["app-server"], False),
+            (["update"], False),
+            (["--model", "gpt-5.6-sol"], True),
+            (["--model", "gpt-5.6-sol", "--", "fix this"], False),
+            (["fix this"], False),
         ],
     )
-    def test_codex_launch_bypasses_routing_for_other_shapes(self, tmp_path, monkeypatch, tool_args):
+    def test_codex_launch_preserves_noninteractive_subcommands(
+        self, tmp_path, monkeypatch, tool_args, interactive
+    ):
         launches = []
         profile_path = tmp_path / "ucode.config.toml"
         profile_path.write_text('model_provider = "ucode-databricks"\n', encoding="utf-8")
@@ -219,7 +222,9 @@ class TestLaunchCodex:
         monkeypatch.setattr(codex, "clear_model_preferences", lambda state: False)
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.144.0")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kw: "token")
-        monkeypatch.setattr(v2, "launch_codex", lambda *args, **kwargs: pytest.fail("launched"))
+        monkeypatch.setattr(
+            v2, "launch_codex", lambda _state, args, **kwargs: launches.append((args, kwargs))
+        )
         monkeypatch.setattr(codex, "exec_or_spawn", lambda argv: launches.append(argv))
 
         codex.launch(
@@ -228,7 +233,13 @@ class TestLaunchCodex:
             options=LaunchOptions(),
         )
 
-        assert launches == [["codex", "--config", 'model_provider="ucode-databricks"', *tool_args]]
+        if interactive:
+            assert launches[0][0] == tool_args
+            assert launches[0][1]["initial_routing"] is False
+        else:
+            assert launches == [
+                ["codex", "--config", 'model_provider="ucode-databricks"', *tool_args]
+            ]
 
     def test_codex_launch_normalizes_cached_bootstrap_model(self, monkeypatch):
         calls = []
@@ -298,6 +309,132 @@ class TestLaunchCodex:
             if content is not None:
                 assert path.read_text() == content
         assert codex._smart_routing_config_model({"codex_default_model": "admin"}) == "admin"
+
+    def test_off_at_start_can_be_enabled_in_the_same_session(self, monkeypatch):
+        from ucode.smart_routing import codex_feedback, session_env
+
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.delenv("OAUTH_TOKEN", raising=False)
+        monkeypatch.setattr(codex, "agent_version", lambda *_a, **_kw: "0.171.0")
+        monkeypatch.setattr(codex, "ug_version", lambda: "0.1.0")
+        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
+        monkeypatch.setattr(v2, "_free_port", lambda: 41001)
+        monkeypatch.setattr(v2, "_wait_for_app_server", lambda *_a, **_kw: True)
+        processes = []
+
+        class Process:
+            def __init__(self, argv, **_kwargs):
+                self.argv = argv
+                processes.append(self)
+
+            def wait(self, timeout=None):
+                return 0
+
+            def terminate(self):
+                pass
+
+        monkeypatch.setattr(v2.subprocess, "Popen", Process)
+        observed = []
+
+        def interpose(*_args, session_controls, **_kwargs):
+            observed.append(session_env.session_routing_enabled(session_controls))
+            assert not v2.smart_routing_enabled(
+                session_env.effective_environment(agent="codex"), default=False, agent="codex"
+            )
+            router = codex_feedback.CodexSmartRouter(
+                session_controls, lambda: {"routing_disabled": False}
+            )
+            router.threads["root"] = codex_feedback.ThreadOwnership.ROOT
+            result = router.execute({"threadId": "root", "arguments": {"action": "on"}})
+            observed.append(session_env.session_routing_enabled(session_controls))
+            assert "on" in result["message"]
+            assert v2.smart_routing_enabled(
+                session_env.effective_environment(agent="codex"), default=False, agent="codex"
+            )
+            return 41002, lambda: None
+
+        monkeypatch.setattr(codex_interposer, "start_interposer_thread", interpose)
+        with pytest.raises(SystemExit) as exc:
+            v2.launch_codex(
+                {"workspace": WS, "codex_models": ["gpt-6-luna"]},
+                [],
+                binary="codex",
+                start_model=None,
+                render_overlay=codex.render_overlay,
+                initial_routing=False,
+            )
+        assert exc.value.code == 0
+        assert observed == [False, True]
+        assert processes[0].argv[:2] == ["codex", "app-server"]
+        assert "--model" not in processes[1].argv
+
+    @pytest.mark.parametrize("relayed", [False, True], ids=["otel", "relay"])
+    @pytest.mark.parametrize("fail", [False, True], ids=["exit", "failure"])
+    @pytest.mark.parametrize("tool_args", [[], ["resume", "--last"], ["fork", "--last"]])
+    def test_unrouted_session_owns_proxy_lifecycle(
+        self, tmp_path, monkeypatch, relayed, fail, tool_args
+    ):
+        from ucode import gateway_proxy
+        from ucode.smart_routing.session_env import CODEX_RELAY_ENV_VAR
+
+        provider = "DatabricksRelay" if relayed else "Databricks"
+        profile = tmp_path / "ucode.config.toml"
+        profile.write_text(
+            f'model_provider = "{provider}"\n[model_providers.{provider}]\nname = "Databricks"\n'
+        )
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", profile)
+        monkeypatch.setattr(codex, "clear_model_preferences", lambda _state: False)
+        monkeypatch.setattr(codex, "get_provider_service", lambda *_args: None)
+        monkeypatch.setattr(codex, "_use_legacy_layout", lambda: False)
+        monkeypatch.setattr(codex, "_launch_token", lambda *_args, **_kwargs: "token")
+        monkeypatch.setattr(codex, "_smart_routing_config_model", lambda _state: None)
+        monkeypatch.delenv("OAUTH_TOKEN", raising=False)
+        monkeypatch.delenv(CODEX_RELAY_ENV_VAR, raising=False)
+        server = Mock(server_address=("127.0.0.1", 4321))
+        cache, client = Mock(), Mock()
+        proxy = (server, cache, client)
+        start = Mock(return_value=proxy)
+        monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start)
+        monkeypatch.setattr(gateway_proxy, "start_otel_proxy", start)
+        monkeypatch.setattr(codex.threading, "Thread", lambda **_kw: Mock())
+        observed = []
+
+        def launch_v2(_state, args, **kwargs):
+            assert args == tool_args
+            observed.append((kwargs, os.environ[CODEX_RELAY_ENV_VAR]))
+            if fail:
+                raise RuntimeError("app-server startup failed")
+
+        monkeypatch.setattr(v2, "launch_codex", launch_v2)
+        state = {
+            "workspace": WS,
+            "codex_relayed": relayed,
+            "codex_otel_tracing": not relayed,
+            "_codex_launch_login_checked": True,
+        }
+        if fail:
+            with pytest.raises(RuntimeError, match="app-server startup failed"):
+                codex.launch(state, tool_args, options=LaunchOptions())
+        else:
+            codex.launch(state, tool_args, options=LaunchOptions())
+        assert len(observed) == 1
+        kwargs, marker = observed[0]
+        assert kwargs["initial_routing"] is False
+        assert marker == ("1" if relayed else "0")
+        if relayed:
+            assert kwargs["launch_config"]["model_providers"][provider]["base_url"] == (
+                "http://127.0.0.1:4321/v1"
+            )
+        else:
+            assert kwargs["launch_config"]["otel"]["trace_exporter"]["otlp-http"]["endpoint"] == (
+                "http://127.0.0.1:4321/v1/traces"
+            )
+        start.assert_called_once()
+        cache.stop.assert_called_once_with()
+        server.shutdown.assert_called_once_with()
+        server.server_close.assert_called_once_with()
+        client.close.assert_called_once_with()
+        assert CODEX_RELAY_ENV_VAR not in os.environ
 
     @pytest.mark.parametrize("omnigent", [False, True], ids=["cli", "omnigent"])
     @pytest.mark.parametrize("platform_name", ["posix", "nt"])
@@ -620,6 +757,7 @@ class TestLaunchCodex:
             v2.routing.configured_router_name()
         )
         assert config["shell_environment_policy"]["set"] == {
+            "UCODE_CODEX_SUBSCRIPTION_RELAY": "0",
             "UCODE_SESSION_ENV_FILE": os.environ["UCODE_SESSION_ENV_FILE"],
             "UCODE_SMART_ROUTER_PYTHON": os.environ["UCODE_SMART_ROUTER_PYTHON"],
         }

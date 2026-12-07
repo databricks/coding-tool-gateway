@@ -1062,6 +1062,13 @@ class TestCodexLaunch:
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.134.0")
         monkeypatch.setattr(codex, "exec_or_spawn", lambda argv: launches.append(argv))
         monkeypatch.setattr(
+            codex.smart_routing_v2,
+            "launch_codex",
+            lambda _state, args, *, binary, launch_config, **_kw: launches.append(
+                [binary, *codex.codex_config_args(launch_config), *args]
+            ),
+        )
+        monkeypatch.setattr(
             custom_oauth,
             "get_databricks_token",
             lambda workspace, profile=None, force_refresh=False: "tok",

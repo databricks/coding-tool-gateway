@@ -557,6 +557,25 @@ def test_native_invalid_calls_return_errors_without_mutation(
     popen.assert_not_called()
 
 
+def test_relayed_codex_session_rejects_on(inline_feedback, monkeypatch):
+    import asyncio
+
+    controls, _, _, _ = inline_feedback
+    controls.write_text(json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
+    monkeypatch.setenv(session_env.CODEX_RELAY_ENV_VAR, "1")
+    router = CodexSmartRouter(controls)
+    router.threads[SESSION_ID] = ThreadOwnership.ROOT
+    response = asyncio.run(router.call({"threadId": SESSION_ID, "arguments": {"action": "on"}}))
+    assert response["success"] is False
+    assert session_env.CODEX_RELAY_ROUTING_ERROR in response["contentItems"][0]["text"]
+    assert not session_env.session_routing_enabled(controls)
+
+    result = runner.invoke(cli.app, ["smart-router-session", "codex", "on"])
+    assert result.exit_code != 0
+    assert session_env.CODEX_RELAY_ROUTING_ERROR in " ".join(result.output.split())
+    assert not session_env.session_routing_enabled(controls)
+
+
 def test_codex_skill_falls_back_to_exact_cli_toggles_without_the_native_tool():
     text = (Path(__file__).parents[1] / "skills/smart-router/SKILL.md").read_text()
     commands = [

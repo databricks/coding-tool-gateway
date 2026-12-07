@@ -100,6 +100,7 @@ from ucode.smart_routing.config import (
     selected_version,
 )
 from ucode.smart_routing.session_env import (
+    CODEX_RELAY_ENV_VAR,
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
@@ -1480,6 +1481,7 @@ def launch_codex(
     render_overlay: Callable[..., dict],
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
+    initial_routing: bool = True,
 ) -> NoReturn:
     from ucode.agents.args import has_explicit_model_arg
 
@@ -1488,7 +1490,7 @@ def launch_codex(
         raise RuntimeError(
             "Smart routing needs a configured workspace; run `ucode configure codex` first."
         )
-    if not start_model:
+    if not start_model and initial_routing:
         raise RuntimeError(
             "Smart routing could not determine a starting Codex model for this workspace."
         )
@@ -1515,7 +1517,7 @@ def launch_codex(
         )
     else:
         overlay = dict(launch_config)
-        if not app_server_launch:
+        if not app_server_launch and start_model:
             overlay["model"] = start_model
     overlay["hooks"] = _v2_hooks(state, available_models)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
@@ -1530,10 +1532,13 @@ def launch_codex(
         "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
     )
     session_env_path = _prepare_smart_router_session("codex")
+    if not initial_routing:
+        write_json_file(session_env_path, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
     auto_picker = (
-        selected_version() in CODEX_AUTO_VERSIONS
+        initial_routing
+        and selected_version() in CODEX_AUTO_VERSIONS
         and not app_server_launch
         and not has_explicit_model_arg(tool_args)
         and tool_args[:1] != ["resume"]
@@ -1545,7 +1550,7 @@ def launch_codex(
         overlay["model_catalog_json"] = _codex_routing_catalog(
             binary,
             catalog_path,
-            list(dict.fromkeys([*available_models, start_model])),
+            list(dict.fromkeys([*available_models, *([start_model] if start_model else [])])),
             session_env_path.with_suffix(".models.json"),
             workspace=workspace,
             get_token=lambda: token,
@@ -1558,8 +1563,10 @@ def launch_codex(
     session_file_writes = SessionFileWrites()
     startup_verdict = None
     # On POSIX an app-server launch execs Codex in place of ug, which ends the background check.
-    if route_validation.is_route_validation_enabled(os.environ) and not (
-        app_server_launch and os.name != "nt"
+    if (
+        initial_routing
+        and route_validation.is_route_validation_enabled(os.environ)
+        and not (app_server_launch and os.name != "nt")
     ):
         # The footer shows a pending state until the check publishes its result.
         with suppress(OSError):
@@ -1576,6 +1583,9 @@ def launch_codex(
         )
     # Codex constructs tool subprocess environments through its shell policy.
     # Pass both the session marker and its launching interpreter through that policy.
+    overlay[f"shell_environment_policy.set.{CODEX_RELAY_ENV_VAR}"] = (
+        "1" if state.get("codex_relayed") else "0"
+    )
     overlay[f"shell_environment_policy.set.{SESSION_ENV_VAR}"] = str(session_env_path)
     overlay[f"shell_environment_policy.set.{SESSION_PYTHON_ENV_VAR}"] = os.environ[
         SESSION_PYTHON_ENV_VAR
@@ -1588,8 +1598,8 @@ def launch_codex(
             state,
             session_env_path,
             token,
-            [*available_models, start_model],
-            interactive=not app_server_launch,
+            [*available_models, *([start_model] if start_model else [])],
+            interactive=initial_routing and not app_server_launch,
             file_writes=session_file_writes,
         ),
     ):
@@ -1598,7 +1608,7 @@ def launch_codex(
             # The caller owns this app-server's address, model and clients, so run its
             # command as is.
             exec_or_spawn([binary, *config_args, *tool_args])
-        first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
+        first_prompt = initial_routing and first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()
         app_server_url = _loopback_websocket_url(app_port)
 
@@ -1661,7 +1671,13 @@ def launch_codex(
                         if key in overlay
                     }
                 )
-            model_args = [] if has_explicit_model_arg(tool_args) else ["--model", start_model]
+            model_args = (
+                ["--model", start_model]
+                if start_model
+                and tool_args[:1] not in (["resume"], ["fork"])
+                and not has_explicit_model_arg(tool_args)
+                else []
+            )
             tui = subprocess_cross_os.popen(
                 [
                     binary,

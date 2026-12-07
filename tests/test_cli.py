@@ -5776,12 +5776,20 @@ class TestAutoConfigureOnFirstRun:
             patch("ucode.cli.redirect_output_to_stderr"),
             patch("ucode.gateway_proxy.start_relay_proxy") as proxy,
             patch.object(cli_mod.codex_agent, "_run_codex") as run_codex,
+            patch.object(cli_mod.codex_agent, "_launch_smart_routing") as run_interposer,
         ):
+            server = MagicMock(server_address=("127.0.0.1", 4321))
+            proxy.return_value = (server, MagicMock(), MagicMock())
             calls["launch"].side_effect = agents.launch
             result = runner.invoke(app, ["codex", "--disable-smart-routing", *args])
 
         assert result.exit_code == 0, result.output
-        run_codex.assert_called_once()
+        if args[:2] == ["--", "exec"]:
+            run_codex.assert_called_once()
+            run_interposer.assert_not_called()
+        else:
+            run_interposer.assert_called_once()
+            run_codex.assert_not_called()
         assert "Configuration Complete" in result.output
         assert calls["configure"].call_args.kwargs["relayed"] is relay
         listed = (model_config or {}).get("model_services", [])
@@ -5833,7 +5841,10 @@ class TestAutoConfigureOnFirstRun:
             patch("ucode.cli.redirect_output_to_stderr"),
             patch("ucode.gateway_proxy.start_relay_proxy") as proxy,
             patch.object(codex, "_run_codex") as run_codex,
+            patch.object(codex, "_launch_smart_routing") as run_interposer,
         ):
+            server = MagicMock(server_address=("127.0.0.1", 4321))
+            proxy.return_value = (server, MagicMock(), MagicMock())
             calls["launch"].side_effect = agents.launch
             if preconfigured:
                 codex.write_tool_config(state)
@@ -5882,10 +5893,16 @@ class TestAutoConfigureOnFirstRun:
                     logged_in.return_value = signed_in
                     proxy.reset_mock()
                     run_codex.reset_mock()
+                    run_interposer.reset_mock()
                     launch_args = args if signed_in else []
                     result = runner.invoke(app, ["codex", "--disable-smart-routing", *launch_args])
                     assert result.exit_code == 0, result.output
-                    run_codex.assert_called_once()
+                    if launch_args[:2] == ["--", "exec"]:
+                        run_codex.assert_called_once()
+                        run_interposer.assert_not_called()
+                    else:
+                        run_interposer.assert_called_once()
+                        run_codex.assert_not_called()
                     assert proxy.called is signed_in
                     assert policy.read_bytes() == configured
                     assert catalog.read_bytes() == catalog_before

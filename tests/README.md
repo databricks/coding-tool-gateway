@@ -1773,7 +1773,10 @@ HTTP response and selected model; native hook and child assertions compare the f
 The production launcher supplies the native configuration, and user settings and
 the Databricks provider are preserved. `test_agent_codex.py` covers the shared 0.171.0
 minimum, prereleases, and the bounded version retry. `test_codex_smart_routing_v2.py`
-checks that routed launch settings preserve saved files.
+checks that routed launch settings preserve saved files, off-at-start sessions can turn
+routing on, and the interposer cleans up relay and trace proxies on exit or launch failure.
+Relay sessions reject a request to enable routing; component tests check both native and
+fallback controls. These checks do not establish a live relay or gateway journey.
 `test_codex_routing.py` checks that long Unicode assignments reach the router and hook
 unchanged while audits contain their hash and length, and bound each reason to 1,000
 characters. Shared-writer coverage keeps Claude's full task and reason fields intact.

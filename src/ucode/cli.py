@@ -224,6 +224,8 @@ from ucode.smart_routing.claude_hooks import (
     ROUTE_VALIDATION_MOD_EVENT,
 )
 from ucode.smart_routing.session_env import (
+    CODEX_RELAY_ENV_VAR,
+    CODEX_RELAY_ROUTING_ERROR,
     effective_environment,
     session_env_path,
     set_session_environment,
@@ -4315,6 +4317,9 @@ def _toggle_current_smart_routing_session(
     from ucode.smart_routing.feedback import smart_router_feedback_required
     from ucode.smart_routing.session_env import session_routing_enabled
 
+    if enabled and agent == AGENT_CODEX and os.environ.get(CODEX_RELAY_ENV_VAR) == "1":
+        print_err(CODEX_RELAY_ROUTING_ERROR)
+        raise typer.Exit(2)
     state = "on" if enabled else "off"
     try:
         unchanged = session_routing_enabled(controls) == enabled
@@ -5482,6 +5487,8 @@ def _launch_tool(
                 state["_claude_launch_provider"] = provider
         elif codex_auth is not None:
             state = state.copy()
+            if explicit_prompt and ctx.args:
+                state["_codex_interactive_session"] = True
             if parent_schema:
                 state["_codex_launch_parent_schema"] = parent_schema
             elif overriding_relay_service:
