@@ -821,11 +821,8 @@ def _request_claude_routing_decision(
         provider=provider,
         timeout=CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
         attribution_headers=attribution_headers,
-        **(
-            {"policy_version": policy_version, "latest_user_instruction": latest_user_instruction}
-            if policy_version
-            else {}
-        ),
+        policy_version=policy_version,
+        latest_user_instruction=latest_user_instruction,
     )
 
 

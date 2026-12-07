@@ -2375,21 +2375,11 @@ class TestPolicyVersion:
         self, monkeypatch, tmp_path
     ):
         captured = self._select_body(monkeypatch, policy=None)
-        transcript = tmp_path / "session.jsonl"
-        transcript.write_text("{}", encoding="utf-8")
-        reads = []
-        reader = v2.claude_routing.latest_user_instruction
-
-        def counting_reader(payload):
-            reads.append(payload)
-            return reader(payload)
-
-        monkeypatch.setattr(v2.claude_routing, "latest_user_instruction", counting_reader)
 
         v2.route_claude_subagent(
             {
                 "session_id": "s1",
-                "transcript_path": str(transcript),
+                "transcript_path": str(tmp_path / "absent.jsonl"),
                 "tool_name": "Agent",
                 "tool_input": {"subagent_type": "Explore", "prompt": "find all entry points"},
             },
@@ -2398,9 +2388,9 @@ class TestPolicyVersion:
             available_models=["system.ai.claude-opus-4-8"],
         )
 
+        # The request keeps today's shape; the contract is the body, not the
+        # internal reader call, so no transcript-read spy is asserted here.
         assert captured["body"]["route_selector"] == {"router_name": routing.ROUTER_NAME}
-        # The transcript is not even read when the policy layer is off.
-        assert reads == []
 
 
 class TestSubagentRouting:

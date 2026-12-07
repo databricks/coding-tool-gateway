@@ -864,6 +864,7 @@ versions disable routing for Codex:
 | `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off |
 | `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off |
 | `subagent_orch_v0_blind_subagent_model_router_policies_v1` | Claude, Codex | On | Off | On | Off | Hidden | Off |
+| `first_prompt_and_subagent_orch_v0_router_policies_v1` | Claude, Codex | On | On | On | Off | Shown | Off |
 | `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Shown | Off |
 | `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Hidden | Off |
 | `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Hidden | Off |
@@ -953,7 +954,8 @@ prompt. Explicit routing requests still require a supported version and direct p
 Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_auto_savings_v0`, `subagent_auto_v0`, `subagent_orch_v0`,
 `subagent_orch_v1`, `subagent_orch_v2`, `subagent_orch_v0_blind_subagent_model`,
 `subagent_orch_v0_router_policies_v1`,
-`subagent_orch_v0_blind_subagent_model_router_policies_v1`, and
+`subagent_orch_v0_blind_subagent_model_router_policies_v1`,
+`first_prompt_and_subagent_orch_v0_router_policies_v1`, and
 `subagent_orch_savings_v0_blind_subagent_model` versions also activate
 the bundled `smart-router-orchestrator` skill.
 `--enable-smart-routing` and workspace smart routing
@@ -964,10 +966,12 @@ Claude-only version still leaves Codex unrouted. For example:
 SMART_ROUTER_CONFIG_VERSION=subagent_orch_v2 ug codex
 ```
 
-The `subagent_orch_v0_router_policies_v1` and
-`subagent_orch_v0_blind_subagent_model_router_policies_v1` versions additionally attach the
-server's `router-policies-v1` routing policy layer to subagent `routes:select` requests, so
-the router can honor per-request model preferences (for example, PR reviews to Opus/Sol or a
+The `subagent_orch_v0_router_policies_v1`,
+`subagent_orch_v0_blind_subagent_model_router_policies_v1`, and
+`first_prompt_and_subagent_orch_v0_router_policies_v1` versions additionally attach the
+server's `router-policies-v1` routing policy layer to `routes:select` requests — subagent
+selects for the first two, and both first-prompt and subagent selects for the third — so the
+router can honor per-request model preferences (for example, PR reviews to Opus/Sol or a
 user's explicit model request):
 
 ```bash

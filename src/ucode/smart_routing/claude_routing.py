@@ -83,6 +83,10 @@ _HARNESS_PREFIXES = (
     "<command-name>",
     "<command-message>",
     "<local-command-stdout>",
+    "<local-command-stderr>",
+    "<bash-input>",
+    "<bash-stdout>",
+    "<bash-stderr>",
     "<task-notification>",
     "[Request interrupted",
 )

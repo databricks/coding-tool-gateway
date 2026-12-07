@@ -514,8 +514,8 @@ def route_selector(
 ) -> dict[str, Any]:
     """Build the ``route_selector`` request field.
 
-    Only subagent-spawn callers opt into the shared policy layer by passing
-    ``policy_version``; every other request keeps today's selector shape.
+    Subagent-spawn and first-prompt callers opt into the shared policy layer by
+    passing ``policy_version``; every other request keeps today's selector shape.
     ``latest_user_instruction`` is the human's most recent message — never subagent
     task text — and is user content, so callers must not log it unredacted.
     """

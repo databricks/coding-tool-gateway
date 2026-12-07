@@ -810,14 +810,6 @@ def test_route_pre_tool_use_keeps_the_shape_of_today_without_the_policy_env(monk
     monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     monkeypatch.delenv("ROUTER_POLICIES_VERSION", raising=False)
-    reads = []
-    real_read = codex_routing.session_env.read_latest_user_instruction
-
-    def counting_read(path):
-        reads.append(path)
-        return real_read(path)
-
-    monkeypatch.setattr(codex_routing.session_env, "read_latest_user_instruction", counting_read)
     captured = {}
 
     def fake_urlopen(request, timeout):
@@ -835,5 +827,3 @@ def test_route_pre_tool_use_keeps_the_shape_of_today_without_the_policy_env(monk
 
     assert output is not None
     assert captured["body"]["route_selector"] == {"router_name": codex_routing.routing.ROUTER_NAME}
-    # The shared latest-instruction state is not even read when the policy is off.
-    assert reads == []

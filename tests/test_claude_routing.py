@@ -426,6 +426,20 @@ def test_latest_user_instruction_skips_harness_wrapper_lines(transcript):
     assert transcript(lines) is None
 
 
+def test_latest_user_instruction_skips_bash_mode_command_output(transcript):
+    lines = [
+        _user("<bash-input>!ls</bash-input>"),
+        _user("<bash-stdout>file.txt</bash-stdout>"),
+        _user("the real prompt"),
+    ]
+    assert transcript(lines) == "the real prompt"
+
+
+def test_latest_user_instruction_skips_local_command_stderr(transcript):
+    lines = [_user("<local-command-stderr>boom</local-command-stderr>")]
+    assert transcript(lines) is None
+
+
 def test_latest_user_instruction_omits_when_the_file_is_missing():
     assert claude_routing.latest_user_instruction({"transcript_path": "/no/such/file"}) is None
 

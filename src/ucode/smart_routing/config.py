@@ -99,6 +99,7 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
+        ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     FIRST_PROMPT_AND_SUBAGENT_ORCH_V0: {
         ENABLE_SMART_ROUTING_ENV_VAR: "1",
@@ -107,6 +108,7 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
+        ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ONLY_V0: {
         ENABLE_SMART_ROUTING_ENV_VAR: "0",
@@ -115,6 +117,7 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
+        ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ONLY_V1: {
         ENABLE_SMART_ROUTING_ENV_VAR: "1",
@@ -123,6 +126,7 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
+        ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ORCH_V0: {
         ENABLE_SMART_ROUTING_ENV_VAR: "0",
@@ -131,6 +135,7 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
+        ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ORCH_V1: {
         ENABLE_SMART_ROUTING_ENV_VAR: "1",
@@ -139,6 +144,7 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
+        ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
 }
 _BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL] = {
@@ -170,6 +176,7 @@ _ROUTING_OFF = {
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
+    ROUTER_POLICIES_VERSION_ENV_VAR: "",
 }
 
 _AUTO_V0 = {
@@ -264,11 +271,9 @@ _VERSIONS = {
     },
 }
 
-# Every preset resolves the policy version explicitly so a value exported in a
-# user's shell is always overwritten, never inherited.
-for _agents in _VERSIONS.values():
-    for _preset in _agents.values():
-        _preset.setdefault(ROUTER_POLICIES_VERSION_ENV_VAR, "")
+# Every preset resolves ROUTER_POLICIES_VERSION explicitly, so a value exported
+# in a user's shell is always overwritten, never inherited, and the complete-key
+# validation still catches a preset that forgets it.
 
 
 def _validate_versions(versions: Mapping[str, Mapping[str, Mapping[str, str]]]) -> None:

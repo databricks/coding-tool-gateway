@@ -1020,7 +1020,7 @@ class TestCujSmartRouting(BaseCujTest):
                 tui.boot(timeout=150)
                 tui.submit(task.prompt)
                 tui.wait_until(
-                    lambda _: (
+                    lambda: (
                         task.completed(session, agent, child=True)
                         and task.completed(session, agent)
                     ),
