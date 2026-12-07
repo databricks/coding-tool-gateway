@@ -1,7 +1,7 @@
 - date: 2026-12-07
 - test: `Integration / Cowork desktop tasks · macOS · Databricks Hosted · skill`
 - kind: pending investigation
-- PR: pending
+- PR: https://github.com/databricks/unity-gateway/pull/2178
 
 Main run https://github.com/databricks/unity-gateway/actions/runs/47723493738/job/146316417233
 (attempt 1, commit `9d1f72af075c2dc4bcbc23854014dcc090a7adca`) completed initial
