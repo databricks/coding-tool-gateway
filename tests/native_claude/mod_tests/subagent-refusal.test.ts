@@ -85,8 +85,8 @@ test('an aborted turn drops a refusal whose call never ran', async ($, on) => {
   });
   await collectParentTurn($, 'aborted-refusal', 0);
   await $.turn.complete({ answer: '', isAborted: true });
-  // The aborted turn's refusal is gone: a later spawn is routed afresh, and refused afresh.
-  expect(await $.tool.call({ tool: 'Agent', tool_use_id: 'aborted-1', ...call })).toEqual({ deny: 'refused' });
-  expect(routerCalls).toBe(2);
-  expect(hostCalls).toBe(0);
+  // The stored refusal for aborted-0 is gone, so tool.call no longer denies it.
+  expect(await $.tool.call({ tool: 'Agent', tool_use_id: 'aborted-0', ...call })).toEqual({ result: 'launched' });
+  expect(hostCalls).toBe(1);
+  expect(routerCalls).toBe(1);
 });

@@ -3449,6 +3449,21 @@ class TestInstalledSkillYield:
             "/s/.env.installed-skills.json"
         )
 
+    def test_unresolvable_home_fails_open_for_the_mod_request(self, skill_session, monkeypatch):
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+
+        def no_home():
+            raise RuntimeError("could not determine home directory")
+
+        monkeypatch.setattr(orchestrator.Path, "home", staticmethod(no_home))
+        spawn = {
+            "session_id": "sess-1",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+        }
+        assert orchestrator.installed_skill_active(spawn) is False
+        assert v2.installed_skill_refusal(spawn, hook_output=False) is None
+
     def test_user_skills_come_from_the_configured_claude_directory(
         self, skill_session, monkeypatch
     ):

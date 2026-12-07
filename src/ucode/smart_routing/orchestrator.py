@@ -332,7 +332,7 @@ def _session_transcript(session_id: object) -> str | None:
         return None
     try:
         matches = sorted((_claude_config_dir() / "projects").glob(f"*/{session_id}.jsonl"))
-    except OSError:
+    except (OSError, RuntimeError):
         return None
     return str(matches[0]) if matches else None
 
