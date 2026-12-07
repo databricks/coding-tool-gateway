@@ -22,6 +22,7 @@ from ucode.constants import (
     SMART_ROUTING_ENV_KEYS,
 )
 from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
+from ucode.smart_routing import routing
 from ucode.smart_routing.config import resolve_environment
 
 AUTO_MODEL = "ug-auto-codex"
@@ -122,15 +123,17 @@ def latest_user_instruction_path(session_controls: Path) -> Path:
     return session_controls.with_suffix(".instruction.json")
 
 
-def write_latest_user_instruction(session_controls: Path, text: str) -> None:
+def write_latest_user_instruction(session_controls: Path, text: str | None) -> None:
     """Best-effort handoff of the human's latest turn from the interposer to hooks.
 
     The Codex interposer sees every human turn in its process while subagent
     routing runs in hook subprocesses, so this sibling file is the shared channel.
+    A turn without plaintext clears it, so hooks never see a stale instruction.
     It is user content: read only here, never logged.
     """
     try:
-        atomic_write_json(latest_user_instruction_path(session_controls), {"text": text})
+        capped = routing.capped_user_instruction(text) if text else ""
+        atomic_write_json(latest_user_instruction_path(session_controls), {"text": capped})
     except (OSError, RuntimeError):
         pass
 

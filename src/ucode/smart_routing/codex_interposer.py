@@ -15,7 +15,6 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
 from ucode.smart_routing import codex_routing, codex_savings, routing, session_env
-from ucode.smart_routing.claude_routing import MAX_USER_INSTRUCTION_CHARS
 from ucode.smart_routing.codex_auto import CodexAutoPicker
 from ucode.smart_routing.codex_feedback import (
     CodexFeedbackInput,
@@ -70,7 +69,7 @@ class _Session:
         available_models: list[str] | None = None,
         route_decision: RouteDecisionFn | None = None,
         switch_message_fn: SwitchMessageFn | None = None,
-        record_user_instruction: Callable[[str], None] | None = None,
+        record_user_instruction: Callable[[str | None], None] | None = None,
     ) -> None:
         self.target = target_model
         self.available_models = list(available_models or [])
@@ -100,11 +99,10 @@ class _Session:
             if isinstance(params.get("threadId"), str):
                 self.thread_id = params["threadId"]
             # Every human turn updates the shared latest-instruction state for
-            # subagent hooks, which run in separate processes from this one.
+            # subagent hooks, which run in separate processes from this one; a
+            # turn without plaintext clears it so hooks never see a stale one.
             if self.record_user_instruction is not None:
-                instruction = _prompt_from_turn(params)
-                if instruction is not None:
-                    self.record_user_instruction(instruction)
+                self.record_user_instruction(_prompt_from_turn(params))
             if self.first_turn_seen:
                 return TuiFrameResult(raw, needs_settings_update=False)
             self.first_turn_seen = True
@@ -274,13 +272,11 @@ async def _handle_tui(
             workspace, token_provider, list(available_models or []), log=log, provider=provider
         )
 
-    def record_user_instruction(instruction: str) -> None:
+    def record_user_instruction(instruction: str | None) -> None:
         # Only track turns while the policy layer is opted into, so the default
         # launch does no extra work or writes per turn.
         if session_controls is not None and routing.configured_policy_version():
-            session_env.write_latest_user_instruction(
-                session_controls, instruction[:MAX_USER_INSTRUCTION_CHARS]
-            )
+            session_env.write_latest_user_instruction(session_controls, instruction)
 
     sess = _Session(
         target_model,

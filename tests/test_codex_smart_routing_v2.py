@@ -1435,15 +1435,29 @@ class TestInterposerSession:
         )
 
     def test_records_latest_human_turn_for_subagent_hooks(self):
-        recorded: list[str] = []
+        recorded: list[str | None] = []
         sess = codex_interposer._Session(
             "gpt-5.5", log=lambda _m: None, record_user_instruction=recorded.append
         )
         sess.on_tui_frame(self._turn_start("system.ai.gpt-5-6-luna", prompt="First request"))
-        # Subsequent turns overwrite, so the hooks always see the newest message.
+        # Subsequent turns overwrite, so the hooks always see the newest message;
+        # a turn without plaintext clears it instead of leaving a stale one.
         sess.on_tui_frame(self._turn_start("system.ai.gpt-5-6-luna", prompt="Second request"))
+        sess.on_tui_frame(
+            json.dumps(
+                {
+                    "method": codex_interposer.TURN_START,
+                    "id": 1,
+                    "params": {
+                        "threadId": "t1",
+                        "input": [{"type": "image", "source": {}}],
+                        "model": "system.ai.gpt-5-6-luna",
+                    },
+                }
+            )
+        )
 
-        assert recorded == ["First request", "Second request"]
+        assert recorded == ["First request", "Second request", None]
 
     def _turn_started(self, turn_id: str, thread_id: str = "t1") -> str:
         return json.dumps(

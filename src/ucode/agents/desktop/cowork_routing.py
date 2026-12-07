@@ -89,6 +89,9 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
             and label.strip()
         },
         "router_name": routing.configured_router_name(),
+        # Cowork hooks run under Desktop, not a ug launch, so the policy layer is
+        # captured here at configure time like router_name instead of read from env.
+        "policy_version": routing.configured_policy_version(),
         "headers": {
             name: value
             for name, value in headers.items()
@@ -379,7 +382,7 @@ def hook_output(payload: object, config: dict) -> dict:
 
     def select_child_route(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         nonlocal selection_error
-        policy_version = routing.configured_policy_version()
+        policy_version = config.get("policy_version")
         decision, selection_error = routing.select_route(
             config["workspace"],
             token,

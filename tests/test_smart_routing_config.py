@@ -321,6 +321,16 @@ def test_agent_presets_require_complete_valid_configuration(failure):
         config._validate_versions({"invalid_v0": agents})
 
 
+def test_router_policies_version_rejects_a_non_token_value():
+    agents = {
+        agent: dict(flags) for agent, flags in config._VERSIONS[config.SUBAGENT_ORCH_V0].items()
+    }
+    for agent in agents.values():
+        agent[ROUTER_POLICIES_VERSION_ENV_VAR] = "router policies v1"
+    with pytest.raises(ValueError, match="version token"):
+        config._validate_versions({"invalid_v0": agents})
+
+
 def test_codex_uses_expected_presets():
     for version, expected in _EXPECTED_CODEX_PRESETS.items():
         source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: version}

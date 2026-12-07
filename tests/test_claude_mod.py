@@ -35,9 +35,7 @@ def test_plugin_contains_mod_entry_point(tmp_path):
     for name in filenames:
         assert (tmp_path / "hooks" / name).read_bytes() == (mods / name).read_bytes()
     setters = set(re.findall(r"\$\.env\.set\('([^']+)'", (mods / "register.ts").read_text()))
-    # ROUTER_POLICIES_VERSION is preset-scoped config, not a mod toggle, so the mod
-    # never rewrites it; the launch options still render it through.
-    assert set(SMART_ROUTING_ENV_KEYS) - {"ROUTER_POLICIES_VERSION"} <= setters
+    assert set(SMART_ROUTING_ENV_KEYS) <= setters
     assert {path.name for path in (tmp_path / "hooks").iterdir()} == {*filenames, "hooks.json"}
     settings = json.loads((tmp_path / "settings.json").read_text())
     assert settings == {

@@ -495,6 +495,17 @@ def configured_policy_version() -> str:
     return "" if value == "0" else value
 
 
+# The router needs the user's latest intent, not a pasted document; this stays well
+# inside server request limits. Pasted documents usually put the actual instruction
+# after them, so the tail is kept.
+MAX_USER_INSTRUCTION_CHARS = 8192
+
+
+def capped_user_instruction(text: str) -> str:
+    """Bound the latest-user instruction, keeping the tail where the instruction lives."""
+    return text[-MAX_USER_INSTRUCTION_CHARS:]
+
+
 def route_selector(
     router_name: str,
     *,
@@ -512,7 +523,9 @@ def route_selector(
     if policy_version:
         smart_router: dict[str, str] = {"policy_version": policy_version}
         if isinstance(latest_user_instruction, str) and latest_user_instruction.strip():
-            smart_router["latest_user_instruction"] = latest_user_instruction
+            smart_router["latest_user_instruction"] = capped_user_instruction(
+                latest_user_instruction
+            )
         selector["config"] = {"smart_router": smart_router}
     return selector
 

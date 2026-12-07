@@ -782,16 +782,28 @@ def test_route_pre_tool_use_omits_instruction_without_shared_state(monkeypatch):
     }
 
 
-def test_shared_latest_instruction_round_trips_bounded():
-    import tempfile
+def test_shared_latest_instruction_round_trips_bounded(tmp_path):
+    controls = session_env.latest_user_instruction_path(tmp_path / "env.json")
+    assert session_env.read_latest_user_instruction(controls) is None
+    session_env.write_latest_user_instruction(controls, "Use GPT 6.1 Sol for this")
+    assert session_env.read_latest_user_instruction(controls) == "Use GPT 6.1 Sol for this"
+    # A turn without plaintext clears the state so hooks never see a stale instruction.
+    session_env.write_latest_user_instruction(controls, None)
+    assert session_env.read_latest_user_instruction(controls) is None
 
-    with tempfile.TemporaryDirectory() as directory:
-        controls = session_env.latest_user_instruction_path(
-            __import__("pathlib").Path(directory) / "env.json"
-        )
-        assert session_env.read_latest_user_instruction(controls) is None
-        session_env.write_latest_user_instruction(controls, "Use GPT 6.1 Sol for this")
-        assert session_env.read_latest_user_instruction(controls) == "Use GPT 6.1 Sol for this"
+
+def test_shared_latest_instruction_keeps_the_tail_when_capping(tmp_path):
+    from ucode.smart_routing import routing as shared_routing
+
+    suffix = " use GPT 6.1 Sol for this"
+    controls = session_env.latest_user_instruction_path(tmp_path / "env.json")
+    pasted = "y" * (shared_routing.MAX_USER_INSTRUCTION_CHARS + 100) + suffix
+
+    session_env.write_latest_user_instruction(controls, pasted)
+
+    stored = session_env.read_latest_user_instruction(controls)
+    assert len(stored) == shared_routing.MAX_USER_INSTRUCTION_CHARS
+    assert stored == "y" * (shared_routing.MAX_USER_INSTRUCTION_CHARS - len(suffix)) + suffix
 
 
 def test_route_pre_tool_use_keeps_the_shape_of_today_without_the_policy_env(monkeypatch):

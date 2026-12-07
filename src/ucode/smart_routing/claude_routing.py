@@ -77,9 +77,6 @@ def is_spawn_agent_tool(tool_name: Any) -> bool:
 
 # Hooks run on every spawn and transcripts grow unbounded, so only the tail is read.
 TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024
-# The router needs the user's latest intent, not a pasted document; this stays well
-# inside server request limits while covering real instructions.
-MAX_USER_INSTRUCTION_CHARS = 8192
 _SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
 # Harness wrappers that arrive as user-type entries but carry no user intent.
 _HARNESS_PREFIXES = (
@@ -131,8 +128,8 @@ def latest_user_instruction(payload: dict[str, Any]) -> str | None:
     path = payload.get("transcript_path")
     if not isinstance(path, str) or not path:
         path = _session_transcript_path(payload.get("session_id"))
-        if path is None:
-            return None
+    if not path:
+        return None
     try:
         with open(path, "rb") as handle:
             handle.seek(0, os.SEEK_END)
@@ -144,7 +141,7 @@ def latest_user_instruction(payload: dict[str, Any]) -> str | None:
     for line in reversed(tail.splitlines()):
         text = _user_message_text(line)
         if text:
-            return text[:MAX_USER_INSTRUCTION_CHARS]
+            return routing.capped_user_instruction(text)
     return None
 
 

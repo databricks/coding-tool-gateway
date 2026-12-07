@@ -10,6 +10,7 @@ import pytest
 
 from tests.integration.utils.evidence import (
     FileTask,
+    SubagentCalculation,
     agent_sessions,
     assert_subagent_routed,
     assistant_answers,
@@ -24,6 +25,7 @@ from ucode.smart_routing.config import (
     SUBAGENT_ORCH_V0,
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
     SUBAGENT_ORCH_V0_CLAUDE_ONLY,
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
     resolve_environment,
     subagent_model_visible,
 )
@@ -976,6 +978,89 @@ class TestCujSmartRouting(BaseCujTest):
                 assert not any("isn't supported" in line for line in tui.screen.display)
                 tui.exit_normally()
             _assert_single_supported_validation(recorder, checkpoint, agent)
+
+    @pytest.mark.parametrize(
+        ("agent", "requested_model"),
+        # Each harness only offers its own model families on subagent routes, so the
+        # request can only be honored with a family that harness serves: sonnet for
+        # Claude (system.ai.claude-*), luna for Codex (system.ai.gpt-*).
+        [(CLAUDE, "sonnet"), (CODEX, "luna")],
+    )
+    def test_router_policies_preset_honors_an_explicit_subagent_model_request(
+        self, cuj, agent, requested_model
+    ):
+        """Scenario: under subagent_orch_v0_router_policies_v1, ask for a named-model subagent.
+
+        Expected: the subagent's routes:select request opts into the router-policies-v1
+        policy layer and carries the human's prompt as latest_user_instruction, the
+        router selects the requested model family and explains the user's explicit
+        choice, the child serves inference on the selected model and completes the
+        calculation, and the decision is recorded with the same rationale.
+        """
+        with smart_router_preset(cuj, SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1) as (
+            session,
+            workspace,
+            recorder,
+            configs,
+        ):
+            task = SubagentCalculation("1+1", "2")
+            task.prompt = (
+                f"Please spawn exactly one {requested_model} subagent with task name "
+                f'"{task.marker}" to calculate 1+1. Tell the subagent to reply exactly '
+                f'"{task.value}". Do not calculate it yourself. Wait for the subagent '
+                "and then reply with its result."
+            )
+            if agent == CLAUDE:
+                # Native forks inherit their model and deliberately bypass Smart Router.
+                task.prompt += ' Use the Agent tool with subagent_type "general-purpose"; do not fork or resume.'
+            decisions_path = session.home / ".ucode" / f"{agent}-smart-routing-decisions.jsonl"
+            checkpoint = recorder.checkpoint()
+            recorder.prepare_launch()
+            with Terminal(session, f"router-policies-{requested_model}-{agent}", [agent]) as tui:
+                tui.boot(timeout=150)
+                tui.submit(task.prompt)
+                tui.wait_until(
+                    lambda _: (
+                        task.completed(session, agent, child=True)
+                        and task.completed(session, agent)
+                    ),
+                    f"the {requested_model} subagent calculation and the parent reply",
+                    timeout=300,
+                )
+                tui.exit_normally()
+
+            requests = recorder.requests_after(checkpoint)
+            routes = [request for request in requests if request.path == ROUTING_PATH]
+            assert len(routes) == 1, (agent, routes)
+            smart_router = routes[0].payload["route_selector"]["config"]["smart_router"]
+            assert smart_router["policy_version"] == "router-policies-v1"
+            assert task.marker in smart_router["latest_user_instruction"], smart_router
+            response = recorder.response_for(routes[0])
+            assert response.status_code == 200
+            selections = response.payload["route_selection"]
+            assert len(selections) == 1
+            selected = canonical_model(selections[0]["route_option"]["model"])
+            assert requested_model in selected, selected
+            assert (
+                "because the current user explicitly requested this eligible model"
+                in (response.payload["rationale"])
+            )
+            inference = task_inference_request(
+                requests,
+                agent,
+                routes[0].payload["task"]["prompt"],
+                after=routes[0].sequence,
+            )
+            inference = served_inference_request(recorder, requests, inference, agent)
+            assert canonical_model(inference.payload["model"]) == selected
+            assert_subagent_routed(session, agent, task)
+            decisions = read_jsonl(decisions_path)
+            assert len(decisions) == 1, decisions
+            assert requested_model in canonical_model(decisions[0]["router_model"])
+            assert (
+                "because the current user explicitly requested this eligible model"
+                in (decisions[0]["rationale"])
+            )
 
     @pytest.mark.parametrize("agent", AGENTS)
     def test_agent_completes_real_first_prompt_file_task_without_model_override(
