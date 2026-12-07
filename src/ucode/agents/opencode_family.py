@@ -32,7 +32,7 @@ from ucode.workspace import workspace_headers
 from .request_tags import request_tags_header_value
 
 # The providers ug writes into the config, and the ones the auth plugin refreshes tokens for.
-PROVIDER_IDS = ("databricks-anthropic", "databricks-google", "databricks-oss")
+PROVIDER_IDS = ("databricks-anthropic", "databricks-google", "databricks-oss", "databricks-openai")
 
 
 def provider_keys() -> list[list[str]]:
@@ -182,9 +182,6 @@ class FamilySettings:
     empty_models_hint: str | None
     # Key under which the agent is recorded as managed in state.
     tool: str
-    # Providers removed from the existing config before the overlay is merged in. OpenCode
-    # also removes `databricks-openai`; Kilo's list does not include it.
-    stale_provider_ids: tuple[str, ...]
 
 
 def parse_version(value: str) -> tuple[int, int, int] | None:
@@ -218,7 +215,7 @@ def minimum_version_error(message: str | None, package: str) -> str | None:
 
 def resolve_model_selector(model: str, opencode_models: dict[str, list[str]]) -> str:
     """Return a model selector in provider/model form when possible."""
-    if model.startswith(("databricks-anthropic/", "databricks-google/", "databricks-oss/")):
+    if model.startswith(tuple(f"{provider_id}/" for provider_id in PROVIDER_IDS)):
         return model
 
     anthropic_models = opencode_models.get("anthropic") or []
@@ -232,6 +229,10 @@ def resolve_model_selector(model: str, opencode_models: dict[str, list[str]]) ->
     oss_models = opencode_models.get("oss") or []
     if model in oss_models:
         return f"databricks-oss/{model}"
+
+    gpt_models = opencode_models.get("openai") or []
+    if model in gpt_models:
+        return f"databricks-openai/{model}"
 
     return model
 
@@ -285,7 +286,10 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
     if gemini:
         return gemini[0]
     oss = opencode_models.get("oss") or []
-    return oss[0] if oss else None
+    if oss:
+        return oss[0]
+    openai = opencode_models.get("openai") or []
+    return openai[0] if openai else None
 
 
 # Looks up the `limit` entry (context and output) for a model id, or None when there is none.
@@ -316,8 +320,8 @@ def render_overlay(
     """Return (overlay, managed_key_paths) for the agent's config file.
 
     `user_agent` is the full header value. `limits` maps a provider bucket (`anthropic`,
-    `gemini` or `oss`) to the lookup that supplies its models' `limit`; a bucket that is
-    not in the mapping gets none."""
+    `gemini`, `oss` or `openai`) to the lookup that supplies its models' `limit`; a bucket
+    that is not in the mapping gets none."""
     auth_headers = {"Authorization": f"Bearer {token}"}
     # OpenCode sets its own `User-Agent` for every provider after the AI SDK merges headers,
     # which overrides the provider-level `headers`. Per-model `headers` are merged after that
@@ -334,6 +338,7 @@ def render_overlay(
     anthropic_models = opencode_models.get("anthropic") or []
     gemini_models = opencode_models.get("gemini") or []
     oss_models = opencode_models.get("oss") or []
+    gpt_models = opencode_models.get("openai") or []
 
     providers: dict = {}
     keys: list[list[str]] = [["model"]]
@@ -380,6 +385,17 @@ def render_overlay(
             "models": {m: model_overlay(m, ua_header, limits.get("oss")) for m in oss_models},
         }
         keys.append(["provider", "databricks-oss"])
+    if gpt_models:
+        providers["databricks-openai"] = {
+            "npm": "@ai-sdk/openai",
+            "options": {
+                "baseURL": opencode_base_urls["openai"],
+                "apiKey": token,
+                "headers": auth_headers,
+            },
+            "models": {m: model_overlay(m, ua_header, limits.get("openai")) for m in gpt_models},
+        }
+        keys.append(["provider", "databricks-openai"])
 
     overlay: dict = {"model": resolve_model_selector(model, opencode_models)}
     if providers:
@@ -422,7 +438,8 @@ def write_tool_config(
     write_auth_plugin(state)
     providers = existing.get("provider")
     if isinstance(providers, dict):
-        for stale in settings.stale_provider_ids:
+        # Drop every managed provider so one the overlay no longer writes does not linger.
+        for stale in PROVIDER_IDS:
             providers.pop(stale, None)
     merged = deep_merge_dict(existing, overlay)
     write_json_file(config_path, merged)

@@ -50,12 +50,6 @@ _SETTINGS = opencode_family.FamilySettings(
     default_model_state_key="opencode_default_model",
     empty_models_hint=None,
     tool="opencode",
-    stale_provider_ids=(
-        "databricks-anthropic",
-        "databricks-google",
-        "databricks-openai",
-        "databricks-oss",
-    ),
 )
 
 _parse_version = opencode_family.parse_version
