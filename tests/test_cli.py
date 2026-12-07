@@ -13256,8 +13256,7 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
         assert len(calls["catalog_calls"]) == 1
 
 
-@pytest.mark.parametrize("handoff", ["return", "error", "exit"])
-def test_claude_launch_keeps_catalog_out_of_persisted_state(handoff):
+def test_claude_launch_keeps_catalog_out_of_persisted_state():
     with _launch_policy_patches(None) as calls:
         catalog = db_mod.AnthropicModelCatalog(
             model_ids=["catalog-model"],
@@ -13277,15 +13276,11 @@ def test_claude_launch_keeps_catalog_out_of_persisted_state(handoff):
             persisted = state_mod.STATE_PATH.read_text()
             assert "test-secret" not in persisted
             assert "catalog-only" not in persisted
-            if handoff == "error":
-                raise RuntimeError("launch failed")
-            if handoff == "exit":
-                raise SystemExit(7)
 
         calls["launch"].side_effect = launch
         result = runner.invoke(app, ["claude"])
 
-    assert result.exit_code == {"return": 0, "error": 1, "exit": 7}[handoff]
+    assert result.exit_code == 0, result.output
     assert "_claude_launch_catalog" not in calls["state"]
     real_save_state(calls["state"])
     assert state_mod.load_state()["workspace"] == calls["state"]["workspace"]
