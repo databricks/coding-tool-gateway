@@ -86,8 +86,8 @@
     96
    ],
    "tests/test_claude_answer_delivery.py": [
-    0.56,
-    36
+    2.39,
+    59
    ],
    "tests/test_claude_auto_cleanup.py": [
     0.11,
@@ -901,8 +901,8 @@
     96
    ],
    "tests/test_claude_answer_delivery.py": [
-    1.71,
-    36
+    4.92,
+    59
    ],
    "tests/test_claude_auto_cleanup.py": [
     0.46,
