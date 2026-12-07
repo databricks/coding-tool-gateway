@@ -8,6 +8,7 @@ import os
 import socket
 import sys
 import threading
+import time
 from contextlib import nullcontext
 from decimal import Decimal
 from pathlib import Path
@@ -16,7 +17,14 @@ from unittest.mock import ANY, Mock, patch
 import pytest
 
 from tests.conftest import assert_poll_hold_hook, metric_observations
-from ucode import custom_oauth, databricks, gateway_proxy, metrics, workspace
+from ucode import (
+    claude_answer_delivery,
+    custom_oauth,
+    databricks,
+    gateway_proxy,
+    metrics,
+    workspace,
+)
 from ucode import state as state_mod
 from ucode.agents import LaunchOptions, claude
 from ucode.constants import (
@@ -3164,3 +3172,229 @@ def test_failed_refresh_does_not_repeat_gateway_discovery(monkeypatch, tmp_path)
             discovery_catalog=failed_catalog,
         )
     fetch.assert_not_called()
+
+
+_INSTALLED_SKILL = "example-skill"
+
+
+def _skill_call(skill: str) -> dict:
+    return {
+        "type": "assistant",
+        "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": skill}}]},
+    }
+
+
+def _invoked_skills(*skills: tuple[str, str]) -> dict:
+    return {
+        "type": "attachment",
+        "attachment": {
+            "type": "invoked_skills",
+            "skills": [{"name": name, "path": path} for name, path in skills],
+        },
+    }
+
+
+def _user_line(text: str) -> dict:
+    return {"type": "user", "message": {"role": "user", "content": text}}
+
+
+def _write_lines(path: Path, *entries: object) -> Path:
+    path.write_text("".join(json.dumps(entry) + "\n" for entry in entries), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def skill_session(tmp_path, monkeypatch):
+    """A smart-routed session with an isolated home that holds one user skill."""
+    home = tmp_path / "home"
+    (home / ".claude" / "skills" / _INSTALLED_SKILL).mkdir(parents=True)
+    (home / ".claude" / "skills" / _INSTALLED_SKILL / "SKILL.md").write_text("# skill\n")
+    monkeypatch.setenv("HOME", str(home))
+    controls = tmp_path / "session" / "env.json"
+    controls.parent.mkdir()
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.setattr(orchestrator, "enabled", lambda *args, **kwargs: True)
+    return tmp_path
+
+
+def _prompt_payload(transcript: Path, **extra) -> dict:
+    return {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "cwd": str(transcript.parent),
+        "transcript_path": str(transcript),
+        "prompt": "continue",
+        **extra,
+    }
+
+
+def _context(payload: dict) -> str:
+    return orchestrator.hook_output(payload, agent=AGENT_CLAUDE)["hookSpecificOutput"][
+        "additionalContext"
+    ]
+
+
+def _todays_context() -> str:
+    return (
+        claude_answer_delivery.UNAVAILABLE_CONTEXT
+        + "\n\n"
+        + orchestrator.active_context(AGENT_CLAUDE)
+    )
+
+
+class TestInstalledSkillYield:
+    def test_no_skill_keeps_todays_context_byte_identical(self, skill_session):
+        transcript = _write_lines(
+            skill_session / "t.jsonl", _user_line("hi"), _skill_call("bundled-only")
+        )
+        assert _context(_prompt_payload(transcript)) == _todays_context()
+
+    def test_skill_tool_use_supersedes_the_workflow(self, skill_session):
+        transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
+        assert _context(_prompt_payload(transcript)) == orchestrator.INSTALLED_SKILL_CONTEXT
+
+    def test_invoked_skills_attachment_after_compaction_supersedes(self, skill_session):
+        transcript = _write_lines(
+            skill_session / "t.jsonl",
+            _invoked_skills((_INSTALLED_SKILL, f"userSettings:{_INSTALLED_SKILL}")),
+        )
+        payload = {
+            "hook_event_name": "SessionStart",
+            "source": "compact",
+            "session_id": "s1",
+            "cwd": str(skill_session),
+            "transcript_path": str(transcript),
+        }
+        assert _context(payload) == orchestrator.INSTALLED_SKILL_CONTEXT
+
+    def test_builtin_skills_do_not_count(self, skill_session):
+        transcript = _write_lines(
+            skill_session / "t.jsonl",
+            _invoked_skills(("claude-api", "bundled:claude-api")),
+            _skill_call("dataviz"),
+        )
+        assert _context(_prompt_payload(transcript)) == _todays_context()
+
+    def test_ug_own_skills_do_not_count(self, skill_session):
+        transcript = _write_lines(
+            skill_session / "t.jsonl",
+            _skill_call("smart-router-orchestrator"),
+            _skill_call("ug-smart-router:sonnet"),
+            _invoked_skills(("smart-router", "userSettings:smart-router")),
+        )
+        assert _context(_prompt_payload(transcript)) == _todays_context()
+
+    @pytest.mark.parametrize("kind", ["missing", "directory", "malformed"])
+    def test_unreadable_or_malformed_transcript_fails_open(self, skill_session, kind):
+        if kind == "missing":
+            transcript = skill_session / "absent.jsonl"
+        elif kind == "directory":
+            transcript = skill_session / "as-directory.jsonl"
+            transcript.mkdir()
+        else:
+            transcript = skill_session / "t.jsonl"
+            transcript.write_text("{not json\n" + json.dumps(_user_line("hi")) + "\n")
+        assert _context(_prompt_payload(transcript)) == _todays_context()
+
+    def test_incremental_scan_reads_only_appended_bytes_on_a_large_transcript(
+        self, skill_session, monkeypatch
+    ):
+        transcript = skill_session / "large.jsonl"
+        filler = json.dumps(_user_line("x" * 1000)) + "\n"
+        with transcript.open("w", encoding="utf-8") as handle:
+            handle.write(filler * (200 * 1024 * 1024 // len(filler.encode())))
+        size = transcript.stat().st_size
+        payload = _prompt_payload(transcript)
+        read_sizes: list[int] = []
+        original = orchestrator._complete_lines
+
+        def counting(path, start):
+            for line in original(path, start):
+                read_sizes.append(len(line))
+                yield line
+
+        monkeypatch.setattr(orchestrator, "_complete_lines", counting)
+
+        started = time.monotonic()
+        assert orchestrator.installed_skill_active(payload) is False
+        first_seconds = time.monotonic() - started
+        assert first_seconds < 5
+        assert sum(read_sizes) == size
+
+        appended = json.dumps(_user_line("more")) + "\n" + json.dumps(_skill_call(_INSTALLED_SKILL))
+        appended += "\n"
+        with transcript.open("a", encoding="utf-8") as handle:
+            handle.write(appended)
+        read_sizes.clear()
+        assert orchestrator.installed_skill_active(payload) is True
+        assert sum(read_sizes) == len(appended.encode())
+
+        read_sizes.clear()
+        assert orchestrator.installed_skill_active(payload) is True
+        assert read_sizes == []
+
+    def test_installed_skill_denies_ug_routed_spawns(self, skill_session, monkeypatch):
+        transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
+        resolve = Mock(return_value=None)
+        monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
+        spawn = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Agent",
+            "session_id": "s1",
+            "cwd": str(skill_session),
+            "transcript_path": str(transcript),
+            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+        }
+        output = v2.route_claude_subagent(
+            spawn,
+            workspace="https://workspace.invalid",
+            token="t",
+            available_models=[],
+            hook_output=True,
+        )
+        assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert (
+            output["hookSpecificOutput"]["permissionDecisionReason"]
+            == orchestrator.INSTALLED_SKILL_SPAWN_DENIAL
+        )
+        resolve.assert_not_called()
+
+        for subagent in ("general-purpose", "example-skill-agent"):
+            resolve.reset_mock()
+            spawn["tool_input"] = {"subagent_type": subagent, "prompt": "do it"}
+            assert (
+                v2.route_claude_subagent(
+                    spawn,
+                    workspace="https://workspace.invalid",
+                    token="t",
+                    available_models=[],
+                    hook_output=True,
+                )
+                is None
+            )
+            resolve.assert_called_once()
+
+    def test_without_installed_skill_ug_routed_spawns_are_routed(self, skill_session, monkeypatch):
+        transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
+        resolve = Mock(return_value=None)
+        monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
+        spawn = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Agent",
+            "session_id": "s1",
+            "cwd": str(skill_session),
+            "transcript_path": str(transcript),
+            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+        }
+        assert (
+            v2.route_claude_subagent(
+                spawn,
+                workspace="https://workspace.invalid",
+                token="t",
+                available_models=[],
+                hook_output=True,
+            )
+            is None
+        )
+        resolve.assert_called_once()

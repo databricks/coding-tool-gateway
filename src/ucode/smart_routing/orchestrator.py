@@ -6,15 +6,18 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 from ucode import claude_answer_delivery, skills
+from ucode.config_io import atomic_write_json
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
@@ -54,6 +57,21 @@ DISABLED_CONTEXT = (
     "requests subagents; use native tools and the current Smart Router setting for those requests. "
     "Collect results from children already running."
 )
+
+
+# A user, project or plugin skill directs the session, so the orchestrator workflow would
+# compete with its own delegation rules.
+INSTALLED_SKILL_CONTEXT = (
+    "An installed skill is directing this session; follow its delegation rules. "
+    "This supersedes earlier Smart Router Orchestrator instructions."
+)
+INSTALLED_SKILL_SPAWN_DENIAL = (
+    "an installed skill is directing this session; use its own agents or general-purpose"
+)
+_OWN_SKILL_NAMES = frozenset({skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL})
+_OWN_PLUGIN_PREFIX = "ug-smart-router:"
+_SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+_SKILL_STATE_SUFFIX = ".installed-skills.json"
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -221,6 +239,119 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
     return context
 
 
+def _installed_skill(name: object, path: object, cwd: str) -> bool:
+    if not isinstance(name, str) or not name or name in _OWN_SKILL_NAMES:
+        return False
+    if name.startswith(_OWN_PLUGIN_PREFIX) or (
+        isinstance(path, str) and path.startswith("bundled:")
+    ):
+        return False
+    # Claude Code qualifies plugin skills with a namespace; built-ins are unqualified.
+    if ":" in name or (isinstance(path, str) and path.startswith("plugin:")):
+        return True
+    if _SKILL_NAME.fullmatch(name) is None:
+        return False
+    roots = (Path.home() / ".claude" / "skills", Path(cwd) / ".claude" / "skills")
+    return any((root / name / "SKILL.md").is_file() for root in roots)
+
+
+def _activates_installed_skill(entry: object, cwd: str) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    for block in content if isinstance(content, list) else ():
+        if (
+            isinstance(block, dict)
+            and block.get("type") == "tool_use"
+            and block.get("name") == "Skill"
+            and isinstance(block.get("input"), dict)
+            and _installed_skill(block["input"].get("skill"), None, cwd)
+        ):
+            return True
+    attachment = entry.get("attachment")
+    if not isinstance(attachment, dict) or attachment.get("type") != "invoked_skills":
+        return False
+    skills_used = attachment.get("skills")
+    return any(
+        isinstance(skill, dict) and _installed_skill(skill.get("name"), skill.get("path"), cwd)
+        for skill in (skills_used if isinstance(skills_used, list) else ())
+    )
+
+
+def _complete_lines(transcript: Path, start: int) -> Iterator[bytes]:
+    """Yield complete lines from ``start``; a line still being written stays unread."""
+    with transcript.open("rb") as handle:
+        handle.seek(start)
+        for line in handle:
+            if not line.endswith(b"\n"):
+                return
+            yield line
+
+
+def _scan_transcript(transcript: Path, start: int, cwd: str) -> tuple[int, bool]:
+    offset = start
+    for line in _complete_lines(transcript, start):
+        offset += len(line)
+        if b'"Skill"' not in line and b'"invoked_skills"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if _activates_installed_skill(entry, cwd):
+            return offset, True
+    return offset, False
+
+
+def _read_skill_state(path: Path) -> dict[str, Any]:
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def installed_skill_active(payload: Mapping[str, Any]) -> bool:
+    """Whether this session's transcript has invoked an installed skill.
+
+    Only bytes appended since the last call are read, and reading stops once a skill is
+    found. A missing, unreadable or replaced transcript reads as no installed skill.
+    """
+    transcript = payload.get("transcript_path")
+    if not isinstance(transcript, str) or not transcript:
+        return False
+    try:
+        controls = session_env_path()
+    except RuntimeError:
+        return False
+    state_path = controls.with_suffix(_SKILL_STATE_SUFFIX)
+    state = _read_skill_state(state_path)
+    same_transcript = state.get("transcript") == transcript
+    if same_transcript and state.get("installed") is True:
+        return True
+    start = state.get("offset") if same_transcript else 0
+    if not isinstance(start, int) or start < 0:
+        start = 0
+    cwd = payload.get("cwd")
+    if not isinstance(cwd, str) or not cwd:
+        cwd = os.getcwd()
+    path = Path(transcript)
+    try:
+        if path.stat().st_size < start:
+            start = 0
+        offset, installed = _scan_transcript(path, start, cwd)
+    except (OSError, RuntimeError):
+        return False
+    with suppress(OSError, RuntimeError):
+        atomic_write_json(
+            state_path,
+            {"transcript": transcript, "offset": offset, "installed": installed},
+            create_parent=False,
+        )
+    return installed
+
+
 def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
@@ -231,17 +362,20 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         return None
     context = DISABLED_CONTEXT
     if enabled(agent=agent):
-        context = active_context(agent)
-        if context is None:
-            return None
-        if agent == AGENT_CLAUDE:
-            marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
-            delivery = (
-                claude_answer_delivery.AVAILABLE_CONTEXT
-                if marker.is_file()
-                else claude_answer_delivery.UNAVAILABLE_CONTEXT
-            )
-            context = f"{delivery}\n\n{context}"
+        if agent == AGENT_CLAUDE and installed_skill_active(payload):
+            context = INSTALLED_SKILL_CONTEXT
+        else:
+            context = active_context(agent)
+            if context is None:
+                return None
+            if agent == AGENT_CLAUDE:
+                marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
+                delivery = (
+                    claude_answer_delivery.AVAILABLE_CONTEXT
+                    if marker.is_file()
+                    else claude_answer_delivery.UNAVAILABLE_CONTEXT
+                )
+                context = f"{delivery}\n\n{context}"
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
 
 

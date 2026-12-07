@@ -883,6 +883,17 @@ def validate_claude_model_list(
     )
 
 
+def _denied_by_installed_skill(payload: dict) -> bool:
+    """Whether a spawn names a UG routed agent while an installed skill directs the session."""
+    tool_input = payload.get("tool_input")
+    subagent = tool_input.get("subagent_type") if isinstance(tool_input, dict) else None
+    if not isinstance(subagent, str) or not subagent.startswith(f"{CLAUDE_ROUTING_PLUGIN_NAME}:"):
+        return False
+    return claude_routing.is_spawn_agent_tool(payload.get("tool_name")) and (
+        orchestrator.installed_skill_active(payload)
+    )
+
+
 def route_claude_subagent(
     payload: dict,
     *,
@@ -898,6 +909,14 @@ def route_claude_subagent(
     ``hook_output`` returns the legacy PreToolUse hook response instead, with its plain-text
     notice, for hooks that earlier UG versions persisted in settings files.
     """
+    if hook_output and _denied_by_installed_skill(payload):
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL,
+            }
+        }
     started = time.monotonic()
     attribution = routing.attribution_headers(
         "claude",

@@ -43,6 +43,12 @@ Explicit user requests for subagents still use native harness behavior while rou
 is off, without the Smart Router Orchestrator workflow.
 User instructions take precedence, and easy tasks remain in the root.
 
+When a Claude session invokes an installed skill (a user, project or plugin skill; built-in
+skills and UG's own skills do not count), the prompt and compaction hook replaces this
+workflow with one line deferring to that skill, and spawns of `ug-smart-router:<role>`
+agents are denied at the PreToolUse routing hook. The hook reads only the transcript bytes
+appended since its last call, so long sessions stay within the hook timeout.
+
 Claude loads the bundled roles as `ug-smart-router:<role>` in its temporary
 routing plugin. Claude omits model overrides; its bundled roles default to Sonnet.
 Codex requests Luna without a reasoning effort override. The routing hook can
