@@ -434,12 +434,14 @@ for (const change of ['command', 'session controls', 'denied close', 'expired es
       expect(e.args).toBe('details');
       return native;
     });
-    const { state, row, clock } = await savingsFixture($, on, {
+    const { state, row, clock, banner } = await savingsFixture($, on, {
       validForMs: change === 'expired estimate' ? 5 : undefined,
     });
     expect(await $.command.run({ command: 'usage', args: 'details' })).toEqual({});
     expect(JSON.stringify(await row.drawn())).toContain('Smart Routing');
     if (change === 'expired estimate') {
+      // A full-window Usage pane must not depend on the hidden prompt redrawing.
+      await banner.unmount();
       await clock.advance(1000);
       expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
     }

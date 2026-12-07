@@ -1924,7 +1924,7 @@ function publishSavingsStatusline($: EngineInterface): Promise<void> {
 }
 
 function setEstimate($: EngineInterface, next: Estimate | null): void {
-  if (next === null) stopSavingsRefresh();
+  if (next === null && !usagePaneOpen) stopSavingsRefresh();
   if (JSON.stringify(next) !== JSON.stringify(estimate)) {
     estimate = next;
     // Module state changes need an explicit redraw of an open usage pane.
