@@ -1682,6 +1682,11 @@ startup draft may appear before hook review; the driver handles that review thro
 the visible trust choice and starts a fresh readiness interval after onboarding.
 Offline PTY checks in `../test_e2e_cuj_helpers.py` cover the 0.154/0.165 layouts and
 delayed hook review, without running native agents or model requests.
+Captured-screen checks in `../test_integration_evidence.py` accept up to six blank
+or ASCII/box-drawing border lines between the input prompt and project footer.
+Numbered choices, missing/wrong-project footers and intervening text remain rejected.
+Offline PTY checks retain hook review even over a visible ready screen. These checks
+do not establish a live latest-agent pass.
 
 A fixture file contains an unpredictable value absent from the prompt. Success
 requires an assistant answer in the real agent transcript containing that value,
@@ -2944,8 +2949,12 @@ command. The command returns fresh credentials and records its own console visib
 auth subprocesses must have no visible window too. Isolated Python environments run
 with `pythonw.exe` present and absent, while the backend keeps `python.exe` and a
 hidden console that its auth subprocesses inherit. The external bearer path also has
-cross-platform process coverage. These component checks do not
-establish live gateway or Desktop GUI coverage.
+cross-platform process coverage. A real MCP SDK server rejects a `tools/call` without
+its declared `Mcp-Param-*` header, then accepts the proxied call after the proxy learns
+the annotation from `tools/list`; the test also starts with a stale parameter header to
+verify the proxy rebuilds it. The proxy uses the SDK's name-bearing method table and
+retains a fallback for SDK 1.x. These checks do not establish live gateway or Desktop GUI
+coverage.
 
 Desktop connector component checks cover `toolSearchEnabled: true`, native stdio registration,
 removal of plugin MCP declarations on repeated setup, preserved skills/hooks, registration before
