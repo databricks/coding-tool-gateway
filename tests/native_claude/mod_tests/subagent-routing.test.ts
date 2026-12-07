@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing';
-import { ANIMALS } from '../hooks/subagent-routing.ts';
+import { ANIMALS, savedRoutedDisplay } from '../hooks/subagent-routing.ts';
 
 const command = ['/bin/ug', 'claude-router-hook', 'route-subagent-mod'];
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
@@ -338,6 +338,14 @@ for (const [selected, launched, exact, warns] of [
     await card.unmount();
   });
 }
+
+test('a restored label keeps only a true exact-launch verdict', () => {
+  const saved = { session_id: 's', agent_id: 'a', name: 'n', description: 'd', animal: 'Otter', title: 't',
+    selected: 'catalog.schema.claude-opus-5-5[1m]', launched: 'catalog.schema.claude-opus-5-5' };
+  expect(savedRoutedDisplay(JSON.parse(JSON.stringify({ ...saved, exact: true })), 's')?.exact).toBe(true);
+  expect(savedRoutedDisplay({ ...saved, exact: 'yes' }, 's')).not.toHaveProperty('exact');
+  expect(savedRoutedDisplay(saved, 's')).not.toHaveProperty('exact');
+});
 
 test('a lone call ignores extra updatedInput and keeps its decision under its own row', async ($, on) => {
   const calls: any[] = [];
