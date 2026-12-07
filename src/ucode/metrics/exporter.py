@@ -116,6 +116,8 @@ class ExportBuffer:
                         attrs["agent"] = context["agent"]
                 self.context = context
             for workspace, name, value, labels in message.get("observations", []):
+                if "launch_origin" in self.context:
+                    labels["launch_origin"] = self.context["launch_origin"]
                 self.pending.append((workspace or self.workspace, name, value, labels))
             if diagnostics_enabled:
                 pending_count = len(self.pending)
