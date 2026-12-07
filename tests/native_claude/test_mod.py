@@ -191,6 +191,21 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
 _PLATFORM = "(linux ubuntu-24.04; x86_64)"
 
 
+def _bwrap_or_skip() -> str:
+    """Absolute bubblewrap path, or skip where it or unprivileged user namespaces are missing."""
+    bwrap = shutil.which("bwrap") if sys.platform == "linux" else None
+    if bwrap is None:
+        pytest.skip("Needs Linux bubblewrap to give only Claude a managed policy")
+    probe = subprocess.run(
+        [bwrap, "--unshare-user", "--bind", "/", "/", "--", "/bin/true"],
+        capture_output=True,
+        timeout=30,
+    )
+    if probe.returncode != 0:
+        pytest.skip(f"bubblewrap can't create a user namespace: {probe.stderr.decode().strip()}")
+    return bwrap
+
+
 @pytest.mark.parametrize(
     ("mods", "user_agent", "environ", "expected"),
     [
@@ -219,6 +234,7 @@ _PLATFORM = "(linux ubuntu-24.04; x86_64)"
 def test_user_agent_carries_the_settled_entrypoint(
     native_binary, tmp_path, mods, user_agent, environ, expected
 ):
+    bwrap = _bwrap_or_skip()
     from ucode.agents.claude import (
         CLAUDE_HEADER_MOD_ID,
         CLAUDE_ROUTER_MOD_ID,
@@ -256,7 +272,7 @@ def test_user_agent_carries_the_settled_entrypoint(
         result = subprocess.run(
             [
                 # Give only this process a managed policy; never write the host's /etc settings.
-                *("bwrap", "--die-with-parent", "--unshare-user", "--unshare-pid"),
+                *(bwrap, "--die-with-parent", "--unshare-user", "--unshare-pid"),
                 *(
                     "--bind",
                     "/",

@@ -105,21 +105,28 @@ def test_entrypoint_token_rides_on_the_managed_mods_in_each_configure_mode(
     managed_path, root, _writes = _managed_env(tmp_path, monkeypatch)
     monkeypatch.setattr(managed_files, "CLAUDE_HEADER_MOD_ROOTS", {OS.LINUX: root})
     monkeypatch.setattr(claude, "claude_header_mod_root", managed_files.claude_header_mod_root)
-    monkeypatch.setattr(managed_files, "_config_scope", scope)
-    monkeypatch.setattr(managed_files, "_machine_wide_only", machine_wide_only)
+    # The conftest's autouse fixture restores both on the monkeypatch undo stack.
+    managed_files.set_config_scope(scope)
+    managed_files.set_machine_wide_only(machine_wide_only)
 
     claude.write_tool_config({"workspace": WS, "codex_models": []}, "databricks-claude-sonnet-4")
 
     for mod in ("ug-headers", claude.CLAUDE_ROUTER_MOD_NAME):
-        module = root / mod / "hooks/user-agent.ts"
-        assert module.is_file() is mods_installed
-        if mods_installed:
-            assert "CLAUDE_CODE_ENTRYPOINT" in (root / mod / "hooks/register.ts").read_text()
+        assert (root / mod / "hooks/user-agent.ts").is_file() is mods_installed
     assert claude.header_mod_active(require_current=True) is mods_installed
     assert claude.recipe_mod_active() is mods_installed
     written = [path for path in tmp_path.rglob("*.json") if path.is_file()]
     assert written
     assert not any("entrypoint/" in path.read_text() for path in written)
+
+
+def test_each_mod_module_is_written_before_the_register_that_imports_it(tmp_path):
+    """Privileged writes land one at a time in mapping order, so an interrupted upgrade must not
+    leave a `register.ts` importing a `user-agent.ts` that isn't there yet."""
+    order = list(claude.managed_mod_files(tmp_path))
+    for mod in ("ug-headers", claude.CLAUDE_ROUTER_MOD_NAME):
+        hooks = tmp_path / mod / "hooks"
+        assert order.index(hooks / "user-agent.ts") < order.index(hooks / "register.ts")
 
 
 def test_launch_never_installs_or_enables_the_mod(tmp_path, monkeypatch):

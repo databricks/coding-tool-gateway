@@ -2416,22 +2416,29 @@ def managed_mod_files(root: Path) -> dict[Path, str]:
         },
         f"{CLAUDE_ROUTER_MOD_NAME}/hooks/hooks.json": {"modules": ["./register.ts"]},
     }
-    files = {root / name: json.dumps(doc, indent=2) + "\n" for name, doc in docs.items()}
-    source = Path(__file__).with_name("claude_header_mod") / "register.ts"
-    files[root / "ug-headers/hooks/register.ts"] = source.read_text(encoding="utf-8")
-    user_agent = Path(__file__).with_name("claude_header_mod") / "user-agent.ts"
-    files[root / "ug-headers/hooks/user-agent.ts"] = user_agent.read_text(encoding="utf-8")
+    # Privileged writes go one file at a time in this order, so every module precedes the
+    # `register.ts` that imports it and the JSON that names it: an interrupted upgrade never leaves
+    # a mod importing a module that isn't there yet.
+    header_mod = Path(__file__).with_name("claude_header_mod")
+    user_agent = header_mod / "user-agent.ts"
+    files = {
+        root / "ug-headers/hooks/user-agent.ts": user_agent.read_text(encoding="utf-8"),
+        root / "ug-headers/hooks/register.ts": (header_mod / "register.ts").read_text(
+            encoding="utf-8"
+        ),
+    }
     # The recipe mod shares the session mod's modules, so they stay one implementation.
     recipe_mod = Path(__file__).with_name("claude_recipe_mod")
     mods = Path(__file__).with_name("claude_mods")
     for name, origin in (
-        ("register.ts", recipe_mod / "register.ts"),
         ("constants.ts", mods / "constants.ts"),
         ("extra-body.ts", mods / "extra-body.ts"),
         ("routing-state.ts", mods / "routing-state.ts"),
         ("user-agent.ts", user_agent),
+        ("register.ts", recipe_mod / "register.ts"),
     ):
         files[root / CLAUDE_ROUTER_MOD_NAME / "hooks" / name] = origin.read_text(encoding="utf-8")
+    files.update({root / name: json.dumps(doc, indent=2) + "\n" for name, doc in docs.items()})
     return files
 
 
