@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Iterator, Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -348,23 +349,32 @@ def _transcript_identity(path: Path, status: os.stat_result) -> list[Any]:
     return [status.st_dev, status.st_ino, hashlib.sha256(head).hexdigest()]
 
 
+def _remove_skill_record(state_path: Path) -> bool:
+    """Drop a record that no longer describes a readable transcript, so the mod agrees."""
+    with suppress(OSError):
+        state_path.unlink(missing_ok=True)
+    return False
+
+
 def installed_skill_active(payload: Mapping[str, Any]) -> bool:
     """Whether this session's transcript has invoked an installed skill.
 
     Only bytes appended since the last call are read, and reading stops once a skill is
-    found. A missing, unreadable or replaced transcript reads as no installed skill, and a
-    replaced transcript is scanned from its start. A failed record write reads as no skill.
+    found. A record is trusted only while its transcript keeps the same identity and is no
+    shorter than the scanned offset; otherwise the transcript is scanned from its start. A
+    missing, unreadable or unlocatable transcript removes the record and reads as no skill,
+    and a failed record write reads as no skill too.
     """
-    transcript = payload.get("transcript_path")
-    if not isinstance(transcript, str) or not transcript:
-        transcript = _session_transcript(payload.get("session_id"))
-    if transcript is None:
-        return False
     try:
         controls = session_env_path()
     except RuntimeError:
         return False
     state_path = installed_skill_record_path(controls)
+    transcript = payload.get("transcript_path")
+    if not isinstance(transcript, str) or not transcript:
+        transcript = _session_transcript(payload.get("session_id"))
+    if transcript is None:
+        return _remove_skill_record(state_path)
     cwd = payload.get("cwd")
     if not isinstance(cwd, str) or not cwd:
         cwd = os.getcwd()
@@ -372,20 +382,22 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
         # Resolve once so the same transcript reached by two spellings shares one offset.
         path = Path(transcript).resolve()
         key = str(path)
-        identity = _transcript_identity(path, path.stat())
+        status = path.stat()
+        identity = _transcript_identity(path, status)
         state = _read_skill_state(state_path)
-        same = state.get("transcript") == key and state.get("identity") == identity
+        recorded = state.get("offset")
+        same = (
+            state.get("transcript") == key
+            and state.get("identity") == identity
+            and isinstance(recorded, int)
+            and 0 <= recorded <= status.st_size
+        )
         if same and state.get("installed") is True:
             return True
-        start = state.get("offset") if same else 0
-        if not isinstance(start, int) or start < 0:
-            start = 0
-        if path.stat().st_size < start:
-            start = 0
-        offset, installed = _scan_transcript(path, start, cwd)
+        offset, installed = _scan_transcript(path, recorded if same else 0, cwd)
     except (OSError, RuntimeError):
-        return False
-    if not (same and state.get("offset") == offset):
+        return _remove_skill_record(state_path)
+    if not (same and recorded == offset):
         try:
             atomic_write_json(
                 state_path,

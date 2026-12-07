@@ -3,21 +3,11 @@ import { expect, test } from 'claude-code/testing';
 // Kept apart from subagent-routing.test.ts: the harness caps each file's run at 30 seconds.
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
 
-async function collectParentTurn($: any, turnId: string, index = 1) {
+async function drainParentTurn($: any, turnId: string, index = 1): Promise<void> {
   const stream = $.turn.step({
     turnId, index, model: 'parent-model', messageCount: 3, agentId: undefined,
   });
-  const chunks: any[] = [];
-  let item = await stream.next();
-  while (!item.done) {
-    chunks.push(item.value);
-    item = await stream.next();
-  }
-  return {
-    chunks,
-    result: item.value,
-    text: chunks.filter((chunk) => chunk.kind === 'text').map((chunk) => chunk.text).join(''),
-  };
+  while (!(await stream.next()).done) { /* the rewrite routes the calls as the stream drains */ }
 }
 
 test('a router refusal denies the spawn without running it', async ($, on) => {
@@ -49,7 +39,7 @@ test('a refusal recorded on the stream rewrite path still denies the spawn at to
     yield { kind: 'stop', stopReason: 'tool_use', usage: null };
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
   });
-  await collectParentTurn($, 'refused-stream', 0);
+  await drainParentTurn($, 'refused-stream', 0);
   expect(routerCalls).toBe(1);
   expect(await $.tool.call({ tool: 'Agent', tool_use_id: 'refused-stream-0', ...call })).toEqual({ deny: reason });
   expect(routerCalls).toBe(1);
@@ -83,7 +73,7 @@ test('an aborted turn drops its refusal, and the retried call is routed again', 
     yield { kind: 'stop', stopReason: 'tool_use', usage: null };
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
   });
-  await collectParentTurn($, 'aborted-refusal', 0);
+  await drainParentTurn($, 'aborted-refusal', 0);
   await $.turn.complete({ answer: '', isAborted: true });
   // The refusal and its attempted mark are evicted together, so the retry consults the router.
   expect(await $.tool.call({ tool: 'Agent', tool_use_id: 'aborted-0', ...call })).toEqual({ deny: 'refused' });
@@ -121,7 +111,7 @@ test('a child agent that aborts keeps its parent\'s pending refusal', async ($, 
     yield { kind: 'stop', stopReason: 'tool_use', usage: null };
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
   });
-  await collectParentTurn($, 'parent-refusal', 0);
+  await drainParentTurn($, 'parent-refusal', 0);
   await $.turn.complete({ answer: '', isAborted: true, agentId: 'child-1' });
   expect(await $.tool.call({ tool: 'Agent', tool_use_id: 'parent-0', ...call })).toEqual({ deny: 'refused' });
   expect(routerCalls).toBe(1);

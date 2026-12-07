@@ -3384,6 +3384,7 @@ class TestInstalledSkillYield:
             "transcript_path": str(transcript),
             "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
         }
+        assert v2.installed_skill_refusal(spawn, hook_output=True) is None
         assert (
             v2.route_claude_subagent(
                 spawn,
@@ -3409,6 +3410,7 @@ class TestInstalledSkillYield:
             "transcript_path": str(transcript),
             "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
         }
+        assert v2.installed_skill_refusal(spawn, hook_output=True) is None
         assert (
             v2.route_claude_subagent(
                 spawn,
@@ -3467,8 +3469,23 @@ class TestInstalledSkillYield:
     def test_deleted_transcript_is_not_installed(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
         payload = _prompt_payload(transcript)
+        record = orchestrator.installed_skill_record_path(session_env.session_env_path())
         assert orchestrator.installed_skill_active(payload) is True
+        assert record.exists()
         transcript.unlink()
+        assert orchestrator.installed_skill_active(payload) is False
+        assert not record.exists()
+
+    def test_in_place_truncation_before_the_invocation_is_rescanned(self, skill_session):
+        transcript = skill_session / "t.jsonl"
+        leading = json.dumps(_user_line("x" * 5000)) + "\n"
+        with transcript.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(leading + json.dumps(_skill_call(_INSTALLED_SKILL)) + "\n")
+        payload = _prompt_payload(transcript)
+        assert orchestrator.installed_skill_active(payload) is True
+        # Same inode, and the first 4096 bytes are unchanged: only the size shows the cut.
+        with transcript.open("r+b") as handle:
+            handle.truncate(len(leading.encode()))
         assert orchestrator.installed_skill_active(payload) is False
 
     def test_failed_record_write_fails_open(self, skill_session, monkeypatch):

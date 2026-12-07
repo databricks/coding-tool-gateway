@@ -13493,3 +13493,28 @@ def test_claude_hook_refuses_an_installed_skill_spawn_without_a_router_token(eve
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == expected
     token.assert_not_called()
+
+
+def test_claude_hook_routes_when_the_orchestrator_is_off():
+    spawn = json.dumps(
+        {
+            "session_id": "s1",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+        }
+    )
+    with (
+        patch("ucode.cli._router_hook_token", return_value=None) as token,
+        patch("ucode.smart_routing.v2.smart_routing_enabled", return_value=True),
+        patch("ucode.smart_routing.orchestrator.enabled", return_value=False),
+        patch("ucode.smart_routing.orchestrator.installed_skill_active", return_value=True),
+    ):
+        result = runner.invoke(
+            app,
+            ["claude-router-hook", "route-subagent-mod", "--host", "https://example.com"],
+            input=spawn,
+        )
+    # No refusal: the hook goes on to the router, which here has no token to answer with.
+    assert result.exit_code == 0, result.output
+    assert result.output == ""
+    token.assert_called_once()

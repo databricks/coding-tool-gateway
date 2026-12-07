@@ -544,3 +544,19 @@ test('a record reset to not installed restores the orchestrator advice', { optio
   installed = false;
   expect(await describe()).toContain('Delegate under the orchestrator.');
 });
+
+test('a removed installed-skill record restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let present = true;
+  on('fs.read', ($, e) => {
+    if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
+    if (!present) throw new Error('no such record');
+    return { value: JSON.stringify({ installed: true, transcript: '/projects/p/session-1.jsonl' }) };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+  present = false;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
