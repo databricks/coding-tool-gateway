@@ -218,6 +218,6 @@ def test_failed_process_creation_is_isolated_and_worker_can_export_again(
         buffer = exporter.ExportBuffer()
         buffer.read(reader)
     assert buffer.drain()[0]["observations"] == [
-        ("ug_usage_duration_ms", 12, {"command": "claude"}),
-        ("ug_usage_duration_ms", 24, {"command": "claude"}),
+        ("ug_usage_duration_ms", 12, {"command": "claude", "launch_origin": "unknown"}),
+        ("ug_usage_duration_ms", 24, {"command": "claude", "launch_origin": "unknown"}),
     ]

@@ -93,6 +93,7 @@ METRICS = DURATION_METRICS | COUNTER_METRICS | {PROXY_RESPONSE_BYTES}
 STRING_LABELS = frozenset(
     {
         "command",
+        "launch_origin",
         "agent",
         "dependency",
         "action",
@@ -169,7 +170,7 @@ def _labels(values: dict[str, Any]) -> dict[str, str | bool | int]:
 
 class Recorder:
     def __init__(self, command: str, started: float):
-        self.common = _labels({"command": command})
+        self.common = _labels({"command": command, "launch_origin": "unknown"})
         self.started = started
         self.startup = False
         self.agent_handed_off = False
@@ -259,6 +260,8 @@ class Recorder:
             for _, _, _, attrs in self.pending:
                 if "command" in labels:
                     attrs["command"] = self.common["command"]
+                if "launch_origin" in labels:
+                    attrs["launch_origin"] = self.common["launch_origin"]
                 if "agent" in labels and attrs.get("agent") in (None, "unknown"):
                     attrs["agent"] = self.common["agent"]
             self.dirty = True
@@ -409,6 +412,22 @@ def set_command(command: str) -> None:
 def set_context(**labels: Any) -> None:
     if _runtime is not None:
         _runtime.set_context(**labels)
+
+
+@_best_effort
+def set_launch_origin() -> None:
+    from ucode.ug_headers import ug_headers
+
+    origin = "unknown"
+    if os.environ.get("ISAAC_LAUNCH_MODE") == "omni":
+        origin = "omnigent"
+    else:
+        for name, value in ug_headers().items():
+            if name.casefold() == "databricks-custom-client-surfaces":
+                if "isaac" in (token.strip() for token in value.split(",")):
+                    origin = "isaac"
+                break
+    set_context(launch_origin=origin)
 
 
 def bind(workspace: str, token: str) -> None:

@@ -4,7 +4,7 @@ Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setu
 loaded from the workflow revision. The integration container installs the CLI in its image
 because host tools do not enter containers.
 
-Component-only startup wait assertions are in [test_metrics.py](../test_metrics.py) and [test_interactive_picker.py](../test_interactive_picker.py).
+Component-only startup origin and wait assertions are in [test_metrics.py](../test_metrics.py) and [test_interactive_picker.py](../test_interactive_picker.py); launch-origin ingestion is not covered by this live suite.
 
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 

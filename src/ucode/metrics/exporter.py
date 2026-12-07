@@ -110,6 +110,8 @@ class ExportBuffer:
                 for _, _, _, attrs in self.pending:
                     if "command" in context:
                         attrs["command"] = context["command"]
+                    if "launch_origin" in context:
+                        attrs["launch_origin"] = context["launch_origin"]
                     if "agent" in context and attrs.get("agent") in (None, "unknown"):
                         attrs["agent"] = context["agent"]
                 self.context = context

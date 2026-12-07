@@ -15,6 +15,7 @@ from unittest.mock import Mock
 import pytest
 from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
 from opentelemetry.sdk.metrics.export import AggregationTemporality
+from typer.testing import CliRunner
 
 from tests.conftest import metric_observations as observations
 from ucode import databricks, metrics, workspace
@@ -22,6 +23,97 @@ from ucode.metrics import exporter
 from ucode.metrics.exporter import start_exporter
 
 HOST = "https://dbc-test.cloud.databricks.com"
+
+
+@pytest.mark.parametrize(
+    ("inherited", "flag", "mode", "expected"),
+    [
+        ("", "isaac", "", "isaac"),
+        ("isaac", "other", "", "unknown"),
+        ("", "notisaac", "", "unknown"),
+        ("", "", "", "unknown"),
+        ("", "other, isaac", "", "isaac"),
+        ("", "isaac", "omni", "omnigent"),
+        ("", "", "OMNI", "unknown"),
+    ],
+)
+def test_launch_origin_uses_effective_header(
+    metrics_recorder, monkeypatch, inherited, flag, mode, expected
+):
+    from ucode.cli import app
+
+    monkeypatch.setenv("ISAAC_LAUNCH_MODE", mode)
+    monkeypatch.setenv("ARCA_ISAAC_SESSION_SOURCE", "isaac")
+    monkeypatch.setenv(
+        "UG_HEADERS", f"Databricks-Custom-Client-Surfaces: {inherited}" if inherited else ""
+    )
+    metrics.record(metrics.CLI_IMPORT_DURATION_MS, 17)
+    args = ["--header", f"databricks-custom-client-surfaces: {flag}"] if flag else []
+    result = CliRunner().invoke(app, [*args, "codex", "--help"])
+    assert result.exit_code == 0, result.output
+    metrics.record(metrics.DEPENDENCY_SETUP_DURATION_MS, 23)
+    metrics_recorder.started = 1
+    monkeypatch.setattr(metrics.time, "perf_counter", lambda: 2)
+    monkeypatch.setattr(metrics_recorder, "flush", lambda: None)
+    monkeypatch.setattr(metrics_recorder, "start_periodic", lambda: None)
+    metrics.agent_handoff()
+    rows = list(metrics_recorder.pending)
+    assert [(row[1], row[2], row[3]["launch_origin"]) for row in rows] == [
+        (metrics.CLI_IMPORT_DURATION_MS, 17, expected),
+        (metrics.DEPENDENCY_SETUP_DURATION_MS, 23, expected),
+        (metrics.UG_STARTUP_DURATION_MS, 1000, expected),
+    ]
+
+
+def test_launch_origin_relabels_exporter_backlog_and_serializes(
+    metrics_recorder, monkeypatch, reporter_pipe
+):
+    import requests
+
+    from ucode.cli import app
+
+    monkeypatch.delenv("ISAAC_LAUNCH_MODE", raising=False)
+    monkeypatch.delenv("UG_HEADERS", raising=False)
+    child, reader = reporter_pipe
+    metrics_recorder.reporter = child
+    metrics.record(metrics.CLI_IMPORT_DURATION_MS, 17)
+    result = CliRunner().invoke(
+        app, ["--header", "Databricks-Custom-Client-Surfaces: isaac", "codex", "--help"]
+    )
+    assert result.exit_code == 0, result.output
+    metrics.record(metrics.DEPENDENCY_SETUP_DURATION_MS, 23)
+    metrics.bind(HOST, "synthetic-token")
+    metrics_recorder.close()
+    buffer = exporter.ExportBuffer()
+    buffer.read(reader)
+    [batch] = buffer.drain()
+    sent = []
+
+    def send(_session, prepared, **_kwargs):
+        sent.append(prepared.body)
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b""
+        return response
+
+    monkeypatch.setattr(requests.Session, "send", send)
+    exporter.export_batch(batch)
+    [body] = sent
+    request = ExportMetricsServiceRequest.FromString(body)
+    points = {
+        metric.name: metric.histogram.data_points[0]
+        for resource in request.resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+    }
+    assert {name: point.sum for name, point in points.items()} == {
+        metrics.CLI_IMPORT_DURATION_MS: 17,
+        metrics.DEPENDENCY_SETUP_DURATION_MS: 23,
+    }
+    for point in points.values():
+        assert {attr.key: attr.value.string_value for attr in point.attributes}[
+            "launch_origin"
+        ] == "isaac"
 
 
 def test_bounds_buffer_and_drops_oldest(metrics_recorder):
@@ -593,7 +685,9 @@ def test_detached_handoff_keeps_token_off_argv_and_does_not_wait(
     buffer.read(reader)
     batch = buffer.drain()[0]
     assert batch["token"] == "fake-workspace-token"
-    assert batch["observations"] == [("ug_usage_duration_ms", 10, {"command": "usage"})]
+    assert batch["observations"] == [
+        ("ug_usage_duration_ms", 10, {"command": "usage", "launch_origin": "unknown"})
+    ]
 
 
 @pytest.mark.parametrize("value", ["0", "false", "invalid"])
@@ -655,7 +749,9 @@ def test_export_enabled_collects_and_hands_off_metrics(monkeypatch, reporter_pip
             "workspace": HOST,
             "token": "fake-token",
             "headers": {},
-            "observations": [("ug_usage_duration_ms", 12, {"command": "usage"})],
+            "observations": [
+                ("ug_usage_duration_ms", 12, {"command": "usage", "launch_origin": "unknown"})
+            ],
         }
     ]
 
