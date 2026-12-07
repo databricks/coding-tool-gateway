@@ -317,6 +317,7 @@ test('a bare catalog launch matches its [1m] selection unless that route require
     [opus, `${opus}[1m]`, false, true],
   ] as const;
   let index = 0;
+  on('env.get', ($, e) => ({ value: e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
   on('session.id', () => ({ value: 'session-1' }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
     model: cases[index][0], rationale: 'Selected for the task',
@@ -325,6 +326,12 @@ test('a bare catalog launch matches its [1m] selection unless that route require
   on('tool.call', () => ({ result: 'ok' }));
   on('agent.spawn', () => ({ model: cases[index][1], agentId: `child-1m-${index}` }));
   on('fs.write', () => ({ value: undefined }));
+  let stepModel = '';
+  on('turn.step', async function* ($, e) {
+    stepModel = e.model;
+    yield { kind: 'stop', stopReason: 'end_turn', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null };
+  });
   const labels = new Map<string, string>();
   on('ui.render', ($, e) => {
     if (typeof e.props.label === 'string') labels.set(e.requestId, e.props.label);
@@ -344,8 +351,11 @@ test('a bare catalog launch matches its [1m] selection unless that route require
     expect(Boolean(await card.find({ type: 'Text', text: /^Launched Model: / }))).toBe(!warns);
     expect(Boolean(await card.find({ type: 'Text', text: /\(differs from the selected model\)$/ }))).toBe(warns);
     await card.unmount();
-    // The live agent-list row carries the same verdict; Claude before 2.1.328 has no such row.
     const agent = `child-1m-${index}`;
+    // Child requests keep the selected model in every case, including its [1m] tag.
+    for await (const _ of $.turn.step({ turnId: `child-step-${index}`, index: 1, model: 'parent', messageCount: 1, agentId: agent })) {}
+    expect(stepModel).toBe(cases[index][0]);
+    // The live agent-list row carries the same verdict; Claude before 2.1.328 has no such row.
     const agentRow = await $.ui.mount({ ...panel, component: 'AgentRow' as const, requestId: agent, props: { id: agent } })
       .catch((error: unknown) => { if (String(error).includes('is not a component')) return undefined; throw error; });
     if (agentRow) {

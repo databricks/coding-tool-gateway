@@ -159,8 +159,11 @@ export const routedModels = {
   model(agentId?: string) {
     const child = agentId ? children.get(agentId) : undefined
     const resolved = child?.spawned?.model
-    return child && resolved && canonicalModel(resolved) === canonicalModel(child.model)
-      ? resolved : child?.model
+    // Child requests use the receipt only when it names the selection; an exact route keeps
+    // the selected literal name.
+    const same = child && resolved && (child.exactLaunch
+      ? launchedSelected(child.model, resolved, true) : canonicalModel(resolved) === canonicalModel(child.model))
+    return same ? resolved : child?.model
   },
   reset() { children.clear() },
 }
@@ -188,17 +191,17 @@ const shortModel = (model: string): string => {
   return name.replace(/^databricks-/, '').replace(/\[1m\]$/, '')
 }
 // The selected model is only a prediction until the spawn receipt names the launched one.
-const differs = (selected: string, launched: string, exact?: boolean): boolean =>
+const differs = (selected: string, launched: string, exact: boolean | undefined): boolean =>
   !launchedSelected(selected, launched, exact)
 // The launch line of a card: the launched model, flagged when it is not the selected one.
-const launchNote = (selected: string, launched?: string, exact?: boolean): string => {
+const launchNote = (selected: string, launched: string | undefined, exact: boolean | undefined): string => {
   if (!launched) return 'Launch model not reported; labels cannot be verified'
   return differs(selected, launched, exact)
     ? `⚠ Launched Model: ${shortModel(launched)} (differs from the selected model)`
     : `Launched Model: ${shortModel(launched)}`
 }
 // Flags a launch that is not the selected model.
-const mismatchNote = (selected: string, launched: string, exact?: boolean): string =>
+const mismatchNote = (selected: string, launched: string, exact: boolean | undefined): string =>
   differs(selected, launched, exact) ? ` ⚠ selected ${shortModel(selected)}` : ''
 const taskLabel = (record: RoutingRecord): string => {
   const launched = record.spawned?.model
