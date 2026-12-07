@@ -3531,6 +3531,22 @@ class TestInstalledSkillYield:
         monkeypatch.undo()
         assert orchestrator._prompt_invokes_installed_skill(long_name) is False
 
+    def test_a_name_the_filesystem_rejects_does_not_stop_the_scan(self, skill_session, monkeypatch):
+        long_name = "x" * 5000
+        real_is_file = Path.is_file
+
+        def is_file(self):
+            # Python 3.12 raises ENAMETOOLONG here; later versions answer False.
+            if long_name in str(self):
+                raise OSError(36, "File name too long")
+            return real_is_file(self)
+
+        monkeypatch.setattr(Path, "is_file", is_file)
+        transcript = _write_lines(
+            skill_session / "t.jsonl", _skill_call(long_name), _skill_call(_INSTALLED_SKILL)
+        )
+        assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is True
+
     def test_plain_plugin_command_does_not_count(self, skill_session):
         transcript = _write_lines(
             skill_session / "t.jsonl", *_slash_command("tools:deploy", skill=False)

@@ -272,7 +272,11 @@ def _installed_skill(name: object, path: object, cwd: str) -> bool:
     if _SKILL_NAME.fullmatch(name) is None:
         return False
     roots = (_claude_config_dir() / "skills", Path(cwd) / ".claude" / "skills")
-    return any((root / name / "SKILL.md").is_file() for root in roots)
+    try:
+        return any((root / name / "SKILL.md").is_file() for root in roots)
+    except OSError:
+        # A name the filesystem rejects (too long) is no installed skill, and the scan goes on.
+        return False
 
 
 def _installed_skill_by_name(name: object, cwd: str) -> bool:
