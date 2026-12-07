@@ -3019,8 +3019,9 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
-The on-demand `/usage` pane has native component coverage for per-model gateway cost
-and token breakdowns, explicit enabled-work scope, cached native context figures,
+The on-demand `/usage` pane has native component coverage for total and per-model gateway
+costs and token breakdowns, explicit enabled-work scope, cached native context figures,
+elapsed time across resume and clear with unavailable start times omitted,
 savings/extra-cost formatting, access to Claude's built-in Usage screen even when
 closing the pane is denied, freshness and failure isolation. Python components
 check that the model totals and savings share the same accounting, including

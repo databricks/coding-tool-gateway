@@ -78,6 +78,8 @@ type SavingsFixture = {
   beforeUserSwitch?: boolean | 'missing';
   usageSummary?: unknown;
   nativeContext?: unknown;
+  nativeStartedAt?: unknown;
+  clockNow?: number;
   denyNativeUsage?: boolean;
 };
 
@@ -103,10 +105,11 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     logs: [] as string[], denyLogs: false,
     openedPanes: 0, closedPanes: 0, denyPane: false, placePane: true,
     denyPaneClose: false, denyNativeUsage: fixture.denyNativeUsage ?? false,
+    nativeStartedAt: fixture.nativeStartedAt,
   };
   const files = new Map<string, string>();
   const initialPath = `${options.savings_usage_dir}/session.json`;
-  const clock = mock.clock(on);
+  const clock = mock.clock(on, { now: fixture.clockNow ?? 0 });
   const env: Record<string, unknown> = { ...options, ...fixture.launchOptions, UCODE_SESSION_ENV_FILE: '/session/env.json', UCODE_SMART_ROUTER_PYTHON: '/python' };
   on('env.get', (_, e) => {
     if (state.denyEnvironmentRead && e.name === 'ENABLE_SMART_ROUTING_V2') return { deny: 'environment unavailable' };
@@ -170,7 +173,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   on('session.usage', (_, e) => {
     expect(e.breakdown).not.toBe('full');
     return state.denyNativeUsage ? { deny: 'native usage unavailable' }
-      : { value: { context: fixture.nativeContext ?? { window: 200000, tokens: 0 } } as any };
+      : { value: { startedAt: state.nativeStartedAt, context: fixture.nativeContext ?? { window: 200000, tokens: 0 } } as any };
   });
   if (fixture.launchOptions?.autoPicker) {
     const auto = JSON.parse(String(fixture.launchOptions.autoPicker));
@@ -290,18 +293,50 @@ for (const saved of [true, false]) {
     expect(tree).toContain(saved ? 'green' : 'yellow');
     expect(tree).toContain('$0.18 (60%)');
     expect(tree).toContain(saved ? '$0.1200' : '$0.4800');
-    expect(tree).not.toContain('Estimated cost:');
+    expect(tree).toContain(`Total cost: ${saved ? '$0.1200' : '$0.4800'} (gateway estimate)`);
     expect(tree).not.toContain('Baseline cost:');
     expect(tree).toContain('12,345 / 200,000 tokens (6% used)');
     expect(tree).toContain('claude-sonnet-4-6');
     expect(tree).toContain('100 input, 10 output, 2,000 cache read, 5,000 cache write');
     expect(tree).toContain('while Smart Routing was enabled');
+    expect(tree).toContain('Press U');
+    expect(tree).toContain("Open Claude's Usage screen");
     expect(state.prices).toBe(prices);
     expect(state.writes).toBe(writes);
     await row.press({ key: 'native-usage' });
     expect(state.closedPanes).toBe(1);
     expect(nativeCalls).toBe(1);
     expect(state.openedPanes).toBe(1);
+  });
+}
+
+test('/usage reads elapsed time from native across resume and clear', { options }, async ($, on) => {
+  const { state, clock, row } = await savingsFixture($, on, {
+    clockNow: 10_000_000, nativeStartedAt: 6_277_000,
+  });
+  expect(await $.command.run({ command: 'usage' })).toEqual({});
+  expect(JSON.stringify(await row.drawn())).toContain('Session elapsed: 1h 2m 3s (includes time away)');
+  await clock.advance(2000);
+  expect(JSON.stringify(await row.drawn())).toContain('Session elapsed: 1h 2m 5s (includes time away)');
+  await $.session.end({ reason: 'clear' });
+  state.sessionId = 'cleared-session';
+  state.nativeStartedAt = clock.now();
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/session' });
+  await clock.advance(1);
+  const cleared = JSON.stringify(await row.drawn());
+  expect(cleared).toContain('Session elapsed: 0s (includes time away)');
+  expect(cleared).not.toContain('Total cost:');
+});
+
+for (const [label, nativeStartedAt] of [
+  ['missing', undefined], ['invalid', NaN], ['negative', -1], ['future', 20_000],
+] as const) {
+  test(`/usage omits ${label} native start time without losing cost or context`, { options }, async ($, on) => {
+    const { row } = await savingsFixture($, on, { clockNow: 10_000, nativeStartedAt });
+    const tree = JSON.stringify(await row.drawn());
+    expect(tree).not.toContain('Session elapsed:');
+    expect(tree).toContain('Total cost: $0.1200');
+    expect(tree).toContain('Context:');
   });
 }
 

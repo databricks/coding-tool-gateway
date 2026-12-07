@@ -2905,10 +2905,11 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 ## Smart Routing savings
 
 Native savings component tests cover the on-demand `/usage` pane, its savings and
-extra-cost colors, per-model gateway costs and token counts, explicit enabled-work
-scope, and Claude's cached context figures without token-count requests. Missing,
-invalid or denied native context leaves savings available. The pane omits actual and
-baseline cost totals. Its button opens Claude's built-in Usage screen with the
+extra-cost colors, total and per-model gateway costs and token counts, explicit enabled-work
+scope, and Claude's cached context figures without token-count requests. Session elapsed
+uses the native start time across resume and clear; missing, invalid or future start times
+are omitted. Missing, invalid or denied native context leaves savings available. The pane
+omits the baseline cost total. Its labeled U button opens Claude's built-in Usage screen with the
 original arguments even if closing the pane is denied.
 `test_smart_routing_savings.py` checks that grouped model costs sum to the same
 actual total used for savings, including an unrouted child's unchanged baseline.

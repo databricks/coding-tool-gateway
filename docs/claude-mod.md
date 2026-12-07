@@ -374,15 +374,16 @@ Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing f
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
 `--enable-smart-routing` and managed routing default to `subagent_orch_v0_blind_subagent_model`
 unless another known version is selected.
-Savings amounts appear on demand. `/usage` opens a UG pane with per-model
-gateway cost and input, output and cache tokens. A green row shows savings;
+Savings amounts appear on demand. `/usage` opens a UG pane with the total estimated
+gateway cost, per-model costs and input, output and cache tokens. A green row shows savings;
 extra cost uses yellow. These figures cover completed work while Smart Routing
 and savings were enabled. A separate context row shows Claude's cached token count,
 window size and percentage used when available; it describes the current context,
-not cumulative usage. The pane omits the actual and baseline cost totals. Its
-**Claude usage and limits** button (or `u`) opens Claude's full Usage screen;
-Esc closes the pane. Native-only API and wall durations, code-change counts, plan
-limits and Claude's own price estimates remain in that screen. Claude exposes no
+not cumulative usage. **Session elapsed** uses Claude's session start time, including
+time away before a resume; `/clear` resets it. It is not active time or API duration.
+The pane omits the baseline cost total. Press **U** or select **Open Claude's Usage screen**
+to see Claude's full Usage screen, including its API and wall durations, code-change
+counts, plan limits and own price estimates. Esc closes the pane. Claude exposes no
 render site inside that tab, so the UG pane is separate. When routing or savings are
 disabled, `/usage` opens the built-in screen without Smart Routing content. Turning
 routing off closes an open UG pane, including after its estimate has expired.

@@ -1459,7 +1459,7 @@ const str = (value: unknown): string | null => (typeof value === 'string' && val
 
 // Set from the launch's plugin options by register.
 const SAVINGS_PANE = 'smart-routing-usage';
-const USAGE_PANE_FIXED_ROWS = 12;
+const USAGE_PANE_FIXED_ROWS = 17;
 const USAGE_PANE_MODEL_ROWS = 3;
 let savingsPublicationTtlMs = 0;
 let pricer: string[] = [];
@@ -2040,10 +2040,13 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
   });
 
   on('ui.render', { component: 'Pane', requestId: SAVINGS_PANE }, async ($, e) => {
+    const session = sessionUsage;
     let context: string | undefined;
+    let elapsed: string | undefined;
     try {
-      // No breakdown: reuse native's cached context figures without token-count requests.
-      const { tokens, window, percent } = (await $.session.usage()).context;
+      // No breakdown: reuse native's cached figures without token-count requests.
+      const native = await $.session.usage();
+      const { tokens, window, percent } = native.context;
       if (typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens >= 0
         && Number.isSafeInteger(window) && window > 0) {
         context = `Context: ${tokens.toLocaleString('en-US')} / ${window.toLocaleString('en-US')} tokens`;
@@ -2051,20 +2054,36 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
           context += ` (${percent}% used)`;
         }
       }
+      const now = await savingsNow($);
+      if (Number.isSafeInteger(native.startedAt) && native.startedAt >= 0
+        && now !== undefined && now >= native.startedAt) {
+        // Native preserves the first launch on resume and resets it on /clear.
+        // This includes time away, unlike active or API request duration.
+        const seconds = Math.floor((now - native.startedAt) / 1000);
+        const hours = Math.floor(seconds / 3600);
+        const minutes = Math.floor(seconds / 60) % 60;
+        elapsed = `Session elapsed: ${hours ? `${hours}h ` : ''}`
+          + `${hours || minutes ? `${minutes}m ` : ''}${seconds % 60}s (includes time away)`;
+      }
     } catch {
-      // Native context is optional; its absence does not invalidate metered savings.
+      // Native figures are optional; their absence does not invalidate metered savings.
     }
     // Recheck after the async native read so an old estimate cannot be shown.
     await expireEstimate($);
+    if (session !== sessionUsage) context = elapsed = undefined;
     const current = currentSavingsEstimate();
     const usage = current?.usage;
     const { Box, Text, Button } = $.ui.resolve(e);
     // A close can be denied or a toggle can finish during the native context read.
     if (!savingsSessionActive || !savingsActive) return Box({ children: [] });
     return Box({ flexDirection: 'column', gap: 1, children: [
-      ...(context ? [Text({ children: [context] })] : []),
+      ...(context || elapsed ? [Box({ flexDirection: 'column', children: [
+        ...(elapsed ? [Text({ children: [elapsed] })] : []),
+        ...(context ? [Text({ children: [context] })] : []),
+      ] })] : []),
       Text({ dimColor: true, children: ['Completed work while Smart Routing was enabled.'] }),
       ...(usage && current ? [
+        Text({ children: [`Total cost: ${usageCost(usage.actual)} (gateway estimate)`] }),
         Box({ flexDirection: 'column', children: [
           Text({ bold: true, children: ['Usage by model'] }),
           ...usage.models.map(row => Box({ flexDirection: 'column', children: [
@@ -2082,15 +2101,20 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
           ] }),
         ] }),
       ] : [Text({ dimColor: true, children: ['A usage estimate is not available yet.'] })]),
-      Button({
-        key: 'native-usage', label: 'Claude usage and limits', hotkey: 'u',
-        onPress: async () => {
-          await $.ui.close({ id: SAVINGS_PANE }).catch(() => undefined);
-          usagePaneOpen = false;
-          // Native API calls skip this plugin's own hooks, so this cannot reopen us.
-          await $.command.run({ command: 'usage', args: usageArgs });
-        },
-      }),
+      Box({ flexDirection: 'column', children: [
+        Text({ dimColor: true, children: [
+          "Press U for Claude's cost, API/wall durations, code changes and limits.",
+        ] }),
+        Button({
+          key: 'native-usage', label: "Open Claude's Usage screen", hotkey: 'u',
+          onPress: async () => {
+            await $.ui.close({ id: SAVINGS_PANE }).catch(() => undefined);
+            usagePaneOpen = false;
+            // Native API calls skip this plugin's own hooks, so this cannot reopen us.
+            await $.command.run({ command: 'usage', args: usageArgs });
+          },
+        }),
+      ] }),
     ] });
   });
 
@@ -2133,6 +2157,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
           }
           try {
             await refreshSavingsState($);
+            if (usagePaneOpen) $.ui.invalidate('ui.render');
             void publishSavingsStatusline($);
           } catch {}
         });
