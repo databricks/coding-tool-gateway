@@ -3028,24 +3028,10 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
-The on-demand `/usage` pane has native component coverage for total and per-model gateway
-costs and token breakdowns, explicit enabled-work scope, cached native context figures,
-elapsed time across resume and clear with unavailable start times omitted,
-savings/extra-cost formatting, access to Claude's built-in Usage screen even when
-closing the pane is denied, freshness and failure isolation. Python components
-check that the model totals and savings share the same accounting, including
-unrouted children. Missing or malformed breakdowns retain the native command.
-Component cases also cover routing-off launches and native/file-based off toggles:
-the pane closes and loses its routing content, including with expired prices or a
-denied close. These cases do not establish live toggle rendering.
-Native `savings.test.ts` fixtures also check removal of the automatic banner, and
-`test_claude_statusline.py` checks compatibility with existing status-line consumers.
-A separate native TUI recording must establish placement and
-keyboard navigation after real routed work. This live suite does not assert the pane.
-Post-turn main-thread side requests and changed background estimates remain covered
-by existing native component fixtures, without live inference.
-
-See the [component and native coverage](../README.md#smart-routing-savings).
+This live suite does not assert the on-demand Claude `/usage` pane. A separate native
+TUI recording must establish placement, keyboard navigation and routing-off behavior
+after real routed work. See the [component and native coverage](../README.md#smart-routing-savings),
+including denied closes followed by price expiry and routing off.
 Codex savings accounting and footer component coverage includes
 stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
 server-request IDs, invalid startup requests, exact response usage, hosted GPT base

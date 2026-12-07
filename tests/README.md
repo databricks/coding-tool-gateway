@@ -2933,6 +2933,8 @@ Routing-off launches retain native Usage even when the savings flag is on. Nativ
 and file-based off toggles close an open pane, including after prices expire, and
 suppress its routing content even if closing is denied. Re-enabling routing restores
 the pane on the next `/usage` when its estimate remains valid.
+If closing is denied while opening native Usage, the pane keeps watching for routing
+off after its estimate expires, even with the prompt hidden.
 
 The automatic banner and cost-line amount have been removed. Fixtures assert that
 accepted estimates and legacy reader acknowledgements cannot show an amount above

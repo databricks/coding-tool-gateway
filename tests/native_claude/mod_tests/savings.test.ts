@@ -367,6 +367,36 @@ test('/usage opens native usage even if closing its pane is denied', { options }
   expect(nativeCalls).toBe(1);
 });
 
+for (const action of ['native button', 'native fallback'] as const) {
+  test(`/usage observes routing off after a denied close and expired estimate: ${action}`, { options }, async ($, on) => {
+    let nativeCalls = 0;
+    on('command.run', { command: 'usage' }, () => { nativeCalls++; return { text: 'native usage' }; });
+    const { state, row, clock, banner } = await savingsFixture($, on, { validForMs: 5 });
+    expect(await $.command.run({ command: 'usage', args: '' })).toEqual({});
+    await banner.unmount();
+    state.denyPaneClose = true;
+    if (action === 'native button') await row.press({ key: 'native-usage' });
+    else {
+      state.denyPane = true;
+      expect((await $.command.run({ command: 'usage', args: '' })).text).toBe('native usage');
+    }
+    expect(nativeCalls).toBe(1);
+    expect(state.closedPanes).toBeGreaterThan(0);
+    state.denyPaneClose = false;
+    const closedPanes = state.closedPanes;
+    const prices = state.prices;
+    const writes = state.writes;
+    await clock.advance(1000);
+    expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+    state.controls = { ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' };
+    await clock.advance(1000);
+    expect(state.closedPanes).toBeGreaterThan(closedPanes);
+    expect(JSON.stringify(await row.drawn())).not.toContain('Smart Routing');
+    expect(state.prices).toBe(prices);
+    expect(state.writes).toBe(writes);
+  });
+}
+
 for (const usageSummary of [null, { actual: '0.12', baseline: '0.30', models: [] }, {
   actual: '0.12', baseline: '0.30', models: [{ model: 'claude-sonnet-4-6', cost: '0.12',
     tokens: { input: -1, output: 10, cache_read: 0, cache_write_5m: 0, cache_write_1h: 0 } }],

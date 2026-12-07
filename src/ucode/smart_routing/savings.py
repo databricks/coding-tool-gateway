@@ -185,12 +185,16 @@ def usage_savings(
 
 @dataclass(frozen=True)
 class _UsagePrice:
-    """Estimated savings and the expiry of the rates used."""
+    """Priced usage and the expiry of the rates used."""
 
-    saved: Decimal
+    actual: Decimal
     baseline: Decimal
     expires_at: float
     models: dict[str, tuple[Decimal, TokenUsage]]
+
+    @property
+    def saved(self) -> Decimal:
+        return self.baseline - self.actual
 
 
 def _read_usage_price(usage_path: Path, *, price_cache: Path) -> _UsagePrice | None:
@@ -250,7 +254,7 @@ def _read_usage_price(usage_path: Path, *, price_cache: Path) -> _UsagePrice | N
         )
     if not rerouted or baseline_total <= 0:
         return None
-    return _UsagePrice(baseline_total - actual_total, baseline_total, expires_at, models)
+    return _UsagePrice(actual_total, baseline_total, expires_at, models)
 
 
 def savings_segment(saved: Decimal, baseline: Decimal) -> dict[str, object]:
@@ -268,7 +272,6 @@ def savings_segment(saved: Decimal, baseline: Decimal) -> dict[str, object]:
 def usage_output(usage_path: Path, *, price_cache: Path, baseline_session_start: bool) -> str:
     """Savings and the matching usage breakdown, priced from one cache snapshot."""
     # The mod must get a parseable line whatever goes wrong.
-    _ = baseline_session_start
     output: dict[str, object] = {"savings": None}
     try:
         computed = _read_usage_price(usage_path, price_cache=price_cache)
@@ -279,7 +282,7 @@ def usage_output(usage_path: Path, *, price_cache: Path, baseline_session_start:
                     "savings": savings_segment(computed.saved, computed.baseline),
                     "valid_for_ms": valid_for_ms,
                     "usage": {
-                        "actual": str(computed.baseline - computed.saved),
+                        "actual": str(computed.actual),
                         "baseline": str(computed.baseline),
                         "models": [
                             {"model": model, "cost": str(cost), "tokens": tokens._asdict()}

@@ -1459,6 +1459,7 @@ const str = (value: unknown): string | null => (typeof value === 'string' && val
 
 // Set from the launch's plugin options by register.
 const SAVINGS_PANE = 'smart-routing-usage';
+// Space for header/footer sections and wrapped model rows; native scrolls overflow.
 const USAGE_PANE_FIXED_ROWS = 17;
 const USAGE_PANE_MODEL_ROWS = 3;
 let savingsPublicationTtlMs = 0;
@@ -1993,6 +1994,15 @@ function currentSavingsEstimate(): Estimate | null {
     && estimate?.revision === state.writeRevision ? estimate : null;
 }
 
+async function closeUsagePane($: EngineInterface): Promise<void> {
+  try {
+    await $.ui.close({ id: SAVINGS_PANE });
+    usagePaneOpen = false;
+  } catch {
+    // A denied close leaves the pane open and still watching for routing OFF.
+  }
+}
+
 function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): void {
   if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') return;
   const raw = options as Record<string, unknown>;
@@ -2029,14 +2039,14 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     } catch {
       // An unavailable estimate or pane preserves the built-in command.
     }
-    if (usagePaneOpen) await $.ui.close({ id: SAVINGS_PANE }).catch(() => undefined);
-    usagePaneOpen = false;
+    if (usagePaneOpen) await closeUsagePane($);
     return next(e);
   });
 
   on('ui.close', { id: SAVINGS_PANE }, async ($, e, next) => {
-    usagePaneOpen = false;
-    return next(e);
+    const result = await next(e);
+    if (!result?.deny) usagePaneOpen = false;
+    return result;
   });
 
   on('ui.render', { component: 'Pane', requestId: SAVINGS_PANE }, async ($, e) => {
@@ -2108,8 +2118,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
         Button({
           key: 'native-usage', label: "Open Claude's Usage screen", hotkey: 'u',
           onPress: async () => {
-            await $.ui.close({ id: SAVINGS_PANE }).catch(() => undefined);
-            usagePaneOpen = false;
+            await closeUsagePane($);
             // Native API calls skip this plugin's own hooks, so this cannot reopen us.
             await $.command.run({ command: 'usage', args: usageArgs });
           },
