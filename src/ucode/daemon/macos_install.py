@@ -64,6 +64,9 @@ def required_macos_policy_dirs() -> tuple[Path, ...]:
     macos_targets = managed_files._SUDO_REPLACE_TARGETS.get(managed_files.OS.MACOS, frozenset())
     claude_root = Path("/Library/Application Support/ClaudeCode")
     for target in macos_targets:
+        # Never grant a directory ACL on /Library/Managed Preferences (shared across all apps).
+        if target == managed_files.CLAUDE_DESKTOP_POLICY_PATH:
+            continue
         canonical = _canonicalize_macos_path(target)
         parent = canonical.parent
         dirs.add(parent)

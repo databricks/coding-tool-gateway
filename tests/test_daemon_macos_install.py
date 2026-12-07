@@ -33,16 +33,39 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 class TestMacOSInstallRenderer:
     def test_required_policy_dirs_cover_every_macos_allowlisted_target_parent(self):
-        """Regression guard for C1: every nested ucode-plugins dir must be pre-provisioned."""
+        """Regression guard for C1 & least-privilege: cover nested dirs, exclude shared dirs."""
         provisioned = set(required_macos_policy_dirs())
         macos_targets = managed_files._SUDO_REPLACE_TARGETS[managed_files.OS.MACOS]
         for target in macos_targets:
+            if target == managed_files.CLAUDE_DESKTOP_POLICY_PATH:
+                continue
             raw = str(target)
             canonical = Path("/private" + raw) if raw.startswith(("/etc/", "/var/")) else target
             assert canonical.parent in provisioned, f"Missing policy dir for {target}"
 
-        # Regression guard for H1: root-only daemon.json dir must NEVER get a _ugwriter ACL.
+        # Root-only daemon.json dir and shared /Library/Managed Preferences must NEVER get a dir ACL.
         assert MACOS_DAEMON_CONFIG_DIR not in provisioned
+        assert Path("/Library/Managed Preferences") not in provisioned
+
+    def test_ug_binary_resolves_virtualenv_sibling_without_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Daemon runs with PATH=/usr/bin:/bin:... and must still resolve absolute `ug`."""
+        from ucode import databricks
+
+        fake_bin = tmp_path / "bin"
+        fake_bin.mkdir()
+        fake_py = fake_bin / "python"
+        fake_ug = fake_bin / "ug"
+        fake_py.write_text("#!/bin/sh\n", encoding="utf-8")
+        fake_ug.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(fake_py, 0o755)
+        os.chmod(fake_ug, 0o755)
+
+        monkeypatch.setattr(databricks.shutil, "which", lambda _name: None)
+        monkeypatch.setattr(databricks, "running_launcher", lambda: None)
+        monkeypatch.setattr(databricks.sys, "executable", str(fake_py))
+        assert databricks.ug_binary() == str(fake_ug.absolute())
 
     def test_daemon_config_round_trips_through_secure_loader(self, tmp_path: Path):
         if sys.platform == "win32":

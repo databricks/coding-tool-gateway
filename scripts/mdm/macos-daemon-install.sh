@@ -114,7 +114,7 @@ if [ ! -x "${UG_PYTHON}" ]; then
   stop "Expected shared Python binary at ${UG_PYTHON}"
 fi
 chown -R root:wheel "${PREFIX}"
-chmod -R go-w "${PREFIX}"
+chmod -R a+rX,go-w "${PREFIX}"
 
 # 2. Provision the non-login `_ugwriter` system account idempotently (password disabled).
 create_service_account() {

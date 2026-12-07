@@ -45,9 +45,15 @@ class InstallIncompleteError(WriterFilesystemError):
 
 
 def default_directory_allowlist() -> frozenset[Path]:
-    """Return the fixed set of machine-wide policy files the daemon may atomically replace."""
+    """Return the fixed set of machine-wide policy files the daemon may atomically replace.
+
+    Excludes ``MACOS_CLAUDE_DESKTOP_PLIST`` because it lives in ``/Library/Managed Preferences``
+    and must only ever be updated in place via a single-file ACL.
+    """
     os_type = managed_files.current_os()
-    return frozenset(managed_files._SUDO_REPLACE_TARGETS.get(os_type, frozenset()))
+    targets = set(managed_files._SUDO_REPLACE_TARGETS.get(os_type, frozenset()))
+    targets.discard(MACOS_CLAUDE_DESKTOP_PLIST)
+    return frozenset(targets)
 
 
 def default_inplace_allowlist() -> frozenset[Path]:
