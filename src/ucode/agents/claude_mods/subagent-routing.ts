@@ -72,10 +72,15 @@ const explanationAliases = (models: readonly string[]): Map<string, string> => {
   return aliases
 }
 
-// The launch receipt drops the selected name's [1m] hint, never adds one, so exact names win.
+// The launch receipt drops the selected name's [1m] hint, never adds one. Exact names win, and
+// the bare name stands for the selection only when it is not itself an offered model (the
+// route command lists each offered model after --model).
 const launchedSelected = (selected: string, launched: string): boolean => {
   const [want, got] = [canonicalModel(selected), canonicalModel(launched)]
-  return got === want || got === want.replace(/\[1m\]$/, '')
+  if (got === want) return true
+  const argv = (routing.options?.routeCommand ?? []) as readonly string[]
+  return got === want.replace(/\[1m\]$/, '')
+    && !argv.some((arg, index) => argv[index - 1] === '--model' && canonicalModel(arg) === got)
 }
 
 function matchesIdentityFields(value: Record<string, any>, sessionId?: string, toolUseId?: string): boolean {

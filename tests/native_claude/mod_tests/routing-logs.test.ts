@@ -443,6 +443,12 @@ test('the comparison selector preserves gateway and full dotted catalog identiti
       selectedId: 'main.default.model-b', otherId: 'main.default.model-a',
     },
     {
+      selected: 'main.default.model-c[1m]',
+      candidates: ['main.default.model-c', 'main.default.model-c[1m]'],
+      ids: ['main.default.model-c', 'main.default.model-c[1m]'],
+      selectedId: 'main.default.model-c[1m]', otherId: 'main.default.model-c',
+    },
+    {
       selected: 'anthropic-aigw-01234567-system.ai.model-b[1m]',
       candidates: ['system.ai.model-a', 'anthropic-aigw-01234567-system.ai.model-b[1m]'],
       ids: ['model-a', 'model-b'], selectedId: 'model-b', otherId: 'model-a',
