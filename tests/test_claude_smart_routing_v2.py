@@ -3441,10 +3441,24 @@ class TestInstalledSkillYield:
         assert len(writes) == 1
         assert writes[0]["transcript"] == str(transcript.resolve())
 
+    def test_user_skills_come_from_the_configured_claude_directory(
+        self, skill_session, monkeypatch
+    ):
+        config_dir = skill_session / "claude-config"
+        (config_dir / "skills" / "configured-skill").mkdir(parents=True)
+        (config_dir / "skills" / "configured-skill" / "SKILL.md").write_text("# skill\n")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+        configured = _write_lines(skill_session / "a.jsonl", _skill_call("configured-skill"))
+        home_only = _write_lines(skill_session / "b.jsonl", _skill_call(_INSTALLED_SKILL))
+        assert orchestrator.installed_skill_active({"transcript_path": str(configured)}) is True
+        assert orchestrator.installed_skill_active({"transcript_path": str(home_only)}) is False
+
     def test_native_mod_request_resolves_the_transcript_by_session_id(
         self, skill_session, monkeypatch
     ):
         config_dir = skill_session / "claude-config"
+        (config_dir / "skills" / _INSTALLED_SKILL).mkdir(parents=True)
+        (config_dir / "skills" / _INSTALLED_SKILL / "SKILL.md").write_text("# skill\n")
         transcript = config_dir / "projects" / "example-project" / "sess-1.jsonl"
         transcript.parent.mkdir(parents=True)
         _write_lines(transcript, _skill_call(_INSTALLED_SKILL))

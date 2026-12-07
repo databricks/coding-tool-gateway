@@ -240,6 +240,11 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
     return context
 
 
+def _claude_config_dir() -> Path:
+    """Claude Code's config directory: CLAUDE_CONFIG_DIR when set, else ~/.claude."""
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
 def _installed_skill(name: object, path: object, cwd: str) -> bool:
     if not isinstance(name, str) or not name or name in _OWN_SKILL_NAMES:
         return False
@@ -252,7 +257,7 @@ def _installed_skill(name: object, path: object, cwd: str) -> bool:
         return True
     if _SKILL_NAME.fullmatch(name) is None:
         return False
-    roots = (Path.home() / ".claude" / "skills", Path(cwd) / ".claude" / "skills")
+    roots = (_claude_config_dir() / "skills", Path(cwd) / ".claude" / "skills")
     return any((root / name / "SKILL.md").is_file() for root in roots)
 
 
@@ -320,9 +325,8 @@ def _session_transcript(session_id: object) -> str | None:
     """
     if not isinstance(session_id, str) or _SESSION_ID.fullmatch(session_id) is None:
         return None
-    config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
     try:
-        matches = sorted((Path(config_dir) / "projects").glob(f"*/{session_id}.jsonl"))
+        matches = sorted((_claude_config_dir() / "projects").glob(f"*/{session_id}.jsonl"))
     except OSError:
         return None
     return str(matches[0]) if matches else None

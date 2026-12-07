@@ -319,7 +319,10 @@ const cards = { unplaced: [] as string[] }
 // An aborted turn draws no reply, so its calls must not reach a later turn. A turn that
 // merely ends, as when the reply waits on a background agent, keeps them.
 export function endSubagentRoutingTurn(aborted: boolean): void {
-  if (aborted) cards.unplaced = []
+  if (!aborted) return
+  cards.unplaced = []
+  // A refusal whose call never ran must not outlive the aborted turn.
+  denials.clear()
 }
 
 // Route each call once without altering the input auto mode may have reviewed.

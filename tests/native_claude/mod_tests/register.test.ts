@@ -538,3 +538,23 @@ test('Windows-style session and record paths resolve the installed-skill record'
   // The harness resolves relative paths under the plugin directory; the record name is what matters.
   expect(reads.some(path => path.endsWith('C:\\sessions\\session-1\\env.installed-skills.json'))).toBe(true);
 });
+
+test('a positive installed-skill result is kept for the session and not re-read', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  let installed = true;
+  let reads = 0;
+  on('fs.read', ($, e) => {
+    if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
+    reads += 1;
+    return { value: JSON.stringify({ installed, transcript: '/projects/p/session-1.jsonl' }) };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+  const readsAfterFirst = reads;
+  installed = false;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+  expect(reads).toBe(readsAfterFirst);
+});

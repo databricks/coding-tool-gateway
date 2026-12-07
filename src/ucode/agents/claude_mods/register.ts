@@ -292,14 +292,19 @@ function installedSkillRecordPath(controls: string): string {
 // The routing hooks record an installed skill beside the session controls, since the mod
 // cannot read the transcript itself. A record for another transcript belongs to an earlier
 // session, such as one before /clear or a resume, and says nothing about this one.
+// Once a session's transcript invoked an installed skill, the result stays true for that session.
+let installedSkillSession: string | undefined;
 async function installedSkillActive($: EngineInterface): Promise<boolean> {
+  const sessionId = await $.session.id();
+  if (installedSkillSession === sessionId) return true;
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (!sessionFile) return false;
   try {
     const record = JSON.parse(await $.fs.read(installedSkillRecordPath(sessionFile)));
     const transcript = typeof record?.transcript === 'string' ? record.transcript : '';
-    const sessionId = await $.session.id();
-    return record?.installed === true && transcript.split(/[\\/]/).pop() === `${sessionId}.jsonl`;
+    const active = record?.installed === true && transcript.split(/[\\/]/).pop() === `${sessionId}.jsonl`;
+    if (active) installedSkillSession = sessionId;
+    return active;
   } catch {
     return false;
   }
@@ -607,6 +612,7 @@ export function register(on: On, options: PluginOptions): void {
   const launchedEnabled = isRoutingEnabled(options);
   if (options.startupValidation !== '1') skipStartupValidation();
   let orchestratorActive = Boolean(options.orchestratorInstructions);
+  installedSkillSession = undefined;
 
   function clearAutoSave(): void {
     autoSave = undefined;
