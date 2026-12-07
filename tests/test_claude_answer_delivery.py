@@ -510,6 +510,7 @@ def test_text_and_json_output_stay_buffered_until_the_child_exits(tmp_path, monk
     assert sink.getvalue() == ""
     (tmp_path / "gate").touch()
     thread.join(30)
+    assert not thread.is_alive()
     assert "exc" not in outcome and outcome["rc"] == 0
     if "text" in flags:
         assert sink.getvalue() == _FREE + "\n"
@@ -566,6 +567,7 @@ def test_live_stream_emits_events_before_the_held_root_text_while_child_is_pause
     assert sink.getvalue() == "".join(line + "\n" for line in _lines([_init(), _root_tool()]))
     (tmp_path / "gate").touch()
     thread.join(30)
+    assert not thread.is_alive()
     assert "exc" not in outcome and outcome["rc"] == 0
 
 
@@ -590,6 +592,7 @@ def test_root_text_is_released_when_a_root_tool_use_arrives(tmp_path, monkeypatc
     )
     (tmp_path / "gate").touch()
     thread.join(30)
+    assert not thread.is_alive()
     assert "exc" not in outcome and outcome["rc"] == 0
 
 
@@ -617,6 +620,7 @@ def test_subagent_events_after_a_released_root_text_are_emitted_immediately(tmp_
     )
     (tmp_path / "gate").touch()
     thread.join(30)
+    assert not thread.is_alive()
     assert "exc" not in outcome and outcome["rc"] == 0
 
 
@@ -697,6 +701,7 @@ def test_stdin_writer_reports_other_os_errors():
     assert [exc.errno for exc in failures] == [errno.EIO]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="os.kill(pid, 0) sends CTRL_C_EVENT on Windows")
 def test_unexpected_emit_failure_stops_the_child(tmp_path, monkeypatch):
     pid_file = tmp_path / "child.pid"
     script = (

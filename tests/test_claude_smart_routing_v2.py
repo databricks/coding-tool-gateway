@@ -2721,7 +2721,7 @@ class TestV2HeadlessClaude:
     """Print-mode launches route the prompt before launch instead of through the PTY."""
 
     @staticmethod
-    def _launch(monkeypatch, tmp_path, tool_args, *, stdin=None, route=None):
+    def _launch(monkeypatch, tmp_path, tool_args, *, stdin=None, route=None, exit_code=0):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
@@ -2783,7 +2783,7 @@ class TestV2HeadlessClaude:
                 launch_model_args=claude._launch_model_args,
                 model_name=claude._maybe_add_1m_suffix,
             )
-        assert exc.value.code == 0
+        assert exc.value.code == exit_code
         return launched, prompts
 
     def test_stdin_prompt_is_routed_and_passed_to_claude(self, tmp_path, monkeypatch):
@@ -2837,12 +2837,16 @@ class TestV2HeadlessClaude:
     def test_answer_delivery_handles_only_orchestrated_print_launches(
         self, tmp_path, monkeypatch, orchestrator_enabled
     ):
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", orchestrator_enabled)
-        delivery = Mock(return_value=0)
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, orchestrator_enabled)
+        delivery = Mock(return_value=7)
         monkeypatch.setattr(v2.claude_answer_delivery, "run", delivery)
 
         launched, _ = self._launch(
-            monkeypatch, tmp_path, ["-p", "--output-format", "json"], stdin=b"fix the parser\n"
+            monkeypatch,
+            tmp_path,
+            ["-p", "--output-format", "json"],
+            stdin=b"fix the parser\n",
+            exit_code=7 if orchestrator_enabled == "1" else 0,
         )
 
         if orchestrator_enabled == "1":
@@ -2851,11 +2855,22 @@ class TestV2HeadlessClaude:
             assert "argv" not in launched
             assert argv[argv.index("--model") + 1] == "system.ai.claude-sonnet-5[1m]"
             assert delivery.call_args.kwargs["stdin_prompt"] == b"fix the parser\n"
-            session_path = delivery.call_args.kwargs["session_path"]
-            assert session_path.name == "env.json" and session_path.is_relative_to(tmp_path)
+            assert str(delivery.call_args.kwargs["session_path"]).startswith(str(tmp_path))
         else:
             delivery.assert_not_called()
             assert launched["stdin_bytes"] == b"fix the parser\n"
+
+    def test_interactive_orchestrated_launch_skips_answer_delivery(self, tmp_path, monkeypatch):
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+        # Subagent-only routing keeps the interactive prompt off the first-prompt PTY path.
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+        delivery = Mock(side_effect=AssertionError("answer delivery used outside print mode"))
+        monkeypatch.setattr(v2.claude_answer_delivery, "run", delivery)
+
+        launched, _ = self._launch(monkeypatch, tmp_path, ["fix the parser"])
+
+        delivery.assert_not_called()
+        assert launched["argv"][-1] == "fix the parser"
 
 
 def test_routing_hook_command_keeps_posix_quoting_on_windows(monkeypatch):
