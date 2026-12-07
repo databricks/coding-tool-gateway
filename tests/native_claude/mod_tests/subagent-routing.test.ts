@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing';
-import { ANIMALS } from '../hooks/subagent-routing.ts';
+import { ANIMALS, savedRoutedDisplay } from '../hooks/subagent-routing.ts';
 
 const command = ['/bin/ug', 'claude-router-hook', 'route-subagent-mod'];
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
@@ -304,6 +304,73 @@ test('routing changes the matching spawn model while preserving the task and its
   expect(result).toEqual({ model: 'claude-sonnet-5', agentId: 'child-call-b' });
   expect(writes.length).toBe(4);
   expect(logs).toEqual(['Could not persist the subagent display label; native labels remain where unavailable.']);
+});
+
+test('a bare catalog launch matches its [1m] selection unless that route requires an exact launch', async ($, on) => {
+  const opus = 'catalog.schema.claude-opus-5-5';
+  // An exact route comes first, so the later cases also show the flag stays on its own route.
+  const cases = [
+    // A literal [1m] service beside the bare one: the bare launch reached the other service.
+    [`${opus}[1m]`, opus, true, true],
+    ['main.default.claude-sonnet-4.5[1m]', 'main.default.claude-sonnet-4.5', true, true],
+    [`${opus}[1m]`, opus, false, false],
+    [opus, `${opus}[1m]`, false, true],
+  ] as const;
+  let index = 0;
+  on('env.get', ($, e) => ({ value: e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
+  on('session.id', () => ({ value: 'session-1' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: cases[index][0], rationale: 'Selected for the task',
+    ...(cases[index][2] ? { requires_exact_launch: true } : {}),
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', () => ({ model: cases[index][1], agentId: `child-1m-${index}` }));
+  on('fs.write', () => ({ value: undefined }));
+  let stepModel = '';
+  on('turn.step', async function* ($, e) {
+    stepModel = e.model;
+    yield { kind: 'stop', stopReason: 'end_turn', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null };
+  });
+  const labels = new Map<string, string>();
+  on('ui.render', ($, e) => {
+    if (typeof e.props.label === 'string') labels.set(e.requestId, e.props.label);
+    return { type: 'Text', props: {}, children: [e.props.tool] };
+  });
+  for (index = 0; index < cases.length; index++) {
+    const warns = cases[index][3];
+    const id = `call-1m-${index}`;
+    await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
+    await (await $.ui.mount(row(id))).unmount();
+    await $.agent.spawn({
+      tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel: 'parent', provider: { plugin: 'engine', tier: 'core' },
+      background: true, fork: false, permissionMode: 'default', cwd: '/workspace',
+    });
+    const card = await $.ui.mount(row(id));
+    expect(Boolean(await card.find({ type: 'Text', text: /^Launched Model: / }))).toBe(!warns);
+    expect(Boolean(await card.find({ type: 'Text', text: /\(differs from the selected model\)$/ }))).toBe(warns);
+    await card.unmount();
+    const agent = `child-1m-${index}`;
+    // Child requests keep the selected model in every case, including its [1m] tag.
+    for await (const _ of $.turn.step({ turnId: `child-step-${index}`, index: 1, model: 'parent', messageCount: 1, agentId: agent })) {}
+    expect(stepModel).toBe(cases[index][0]);
+    // The live agent-list row carries the same verdict; Claude before 2.1.328 has no such row.
+    const agentRow = await $.ui.mount({ ...panel, component: 'AgentRow' as const, requestId: agent, props: { id: agent } })
+      .catch((error: unknown) => { if (String(error).includes('is not a component')) return undefined; throw error; });
+    if (agentRow) {
+      expect(labels.get(agent)?.includes('⚠ selected')).toBe(warns);
+      await agentRow.unmount();
+    }
+  }
+});
+
+test('a restored label keeps only a true exact-launch verdict', () => {
+  const saved = { session_id: 's', agent_id: 'a', name: 'n', description: 'd', animal: 'Otter', title: 't',
+    selected: 'catalog.schema.claude-opus-5-5[1m]', launched: 'catalog.schema.claude-opus-5-5' };
+  expect(savedRoutedDisplay(JSON.parse(JSON.stringify({ ...saved, exact: true })), 's')?.exact).toBe(true);
+  expect(savedRoutedDisplay({ ...saved, exact: 'yes' }, 's')).not.toHaveProperty('exact');
+  expect(savedRoutedDisplay(saved, 's')).not.toHaveProperty('exact');
 });
 
 test('a lone call ignores extra updatedInput and keeps its decision under its own row', async ($, on) => {

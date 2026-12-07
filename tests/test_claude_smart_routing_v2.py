@@ -550,6 +550,28 @@ def test_explanation_sanitizes_allowlisted_fields_without_mutating_input():
     assert normalized_null_identity["evidence"] == {"session_id": None, "tool_use_id": None}
 
 
+def test_explanation_prefers_exact_catalog_name_over_dropped_context_hint():
+    offered = (("custom.catalog.model[1m]", "claude"), ("custom.catalog.model", "claude"))
+
+    def explanation(selected):
+        return {
+            **_EXPLANATION,
+            "selected_model": selected,
+            "models": [
+                {**_EXPLANATION["models"][0], "id": "custom.catalog.model[1m]"},
+                {**_EXPLANATION["models"][1], "id": "custom.catalog.model"},
+            ],
+        }
+
+    selected = explanation("custom.catalog.model[1m]")
+    selected["models"][0]["selected"], selected["models"][1]["selected"] = True, False
+    assert routing._parse_routing_explanation(selected, "custom.catalog.model[1m]", offered)
+    other = explanation("custom.catalog.model")
+    other["models"][0]["selected"], other["models"][1]["selected"] = False, True
+    other["models"][1]["considered"] = True
+    assert routing._parse_routing_explanation(other, "custom.catalog.model[1m]", offered) is None
+
+
 @pytest.mark.parametrize(
     ("selected", "execution_model", "explanation_id"),
     [
@@ -588,6 +610,11 @@ def test_explanation_sanitizes_allowlisted_fields_without_mutating_input():
             "custom.catalog.gpt-5.4.1[1m]",
             "custom.catalog.gpt-5.4.1[1m]",
             "custom.catalog.gpt-5.4.1[1m]",
+        ),
+        (
+            "custom.catalog.gpt-5.4.1[1m]",
+            "custom.catalog.gpt-5.4.1[1m]",
+            "custom.catalog.gpt-5.4.1",
         ),
     ],
 )
@@ -637,6 +664,48 @@ def test_gateway_wrappers_and_context_hint_preserve_valid_explanation(
     records = session_log.read_decisions("claude", "wrapped-session")
     assert len(records) == 1
     assert records[0]["explanation"] == explanation
+
+
+@pytest.mark.parametrize(
+    ("selected", "offered", "exact"),
+    [
+        ("main.default.claude-sonnet-4.5[1m]", ["main.default.claude-sonnet-4.5"], True),
+        (
+            "anthropic-aigw-01234567-c.s.model[1m]",
+            ["anthropic-aigw-c442a48-c.s.model"],
+            True,
+        ),
+        ("c.s.model[1m]", ["c.s.other"], False),
+        ("system.ai.gpt-5.4.1[1m]", ["system.ai.gpt-5.4.1"], False),
+        ("c.s.model", ["c.s.model[1m]"], False),
+    ],
+)
+def test_literal_1m_selection_beside_its_bare_twin_requires_an_exact_launch(
+    tmp_path, monkeypatch, selected, offered, exact
+):
+    def reply(request, timeout):
+        return io.BytesIO(
+            json.dumps(
+                {"route_selection": [{"route_option": {"model": selected}}], "rationale": "r"}
+            ).encode()
+        )
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", reply)
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+    result = v2.route_claude_subagent(
+        {
+            "session_id": "s",
+            "tool_use_id": "t",
+            "tool_name": "Agent",
+            "tool_input": {"prompt": "p"},
+        },
+        workspace="https://example.com",
+        token="token",
+        available_models=[selected, *offered],
+    )
+
+    assert result["model"] == selected
+    assert result.get("requires_exact_launch", False) is exact
 
 
 @pytest.mark.parametrize("wrapped", [False, True])

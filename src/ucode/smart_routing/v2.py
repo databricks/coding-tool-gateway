@@ -959,10 +959,15 @@ def route_claude_subagent(
                 "permissionDecisionReason": routing_message,
             },
         }
-    return {
+    output = {
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
     }
+    # The mod then reports the bare launch as differing from the selection.
+    offered = [model for model, _ in route.decision.route_options]
+    if routing.launches_as_bare_twin(route.routed_model, offered):
+        output["requires_exact_launch"] = True
+    return output
 
 
 def _is_claude_target_model(value: object) -> bool:
