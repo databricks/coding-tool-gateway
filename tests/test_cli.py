@@ -4079,6 +4079,9 @@ class TestStatusLiveModels:
         assert live["claude_models"] == {"opus": "live-claude"}
         assert live["codex_models"] == ["live-codex"]
         assert live["opencode_models"]["oss"] == ["live-oss"]
+        assert live["opencode_models"]["openai"] == ["live-codex"]
+        # `ug status` shows the first model listed as the default, so the order matters.
+        assert list(live["opencode_models"]) == ["anthropic", "gemini", "oss", "openai"]
         assert state["codex_models"] == ["cached-codex"]
         get_token.assert_called_once_with("https://example.databricks.com", "explicit-profile")
         legacy_claude.assert_not_called()
@@ -9351,6 +9354,21 @@ class TestConfigureSharedStateUsePat:
 
         assert state["codex_models"] == ["system.ai.gpt-5-6-sol"]
         assert state["oss_models"] == ["system.ai.glm-5-2"]
+
+    @pytest.mark.parametrize("tool", ["opencode", "kilo"])
+    def test_opencode_or_kilo_only_configure_persists_gpt_models(self, monkeypatch, tool):
+        cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
+        codex_models = ["system.ai.gpt-oss-120b", "system.ai.gpt-5-6-sol"]
+        monkeypatch.setattr(
+            cli_mod,
+            "discover_model_services",
+            lambda w, t: ({}, codex_models, [], [], None),
+        )
+
+        state = cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=[tool])
+
+        assert state["opencode_models"]["openai"] == ["system.ai.gpt-5-6-sol"]
+        assert state["codex_models"] == codex_models
 
     def _stub_with_fable(self, monkeypatch):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")

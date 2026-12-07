@@ -25,7 +25,7 @@ from ucode.config_io import (
 )
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.custom_oauth import state_cli_profile
-from ucode.databricks import build_auth_token_argv
+from ucode.databricks import bare_model_name, build_auth_token_argv
 from ucode.state import mark_tool_managed
 from ucode.workspace import workspace_headers
 
@@ -272,6 +272,30 @@ def resolve_explicit_model(settings: FamilySettings, model: str, state: dict) ->
         f"{settings.display} model '{selector}' is not configured for managed provider "
         f"'{provider}'."
     )
+
+
+def openai_models(codex_models: list[str]) -> list[str]:
+    """Return the Codex-family models the `databricks-openai` provider lists.
+
+    gpt-oss advertises only mlflow routes, so it is left out of this provider, which uses the
+    codex route."""
+    return [model for model in codex_models if "gpt-oss" not in bare_model_name(model)]
+
+
+def discovered_models(
+    claude: dict[str, str], codex: list[str], gemini: list[str], oss: list[str]
+) -> dict[str, list[str]]:
+    """Return `opencode_models` built from the discovered family lists, without empty buckets.
+
+    The buckets follow `default_model`'s order, since `ug status` shows the first model listed
+    as the default."""
+    buckets = {
+        "anthropic": list(claude.values()),
+        "gemini": gemini,
+        "oss": oss,
+        "openai": openai_models(codex),
+    }
+    return {bucket: models for bucket, models in buckets.items() if models}
 
 
 def default_model(settings: FamilySettings, state: dict) -> str | None:
