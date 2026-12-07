@@ -13,13 +13,13 @@ from tests.integration.utils.evidence import (
     copilot_ref,
     copilot_selected_models,
 )
-from tests.integration.utils.model_discovery import assert_picker_inventory
+from tests.integration.utils.model_discovery import assert_picker_inventory, claude_desktop_model_id
 from tests.integration.utils.provider_catalog import (
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
     parse_anthropic_provider_page,
     parse_codex_provider_catalog,
 )
-from tests.integration.utils.request_recorder import assert_served
+from tests.integration.utils.request_recorder import assert_served, served_inference_request
 from tests.integration.utils.terminal import AgentTerminal
 
 from .base import BaseCujTest
@@ -135,7 +135,11 @@ class TestCatalogDiscovery(BaseCujTest):
             config_library,
             workspace.url,
             models=[
-                {"name": model, "labelOverride": desktop_labels[model]} for model in parent_catalog
+                {
+                    "name": claude_desktop_model_id(model, custom_services=True),
+                    "labelOverride": desktop_labels[model],
+                }
+                for model in parent_catalog
             ],
             custom_headers={
                 "x-databricks-use-coding-agent-mode": "true",
@@ -398,7 +402,8 @@ class TestCatalogDiscovery(BaseCujTest):
         Expected: the registry holds exactly the Claude-visible scoped services (Sonnet, Haiku, Kimi
         and GPT Luna) under their full names on the gateway's Anthropic route, and neither Gemini
         nor the other schema's decoys. The task completes on the managed default, claude_sonnet,
-        whose Messages requests ask for its full name and get a non-empty HTTP 200; the
+        whose Messages requests ask for its full name and reach a non-empty HTTP 200,
+        allowing only the verified native block-binding compatibility retry; the
         credential-bearing registry is removed on exit.
         """
         session, _, recorder = cuj
@@ -448,6 +453,8 @@ class TestCatalogDiscovery(BaseCujTest):
         ]
         assert requests, "No Copilot Messages request carried the task"
         for request in requests:
-            assert_served(recorder, request, CLAUDE_DEFAULT)
+            assert request.payload["model"] == CLAUDE_DEFAULT, request.payload
+            served = served_inference_request(recorder, requests, request, COPILOT)
+            assert_served(recorder, served, CLAUDE_DEFAULT)
         session.assert_not_routed()
         assert_no_session_registry_left(session)

@@ -819,6 +819,29 @@ def _state(**overrides) -> dict:
     return state
 
 
+class TestManagedConfigAbsenceConfirmation:
+    def test_published_marker_with_missing_saved_copy_is_not_absence(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(mc_mod, "machine_wide_only", lambda: False)
+        monkeypatch.setattr(mc_mod, "load_managed_state", lambda _ws: None)
+        assert refresh_managed_config(_state()) == (None, False)
+        assert not mc_mod.managed_config_absence_confirmed(WORKSPACE)
+
+    def test_user_cache_distinguishes_confirmed_none_from_failed_first_read(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "_installed_config", lambda _ws: None)
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda *_a: "token")
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, "HTTP 503"))
+
+        assert refresh_managed_config(_state()) == (None, False)
+        assert not mc_mod.managed_config_absence_confirmed(WORKSPACE)
+
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda *_a: (None, None))
+        assert refresh_managed_config(_state()) == (None, False)
+        assert mc_mod.managed_config_absence_confirmed(WORKSPACE)
+
+
 class TestRefreshManagedConfig:
     """The per-launch re-read, so an admin's edits land without re-running `ucode configure`."""
 
@@ -1029,6 +1052,7 @@ class TestRefreshManagedConfig:
         result, flag = refresh_managed_config(state)
         assert result is None
         assert flag is False
+        assert not mc_mod.managed_config_absence_confirmed(WORKSPACE)
 
     def test_successful_no_config_clears_the_flag(self, monkeypatch):
         monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, tok: (None, None))
@@ -1320,16 +1344,20 @@ class TestMachinePolicyRefresh:
         assert load_managed_configuration(WORKSPACE) == RAW_MANIFEST
         assert not mc_mod.REFRESH_TS_PATH.exists()
 
-    def test_no_remote_policy_never_creates_machine_file(self, monkeypatch):
-        monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, token: (None, None))
+    @pytest.mark.parametrize("reason", [None, "FEATURE_DISABLED"])
+    def test_no_remote_policy_never_creates_machine_file(self, monkeypatch, reason):
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, token: (None, reason))
         monkeypatch.setattr(
             mc_mod,
             "update_workspace_policy",
             lambda *args, **kwargs: pytest.fail("no policy must not invoke sudo"),
         )
-        assert refresh_managed_config(_state()) == (None, False)
+        assert refresh_managed_config(_state()) == (None, reason is not None)
         assert not mc_mod.MANAGED_CONFIG_PATH.parent.exists()
-        assert json.loads(mc_mod.REFRESH_TS_PATH.read_text())[WORKSPACE]["outcome"] == "none"
+        assert json.loads(mc_mod.REFRESH_TS_PATH.read_text())[WORKSPACE]["outcome"] == (
+            "feature_disabled" if reason else "none"
+        )
+        assert mc_mod.managed_config_absence_confirmed(WORKSPACE)
 
     def test_removed_policy_is_deleted_instead_of_replaced_with_empty_file(self, monkeypatch):
         save_managed_state(WORKSPACE, RAW_MANIFEST)

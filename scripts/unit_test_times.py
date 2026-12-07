@@ -4,7 +4,7 @@ usage: unit_test_times.py <directory of downloaded shard artifacts> <output json
 
 Each artifact holds one shard's JUnit XML and its report from tests/conftest.py: the units it
 owned (slow tests and file chunks) and how many tests each of its files collected. For every OS,
-every unit must be owned exactly once, every test that ran must have run exactly once, the tests
+every unit must be owned exactly once, every test must run in exactly one shard, the tests
 run per file must equal that file's collected count, and both OSes' shards must be present;
 anything else fails this job. The output has tests/unit_test_times.json's shape.
 """
@@ -25,6 +25,17 @@ def nodeid(case: ElementTree.Element) -> str:
     return "::".join([f"tests/{module}.py", *classes, case.get("name", "")])
 
 
+def stale_file_weights(recorded: dict, measured: dict) -> dict:
+    """Find recorded files whose collected cases have materially increased."""
+    stale = {}
+    for path, (_, count) in measured.items():
+        if path in recorded:
+            previous = recorded[path][1]
+            if count > previous + 10:
+                stale[path] = (previous, count)
+    return stale
+
+
 def main() -> None:
     artifacts, output = Path(sys.argv[1]), Path(sys.argv[2])
     files = shard.test_files()
@@ -39,10 +50,12 @@ def main() -> None:
         report = json.loads((artifact / "shard-report.json").read_text(encoding="utf-8"))
         units[system].update(tuple(unit) for unit in report["units"])
         collected[system].update(report["collected"])
+        # Retries within a shard count once; cases repeated across shards still fail.
+        cases = collections.Counter()
         for case in ElementTree.parse(artifact / "junit.xml").iter("testcase"):
-            test = nodeid(case)
+            cases[nodeid(case)] += float(case.get("time", 0))
+        for test, seconds in cases.items():
             path = shard.file_of(test)
-            seconds = float(case.get("time", 0))
             ran[system][path] += 1
             runs[system][test] += 1
             by_file[system][path][0] += seconds
@@ -88,6 +101,17 @@ def main() -> None:
             },
         }
     output.write_text(json.dumps(times, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    stale = []
+    for system, result in times.items():
+        for path, (previous, count) in stale_file_weights(
+            shard.load_times(system)["files"], result["files"]
+        ).items():
+            stale.append(f"{system}: {path}: recorded {previous} cases, measured {count}")
+    if stale:
+        raise SystemExit(
+            "::error::Unit test weights are stale; refresh tests/unit_test_times.json "
+            "from this run's unit-test-times artifact:\n" + "\n".join(stale)
+        )
 
 
 if __name__ == "__main__":

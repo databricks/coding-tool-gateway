@@ -10,11 +10,13 @@ import subprocess
 import threading
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 import questionary
+from rich.markup import escape
 from rich.table import Table
 
 from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, kilo, opencode
@@ -62,7 +64,17 @@ from ucode.skills_api import (
     SkillRef,
     list_all_skills,
 )
-from ucode.state import ALIAS_OF_KEY, load_full_state, load_state, save_state
+from ucode.state import (
+    ALIAS_OF_KEY,
+    load_full_state,
+    load_state,
+    load_user_mcp_delivery,
+    pending_user_mcp_delivery_target,
+    save_pending_user_mcp_delivery,
+    save_state,
+    save_user_mcp_delivery,
+    user_mcp_delivery_pending,
+)
 from ucode.ui import (
     _BACK,
     _Back,
@@ -183,7 +195,10 @@ def add_codex_mcp_server(name: str, argv: list[str]) -> None:
             timeout=30,
         )
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"Failed to add MCP server '{name}' via codex CLI.") from exc
+        raise RuntimeError(
+            f"Failed to add MCP server '{name}' via codex CLI: "
+            f"{escape(subprocess_cross_os.failure_detail(exc))}"
+        ) from exc
 
 
 def remove_codex_mcp_server(name: str) -> bool:
@@ -251,7 +266,10 @@ def add_gemini_mcp_server(name: str, argv: list[str]) -> None:
             env=_gemini_cli_env(),
         )
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"Failed to add MCP server '{name}' via gemini CLI.") from exc
+        raise RuntimeError(
+            f"Failed to add MCP server '{name}' via gemini CLI: "
+            f"{escape(subprocess_cross_os.failure_detail(exc))}"
+        ) from exc
 
 
 def remove_gemini_mcp_server(name: str) -> bool:
@@ -335,6 +353,7 @@ def _native_oauth_http_entry(
     profile: str | None,
     *,
     login_required: Mapping[str, bool] | None = None,
+    token: str | None = None,
 ) -> str | None:
     """The OAuth app id to register ``url`` as a native HTTP+OAuth entry, or ``None`` for the proxy.
 
@@ -353,10 +372,11 @@ def _native_oauth_http_entry(
         return None
     if login_required is not None:
         return oauth_client if login_required.get(url, False) else None
-    try:
-        token = get_databricks_token(workspace, profile)
-    except RuntimeError:
-        return None
+    if token is None:
+        try:
+            token = get_databricks_token(workspace, profile)
+        except RuntimeError:
+            return None
     if not mcp_service_needs_connection_login(workspace, token, connection):
         return None
     return oauth_client
@@ -539,8 +559,37 @@ def remove_client_mcp_server(client: str, name: str) -> list[str]:
     raise RuntimeError(f"Unsupported MCP client '{client}'.")
 
 
-def revert_mcp_configs(state: dict) -> dict[str, bool]:
+class McpRevertResult(NamedTuple):
+    removed: dict[str, bool]
+    cleanup_failed: bool
+
+
+def revert_mcp_configs(state: dict) -> McpRevertResult:
     results: dict[str, bool] = {}
+    cleanup_failed = False
+    delivery = load_user_mcp_delivery()
+    if user_mcp_delivery_pending() or (
+        delivery.workspace is not None and delivery.workspace != state_workspace_key(state)
+    ):
+        # A partial write or failed workspace switch may leave entries outside current state.
+        stale: dict[str, set[str]] = {}
+        for server in delivery.servers:
+            name = _server_name(server)
+            if name:
+                for client in _mcp_server_clients(server):
+                    if client in _MCP_CLIENT_MODULES:
+                        stale.setdefault(client, set()).add(name)
+        removed_by_client: dict[str, set[str]] = {}
+        try:
+            _batch_remove_stale_servers(
+                stale, fail_closed=True, removed_by_client=removed_by_client
+            )
+        except RuntimeError as exc:
+            print_warning(f"Could not remove prior MCP entries: {exc}")
+            cleanup_failed = True
+        for client, removed_names in removed_by_client.items():
+            if removed_names:
+                results[client] = True
     # Both the developer's own servers and any registered from the workspace's managed config, so a
     # revert leaves no ucode-added MCP server behind in an agent's config.
     all_servers = list(state.get("mcp_servers") or []) + list(
@@ -567,7 +616,7 @@ def revert_mcp_configs(state: dict) -> dict[str, bool]:
                 continue
             results[client] = bool(removed_scopes) or results.get(client, False)
 
-    return results
+    return McpRevertResult(results, cleanup_failed)
 
 
 def discover_mcp_service_names(
@@ -1207,6 +1256,10 @@ def _named_mcp_server_entries(names: list[str], workspace: str, clients: list[st
 _MANAGED_FILE_AGENTS = {"claude": claude, "codex": codex}
 
 
+class ManagedMcpNativeConflict(RuntimeError):
+    """A user-only launch cannot replace a stale same-name machine MCP entry."""
+
+
 def managed_mcp_servers(state: dict, agents: set[str] | None = None) -> list[dict]:
     """Every MCP server that managed config already provides, as server dicts.
 
@@ -1282,6 +1335,7 @@ def _agent_managed_file_entries(
     *,
     oauth_clients: Mapping[str, str | None] | None = None,
     login_required: Mapping[str, bool] | None = None,
+    token: str | None = None,
 ) -> dict[str, dict]:
     """Build the OS-managed-file entry map (name -> entry) for ``agent`` from the resolved set.
 
@@ -1307,7 +1361,12 @@ def _agent_managed_file_entries(
             # (web_search) or non-mcp-services URL stays on the stdio proxy, so both delivery
             # paths resolve identically and no-login services aren't forced into an OAuth flow.
             native_client = _native_oauth_http_entry(
-                oauth_client, url, workspace, profile, login_required=login_required
+                oauth_client,
+                url,
+                workspace,
+                profile,
+                login_required=login_required,
+                token=token,
             )
             if native_client is None:
                 if agent == "claude":
@@ -1323,7 +1382,12 @@ def _agent_managed_file_entries(
 
 
 def resolve_machine_mcp_entries(
-    manifest: dict, workspace: str, *, profile: str | None = None, token: str | None = None
+    manifest: dict,
+    workspace: str,
+    *,
+    profile: str | None = None,
+    token: str | None = None,
+    use_pat: bool = False,
 ) -> tuple[dict[str, dict[str, dict]], set[str]]:
     """The managed config's ``mcp_servers`` as machine-wide entries, for a managed run.
 
@@ -1341,7 +1405,7 @@ def resolve_machine_mcp_entries(
         selector, workspace, profile, ["claude", "codex"], token=token
     )
     entries = {
-        agent: _agent_managed_file_entries(agent, servers, workspace, None, False)
+        agent: _agent_managed_file_entries(agent, servers, workspace, None, use_pat, token=token)
         for agent in ("claude", "codex")
     }
     claude_names = {
@@ -1353,10 +1417,13 @@ def resolve_machine_mcp_entries(
     return entries, claude_names
 
 
-def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]:
+def reconcile_managed_mcp_servers(
+    managed: dict, agents: set[str], *, user_only: bool = False, launch_agent: str | None = None
+) -> list[dict]:
     """Register the managed config's ``mcp_servers`` for ``agents`` and reconcile removals.
 
-    Called from ``ug configure`` once the enabled agents are configured. Resolves the managed
+    Called from ``ug configure`` once the enabled agents are configured, or in ``user_only`` mode
+    on a developer's first launch after MDM setup. Resolves the managed
     ``mcp_servers`` selector (see :func:`_resolve_managed_mcp_servers`) into server entries, then
     delivers each server through one of two mechanisms per agent:
 
@@ -1364,7 +1431,8 @@ def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]
       admin-owned files that never touch the developer's own servers. The managed file is the source
       of truth, so ug overwrites its own entries from the freshly resolved set every run (a dropped
       server disappears, a switch to an unmanaged workspace clears them). Used when the agent
-      qualifies (see :func:`claude.managed_mcp_uses_managed_file` / :func:`codex...`).
+      qualifies (see :func:`claude.managed_mcp_uses_managed_file` / :func:`codex...`). Claude
+      requires a published MDM policy or explicit global configure; otherwise user scope is used.
     - **User-scope registration** (today's model, diffed against ``managed_mcp_servers`` state): the
       fallback for agents that can't use the managed file this run (a non-interactive run, an old
       Claude CLI, PAT auth, or a workspace without the OAuth client), plus every non-Claude/Codex
@@ -1373,15 +1441,28 @@ def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]
     Returns the servers resolved this run. Propagates the distinct
     :class:`McpServiceListingRateLimited` when discovery is rate-limited (HTTP 429), so the caller
     can skip MCP setup for the run without treating it as a hard failure; any other discovery
-    failure raises plain ``RuntimeError``. Either way the caller keeps it best-effort, except that
-    ``ug configure`` fails on a denied machine-wide write (:class:`ManagedFileWriteUnavailable`).
+    failure raises plain ``RuntimeError``. Launch handles expected discovery errors as
+    best-effort, but a conflicting Codex machine entry and programming errors stop that launch.
+    ``ug configure`` also fails on a denied machine-wide write
+    (:class:`ManagedFileWriteUnavailable`).
+    ``launch_agent`` identifies which agent must fail closed on a conflicting machine MCP entry;
+    other agents can complete their own user-scope registrations while cleanup ownership stays
+    pending for a later retry.
     """
     selector = managed.get("mcp_servers")
     selector = selector if isinstance(selector, dict) else {}
     state = load_state()
-    previous = [
-        server for server in (state.get("managed_mcp_servers") or []) if isinstance(server, dict)
-    ]
+    delivery_workspace, shared_previous = load_user_mcp_delivery()
+    retry_pending = user_mcp_delivery_pending()
+    previous = (
+        shared_previous
+        if delivery_workspace is not None
+        else [
+            server
+            for server in (state.get("managed_mcp_servers") or [])
+            if isinstance(server, dict)
+        ]
+    )
     configured = set(configured_mcp_clients(state, available_mcp_clients()))
     scope = {agent for agent in agents if agent in configured}
     # A managed file can hold a prior workspace's entries even when the fallback state is empty, so
@@ -1390,9 +1471,14 @@ def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]
         return []
     if scope:
         workspace, profile, clients = setup_mcp_clients(
-            state, "Managed MCP Servers", agents=scope, action_note="Registering for"
+            state,
+            "Managed MCP Servers",
+            agents=scope,
+            action_note="Registering for",
+            require_auth=not user_only,
+            quiet=user_only,
         )
-        with spinner("Loading workspace MCP servers..."):
+        with nullcontext() if user_only else spinner("Loading workspace MCP servers..."):
             working = _resolve_managed_mcp_servers(selector, workspace, profile, clients)
     else:
         # No MCP client configured: nothing to register, but still clear what a prior configure left.
@@ -1400,6 +1486,7 @@ def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]
         if not workspace:
             return []
         profile, clients, working = state.get("profile"), [], []
+    delivery_key = state_workspace_key(state) or workspace
     use_pat = bool(state.get("use_pat"))
 
     oauth_clients = (
@@ -1411,16 +1498,24 @@ def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]
         if working
         else {}
     )
-    with spinner("Checking workspace MCP connections..."):
+    with nullcontext() if user_only else spinner("Checking workspace MCP connections..."):
         login_required = _managed_connection_login_requirements(
             working, workspace, profile, oauth_clients
         )
 
+    published = published_agent_config_used()
     eligible = set()
-    if "claude" in scope and claude.managed_mcp_uses_managed_file(workspace, use_pat=use_pat):
-        eligible.add("claude")
-    if "codex" in scope and codex.managed_mcp_uses_managed_file():
-        eligible.add("codex")
+    if not user_only:
+        # Claude only reads managedMcpServers from a managed policy source. A normal per-user
+        # configure can write the file, but that alone does not make the entries visible to Claude.
+        if (
+            "claude" in scope
+            and (machine_wide_only() or published)
+            and claude.managed_mcp_uses_managed_file(workspace, use_pat=use_pat)
+        ):
+            eligible.add("claude")
+        if "codex" in scope and codex.managed_mcp_uses_managed_file():
+            eligible.add("codex")
 
     # Write each configured agent's managed file (resolved entries when eligible, else empty to clear
     # a prior run). Only a successful write counts as delivered; a failure leaves it on the fallback.
@@ -1428,6 +1523,8 @@ def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]
     # servers fall back to the proxy.
     delivered: set[tuple[str, str]] = set()
     for agent, module in _MANAGED_FILE_AGENTS.items():
+        if user_only:
+            continue  # A first launch may update this user's MCP config, never MDM-owned files.
         if agent not in configured:
             continue
         is_eligible = agent in eligible
@@ -1468,16 +1565,36 @@ def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]
         if is_eligible and written:
             delivered.update((name, agent) for name in entries)
 
-    if published_agent_config_used() and "claude" in configured:
-        # The managed run delivers these through Claude's managed file; registering them again at
-        # user scope would shadow them. Servers it couldn't deliver still fall back below.
-        in_managed_file = claude.read_managed_mcp_urls()
-        delivered.update(
-            (name, "claude")
-            for server in working
-            if (name := _server_name(server)) in in_managed_file
-            and "claude" in _mcp_server_clients(server)
-        )
+    if published or user_only:
+        # A published MDM config may already have installed native entries. Codex also reads its
+        # machine file without a published policy; Claude does not, so an unmarked Claude file
+        # cannot suppress a user registration on launch.
+        previous_user_urls = {
+            (_server_name(server), client): server.get("url")
+            for server in previous
+            for client in _mcp_server_clients(server)
+        }
+        for agent, module in _MANAGED_FILE_AGENTS.items():
+            if agent not in configured:
+                continue
+            if agent == "claude" and not published:
+                continue
+            in_managed_file = module.read_managed_mcp_urls(delivery_key)
+            for server in working:
+                name = _server_name(server)
+                if name is None:
+                    continue
+                user_entry_already_matches = previous_user_urls.get((name, agent)) == server.get(
+                    "url"
+                )
+                owned_by_managed_file = (
+                    name in in_managed_file
+                    and in_managed_file[name] == server.get("url")
+                    and agent in _mcp_server_clients(server)
+                    and (published or not user_entry_already_matches)
+                )
+                if owned_by_managed_file:
+                    delivered.add((name, agent))
 
     if machine_wide_only():
         # `ug configure --global` leaves per-user MCP registrations alone, so neither the fallback
@@ -1508,6 +1625,7 @@ def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]
         if _server_name(server)
         for client in (server.get("clients") or [])
     }
+    user_removals: dict[str, set[str]] = {agent: set() for agent in _MANAGED_FILE_AGENTS}
     for server in previous:
         name = _server_name(server)
         if not name:
@@ -1515,23 +1633,71 @@ def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]
         for client in server.get("clients") or []:
             if (name, client) not in delivered or (name, client) in developer_owned:
                 continue
-            try:
-                remove_client_mcp_server(client, name)
-            except RuntimeError as exc:
-                print_warning(
-                    f"Failed to unregister managed `{name}` from "
-                    f"{MCP_CLIENTS[client]['display']}: {exc}"
-                )
-
+            user_removals[client].add(name)
     # User-scope path for what the managed files don't deliver, diffed so drops apply. Removals key on
     # each server's own clients, so a client that is no longer configured is still unregistered.
     previous_fallback = _servers_without_clients(previous, delivered)
     working_fallback = _servers_without_clients(working, delivered)
+    ignored_user_pairs: set[tuple[str, str]] = set()
+    if user_only and "codex" in configured:
+        machine_urls = codex.read_managed_mcp_urls()
+        current_machine_urls = codex.read_managed_mcp_urls(delivery_key)
+        conflicts = sorted(
+            name
+            for server in working_fallback
+            if "codex" in _mcp_server_clients(server)
+            if (name := _server_name(server))
+            and name in machine_urls
+            and current_machine_urls.get(name) != server.get("url")
+        )
+        if conflicts:
+            resolution = (
+                "Ask your administrator to update the published MDM policy."
+                if published
+                else "Run `ug configure` to update them before launching Codex."
+            )
+            message = (
+                "Codex's machine-wide MCP settings conflict with this workspace for "
+                f"{', '.join(conflicts)}. {resolution}"
+            )
+            if launch_agent is None or launch_agent == "codex":
+                raise ManagedMcpNativeConflict(message)
+            print_warning(message)
+            ignored_user_pairs = {(name, "codex") for name in conflicts}
+    apply_previous = _servers_without_clients(previous_fallback, ignored_user_pairs)
+    apply_working = _servers_without_clients(working_fallback, ignored_user_pairs)
+    # A client write may succeed before another client fails. Record all names and clients that
+    # could exist on disk before the first write, so a workspace switch can remove either set.
+    pending_by_name: dict[str, dict] = {}
+    for server in (*previous, *apply_working):
+        name = _server_name(server)
+        if not name:
+            continue
+        if name not in pending_by_name:
+            pending_by_name[name] = dict(server)
+            pending_by_name[name]["clients"] = []
+        clients_for_name = pending_by_name[name]["clients"]
+        for client in _mcp_server_clients(server):
+            if client not in clients_for_name:
+                clients_for_name.append(client)
+    save_pending_user_mcp_delivery(
+        delivery_workspace or delivery_key, list(pending_by_name.values()), target=delivery_key
+    )
+    cleanup_failed = False
+    try:
+        _batch_remove_stale_servers(user_removals, fail_closed=True)
+    except RuntimeError as exc:
+        if user_only:
+            raise
+        # A regular configure can still register the other agents. Keep the pending
+        # ownership record until the failed removal succeeds on a later run.
+        print_warning(str(exc))
+        cleanup_failed = True
     # A managed-file agent stays a fallback target only while it still has an undelivered server here
     # (e.g. a non-mcp-services Claude server on the proxy); a fully-delivered agent drops out.
     fallback_agents = {
         client
-        for server in working_fallback
+        for server in apply_working
         for client in _mcp_server_clients(server)
         if client in _MANAGED_FILE_AGENTS
     }
@@ -1540,19 +1706,28 @@ def reconcile_managed_mcp_servers(managed: dict, agents: set[str]) -> list[dict]
     # write each instead of a `claude mcp`/`codex mcp`/`gemini mcp` subprocess (or per-server file
     # write) per server. Interactive `ug mcp` commands keep the per-server path (they change few
     # servers and their output narrates each).
+    batch_agents = set(fallback_clients) | {
+        client
+        for server in apply_previous
+        for client in _mcp_server_clients(server)
+        if client in _MCP_CLIENT_MODULES
+    }
     apply_mcp_server_changes(
-        previous_fallback,
-        working_fallback,
+        apply_previous,
+        apply_working,
         fallback_clients,
         workspace,
         profile,
         use_pat=use_pat,
-        batch_agents=frozenset(fallback_clients),
+        batch_agents=frozenset(batch_agents),
         oauth_clients=oauth_clients,
         login_required=login_required,
+        force_reapply=retry_pending or delivery_workspace != delivery_key,
     )
-    state["managed_mcp_servers"] = working_fallback
+    state["managed_mcp_servers"] = apply_working
     save_state(state)
+    if not ignored_user_pairs and not cleanup_failed:
+        save_user_mcp_delivery(delivery_key, working_fallback)
     return working
 
 
@@ -1829,6 +2004,7 @@ def apply_mcp_server_changes(
     batch_agents: frozenset[str] = frozenset(),
     oauth_clients: Mapping[str, str | None] | None = None,
     login_required: Mapping[str, bool] | None = None,
+    force_reapply: bool = False,
 ) -> bool:
     original_by_name = _servers_by_name(original_servers)
     working_by_name = _servers_by_name(working_servers)
@@ -1842,7 +2018,7 @@ def apply_mcp_server_changes(
     # per-agent ``write_user_mcp_servers`` (the MCP analogue of models' `write_tool_config`). Every
     # agent by default, and any agent not listed, keeps the per-server CLI/config path.
     work: dict[str, list[Callable[[], object]]] = {client: [] for client in clients}
-    batched = {c for c in clients if c in batch_agents and c in _MCP_CLIENT_MODULES}
+    batched = {c for c in batch_agents if c in _MCP_CLIENT_MODULES}
     batch_add: dict[str, dict[str, dict]] = {c: {} for c in batched}
     batch_remove: dict[str, set[str]] = {c: set() for c in batched}
     # The HTTP+OAuth choice is URL-independent, so read CIMD metadata once per batched
@@ -1852,6 +2028,7 @@ def apply_mcp_server_changes(
         if oauth_clients is not None and c in oauth_clients
         else _oauth_http_client(c, workspace, use_pat=use_pat)
         for c in batched
+        if c in clients
     }
     migration_http_client: dict[str, str | None] = {}
     changed = False
@@ -1869,10 +2046,19 @@ def apply_mcp_server_changes(
 
     for name, server in working_by_name.items():
         original = original_by_name.get(name)
+        if original is not None:
+            for client in set(_mcp_server_clients(original)) - set(_mcp_server_clients(server)):
+                if client in batched:
+                    batch_remove[client].add(name)
+                else:
+                    work.setdefault(client, []).append(
+                        lambda c=client, n=name: remove_client_mcp_server(c, n)
+                    )
+                changed = True
         url = server.get("url")
         if not isinstance(url, str) or not url:
             continue
-        if original == server:
+        if original == server and not force_reapply:
             # The selection is unchanged, but an older ug may have left a proxy
             # or an unpinned Claude HTTP entry. Reapply only when the native CIMD
             # entry is usable and the on-disk entry differs.
@@ -1923,6 +2109,8 @@ def apply_mcp_server_changes(
         # discoverable without an explicit mention; other clients ignore it.
         always_load = server.get("kind") == SKILLS_MCP_KIND
         for client in clients:
+            if client not in _mcp_server_clients(server):
+                continue
             if client in batched:
                 batch_add[client][name] = _managed_mcp_entry(
                     client,
@@ -1947,13 +2135,54 @@ def apply_mcp_server_changes(
         if not adds and not removes:
             continue
         module = _MCP_CLIENT_MODULES[client]
-        work[client].append(lambda m=module, a=adds, r=removes: m.write_user_mcp_servers(a, r))
+        work.setdefault(client, []).append(
+            lambda m=module, a=adds, r=removes: m.write_user_mcp_servers(a, r)
+        )
 
     _run_client_work(work)
     return changed
 
 
-def restore_workspace_mcp_servers(state: dict, agents: set[str]) -> None:
+def clear_previous_workspace_user_mcp_servers(state: dict) -> None:
+    """Remove the last workspace's user MCP entries before any launch path can use them.
+
+    This is local cleanup: a skipped preflight or failed discovery must not retain tools from
+    another workspace. Keep the delivery record unchanged when a config write fails so the next
+    launch retries and the current launch can fail closed.
+    """
+    workspace = state_workspace_key(state)
+    previous_workspace, previous = load_user_mcp_delivery()
+    if workspace is None or previous_workspace is None:
+        return
+    if previous_workspace == workspace and pending_user_mcp_delivery_target() in (None, workspace):
+        return
+    clients = {
+        client
+        for server in previous
+        for client in _mcp_server_clients(server)
+        if client in _MCP_CLIENT_MODULES
+    }
+    apply_mcp_server_changes(
+        previous,
+        [],
+        [],
+        workspace,
+        batch_agents=frozenset(clients),
+    )
+    # A prior failed configure can leave the delivery marker on A even after B restored a
+    # same-named developer server. Put B's entry back before letting the agent launch.
+    old_names = {name for server in previous if (name := _server_name(server))}
+    current_names = {
+        name for server in (state.get("mcp_servers") or []) if (name := _server_name(server))
+    }
+    if collisions := old_names & current_names:
+        restore_workspace_mcp_servers(state, set(MCP_CLIENTS), only_names=collisions)
+    save_user_mcp_delivery(workspace, [])
+
+
+def restore_workspace_mcp_servers(
+    state: dict, agents: set[str], *, only_names: set[str] | None = None
+) -> None:
     """Reapply this workspace's saved user MCP entries after an explicit workspace switch."""
     workspace = state.get("workspace")
     if not workspace:
@@ -1967,6 +2196,7 @@ def restore_workspace_mcp_servers(state: dict, agents: set[str]) -> None:
             for server in servers
             if client in _mcp_server_clients(server)
             and (name := _server_name(server))
+            and (only_names is None or name in only_names)
             and name not in managed_names
         ]
         if selected:
@@ -2020,7 +2250,12 @@ def _run_client_work(work: dict[str, list[Callable[[], object]]]) -> None:
                 future.result()
 
 
-def _batch_remove_stale_servers(batch_remove: dict[str, set[str]]) -> set[str]:
+def _batch_remove_stale_servers(
+    batch_remove: dict[str, set[str]],
+    *,
+    fail_closed: bool = False,
+    removed_by_client: dict[str, set[str]] | None = None,
+) -> set[str]:
     """Remove ``{client: {names}}`` from each agent's user-scope config in ONE read-modify-write per
     client (the ``write_user_mcp_servers`` batched path), instead of a ``claude mcp remove`` /
     ``codex mcp remove`` subprocess per (client, name) — for Claude that was one subprocess per
@@ -2031,26 +2266,40 @@ def _batch_remove_stale_servers(batch_remove: dict[str, set[str]]) -> set[str]:
     Returns the union of names that were actually present and removed from at least one client's
     config, so the caller reports only real removals — a repeat run, where the entries are already
     gone, removes nothing and stays silent. Best-effort: a client whose write fails is warned about
-    and skipped so the switch still completes."""
+    and skipped so the switch still completes. Managed reconciliation fails closed so its pending
+    ownership record remains available for the next retry."""
     removed: set[str] = set()
+    failures: list[tuple[str, Exception]] = []
     lock = threading.Lock()
 
     def remove_for(client: str, names: set[str]) -> None:
         try:
             client_removed = _MCP_CLIENT_MODULES[client].write_user_mcp_servers({}, names)
         except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
-            print_warning(
-                f"Failed to remove stale MCP entries from {MCP_CLIENTS[client]['display']}: {exc}"
-            )
+            if fail_closed:
+                with lock:
+                    failures.append((client, exc))
+            else:
+                print_warning(
+                    f"Failed to remove stale MCP entries from {MCP_CLIENTS[client]['display']}: {exc}"
+                )
             return
         with lock:
             removed.update(client_removed or set())
+            if removed_by_client is not None and client_removed:
+                removed_by_client[client] = set(client_removed)
 
     work: dict[str, list[Callable[[], object]]] = {}
     for client, names in batch_remove.items():
         if names:
             work[client] = [lambda c=client, n=names: remove_for(c, n)]
     _run_client_work(work)
+    if failures:
+        details = "; ".join(
+            f"{MCP_CLIENTS[client]['display']}: {exc}"
+            for client, exc in sorted(failures, key=lambda failure: failure[0])
+        )
+        raise RuntimeError(f"Failed to remove stale MCP entries: {details}") from failures[0][1]
     return removed
 
 
@@ -2385,8 +2634,9 @@ def _configure_v2_mcp_selectors(
     on request. These require workspace access, which consumer-only identities lack — but that's
     enforced upstream at the Unity Gateway (which ucode already hits during model setup), not here:
     the listing calls this uses don't reliably signal consumer access (see `PermissionDeniedError`).
-    Registration mirrors the interactive add path: additive under ``append`` (`ucode mcp add`), an
-    exact replacement otherwise (replace mode), always preserving the skills connection."""
+    Registration mirrors the interactive add path: additive under ``append`` (`ucode mcp add`),
+    replacing unselected names otherwise. A selected name keeps registrations on other agents;
+    the skills connection is always preserved."""
     state = load_state()
     workspace, profile, clients = setup_mcp_clients(
         state,
@@ -2423,8 +2673,11 @@ def _configure_v2_mcp_selectors(
         if entry_name in managed_names:
             skipped_managed.add(entry_name)
             continue
+        selected_clients = list(clients)
+        if (original := original_by_name.get(entry_name)) is not None:
+            selected_clients = list(dict.fromkeys([*_mcp_server_clients(original), *clients]))
         working_mcp_servers.append(
-            {"name": entry_name, "url": url, "auth": "proxy", "clients": clients}
+            {"name": entry_name, "url": url, "auth": "proxy", "clients": selected_clients}
         )
         working_names.add(entry_name)
     if skipped_managed:

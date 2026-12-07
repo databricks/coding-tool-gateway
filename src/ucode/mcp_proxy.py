@@ -17,10 +17,11 @@ invisible implementation detail baked into each client's config.
 MCP SDK compatibility (1.x and 2.x). The proxy uses the SDK's *2.x-native* call
 shape — ``streamable_http_client(url, http_client=<AsyncClient>)`` — which both
 mcp 1.28+ and mcp 2.x export (1.x's older ``streamablehttp_client`` is a thin
-deprecated shim over it). The only thing that differs across the major versions
-is the HTTP library: mcp 1.x builds on ``httpx``, mcp 2.x on ``httpx2``. We
+deprecated shim over it). mcp 1.x builds on ``httpx``, mcp 2.x on ``httpx2``. We
 resolve whichever the installed SDK uses (see ``_httpx``) and build the client
 and auth from that, so a single code path works against both — no version cap.
+For SDK 2.x, the bridge also supplies the negotiated HTTP protocol header that
+the SDK's ClientSession would normally attach.
 
 Auth failures are terminal and are reported *fast*. When the Databricks CLI
 can't mint a token (expired refresh token, logged-out profile), the proxy prints
@@ -39,6 +40,7 @@ import secrets
 import sys
 import time
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from threading import Lock
 from types import ModuleType, TracebackType
 from typing import Protocol, Self, TextIO
@@ -48,8 +50,15 @@ import anyio
 from anyio import to_thread
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.stdio import stdio_server
-from mcp.shared.message import SessionMessage
-from mcp.types import JSONRPCError, JSONRPCNotification, JSONRPCRequest, JSONRPCResponse
+from mcp.shared.message import ClientMessageMetadata, SessionMessage
+from mcp.types import (
+    InitializeResult,
+    JSONRPCError,
+    JSONRPCNotification,
+    JSONRPCRequest,
+    JSONRPCResponse,
+)
+from pydantic import ValidationError
 
 from ucode.databricks import (
     ensure_pat_bearer,
@@ -101,15 +110,83 @@ def _httpx() -> ModuleType:
     ``Auth`` from the *same* module the SDK uses, or the transport rejects it.
     Prefer ``httpx2`` (mcp 2.x) and fall back to ``httpx`` (mcp 1.x)."""
     # Imported dynamically: httpx2 ships only with mcp 2.x, so a static `import
-    # httpx2` is unresolvable under the mcp 1.x that's pinned for type-checking
-    # and CI. importlib keeps the type checker out of it while the runtime picks
-    # the right flavor.
+    # httpx2` is unresolvable wherever mcp 1.x is installed. importlib keeps the
+    # type checker out of it while the runtime picks the right flavor.
     from importlib import import_module
 
     try:
         return import_module("httpx2")
     except ImportError:
         return import_module("httpx")
+
+
+def _json_object(content: bytes) -> dict | None:
+    try:
+        value = json.loads(content)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _json_rpc_error(content: bytes) -> dict | None:
+    """The ``error`` member of a JSON-RPC error body, or ``None`` for any other body."""
+    payload = _json_object(content)
+    error = payload.get("error") if payload is not None else None
+    if (
+        not isinstance(error, dict)
+        or type(error.get("code")) is not int
+        or not isinstance(error.get("message"), str)
+    ):
+        return None
+    return error
+
+
+def _gateway_error_client(httpx: ModuleType) -> type:
+    """Return an ``AsyncClient`` class that delivers JSON-RPC errors sent at an HTTP error status.
+
+    The gateway pairs some JSON-RPC errors with an HTTP error status: the connection
+    sign-in challenge is a 401 carrying a -32006 error whose message names the sign-in
+    URL, rate limits are 429, and notification denials are 403. mcp 2.x reads such a
+    body, but mcp 1.x raises on the status inside its transport task group, which ends
+    the session before the agent sees the error. Answering with the error as an ordinary
+    JSON-RPC reply gives both SDK majors 2.x's behavior. ``send`` wraps the auth flow, so
+    its tools/call 401 connection-login retry still sees the original status."""
+
+    class _GatewayErrorClient(httpx.AsyncClient):
+        async def send(self, request, *args, **kwargs):
+            response = await super().send(request, *args, **kwargs)
+            if (
+                response.status_code < 400
+                or request.method != "POST"
+                or not response.headers.get("content-type", "")
+                .lower()
+                .startswith("application/json")
+            ):
+                return response
+            try:
+                content = await response.aread()
+            except BaseException:
+                await response.aclose()
+                raise
+            error = _json_rpc_error(content)
+            message = _json_object(await request.aread())
+            if error is None or message is None:
+                return response
+            if message.get("id") is None:
+                # A notification has no reply to carry the error; mcp 2.x drops it the same way.
+                return httpx.Response(202, request=request)
+            # The gateway may send `id: null` when it rejects a request early; use the request's id.
+            headers = {"Content-Type": "application/json"}
+            if session_id := response.headers.get("mcp-session-id"):
+                headers["Mcp-Session-Id"] = session_id
+            return httpx.Response(
+                200,
+                headers=headers,
+                json={"jsonrpc": "2.0", "id": message["id"], "error": error},
+                request=request,
+            )
+
+    return _GatewayErrorClient
 
 
 class ProxyAuthError(RuntimeError):
@@ -321,6 +398,7 @@ class _McpBridge:
         self.connection_login = connection_login
         self.set_client_user_agent = set_client_user_agent or (lambda _value: None)
         self.pending_requests: dict[int | str, SessionMessage] = {}
+        self.protocol_version: str | None = None
         self.retried_requests: set[int | str] = set()
         self.authentication_required = False
         self.authentication_completed = False
@@ -603,6 +681,26 @@ class _McpBridge:
                             f"client MCP transport failed: {detail}"
                         ) from message
                     payload = message.message
+                    if isinstance(payload, JSONRPCRequest) and payload.method == "initialize":
+                        self.protocol_version = None
+                    elif self.protocol_version and hasattr(ClientMessageMetadata, "headers"):
+                        # MCP 2.x delegates negotiated HTTP headers to its session layer.
+                        metadata = message.metadata or ClientMessageMetadata()
+                        if isinstance(metadata, ClientMessageMetadata):
+                            message = replace(
+                                message,
+                                metadata=replace(
+                                    metadata,
+                                    headers={
+                                        **{
+                                            key: value
+                                            for key, value in (metadata.headers or {}).items()
+                                            if key.casefold() != "mcp-protocol-version"
+                                        },
+                                        "mcp-protocol-version": self.protocol_version,
+                                    },
+                                ),
+                            )
                     if isinstance(payload, JSONRPCRequest):
                         client_user_agent = _client_user_agent(payload)
                         if client_user_agent is not None:
@@ -643,6 +741,22 @@ class _McpBridge:
                     original = None
                     if isinstance(payload, (JSONRPCResponse, JSONRPCError)):
                         original = self.pending_requests.get(payload.id)
+                    if (
+                        isinstance(payload, JSONRPCResponse)
+                        and original is not None
+                        and isinstance(original.message, JSONRPCRequest)
+                        and original.message.method == "initialize"
+                    ):
+                        try:
+                            initialized = InitializeResult.model_validate(payload.result)
+                        except ValidationError:
+                            pass
+                        else:
+                            version = initialized.model_dump(by_alias=True)["protocolVersion"]
+                            if isinstance(version, str) and re.fullmatch(
+                                r"[0-9]{4}-[0-9]{2}-[0-9]{2}", version
+                            ):
+                                self.protocol_version = version
                     if self.connection_login.connection is not None:
                         message = self._with_tool_list_changes(message, original)
                     payload = message.message
@@ -773,7 +887,7 @@ async def _run(
         trace.__dict__["_ucode_mcp_diagnostic"] = diagnostic
         request.extensions["trace"] = trace
 
-    async with httpx.AsyncClient(
+    async with _gateway_error_client(httpx)(
         auth=auth,
         headers={**extra_headers, **workspace_headers(url)},
         **({"event_hooks": {"request": [record_request]}} if diagnostic is not None else {}),
@@ -823,6 +937,11 @@ def _unwrap_proxy_error(exc: BaseException) -> ProxyAuthError | ProxyTransportEr
     inside the transport arrive nested rather than as themselves."""
     if isinstance(exc, (ProxyAuthError, ProxyTransportError)):
         return exc
+    if isinstance(exc, _httpx().HTTPStatusError):
+        # mcp 1.x raises this for an error status without a JSON-RPC body. Report only the
+        # status: the exception text carries the full request URL.
+        status = f"{exc.response.status_code} {exc.response.reason_phrase}".strip()
+        return ProxyTransportError(f"the MCP server returned HTTP {status}")
     for nested in getattr(exc, "exceptions", ()) or ():
         found = _unwrap_proxy_error(nested)
         if found is not None:

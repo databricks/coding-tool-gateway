@@ -9,8 +9,6 @@ your workspace's coding-agent policy machine-wide. Users then run `ug claude` an
 Unity Gateway with no sudo, signing in with their own Databricks account.
 
 A service principal is used only while the Jamf policy runs, to download the workspace policy.
-To install a tested ref other than the script default, edit its `UG_REF` line before uploading
-`macos-provision.sh` to Jamf. Jamf policy parameters do not set script environment variables.
 
 ## How it works
 

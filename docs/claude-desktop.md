@@ -372,15 +372,17 @@ orchestration; a later child-routing request can retry.
 
 Quit and reopen Desktop to load the updated plugin. Explicit `on` and `off` preferences
 are saved per workspace and take precedence over the managed default. Without either,
-routing is off. It selects a Claude model for each fresh general-purpose
+routing is off. It selects a model for each fresh general-purpose
 subagent using the existing Unity Gateway router; the parent keeps its selected
-model. Candidates use Claude-named entries from the configured Desktop profile, preserving its model
-source and allowlist. GPT/OSS candidates are excluded while native Desktop execution
-remains unsupported. Specialized and resumed agents keep their existing behavior.
+model. Candidates use every entry from the configured Desktop profile, preserving its model
+source and allowlist, so GPT/OSS models route under their Desktop aliases exactly as the
+CLI's Smart Router offers them. A profile larger than the router's 128-candidate limit keeps
+128 candidates, preferring the latest Claude of each family, matching the CLI. Specialized
+and resumed agents keep their existing behavior.
 Before authenticating, each hook checks that Desktop still selects the matching Gateway
 profile and workspace ID. A stale plugin left behind by a failed workspace refresh stays inactive.
 
-As with the CLI's default `subagent_orch_v0` version, enabling routing also turns on Smart Router
+As with the CLI's default `subagent_orch_v0_blind_subagent_model` version, enabling routing also turns on Smart Router
 Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and
 Agent guidance, so the parent delegates substantive work to the workflow's `ug:explorer`,
 `ug:researcher`, `ug:worker`, `ug:tester` and `ug:reviewer` role agents. Each role child gets a
@@ -421,6 +423,41 @@ the role agents alongside the workspace's existing skills and connectors. Update
 implementation require regenerating the plugin; earlier experimental command hooks are
 no longer supported.
 
+Within an enabled Cowork task, `/smart-router off` stops routing and automatic
+orchestration; `/smart-router on` validates and restores them. No feedback is required.
+These commands apply immediately to this task, without restarting Desktop or changing the
+saved workspace preference. Other tasks are unaffected. `ug cowork-smart-routing off`
+clears task overrides, including when a status check is initializing them concurrently.
+If an existing task controls file becomes invalid or unreadable, routing stays off
+until `/smart-router on` successfully validates and saves the controls again.
+
+Same-task on/off/on, exact hidden-file completion and model-only labels passed on
+Intel macOS 15.7.9 with Desktop 7.37095.0 / agent 2.1.331 in [run 46897491577](https://github.com/databricks/unity-gateway/actions/runs/46897491577).
+
+Attribution uses the managed recipe plugin installed by `ug configure --agents claude`.
+Reconfigure without `--user` after updating UG to refresh that plugin, then regenerate
+the Cowork plugin.
+The first inference request carries `smart_router_recipe_name`. Each main turn keeps its
+starting state; a new turn uses the latest setting. Children keep their launch state.
+Off is recorded as `DISABLED`; on records the configured recipe. Gateway usage stores
+the resolved name in `session_metadata.smart_router_name`, so `stable` can appear as
+a versioned recipe. Other request fields and the parent model are preserved.
+
+`/smart-router logs` displays this task's local routing history as a Markdown table
+in the conversation, using Desktop's normal message formatting.
+Use `/smart-router logs --id <ID>` to inspect a decision's model, prompt preview,
+timing and rationale. History remains available while routing is off. These native
+commands make no model request and require no authentication.
+Like Claude Code and Codex, Cowork history stores only the first nonblank prompt line,
+truncated to 160 characters, plus the assignment's hash and length. List and detail
+views use that preview. Creating a new session log removes other session logs last
+modified more than 30 days ago.
+
+Anthropic also documents [interactive connectors (MCP Apps)](https://support.claude.com/en/articles/13454812-use-interactive-connectors-in-claude)
+for Cowork, including side-panel and fullscreen views. This plugin's local commands
+do not open an MCP App. A connector-backed log viewer would need a separate integration
+and verification that it can read the current task's local history.
+
 Routing failures preserve normal delegation. Classifier requests use the shared
 30-second router deadline; the native hook allows 60 seconds for authentication,
 validation, and selection. Selection failures silently preserve the original
@@ -448,13 +485,41 @@ New native-module Windows and Apple Silicon validation remain pending.
 
 UG uses an admin's static model list when supplied. Otherwise it obtains the
 Anthropic-compatible gateway catalog, scoped to the same provider service or
-Unity Catalog location when applicable. Desktop omits non-Claude Databricks-hosted models
-in `system.ai`, including their gateway aliases, so GPT/Gemini/Kimi/GLM entries do not
-trigger Desktop's rejected-model configuration warnings. Custom-service discovery IDs
-pass through unchanged. Static lists use Claude Code's
-`anthropic-aigw-<hash>-<id>` format when the gateway advertises that alias for the
-service's schema; otherwise UG retains the original ID. UG preserves model order
-and leaves custom-service name acceptance to Desktop. Claude Code retains its full model list.
+Unity Catalog location when applicable. Claude model names stay recognizable so the native
+harness can infer model metadata and context limits. Non-Claude `system.ai.*` models and custom UC services
+outside provider catalogs are encoded locally as
+`anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`. Each UTF-8 byte becomes
+three decimal digits, with dots preserved between components. No version or checksum field
+is added; the numeric pattern is reserved for aliases. Canonical, legacy and numeric hosted
+IDs produce the same Desktop-safe ID.
+
+Custom UC services use numeric IDs only in Desktop, including user profiles and macOS/Windows
+MDM policy. For example, `main.models.custom` becomes
+`anthropic-aigw-109097105110.109111100101108115.099117115116111109`.
+Both `main.mcao.my_model_service` and `main.mcao.my_gpt_model_service` follow this rule;
+the picker still shows each full FQN. Names containing `claude` also follow this custom-service
+rule. Static lists and schema discovery normalize raw, legacy and numeric aliases identically.
+
+Custom services migrate only when workspace or schema discovery advertises alias support, or
+their supplied ID is already aliased. Static lists also check the selected custom services'
+schemas, including services whose names contain `claude`. Existing raw IDs remain unchanged
+when neither catalog advertises support. A schema source may check the workspace catalog for
+capability; this never adds models to the selected source. Static allowlists preserve selection, order and
+duplicates. No context hints or preferences are inferred from custom names. Provider targets,
+backend discovery and Claude Code's model list stay unchanged.
+
+For the hosted `system.ai` entries, Desktop reuses Claude Code's GPT context-hint rule before
+encoding: versioned GPT models gain `[1m]`, while GPT-OSS does not. The hint stays outside
+the numeric payload, for example `system.ai.gpt-5` becomes
+`anthropic-aigw-115121115116101109.097105.103112116045053[1m]`.
+Those GPT entries also set [`prefer1m: true`](https://claude.com/docs/third-party/claude-desktop/configuration#models)
+so Desktop shows only the 1M option instead of separate standard-context and 1M rows.
+The same preference is included in MDM policy. `system.ai.claude-sonnet-5[1m]` stays unchanged.
+Literal brackets in custom service names are encoded inside the payload and decode literally.
+
+The new hosted-model aliases require the backend's dual-format decoder and existing
+`enableClaudeCodeModelAliases` gate enabled in that workspace. No additional header or
+advertisement flag is required. Keep decoding enabled for existing profiles. Custom-service migration checks advertised support first; provider IDs remain unchanged.
 
 Interactive custom-location selections and later configure runs reuse Claude Code's saved
 model location. An explicit location, provider service, or managed static model list takes
@@ -650,13 +715,12 @@ orchestration; they do not prove GUI inference on every app version.
 - UG does not configure Desktop's default-model selection.
   Inheriting a particular Claude Code default needs further native evidence; UG
   does not guess a field or claim that list order selects the default.
-- Inspected Desktop code rejects model IDs containing other vendors' model names,
-  including `glm` and `kimi`, before inference. Gateway protocol compatibility does
-  not remove this client restriction. UG passes discovery IDs through unchanged,
-  including OSS aliases, and lets Desktop accept or reject them. Static admin lists
-  use the same `anthropic-aigw-<hash>-<id>` alias as Claude Code discovery when the
-  gateway advertises that alias for the service's schema; otherwise the original ID
-  is retained. Underlying services are not renamed.
+- Desktop rejects model IDs containing other vendors' names before inference. UG's numeric IDs
+  encode non-Claude `system.ai` and supported custom service names while labels stay readable.
+  Custom/provider IDs retain their existing naming behavior. Underlying services keep their names. Native OSS acceptance remains a rollout gate until the decoder reaches a workspace
+  with working OSS routes.
+- Component checks verify context hints in generated profiles. Native Desktop context-window
+  recognition for the revised IDs still needs validation; successful inference alone does not prove it.
 - Custom OAuth/PAT profiles, Desktop parent-model routing, and native HTTP/OAuth connectors that
   bypass UG's MCP proxy are not implemented here. Native OTEL settings are generated, but native export and
   ingestion remain unverified; session auth limits are described above.

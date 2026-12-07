@@ -2,6 +2,7 @@
 
 import io
 import json
+import ssl
 import urllib.error
 from urllib.parse import parse_qs, urlparse
 
@@ -157,3 +158,110 @@ def test_provider_fetch_does_not_hide_http_failures(monkeypatch, status):
     monkeypatch.setattr(catalog.urllib.request, "urlopen", urlopen)
     with pytest.raises(AssertionError, match=f"HTTP {status}"):
         catalog.fetch_codex_provider_catalog("https://workspace", "token", "c.s.mps")
+
+
+class TestTlsEofRetry:
+    def _configure(self, monkeypatch):
+        sleeps: list[float] = []
+        monkeypatch.setattr(catalog.time, "sleep", sleeps.append)
+        return sleeps
+
+    class _Response(io.BytesIO):
+        def getcode(self):
+            return 200
+
+    @pytest.mark.parametrize("wrapped", [False, True])
+    def test_tls_eof_is_retried_then_succeeds(self, monkeypatch, wrapped):
+        sleeps = self._configure(monkeypatch)
+        calls = []
+
+        def urlopen(request, timeout):
+            calls.append((request, timeout))
+            if len(calls) == 1:
+                error = ssl.SSLEOFError("private transport detail")
+                raise urllib.error.URLError(error) if wrapped else error
+            return self._Response(
+                json.dumps({"models": [{"slug": "gpt-a", "visibility": "list"}]}).encode()
+            )
+
+        monkeypatch.setattr(catalog.urllib.request, "urlopen", urlopen)
+        result = catalog.fetch_codex_provider_catalog("https://workspace", "token", "c.s.mps")
+        assert result.model_ids == ("gpt-a",)
+        assert len(calls) == 2
+        assert calls[0][1] == 30
+        assert sleeps == [2]
+
+    def test_attempts_are_capped_at_three(self, monkeypatch):
+        sleeps = self._configure(monkeypatch)
+        calls = []
+
+        def urlopen(request, timeout):
+            calls.append(request)
+            raise urllib.error.URLError(ssl.SSLEOFError("UNEXPECTED_EOF_WHILE_READING"))
+
+        monkeypatch.setattr(catalog.urllib.request, "urlopen", urlopen)
+        with pytest.raises(AssertionError, match="GET https://workspace.*failed"):
+            catalog.fetch_codex_provider_catalog("https://workspace", "token", "c.s.mps")
+        assert len(calls) == 3
+        assert sleeps == [2, 4]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            urllib.error.URLError(TimeoutError("timed out")),
+            urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer")),
+            OSError("read of closed file"),
+        ],
+    )
+    def test_other_network_errors_are_not_retried(self, monkeypatch, error):
+        self._configure(monkeypatch)
+        calls = []
+
+        def urlopen(request, timeout):
+            calls.append(request)
+            raise error
+
+        monkeypatch.setattr(catalog.urllib.request, "urlopen", urlopen)
+        with pytest.raises(AssertionError, match="GET https://workspace.*failed"):
+            catalog.fetch_codex_provider_catalog("https://workspace", "token", "c.s.mps")
+        assert len(calls) == 1
+
+    def test_http_errors_are_not_retried(self, monkeypatch):
+        sleeps = self._configure(monkeypatch)
+        calls = []
+
+        def urlopen(request, timeout):
+            calls.append(request)
+            raise urllib.error.HTTPError(request.full_url, 503, "unavailable", {}, None)
+
+        monkeypatch.setattr(catalog.urllib.request, "urlopen", urlopen)
+        with pytest.raises(AssertionError, match="HTTP 503"):
+            catalog.fetch_codex_provider_catalog("https://workspace", "token", "c.s.mps")
+        assert len(calls) == 1
+        assert sleeps == []
+
+    def test_tls_eof_during_get_body_read_can_be_retried(self, monkeypatch, capsys):
+        sleeps = self._configure(monkeypatch)
+        responses = []
+
+        class InterruptedResponse(self._Response):
+            def read(self):
+                raise ssl.SSLEOFError("private transport detail")
+
+        def open_request(request, timeout):
+            assert request.get_method() == "GET"
+            response = (
+                InterruptedResponse(b"")
+                if not responses
+                else self._Response(b'{"models": [{"slug": "gpt-a", "visibility": "list"}]}')
+            )
+            responses.append(response)
+            return response
+
+        monkeypatch.setattr(catalog.urllib.request, "urlopen", open_request)
+        result = catalog.fetch_codex_provider_catalog("https://workspace", "token", "c.s.mps")
+        assert result.model_ids == ("gpt-a",)
+        assert len(responses) == 2
+        assert all(response.closed for response in responses)
+        assert sleeps == [2]
+        assert "private" not in capsys.readouterr().err

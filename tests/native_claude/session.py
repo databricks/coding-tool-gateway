@@ -44,28 +44,34 @@ class Session:
         model="claude-sonnet-4-6",
         managed_settings=None,
         extra_body='{"caller_field":"keep"}',
+        plugin_root=None,
     ):
         assert not {"env", "pluginConfigs"}.intersection(launch_settings or {}), (
             "Use env and auto_picker to configure the native session fixture"
         )
         self.root = root
-        root.mkdir()
+        root.mkdir(exist_ok=True)
         resume_args = []
         if resume is not None:
             target = root / "resume" / resume.name
             target.parent.mkdir()
             shutil.copyfile(resume, target)
             resume_args = ["--resume", str(target)]
-        self.plugin = root / "plugin"
-        _write_routed_claude_plugin(self.plugin, [])
-        shutil.copyfile(Path(__file__).with_name("observe.ts"), self.plugin / "hooks/observe.ts")
-        (self.plugin / "hooks/hooks.json").write_text('{"modules":["./observe.ts"]}')
-        skill = root / "config/skills/smart-router"
-        skill.mkdir(parents=True)
-        shutil.copyfile(
-            Path(__file__).parents[2] / "skills/smart-router/SKILL.md", skill / "SKILL.md"
-        )
+        self.plugin = plugin_root or root / "plugin"
+        if plugin_root is None:
+            _write_routed_claude_plugin(self.plugin, [])
+            shutil.copyfile(
+                Path(__file__).with_name("observe.ts"), self.plugin / "hooks/observe.ts"
+            )
+            (self.plugin / "hooks/hooks.json").write_text('{"modules":["./observe.ts"]}')
+        if plugin_root is None:
+            skill = root / "config/skills/smart-router"
+            skill.mkdir(parents=True)
+            shutil.copyfile(
+                Path(__file__).parents[2] / "skills/smart-router/SKILL.md", skill / "SKILL.md"
+            )
         if user_settings is not None:
+            (root / "config").mkdir(exist_ok=True)
             (root / "config/settings.json").write_text(json.dumps(user_settings))
         options = {
             **_claude_mod_launch_options(env),

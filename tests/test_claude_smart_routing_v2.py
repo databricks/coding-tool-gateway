@@ -987,6 +987,11 @@ class TestSmartRoutingEnvVars:
 
 
 class TestV2Launch:
+    @pytest.fixture(autouse=True)
+    def _isolate_gateway_cache_io(self, monkeypatch):
+        # Native cache I/O is covered by TestGatewayModelsCache; these tests own routing.
+        monkeypatch.setattr(claude, "_refresh_gateway_models_cache", Mock(return_value=None))
+
     @pytest.mark.parametrize(
         ("mode", "catalog_source"),
         [
@@ -1049,6 +1054,10 @@ class TestV2Launch:
             return_value=AnthropicModelCatalog(model_ids=models, model_id_to_display_name={})
         )
         monkeypatch.setattr(v2, "list_anthropic_model_catalog", catalog)
+        refreshed = Mock(
+            return_value=AnthropicModelCatalog(model_ids=models, model_id_to_display_name={})
+        )
+        monkeypatch.setattr(claude, "_refresh_gateway_models_cache", refreshed)
         selection = Mock(return_value=(routing.RoutingDecision(models[1], "Small task"), None))
         monkeypatch.setattr(routing, "select_route", selection)
         captured = {}
@@ -1117,10 +1126,8 @@ class TestV2Launch:
         assert selection.call_args.args[:2] == (workspace, "db-token")
         assert [model for model, _harness in selection.call_args.args[3]] == models
         assert selection.call_args.kwargs["provider"] == provider
-        if provider:
-            catalog.assert_called_once_with(workspace, "db-token", provider=provider)
-        else:
-            catalog.assert_not_called()
+        catalog.assert_not_called()
+        refreshed.assert_called_once_with(state)
         cache.stop.assert_called_once()
         server.shutdown.assert_called_once()
         server.server_close.assert_called_once()
@@ -1293,6 +1300,8 @@ class TestV2Launch:
         user_settings.write_text(json.dumps({"model": "opus", "theme": "dark"}))
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1" if savings_enabled else "0")
+        parent_estimate = '{"session_id":"parent-session","amount":"$99.00"}'
+        monkeypatch.setenv("UCODE_CLAUDE_SAVINGS", parent_estimate)
         # Launch wiring is local; fetching workspace prices is a separate transport boundary.
         refresh_prices = Mock()
         monkeypatch.setattr(v2, "_start_savings_price_refresh", refresh_prices)
@@ -1341,10 +1350,15 @@ class TestV2Launch:
             controls = Path(captured["settings"]["env"][v2.SESSION_ENV_VAR])
             assert controls.parent == generated.parent
             assert controls.is_file()
+            assert "UCODE_CLAUDE_SAVINGS" not in captured["settings"]["env"]
+            assert "UCODE_CLAUDE_SAVINGS" not in os.environ
+            mod_options = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME][
+                "options"
+            ]
+            assert mod_options["savings_statusline_receipt"] == (
+                str(controls.with_suffix(".savings-rendered.json")) if savings_enabled else ""
+            )
             if savings_enabled:
-                mod_options = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME][
-                    "options"
-                ]
                 cache = pricing.price_cache_path(generated.parent, "https://example.com?w=111")
                 assert cache != pricing.price_cache_path(
                     generated.parent, "https://example.com?w=222"
@@ -1397,6 +1411,7 @@ class TestV2Launch:
             )
 
         assert exc.value.code == 0
+        assert os.environ["UCODE_CLAUDE_SAVINGS"] == parent_estimate
         assert not captured["launch_dir"].exists()
         if savings_enabled:
             assert json.loads(captured["usage"].read_text()) == {"version": 2, "entries": []}
@@ -1545,6 +1560,8 @@ class TestV2Launch:
     def test_subagent_only_launch_skips_first_prompt_routing(
         self, tmp_path, monkeypatch, auto_picker, omnigent
     ):
+        parent_estimate = '{"session_id":"parent-session","amount":"$99.00"}'
+        monkeypatch.setenv("UCODE_CLAUDE_SAVINGS", parent_estimate)
         if omnigent:
             monkeypatch.setenv(ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE)
         monkeypatch.setenv(
@@ -1587,6 +1604,7 @@ class TestV2Launch:
 
         class FakeProcess:
             def __init__(self, argv, **_kwargs):
+                assert "UCODE_CLAUDE_SAVINGS" not in os.environ
                 captured["argv"] = argv
                 settings_path = Path(argv[argv.index("--settings") + 1])
                 captured["settings_path"] = settings_path
@@ -1623,6 +1641,7 @@ class TestV2Launch:
             )
 
         assert exc.value.code == 4
+        assert os.environ["UCODE_CLAUDE_SAVINGS"] == parent_estimate
         settings = captured["settings"]
         assert "deniedModels" not in settings
         plugin_config = settings["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]
@@ -1662,6 +1681,7 @@ class TestV2Launch:
             }
         }
         env = settings["env"]
+        assert "UCODE_CLAUDE_SAVINGS" not in env
         assert env[v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
         assert env["UCODE_AGENT_LABELS_DIR"] == str(v2.APP_DIR / "claude-agent-labels")
         for key in (v2.SESSION_ENV_VAR, v2.SESSION_PYTHON_ENV_VAR):
@@ -2044,6 +2064,7 @@ class TestSavingsModelServices:
             {
                 "env": {
                     "ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-5-5",
+                    "ANTHROPIC_MODEL": "system.ai.gpt-6.1-sol[1m]",
                     "UNRELATED": "system.ai.not-a-main-model",
                 }
             },
@@ -2054,6 +2075,7 @@ class TestSavingsModelServices:
             "system.ai.claude-opus-5-5",
             "system.ai.claude-sonnet-5",
             "system.ai.glm-5-2",
+            "system.ai.gpt-6.1-sol",
         ]
 
 
@@ -3030,3 +3052,26 @@ def test_launch_closes_price_publication_without_waiting_for_the_response(tmp_pa
         worker.join(5)
     assert not worker.is_alive()
     assert not path.exists()
+
+
+def test_failed_refresh_does_not_repeat_gateway_discovery(monkeypatch, tmp_path):
+    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **kwargs: None)
+    monkeypatch.setattr(v2, "launch_token", lambda *_args: "token")
+    fetch = Mock()
+    monkeypatch.setattr(v2, "list_anthropic_model_catalog", fetch)
+    failed_catalog = AnthropicModelCatalog(
+        model_ids=[], model_id_to_display_name={}, error_msg="refresh deadline exceeded"
+    )
+    with pytest.raises(v2.ClaudeRoutingSetupError, match="refresh deadline exceeded"):
+        v2.launch_claude(
+            {"workspace": "https://example.com"},
+            [],
+            binary="claude",
+            user_settings_path=tmp_path / "settings.json",
+            launch_model=None,
+            compose_settings=lambda args: ({}, args),
+            launch_model_args=claude._launch_model_args,
+            model_name=claude._maybe_add_1m_suffix,
+            discovery_catalog=failed_catalog,
+        )
+    fetch.assert_not_called()

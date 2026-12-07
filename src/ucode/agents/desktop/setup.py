@@ -12,6 +12,7 @@ import re
 import shutil
 import sys
 from collections import Counter
+from collections.abc import Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,7 +42,9 @@ from ucode.constants import (
 from ucode.databricks import build_tool_base_url, get_databricks_token, list_anthropic_model_catalog
 from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, machine_wide_only
 from ucode.smart_routing.routing import (
+    claude_desktop_model_id,
     claude_discovery_model_id,
+    encode_anthropic_gateway_model,
     unwrap_anthropic_gateway_model,
 )
 from ucode.state import (
@@ -201,6 +204,12 @@ def _configure_claude_desktop_user_level(state: dict, *, parent_schema: str | No
     print_success("Claude Desktop gateway profile configured. Quit and reopen Claude Desktop.")
 
 
+def _advertises_gateway_aliases(model_ids: Iterable[str]) -> bool:
+    return any(
+        unwrap_anthropic_gateway_model(model, hosted_only=False) != model for model in model_ids
+    )
+
+
 def resolve_gateway_profile(
     state: dict, *, parent_schema: str | None = None, token: str | None = None
 ) -> dict:
@@ -224,30 +233,64 @@ def resolve_gateway_profile(
         model_ids = catalog.model_ids
 
     advertised_ids = set(catalog.model_ids)
+    aliases_supported = _advertises_gateway_aliases(advertised_ids)
     catalog_display_names = dict(catalog.model_id_to_display_name)
+    hosted_display_names = {
+        unwrap_anthropic_gateway_model(model): label
+        for model, label in catalog.model_id_to_display_name.items()
+    }
     queried_schemas: set[str] = set()
+    workspace_catalog_checked = not parent_schema
+    if static_models and not aliases_supported:
+        for model_id in model_ids:
+            entity_name = unwrap_anthropic_gateway_model(model_id, hosted_only=False)
+            if (
+                entity_name != model_id
+                or entity_name.startswith(SYSTEM_AI_PREFIX)
+                or not is_valid_catalog_schema_name(entity_name)
+            ):
+                continue
+            schema = entity_name.rsplit(".", 1)[0]
+            if schema in queried_schemas:
+                continue
+            queried_schemas.add(schema)
+            scoped_catalog = list_anthropic_model_catalog(workspace, token, parent_schema=schema)
+            advertised_ids.update(scoped_catalog.model_ids)
+            aliases_supported |= _advertises_gateway_aliases(scoped_catalog.model_ids)
+            catalog_display_names.update(scoped_catalog.model_id_to_display_name)
     desktop_ids = []
+    desktop_names = {}
     for model_id in model_ids:
-        entity_name = unwrap_anthropic_gateway_model(model_id)
+        entity_name = unwrap_anthropic_gateway_model(model_id, hosted_only=bool(provider))
         if (
             not provider
             and entity_name.startswith(SYSTEM_AI_PREFIX)
             and not entity_name.startswith(f"{SYSTEM_AI_PREFIX}claude-")
         ):
+            desktop_id = claude_desktop_model_id(model_id)
+            desktop_ids.append(desktop_id)
+            desktop_names[desktop_id] = entity_name
+            label = hosted_display_names.get(entity_name)
+            if not label or unwrap_anthropic_gateway_model(label) == entity_name:
+                label = model_picker_label(claude_model_name(entity_name))
+            catalog_display_names[desktop_id] = label
             continue
         candidate = claude_discovery_model_id(model_id) if static_models else model_id
-        if candidate != model_id:
-            if candidate not in advertised_ids and is_valid_catalog_schema_name(model_id):
-                schema = model_id.rsplit(".", 1)[0]
-                if schema not in queried_schemas:
-                    queried_schemas.add(schema)
-                    scoped_catalog = list_anthropic_model_catalog(
-                        workspace, token, parent_schema=schema
-                    )
-                    advertised_ids.update(scoped_catalog.model_ids)
-                    catalog_display_names.update(scoped_catalog.model_id_to_display_name)
-            if candidate not in advertised_ids:
-                candidate = model_id
+        if candidate != model_id and candidate not in advertised_ids:
+            candidate = model_id
+        if (
+            not provider
+            and is_valid_catalog_schema_name(entity_name)
+            and not entity_name.startswith(SYSTEM_AI_PREFIX)
+        ):
+            if not aliases_supported and not workspace_catalog_checked:
+                workspace_catalog_checked = True
+                workspace_catalog = list_anthropic_model_catalog(workspace, token)
+                advertised_ids.update(workspace_catalog.model_ids)
+                aliases_supported = _advertises_gateway_aliases(workspace_catalog.model_ids)
+            if aliases_supported or entity_name != model_id:
+                candidate = encode_anthropic_gateway_model(entity_name)
+            desktop_names[candidate] = entity_name
         desktop_ids.append(candidate)
     if not desktop_ids:
         raise RuntimeError("No Claude models are available for Claude Desktop")
@@ -266,7 +309,7 @@ def resolve_gateway_profile(
     display_names = {}
     custom_service_ids = set()
     for model_id in model_ids:
-        entity_name = unwrap_anthropic_gateway_model(model_id)
+        entity_name = desktop_names.get(model_id, unwrap_anthropic_gateway_model(model_id))
         if (
             not provider
             and is_valid_catalog_schema_name(entity_name)
@@ -281,7 +324,7 @@ def resolve_gateway_profile(
         display_names[model_id] = label
     label_counts = Counter(display_names.values())
     display_names = {
-        model_id: model_id
+        model_id: desktop_names.get(model_id, model_id)
         if label_counts[label] > 1 and model_id not in custom_service_ids
         else label
         for model_id, label in display_names.items()

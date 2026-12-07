@@ -9,12 +9,19 @@ import re
 import shutil
 import sys
 import time
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
 from ucode import claude_answer_delivery, config_io, metrics
+from ucode.agents.desktop import claude_config
 from ucode.agents.desktop.claude import active_gateway_profile
-from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
+from ucode.constants import (
+    COWORK_HARNESS,
+    ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+    MODEL_PROVIDER_SERVICE_HEADER,
+    MODEL_SERVICE_PARENT_SCHEMA_HEADER,
+)
 from ucode.databricks import ensure_pat_bearer, get_databricks_token
 from ucode.managed_config import load_managed_state
 from ucode.os_compatibility import subprocess_cross_os
@@ -39,7 +46,6 @@ PLUGIN_NAME = "ug"
 ROUTE_TIMEOUT_SECONDS = routing.REQUEST_TIMEOUT_S
 HOOK_TIMEOUT_SECONDS = 60
 MAX_VALIDATION_SESSIONS = 128
-_CLAUDE_MODEL = re.compile(r"\bclaude-", re.IGNORECASE)
 
 
 def is_enabled(state: dict) -> bool:
@@ -60,15 +66,12 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         dict.fromkeys(
             model
             for entry in profile.get("inferenceModels", [])
-            if isinstance(entry, dict)
-            and isinstance(model := entry.get("name"), str)
-            and _CLAUDE_MODEL.search(routing.unwrap_anthropic_gateway_model(model))
+            if isinstance(entry, dict) and isinstance(model := entry.get("name"), str) and model
         )
     )
-    if not models or len(models) > routing.MAX_ROUTE_OPTIONS:
-        raise RuntimeError(
-            f"Cowork routing needs 1–{routing.MAX_ROUTE_OPTIONS} Claude models in the Desktop profile."
-        )
+    if not models:
+        raise RuntimeError("Cowork routing needs at least one model in the Desktop profile.")
+    models = routing.capped_route_models(models)
     headers = profile.get("inferenceCustomHeaders") or {}
     return {
         "version": 1,
@@ -116,13 +119,27 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
     shutil.copytree(
         orchestrator.skill_directory() / "agents", plugin_root / "agents", dirs_exist_ok=True
     )
+    skill = plugin_root / "skills/smart-router"
+    skill.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path(__file__).with_name("cowork_smart_router.md"), skill / "SKILL.md")
     (plugin_root / "hooks").mkdir(exist_ok=True)
     (plugin_root / "hooks/cowork-display.ts").write_text(
         Path(__file__).with_name("cowork_display.ts").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     config_io.atomic_write_json(
-        plugin_root / "hooks/cowork-display.json", {"routeCommand": hook_argv(config["workspace"])}
+        plugin_root / "hooks/cowork-display.json",
+        {
+            "routeCommand": hook_argv(config["workspace"]),
+            "logsCommand": [
+                sys.executable,
+                "-m",
+                "ucode.cli",
+                "smart-router-logs",
+                "--harness",
+                COWORK_HARNESS,
+            ],
+        },
     )
     command = subprocess_cross_os.bash_command(hook_argv(config["workspace"]))
     command += f' --config "${{CLAUDE_PLUGIN_ROOT}}/{CONFIG_FILENAME}"'
@@ -137,7 +154,15 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
     )
 
 
-def _enabled(config: dict) -> bool:
+def _controls_path(config: dict, payload: dict) -> Path | None:
+    validation = _validation_path(config, payload)
+    return validation.with_suffix(".cowork.json") if validation is not None else None
+
+
+def _enabled(config: dict, payload: dict) -> bool:
+    path = _controls_path(config, payload)
+    if path is not None and path.exists():
+        return config_io.read_json_safe(path).get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) == "1"
     full = read_state_file(config_io.APP_DIR / "state.json")
     key = workspace_key(config["workspace"], config.get("workspace_id"))
     saved = full.get("workspaces", {}).get(key, {})
@@ -151,7 +176,7 @@ def _orchestrator_output(payload: dict, config: dict) -> dict:
     context = orchestrator.DISABLED_CONTEXT
     path = _validation_path(config, payload)
     verdict = config_io.read_json_safe(path) if path is not None else {}
-    if _enabled(config) and verdict.get("routing_disabled") is False:
+    if _enabled(config, payload) and verdict.get("routing_disabled") is False:
         active = orchestrator.active_context(
             "claude", role_plugin=PLUGIN_NAME, note=ORCHESTRATOR_NOTE
         )
@@ -164,6 +189,53 @@ def _orchestrator_output(payload: dict, config: dict) -> dict:
             "additionalContext": context,
         }
     }
+
+
+def session_controls_lock() -> AbstractContextManager[None]:
+    return claude_config.locked(config_io.APP_DIR / "cowork-routing-sessions.lock")
+
+
+def _control_output(config: dict, payload: dict) -> dict:
+    path = _controls_path(config, payload)
+    if path is None or payload.get("agent_id"):
+        return {}
+    action = payload.get("action", "status")
+    if action not in {"on", "off", "status"}:
+        return {}
+    if action == "on":
+        if config["use_pat"]:
+            ensure_pat_bearer(config["profile"])
+        token = get_databricks_token(config["workspace"], config["profile"])
+        validation = _validation_path(config, payload)
+        if validation is not None:
+            validation.unlink(missing_ok=True)
+        if not _validated(config, payload, token):
+            with session_controls_lock():
+                config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
+            return {
+                "enabled": False,
+                "text": "Smart Router could not validate this session's model list.",
+            }
+    with session_controls_lock():
+        if action != "status":
+            config_io.atomic_write_json(
+                path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if action == "on" else "0"}
+            )
+            _prune_cache(path.parent)
+        enabled = _enabled(config, payload)
+        verdict_path = _validation_path(config, payload)
+        verdict = config_io.read_json_safe(verdict_path) if verdict_path else {}
+        enabled = enabled and verdict.get("routing_disabled") is not True
+        if not path.exists() or verdict.get("routing_disabled") is True:
+            config_io.atomic_write_json(
+                path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if enabled else "0"}
+            )
+        return {
+            "enabled": enabled,
+            "controls_path": str(path),
+            "router_name": config["router_name"],
+            "text": f"Smart Router is {'on' if enabled else 'off'}",
+        }
 
 
 def _provider(config: dict) -> str | None:
@@ -203,7 +275,10 @@ def _validated(config: dict, payload: dict, token: str) -> bool:
         config_io.atomic_write_json(path, verdict)
         _prune_cache(path.parent)
         if verdict.get("routing_disabled"):
-            session_log.append_route_validation("cowork", payload["session_id"], verdict)
+            session_log.append_route_validation(COWORK_HARNESS, payload["session_id"], verdict)
+            controls = _controls_path(config, payload)
+            if controls is not None:
+                config_io.atomic_write_json(controls, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
     return verdict.get("routing_disabled") is False
 
 
@@ -215,6 +290,8 @@ def _cache_directory(workspace: str, workspace_id: str | None) -> Path:
 def _prune_cache(directory: Path) -> None:
     files = []
     for path in directory.glob("*.json"):
+        if path.name.endswith(".cowork.json"):
+            continue
         try:
             files.append((path.stat().st_mtime, path))
         except FileNotFoundError:
@@ -253,11 +330,13 @@ def hook_output(payload: object, config: dict) -> dict:
     if not isinstance(payload, dict):
         return {}
     event = payload.get("hook_event_name")
+    if event == "NativeControl":
+        return _control_output(config, payload)
     compacted = event == "SessionStart" and payload.get("source") == "compact"
     # Before the routing check, so a session whose routing was turned off is told to stop.
     if not payload.get("agent_id") and (event == "UserPromptSubmit" or compacted):
         return _orchestrator_output(payload, config)
-    if not _enabled(config):
+    if not _enabled(config, payload):
         return {}
     if event == "NativeDisplay":
         session_log.append_cowork_display(payload)
@@ -318,14 +397,14 @@ def hook_output(payload: object, config: dict) -> dict:
         decision_fn=select_child_route,
         model_id_mapper=lambda model: model,
     )
-    if not _enabled(config):
+    if not _enabled(config, payload):
         return {}
     if route is None:
         return _selection_failure(selection_error)
     display_model = (config.get("model_display_names") or {}).get(route.routed_model)
     display_model = display_model or routing.unwrap_anthropic_gateway_model(route.routed_model)
     session_log.append_decision(
-        "cowork",
+        COWORK_HARNESS,
         payload,
         route.task,
         route.decision,

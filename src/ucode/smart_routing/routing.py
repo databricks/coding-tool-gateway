@@ -28,6 +28,7 @@ from typing import Any
 from ucode import metrics
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
 from ucode.smart_routing.rationale import format_rationale
+from ucode.string_utils import unqualified_model_name
 from ucode.telemetry import ucode_user_agent, ug_version
 from ucode.ug_headers import parse_header_line, ug_headers
 from ucode.workspace import workspace_headers
@@ -43,6 +44,9 @@ SUBAGENT_ROUTING_DISCLAIMER = (
 )
 ROUTING_BOX_WIDTH = 73
 _ANTHROPIC_AIGW_MODEL_RE = re.compile(r"^anthropic-aigw-[0-9a-fA-F]{7,8}-(.+)$")
+_ANTHROPIC_AIGW_DESKTOP_MODEL_RE = re.compile(
+    r"anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(\[(?:1m|200k)\])?"
+)
 _FERNET_TOKEN_RE = re.compile(r"^gAAAAA[A-Za-z0-9_-]+={0,2}$")
 _EXPLANATION_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,159}")
 
@@ -207,8 +211,67 @@ def claude_discovery_model_id(model_id: str) -> str:
     return f"anthropic-aigw-{checksum}-{model_id}"
 
 
-def unwrap_anthropic_gateway_model(model: str) -> str:
-    """Strip Claude's synthetic Anthropic gateway prefix from a model id."""
+def claude_desktop_model_id(model_id: str) -> str:
+    """Encode non-Claude system.ai IDs for Desktop, preserving all other routing IDs."""
+    return claude_desktop_model(model_id)[0]
+
+
+def claude_desktop_model(model_id: str) -> tuple[str, bool]:
+    """Return the Desktop ID and its GPT context preference together."""
+    from ucode.databricks import maybe_add_gpt_1m_suffix
+
+    original = unwrap_anthropic_gateway_model(model_id)
+    if not original.startswith("system.ai."):
+        return model_id, False
+    name = unqualified_model_name(original).lower().removeprefix("databricks-")
+    if name.startswith(("claude-", "claude_")):
+        return model_id, False
+
+    model = maybe_add_gpt_1m_suffix(original)
+    hint = re.search(r"\[(?:1m|200k)\]$", model)
+    suffix = ""
+    if hint:
+        model, suffix = model[: hint.start()], hint.group()
+    prefers_1m = suffix == "[1m]" and maybe_add_gpt_1m_suffix(model) == model + suffix
+    return encode_anthropic_gateway_model(model) + suffix, prefers_1m
+
+
+def encode_anthropic_gateway_model(model: str) -> str:
+    """Encode a literal routing ID; callers own any context hints."""
+    return "anthropic-aigw-" + ".".join(
+        "".join(f"{byte:03d}" for byte in part.encode("utf-8")) for part in model.split(".")
+    )
+
+
+def unwrap_anthropic_gateway_model(model: str, *, hosted_only: bool = True) -> str:
+    """Decode aliases; hosted_only=False also decodes numeric custom/provider IDs.
+
+    Outer context hints apply only to system.ai; custom brackets belong inside the payload.
+    """
+    if match := _ANTHROPIC_AIGW_DESKTOP_MODEL_RE.fullmatch(model):
+        payload, suffix = match.groups()
+        parts = payload.split(".")
+        if any(len(part) % 3 for part in parts):
+            return model
+        try:
+            original = ".".join(
+                bytes(int(part[index : index + 3]) for index in range(0, len(part), 3)).decode(
+                    "utf-8"
+                )
+                for part in parts
+            )
+        except ValueError:
+            return model
+        if (
+            (hosted_only and not original.startswith("system.ai."))
+            or not original.removeprefix("system.ai.")
+            or not original.isprintable()
+            or any(character.isspace() for character in original)
+        ):
+            return model
+        if original.startswith("system.ai."):
+            return original + (suffix or "")
+        return original
     if match := _ANTHROPIC_AIGW_MODEL_RE.fullmatch(model):
         return match.group(1)
     return model
@@ -427,6 +490,29 @@ def route_options_for(models: Iterable[str], harness: str) -> list[tuple[str, st
     return [(model, harness) for model in dict.fromkeys(models)]
 
 
+def capped_route_models(models: list[str]) -> list[str]:
+    """Keep a model list at or below MAX_ROUTE_OPTIONS, preferring Claude families.
+
+    Over the limit, the highest-versioned Claude of each family comes first so
+    routing keeps working. Aliases are decoded only to recognize the family; the
+    original ids are returned, so lists at or below the limit keep their order.
+    """
+    if len(models) <= MAX_ROUTE_OPTIONS:
+        return models
+    from ucode.databricks import map_claude_family_models
+
+    original_by_decoded: dict[str, str] = {}
+    for model in models:
+        original_by_decoded.setdefault(
+            unwrap_anthropic_gateway_model(model, hosted_only=False), model
+        )
+    preferred = [
+        original_by_decoded[decoded]
+        for decoded in map_claude_family_models(list(original_by_decoded)).values()
+    ]
+    return list(dict.fromkeys([*preferred, *models]))[:MAX_ROUTE_OPTIONS]
+
+
 # Per-harness session and subagent header names that AI Gateway reads.
 _SESSION_HEADER_NAMES = {
     "claude": ("x-claude-code-session-id", "x-claude-code-agent-id"),
@@ -596,6 +682,20 @@ def resolve_spawn_route(
     if decision is None:
         logging.getLogger(__name__).debug(
             "Smart Router could not route subagent: %s", reason or "no routing decision"
+        )
+        http_status = re.match(r"router returned HTTP ([1-5]\d\d)(?::|$)", reason or "")
+        if http_status:
+            safe_reason = f"router returned HTTP {http_status[1]}"
+        elif reason and reason.startswith("router request failed:"):
+            safe_reason = "router request failed"
+        elif reason == "router returned no model selection":
+            safe_reason = reason
+        elif reason and reason.startswith("router selected a model it was not offered:"):
+            safe_reason = "router selected a model it was not offered"
+        else:
+            safe_reason = "routing failed"
+        logging.getLogger(__name__).warning(
+            "Smart Router could not route subagent: %s; using the original model", safe_reason
         )
         return None
     if decision.explanation is not None and not _explanation_matches_request_ids(
