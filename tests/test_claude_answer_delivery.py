@@ -12,7 +12,6 @@ import subprocess
 import sys
 import threading
 import time
-from unittest.mock import Mock
 
 import pytest
 
@@ -506,9 +505,11 @@ def test_text_and_json_output_stay_buffered_until_the_child_exits(tmp_path, monk
             _argv(tmp_path, steps, *flags), session_path=tmp_path / "e.json", stdin_prompt=None
         )
     )
-    assert _wait_until(lambda: (tmp_path / "paused").exists())
-    assert sink.getvalue() == ""
-    (tmp_path / "gate").touch()
+    try:
+        assert _wait_until(lambda: (tmp_path / "paused").exists())
+        assert sink.getvalue() == ""
+    finally:
+        (tmp_path / "gate").touch()
     thread.join(30)
     assert not thread.is_alive()
     assert "exc" not in outcome and outcome["rc"] == 0
@@ -562,10 +563,12 @@ def test_live_stream_emits_events_before_the_held_root_text_while_child_is_pause
             stdin_prompt=None,
         )
     )
-    assert _wait_until(lambda: (tmp_path / "paused").exists())
-    assert _wait_until(lambda: sink.getvalue().count("\n") >= 2)
-    assert sink.getvalue() == "".join(line + "\n" for line in _lines([_init(), _root_tool()]))
-    (tmp_path / "gate").touch()
+    try:
+        assert _wait_until(lambda: (tmp_path / "paused").exists())
+        assert _wait_until(lambda: sink.getvalue().count("\n") >= 2)
+        assert sink.getvalue() == "".join(line + "\n" for line in _lines([_init(), _root_tool()]))
+    finally:
+        (tmp_path / "gate").touch()
     thread.join(30)
     assert not thread.is_alive()
     assert "exc" not in outcome and outcome["rc"] == 0
@@ -585,12 +588,14 @@ def test_root_text_is_released_when_a_root_tool_use_arrives(tmp_path, monkeypatc
             stdin_prompt=None,
         )
     )
-    assert _wait_until(lambda: (tmp_path / "paused").exists())
-    assert _wait_until(lambda: sink.getvalue().count("\n") >= 3)
-    assert sink.getvalue() == "".join(
-        line + "\n" for line in _lines([_init(), _root_text("let me check"), _root_tool()])
-    )
-    (tmp_path / "gate").touch()
+    try:
+        assert _wait_until(lambda: (tmp_path / "paused").exists())
+        assert _wait_until(lambda: sink.getvalue().count("\n") >= 3)
+        assert sink.getvalue() == "".join(
+            line + "\n" for line in _lines([_init(), _root_text("let me check"), _root_tool()])
+        )
+    finally:
+        (tmp_path / "gate").touch()
     thread.join(30)
     assert not thread.is_alive()
     assert "exc" not in outcome and outcome["rc"] == 0
@@ -613,12 +618,14 @@ def test_subagent_events_after_a_released_root_text_are_emitted_immediately(tmp_
             stdin_prompt=None,
         )
     )
-    assert _wait_until(lambda: (tmp_path / "paused").exists())
-    assert _wait_until(lambda: sink.getvalue().count("\n") >= 4)
-    assert sink.getvalue().splitlines() == _lines(
-        [_init(), _root_text("delegating"), sub, _root_tool()]
-    )
-    (tmp_path / "gate").touch()
+    try:
+        assert _wait_until(lambda: (tmp_path / "paused").exists())
+        assert _wait_until(lambda: sink.getvalue().count("\n") >= 4)
+        assert sink.getvalue().splitlines() == _lines(
+            [_init(), _root_text("delegating"), sub, _root_tool()]
+        )
+    finally:
+        (tmp_path / "gate").touch()
     thread.join(30)
     assert not thread.is_alive()
     assert "exc" not in outcome and outcome["rc"] == 0
@@ -668,37 +675,45 @@ def test_rejected_selection_emits_remaining_events_from_the_returned_list(tmp_pa
     assert out_lines[-1]["ug_answer_delivery"]["status"] == "rejected"
 
 
-class _ClosingPipe:
-    """Stdin stand-in whose close fails the way a pipe to an exited child does."""
-
-    def __init__(self, error):
-        self.error = error
-
-    def write(self, data):
-        return len(data)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        raise self.error
+def test_child_exiting_before_reading_its_prompt_is_not_an_error(tmp_path, capfd):
+    script = (
+        "import json, sys\n"
+        "print(json.dumps({'type': 'result', 'result': 'done', 'session_id': 's'}))\n"
+    )
+    rc = output.run(
+        [sys.executable, "-c", script, "--output-format", "stream-json"],
+        session_path=tmp_path / "env.json",
+        stdin_prompt=b"p" * (8 * 1024 * 1024),
+    )
+    assert rc == 0 and capfd.readouterr().err == ""
 
 
-@pytest.mark.parametrize(
-    "error",
-    [BrokenPipeError(), OSError(errno.EINVAL, "closed pipe")],
-    ids=["broken-pipe", "einval"],
-)
-def test_stdin_writer_ignores_closed_pipe_errors_on_flush(error):
-    failures: list[OSError] = []
-    output._write_stdin(_ClosingPipe(error), b"prompt", failures)
-    assert failures == []
+def test_stdin_write_error_fails_the_launch(tmp_path, monkeypatch):
+    class _FailingPipe:
+        def __enter__(self):
+            return self
 
+        def __exit__(self, *exc):
+            return False
 
-def test_stdin_writer_reports_other_os_errors():
-    failures: list[OSError] = []
-    output._write_stdin(_ClosingPipe(OSError(errno.EIO, "io")), b"prompt", failures)
-    assert [exc.errno for exc in failures] == [errno.EIO]
+        def write(self, data):
+            raise OSError(errno.EIO, "io")
+
+    spawn = output.subprocess_cross_os.popen
+
+    def popen(*args, **kwargs):
+        proc = spawn(*args, **kwargs)
+        proc.stdin = _FailingPipe()
+        return proc
+
+    monkeypatch.setattr(output.subprocess_cross_os, "popen", popen)
+    with pytest.raises(OSError) as failure:
+        output.run(
+            [sys.executable, "-c", "import sys; sys.exit(0)", "--output-format", "stream-json"],
+            session_path=tmp_path / "env.json",
+            stdin_prompt=b"prompt",
+        )
+    assert failure.value.errno == errno.EIO
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="os.kill(pid, 0) sends CTRL_C_EVENT on Windows")
@@ -710,7 +725,15 @@ def test_unexpected_emit_failure_stops_the_child(tmp_path, monkeypatch):
         "sys.stdout.write(sys.argv[1] + '\\n'); sys.stdout.flush()\n"
         "time.sleep(60)\n"
     )
-    monkeypatch.setattr(output, "_emit", Mock(side_effect=OSError(errno.ENOSPC, "full")))
+
+    class _FullStdout:
+        def write(self, text):
+            raise OSError(errno.ENOSPC, "full")
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(sys, "__stdout__", _FullStdout())
     with pytest.raises(OSError):
         output.run(
             [sys.executable, "-c", script, json.dumps(_init()), "--output-format", "stream-json"],
