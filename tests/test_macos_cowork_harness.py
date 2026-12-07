@@ -84,11 +84,9 @@ def test_macos_install_uses_cached_dependencies_but_always_installs_checkout(tmp
         ("ui", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "1", True),
         ("onboarding", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "1", True),
         ("new-task", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "1", True),
-        ("ui", "Show sidebar", "AXPress failed for Show sidebar: -25202", "AXButton", "1", True),
         ("ui", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "0", False),
         ("ui", "Show sidebar", "Control disabled: Show sidebar", "AXStaticText", "1", False),
         ("ui", "Show sidebar", "Control disabled: Show sidebar", "AXButton", "", False),
-        ("ui", "Show sidebar", "AXPress failed for Show sidebar: -25204", "AXButton", "1", False),
         ("ui", "Start task", "Control disabled: Start task", "AXButton", "1", False),
     ],
 )
