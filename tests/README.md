@@ -1801,6 +1801,7 @@ Windows command limits and child lifecycle are otherwise simulated; the native
 Bedrock integration journey still supplies live Windows/Claude coverage.
 These are actual argv/configuration assertions, not native classifier acceptance
 coverage.
+<a id="claude-gateway-catalog-coverage"></a>
 `test_databricks.py` checks bounded Anthropic catalog requests with `limit=1000`, including
 scoped routing headers, model display metadata, skipped malformed entries, and rejection of an
 incomplete catalog after 100 pages.
@@ -1810,9 +1811,28 @@ reconciliation, custom OAuth with unrelated saved metadata, and discovery
 that routing enables before setup or an unrouted setup-error fallback, for direct and relayed
 launches. Cache refresh follows proxy setup and precedes the native relayed fast path as well.
 `test_cli.py` isolates the launch catalog HTTP boundary while exercising native model arguments.
-The gateway fetch uses its own Claude catalog refresh duration metric. These checks do not measure
-live startup latency. `test_databricks.py` also verifies that Windows CLI install
-and upgrade use WinGet and report an actionable error when WinGet is unavailable. Windows
+`test_claude_gateway_catalog_reuse.py` exercises CLI launches against a loopback gateway for
+unmanaged, managed MPS and managed UC-location catalogs. It checks one models GET and the full
+cached model dictionaries when requests match, live fallback with the changed headers, credentials
+or workspace selector on the wire, pagination after a truncated first page, and missing or failed
+speculation.
+The picker request retains its original headers. For the models endpoint, reuse excludes the
+coding-agent-mode header from request identity comparison; it does not remove it from requests.
+Other header mismatches still trigger a live refresh. The tests check HTTP and refresh metric
+counts and `cache_hit` labels for reuse and fallback, including 401/200 recovery. A real loopback
+response changes ambient headers to verify the catalog keeps the sent request's identity;
+another check verifies credential, workspace, provider and Accept precedence on the wire.
+The shared decorated fetch measures both reuse and live refresh. A real loopback
+request between discovery and launch verifies an unrelated HTTP call cannot replace the catalog
+identity, whose digest contains no raw authorization header. The
+complete catalog travels in launch options, and a CLI lifecycle case verifies it never enters state
+writes during or after a normal handoff.
+`test_claude_smart_routing_v2.py::TestV2Launch::test_relayed_setup_fallback_reuses_listener_and_releases_port`
+checks real relay port reassignment and state persistence without the transient catalog. These are
+component tests with stubbed authentication and agent handoff, not live startup latency or
+inference measurements.
+The gateway fetch uses its own Claude catalog refresh duration metric. `test_databricks.py` also
+verifies that Windows CLI install and upgrade use WinGet and report an actionable error when WinGet is unavailable. Windows
 PATH refresh regressions prime a cached missing CLI, then verify that existing WinGet aliases
 and persisted user PATH entries are discovered without reinstalling, including repeated bootstrap.
 These are component checks, not a live Windows launch. Subprocess regression checks force a

@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager, nullcontext, redirect_stdout
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from importlib import metadata
 from pathlib import Path
@@ -5034,6 +5034,7 @@ def _launch_tool(
         # `configure_shared_state` runs. A launch shape whose routing wouldn't read the catalog
         # abandons the request on its daemon thread.
         picker_catalog_speculation: _SpeculativePickerCatalog | None = None
+        launch_catalog: AnthropicModelCatalog | None = None
         launch_only_auto_picker = (
             tool == AGENT_CLAUDE
             and smart_routing_config.auto_mode_enabled()
@@ -5230,8 +5231,12 @@ def _launch_tool(
         )
         if should_fetch_claude_picker_catalog:
             picker_catalog = _picker_catalog(
-                picker_catalog_speculation, state, catalog_profile, picker_catalog_scope
+                picker_catalog_speculation,
+                state,
+                catalog_profile,
+                picker_catalog_scope,
             )
+            launch_catalog = picker_catalog
             error = picker_catalog.error_msg
             if error:
                 if provider:
@@ -5339,8 +5344,12 @@ def _launch_tool(
         # launch_only_auto_picker was settled above, where the speculative catalog started.
         if unmanaged_picker_catalog:
             discovered = _picker_catalog(
-                picker_catalog_speculation, state, catalog_profile, picker_catalog_scope
+                picker_catalog_speculation,
+                state,
+                catalog_profile,
+                picker_catalog_scope,
             )
+            launch_catalog = discovered
             if discovered.model_ids:
                 picker_catalog = claude_agent.default_model_picker_catalog(
                     state.get("claude_models") or {},
@@ -5475,6 +5484,8 @@ def _launch_tool(
             # session_model is set for claude only.
             launch_model=managed_model if tool == "copilot" else session_model,
         )
+        if tool == AGENT_CLAUDE:
+            launch_options = replace(launch_options, claude_gateway_catalog=launch_catalog)
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
             launch_agent(tool, state, ctx.args, options=launch_options)

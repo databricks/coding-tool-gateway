@@ -13399,6 +13399,33 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
         assert len(calls["catalog_calls"]) == 1
 
 
+def test_claude_launch_keeps_catalog_out_of_persisted_state():
+    with _launch_policy_patches(None) as calls:
+        catalog = db_mod.AnthropicModelCatalog(
+            model_ids=["catalog-model"],
+            model_id_to_display_name={},
+            raw_models=[
+                {"id": "catalog-model", "extra": "catalog-only", "sentinel": "test-secret"}
+            ],
+            request_identity="fixture-digest",
+        )
+        calls["list_catalog"].return_value = catalog
+
+        def launch(_tool, state, _args, *, options):
+            assert options.claude_gateway_catalog is catalog
+            real_save_state(state)
+            persisted = state_mod.STATE_PATH.read_text()
+            assert "test-secret" not in persisted
+            assert "catalog-only" not in persisted
+
+        calls["launch"].side_effect = launch
+        result = runner.invoke(app, ["claude"])
+
+    assert result.exit_code == 0, result.output
+    real_save_state(calls["state"])
+    assert state_mod.load_state()["workspace"] == calls["state"]["workspace"]
+
+
 class TestSpeculativePickerCatalogJoin:
     """The speculation's join drops the result unless the launch identity and the catalog
     scope it started with still match; None sends that caller to the serial fetch."""
