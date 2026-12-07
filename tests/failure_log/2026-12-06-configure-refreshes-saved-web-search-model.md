@@ -4,8 +4,8 @@
 - PR: #2163
 
 `configure_shared_state` now refreshes the saved `web_search_model` from the
-discovered codex models on every full-discovery run, so a hand-saved search
-model no longer survives an explicit `ug configure`; a cold skip-discovery
-launch already replaced it. The test was renamed to
+discovered codex models when a full-discovery run selects a model. The saved
+selection is UG-owned, not a persistent user override. Empty or failed discovery
+preserves it, matching a cold skip-discovery launch. The test was renamed to
 `test_claude_only_setup_refreshes_saved_search_model` and now asserts the
 discovered model is persisted and used by the registered MCP.

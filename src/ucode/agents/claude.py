@@ -220,10 +220,10 @@ def select_web_search_model(models: list[str]) -> str | None:
 
 
 def _resolve_web_search_model(state: dict) -> str | None:
-    """Use an explicit search override before selecting from discovered models."""
-    override = state.get("web_search_model")
-    if isinstance(override, str) and override.strip():
-        return override.strip()
+    """Use UG's saved search model before selecting from discovered models."""
+    saved_model = state.get("web_search_model")
+    if isinstance(saved_model, str) and saved_model.strip():
+        return saved_model.strip()
     codex_models = state.get("codex_models") or []
     if isinstance(codex_models, list):
         return select_web_search_model(codex_models)
