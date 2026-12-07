@@ -332,6 +332,7 @@ def test_poll_matcher_recognises_every_shape(tool_name, tool_input, expected_key
         ("Bash", {"command": "cat /tmp/harness/session-1/tasks/bench1.output 123"}),
         ("Bash", {"command": "tail -n 5 /tmp/harness/session-1/tasks/bench1.output 123"}),
         ("Bash", {"command": "head /tmp/harness/session-1/tasks/bench1.output 123"}),
+        ("Bash", {"command": "cat -- /tmp/harness/session-1/tasks/bench1.output -notes"}),
         (
             "Bash",
             {
@@ -709,6 +710,60 @@ def test_growth_before_the_minimum_spacing_waits_for_it(tmp_path):
     # Growth at 5 s is not a release until the minimum spacing after the last release.
     assert output is None
     assert hold.MIN_HOLD_SECONDS <= clock.slept < hold.MAX_HOLD_SECONDS
+
+
+def test_identical_denial_keeps_its_full_wait_when_output_grows(tmp_path):
+    path = _task_file(tmp_path)
+    state_path = tmp_path / "env.poll-holds.json"
+    _seed_state(
+        state_path,
+        tasks={f"{SESSION_ID}/{AGENT_ID}/bench1#-": _observed(path)},
+        agents={
+            f"{SESSION_ID}/{AGENT_ID}": {
+                "identical": hold.IDENTICAL_DENY_THRESHOLD,
+                "poll_turns": 0,
+            }
+        },
+    )
+    clock = FakeClock(start=1000.0)
+
+    first = hold.decide(
+        _payload(path),
+        now=clock.now,
+        sleep=_growing_sleep(path, clock, seconds=5),
+        state_path=state_path,
+    )
+
+    # Growth cannot clear identical results, so the denial still waits the full ceiling.
+    assert first == hold.deny_output(hold.DENY_REASON)
+    assert clock.slept >= hold.MAX_HOLD_SECONDS
+    # A retry is paced the same way instead of being denied at once.
+    before_retry = clock.slept
+    second = hold.decide(_payload(path), now=clock.now, sleep=clock.sleep, state_path=state_path)
+    assert second == hold.deny_output(hold.DENY_REASON)
+    assert clock.slept - before_retry >= hold.MAX_HOLD_SECONDS
+
+
+def test_growth_that_clears_a_turn_denial_is_recorded_so_the_repeat_is_held(tmp_path):
+    path = _task_file(tmp_path)
+    state_path = tmp_path / "env.poll-holds.json"
+    _exhausted_backstop_state(state_path, path, last_release=0.0)
+    clock = FakeClock(start=1000.0)
+
+    first = hold.decide(
+        _payload(path),
+        now=clock.now,
+        sleep=_growing_sleep(path, clock, seconds=5),
+        state_path=state_path,
+    )
+    assert first is None
+
+    # The growth was recorded as the new observation, so an immediate repeat of the
+    # read is a poll of unchanged output: it is held to the ceiling, then denied.
+    before_repeat = clock.slept
+    second = hold.decide(_payload(path), now=clock.now, sleep=clock.sleep, state_path=state_path)
+    assert second == hold.deny_output(hold.DENY_REASON_UNCHANGED_OUTPUT)
+    assert clock.slept - before_repeat >= hold.MAX_HOLD_SECONDS
 
 
 @pytest.mark.parametrize("trailer", TASK_TRAILERS)

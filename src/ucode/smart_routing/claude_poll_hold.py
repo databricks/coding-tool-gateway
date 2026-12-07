@@ -170,13 +170,17 @@ def _read_command_path(tokens: list[str], session_id: str) -> Path | None:
         return None
     value_options = _VALUE_OPTIONS.get(tokens[0], frozenset())
     paths: list[str] = []
+    options_done = False
     remaining = iter(tokens[1:])
     for token in remaining:
-        if token in value_options:
+        if not options_done and token == "--":
+            # After "--" every token is an operand, even one that starts with "-".
+            options_done = True
+        elif not options_done and token in value_options:
             value = next(remaining, "")
             if not value.isdigit():
                 return None
-        elif token.startswith("-"):
+        elif not options_done and token.startswith("-"):
             continue
         elif _task_output_path(token, session_id) is None:
             # Any other file or number operand means the call does other work.
@@ -379,24 +383,30 @@ def _decide(
         agent = {}
     key = _task_key(session_id, agent_id, poll_key)
     prior = state.get("tasks", {}).get(key)
+    waited = False
     # A task's first poll is never held or denied: there is no observation yet.
     if isinstance(prior, dict):
         reason = _backstop_reason(agent, prior, path)
         if reason is not None:
             # Denials wait out the hold ceiling first: an instant denial would let a
-            # looping subagent make model calls faster than the hold it replaces. The
-            # wait keeps the observed baseline, so fresh output releases it at the
-            # minimum spacing, and the denial is rechecked against the output it then sees.
+            # looping subagent make model calls faster than the hold it replaces.
             baseline, min_deadline = _observed_release(prior) or (None, 0.0)
+            if reason == DENY_REASON:
+                # Identical results cannot change because the output grew, so this
+                # denial always waits the full ceiling.
+                baseline, min_deadline = None, 0.0
             _wait(path, baseline=baseline, min_deadline=min_deadline, now=now, sleep=sleep)
             if _task_done(path) or not _routing_enabled(strict=True):
                 return None
+            # Recheck against the output seen after the wait; growth that cleared an
+            # unchanged-output denial lets the poll through and is recorded below.
             reason = _backstop_reason(agent, prior, path)
-            if reason is None:
-                return None
-            return deny_output(reason)
+            if reason is not None:
+                return deny_output(reason)
+            waited = True
     # The hold never holds the state lock: sibling subagents keep their own polls.
-    _hold(prior if isinstance(prior, dict) else None, path, now=now, sleep=sleep)
+    if not waited:
+        _hold(prior if isinstance(prior, dict) else None, path, now=now, sleep=sleep)
     with _locked_state(_state_path(state_path)) as fresh:
         released = _stat(path)
         if released is not None:
