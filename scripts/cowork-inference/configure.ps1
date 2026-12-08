@@ -44,7 +44,20 @@ $mcpArgs = if ($env:UG_COWORK_MCP -eq 'true') { @('--mcp', $mcpService) } else {
 # @(...) keeps a one-item list an array, so splatting passes the flag, not its characters.
 $patArgs = @(if ($usePat) { '--use-pat' })
 & $env:UG_COWORK_TEST_BINARY configure --profile desktop-ci `
-    --agents claude --user --disable-databricks-ai-tools --skip-validate --skip-upgrade @providerArgs @mcpArgs @patArgs
+    --agents claude --user --disable-databricks-ai-tools --skip-validate --skip-upgrade @providerArgs @mcpArgs @patArgs |
+    ForEach-Object {
+        Write-Host $_
+        if ($_ -match 'Desktop package probe phase: (not-observed|query-packages|query-manifest|check-executable)\b') {
+            $report.desktopPackageProbePhase = $Matches[1]
+            $report.probeObservedAt = [DateTime]::UtcNow.ToString('o')
+            $report.runId = $env:GITHUB_RUN_ID
+            $report.runAttempt = $env:GITHUB_RUN_ATTEMPT
+            $report.job = $env:GITHUB_JOB
+            $report.commit = $env:GITHUB_SHA
+            $report | ConvertTo-Json |
+                Set-Content "$env:RUNNER_TEMP/cowork-inference/configuration.json"
+        }
+    }
 if ($LASTEXITCODE -ne 0) { throw 'UG configure failed' }
 $profilePath = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json'
 if (-not (Test-Path $profilePath)) { throw 'UG did not create its Desktop profile' }

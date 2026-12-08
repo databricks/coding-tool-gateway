@@ -380,6 +380,21 @@ def can_initialize_claude_desktop_directory(directory: Path) -> bool:
     return sys.platform == "win32" and _claude_desktop_installed()
 
 
+def _desktop_package_probe_phase(stderr: str | bytes | None) -> str:
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", errors="replace")
+    phase = "not-observed"
+    for line in (stderr or "").splitlines():
+        candidate = line.removeprefix("UG_DESKTOP_PROBE_PHASE=")
+        if line.startswith("UG_DESKTOP_PROBE_PHASE=") and candidate in (
+            "query-packages",
+            "query-manifest",
+            "check-executable",
+        ):
+            phase = candidate
+    return phase
+
+
 def _claude_desktop_installed(*, home: Path | str | None = None) -> bool:
     if sys.platform != "win32":
         home_path = Path(home) if home is not None else Path.home()
@@ -395,8 +410,11 @@ def _claude_desktop_installed(*, home: Path | str | None = None) -> bool:
     command = r"""
 $ErrorActionPreference = 'Stop'
 try {
+    [Console]::Error.WriteLine('UG_DESKTOP_PROBE_PHASE=query-packages')
     foreach ($package in Get-AppxPackage -Name Claude) {
+        [Console]::Error.WriteLine('UG_DESKTOP_PROBE_PHASE=query-manifest')
         $manifest = Get-AppxPackageManifest -Package $package.PackageFullName
+        [Console]::Error.WriteLine('UG_DESKTOP_PROBE_PHASE=check-executable')
         foreach ($app in $manifest.Package.Applications.Application) {
             if ($app.Executable -match '(^|[\\/])claude\.exe$' -and
                 (Test-Path -LiteralPath (Join-Path $package.InstallLocation $app.Executable) -PathType Leaf)) {
@@ -421,7 +439,8 @@ try {
         )
     except subprocess.TimeoutExpired as exc:
         raise ClaudeDesktopUnavailableError(
-            "Checking the installed Claude Desktop package timed out after 30 seconds. "
+            "Checking the installed Claude Desktop package timed out after 30 seconds.\n"
+            f"Desktop package probe phase: {_desktop_package_probe_phase(exc.stderr)}\n"
             "Run ug configure again"
         ) from exc
     except OSError as exc:
