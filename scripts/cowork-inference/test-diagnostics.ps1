@@ -25,6 +25,7 @@ $launchProcess = $null
 try {
     $launchStartedAt = [DateTime]::UtcNow
     $launchProcess = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-Command', 'exit 23' -PassThru
+    $null = $launchProcess.Handle
     if (-not $launchProcess.WaitForExit(10000)) { throw 'Launch evidence child did not exit' }
     $originalFailure = 'controlled launch failure'
     try { throw $originalFailure }
@@ -69,9 +70,8 @@ try {
         (-not $fastCapture.launch.exited -and -not $fastCapture.launch.exitStateError)) {
         throw 'Fast-exit evidence must retain PID and an observed or explicitly unavailable exit state'
     }
-    if ($fastCapture.launch.exited -and -not $fastCapture.launch.exitCodeAvailable -and
-        $null -ne $fastCapture.launch.exitCode) {
-        throw 'Unavailable fast-exit status must not invent an exit code'
+    if ($fastCapture.launch.exitCodeAvailable -and $fastCapture.launch.exitCode -ne 23) {
+        throw 'An available fast-exit code must match the native child exit'
     }
 } finally {
     if ($launchProcess -and -not $launchProcess.HasExited) {

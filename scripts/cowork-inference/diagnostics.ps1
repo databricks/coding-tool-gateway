@@ -18,9 +18,8 @@ function Set-CoworkLaunchEvidence {
         } catch { $evidence.exitStateError = $_.Exception.GetType().Name }
         if ($evidence.exited) {
             try {
-                $code = $Process.ExitCode
-                $evidence.exitCodeAvailable = $null -ne $code
-                if ($null -ne $code) { $evidence.exitCode = $code }
+                $evidence.exitCode = $Process.ExitCode
+                $evidence.exitCodeAvailable = $true
             } catch {
                 $evidence.exitCodeAvailable = $false
                 $evidence.exitCodeError = $_.Exception.GetType().Name
