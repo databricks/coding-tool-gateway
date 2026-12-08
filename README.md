@@ -105,6 +105,18 @@ tools only for models it recognizes. `ug` installs the CLI with Google's install
 is missing (macOS and Linux). On a workspace with a managed config, which can't enable
 Antigravity yet, run `ug agents add antigravity` to use it self-managed.
 
+The Antigravity desktop app (2.15.0 or later, macOS, Windows and Linux) is set up along with
+the CLI when ug finds it. The app takes one static API key, so `ug configure` runs a small
+loopback relay as a per-user background service (a launchd agent, a Task Scheduler logon
+task, or a systemd user unit) that adds a fresh Databricks token to each request, and writes
+the app's `gateway` and `models` settings in `~/.antigravity/settings.json` to point at it.
+The key in that file is a random secret only the relay accepts. Restart the app; its status
+bar then shows "Connected: Enterprise Gateway". ug leaves a `gateway` block you wrote
+yourself, and a `models` block you wrote, untouched, and skips the app when
+`settings.json` isn't valid JSON. Machine-wide `admin_settings.json` provisioning is not
+supported, so `ug configure --global` leaves the app alone. `ug revert` removes the
+service, the relay record, and the settings ug wrote.
+
 `ug copilot` lists every Claude and GPT model you can use on the workspace in
 Copilot's `/model` picker, by readable names such as "Claude Opus 5.5", and you can
 switch between them mid-session. Claude
@@ -1061,6 +1073,7 @@ preferences are ignored and their files are left untouched. See the bundled
 | GitHub Copilot CLI | `~/.copilot/ucode.env`, `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`) |
 | Pi | `~/.ucode/pi-home/.pi/agent/models.json`, `~/.ucode/pi-home/.pi/agent/settings.json` |
 | Antigravity CLI | `~/.gemini/config/skills.json` (adds `~/.agents/skills`), `~/.gemini/config/mcp_config.json` (ug's MCP servers only); the gateway is set per launch through `AGY_LLM_GATEWAY_*` variables |
+| Antigravity app | `gateway` (and `models`, unless you set your own) in `~/.antigravity/settings.json`, `~/.ucode/antigravity-app-relay.json` (the relay's port, secret and model map), and the `com.databricks.ug-antigravity-app` launchd agent, Task Scheduler task or `ug-antigravity-app.service` systemd user unit |
 | Cursor Agent | `~/.cursor/mcp.json` |
 | VS Code (Copilot Chat) | ug's `databricks.unity-gateway-<version>` extension under `~/.vscode/extensions/` (or `~/.vscode-insiders/extensions/`), including the `ug-config.json` inside it; installed by `ug configure --agents vscode`, uninstalled by `ug revert`; your `settings.json` is never edited |
 | Unity Gateway | `/etc/unitygateway/managed-settings.json` (Linux and macOS), `~/.ucode/refresh_ts.json`, `~/.ucode/managed-state.json`, `~/.ucode/managed-backups/` |
