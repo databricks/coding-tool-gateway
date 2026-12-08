@@ -4,7 +4,6 @@ import type { EngineInterface, On } from 'claude-code';
 // process only. ug installs it as the organization's mod, the one tier allowed to change a variable
 // managed settings set. A header whose name is already present is left alone, so neither ug's nor an
 // admin's header can be replaced from a launch. It also supplies language context for routed sessions.
-// The recipe mod, not this one, adds the entrypoint token to the User-Agent.
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 

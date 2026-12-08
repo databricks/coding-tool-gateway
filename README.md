@@ -383,7 +383,9 @@ interactive (`cli`) from headless (`sdk-*`) use. It is sent whenever ug's manage
 after a bare or `--global` `ug configure`, and on published-config runs. It is not sent when they
 aren't: under `--user` or `UG_SKIP_OS_SETTINGS=1` on a machine never configured machine-wide, on a
 platform without machine-wide Claude settings, or when the install failed. After a ug upgrade the
-installed mod is still the old one, which sends no token, until `ug configure` runs again. `--user`
+installed recipe mod is still the old one until `ug configure` runs again (on a managed run, until an
+administrator reruns `ug configure --global`): it still writes the recipe but sends no token, and a
+smart-routed launch warns that it cannot verify the request recipe. `--user`
 after an earlier machine-wide configure leaves that managed file in place, so its mods still send
 the token. The token is the process entrypoint: Claude Desktop's per-request
 `CLAUDE_CODE_ENTRYPOINT_ON_REQUESTS` isn't reflected.
