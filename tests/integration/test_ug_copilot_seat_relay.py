@@ -60,7 +60,7 @@ def test_ug_copilot_seat_relay_headless_task(
 
     Expected: Copilot, signed in to GitHub through GH_TOKEN, completes the file task through the
     relay; nothing bound for ug's loopback relay reaches the proxy, because the launch environment
-    exempts loopback from it (Copilot's own calls to GitHub may use it, as behind any proxy);
+    exempts loopback from it (Copilot's own calls to GitHub go through it too);
     neither the Databricks bearer nor the GitHub token lands in ug's or Copilot's files, and the
     session registry is gone afterwards.
     """
