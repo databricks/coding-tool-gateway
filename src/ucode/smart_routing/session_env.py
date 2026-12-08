@@ -16,14 +16,10 @@ from pathlib import Path
 from typing import Any
 
 from ucode.config_io import atomic_write_json
-from ucode.constants import (
-    ENABLE_SMART_ROUTING_ENV_VAR,
-    ENABLE_SUBAGENT_ROUTING_ENV_VAR,
-    SMART_ROUTING_ENV_KEYS,
-)
+from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
 from ucode.smart_routing import routing
-from ucode.smart_routing.config import resolve_environment
+from ucode.smart_routing.config import ROUTING_TOGGLE_ENV_KEYS, resolve_environment
 
 AUTO_MODEL = "ug-auto-codex"
 SESSION_ENV_VAR = "UCODE_SESSION_ENV_FILE"
@@ -105,10 +101,7 @@ def _read_with_retry(path: Path) -> dict[str, str]:
 
 def session_routing_enabled(path: Path, *, retry: bool = True) -> bool:
     overrides = _read_with_retry(path) if retry else _read(path)
-    return not all(
-        overrides.get(key) == "0"
-        for key in (ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR)
-    )
+    return not all(overrides.get(key) == "0" for key in ROUTING_TOGGLE_ENV_KEYS)
 
 
 def validation_result_path(session_controls: Path) -> Path:

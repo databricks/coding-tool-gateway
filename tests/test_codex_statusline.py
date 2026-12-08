@@ -12,6 +12,7 @@ import time
 import pytest
 
 from ucode.constants import (
+    ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
@@ -131,7 +132,11 @@ def test_footer_tracks_session_toggles_and_current_thread(tmp_path, monkeypatch)
     assert "my-app" in labels
     assert "75% context left" in labels
     set_session_environment(
-        {ENABLE_SMART_ROUTING_ENV_VAR: "0", ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"}
+        {
+            ENABLE_SMART_ROUTING_ENV_VAR: "0",
+            ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0",
+            ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
+        }
     )
     assert "smart router OFF" in _labels(statusline.render(state))
     set_session_environment(
@@ -202,7 +207,11 @@ def test_unavailable_savings_never_hides_routing_status(tmp_path, monkeypatch, s
     )
     if suppression == "off":
         set_session_environment(
-            {ENABLE_SMART_ROUTING_ENV_VAR: "0", ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"}
+            {
+                ENABLE_SMART_ROUTING_ENV_VAR: "0",
+                ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0",
+                ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
+            }
         )
     elif suppression == "savings-off":
         set_session_environment({ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0"})
@@ -262,6 +271,7 @@ def test_footer_matches_claude_badges(tmp_path, monkeypatch, enabled, label, bac
             {
                 ENABLE_SMART_ROUTING_ENV_VAR: "0",
                 ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if enabled else "0",
+                ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1" if enabled else "0",
             }
         )
     )
@@ -297,6 +307,7 @@ def _controls(tmp_path, monkeypatch, enabled):
             {
                 ENABLE_SMART_ROUTING_ENV_VAR: "0",
                 ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if enabled else "0",
+                ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1" if enabled else "0",
             }
         )
     )
@@ -426,7 +437,11 @@ def test_real_stdio_process_keeps_sessions_separate_and_polls_live_controls():
             if not enabled:
                 controls.write_text(
                     json.dumps(
-                        {ENABLE_SMART_ROUTING_ENV_VAR: "0", ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"}
+                        {
+                            ENABLE_SMART_ROUTING_ENV_VAR: "0",
+                            ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0",
+                            ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
+                        }
                     )
                 )
             server = statusline.launch_config(controls)["mcp_servers"][statusline.SERVER_NAME]
@@ -461,6 +476,9 @@ def test_real_stdio_process_keeps_sessions_separate_and_polls_live_controls():
                             {
                                 ENABLE_SMART_ROUTING_ENV_VAR: "0",
                                 ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if label == "ON" else "0",
+                                ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: (
+                                    "1" if label == "ON" else "0"
+                                ),
                             }
                         )
                     )
@@ -514,6 +532,10 @@ def test_footer_names_auto_main_model_only_for_auto_session(tmp_path, monkeypatc
     controls.with_suffix(".auto.json").write_text("{")
     assert "Auto" not in _labels(statusline.render(state))
     set_session_environment(
-        {ENABLE_SMART_ROUTING_ENV_VAR: "0", ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"}
+        {
+            ENABLE_SMART_ROUTING_ENV_VAR: "0",
+            ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0",
+            ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
+        }
     )
     assert "Auto" not in _labels(statusline.render(state))

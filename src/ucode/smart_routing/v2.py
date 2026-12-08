@@ -98,6 +98,7 @@ from ucode.smart_routing.config import (
     apply_enabled_version,
     auto_mode_enabled,
     resolve_environment,
+    routing_toggle_values,
     selected_version,
 )
 from ucode.smart_routing.session_env import (
@@ -1339,7 +1340,7 @@ def launch_claude(
             if auto_picker:
                 # Initialization is not a user-requested disable. Start OFF until
                 # the native session resolves its model (including resume).
-                write_json_file(session_path, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
+                write_json_file(session_path, routing_toggle_values(False, agent=AGENT_CLAUDE))
             if route_validation.is_route_validation_enabled(os.environ):
                 route_validation.start(
                     workspace,

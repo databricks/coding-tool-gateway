@@ -1769,7 +1769,7 @@ class TestV2Launch:
             auto = json.loads(plugin_config["options"].pop("autoPicker"))
             assert auto["mainModel"] == "system.ai.claude-opus-4-8"
         assert captured["controls"] == (
-            dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0") if auto_picker else {}
+            dict.fromkeys(config.ROUTING_TOGGLE_ENV_KEYS, "0") if auto_picker else {}
         )
         route_argv = [
             "/bin/ug",
