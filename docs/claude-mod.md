@@ -4,8 +4,9 @@ UG's Claude launcher loads `hooks/register.ts` through the existing launch-scope
 `ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
 newer is required.
 
-Auto uses `subagent_auto_savings_v0` by default when managed routing or
-`--enable-smart-routing` turns routing on. `subagent_auto_v0` enables Auto without savings. The older
+Managed routing and `--enable-smart-routing` default to
+`subagent_orch_v0_blind_subagent_model`, with Auto and savings off.
+Select `subagent_auto_savings_v0` explicitly for Auto with savings. `subagent_auto_v0` enables Auto without savings. The older
 `subagent_auto_v0_claude_only` version remains supported for Claude.
 The launcher derives its internal Auto flag and supplies the picker only for these Auto versions.
 An inherited Auto flag, managed routing, or a saved Auto row cannot enable the feature.
@@ -167,6 +168,10 @@ existing bounded prompt preview, task digest and length. The service must descri
 decision and offered alternatives, including reasons for excluded models, without
 running another classifier or changing its selection policy.
 
+While an installed skill is directing the session, the routing hooks record it beside the
+session controls, and `tool.describe` keeps the routing guidance without the orchestrator advice.
+In orchestrated sessions a spawn of a `ug-smart-router:<role>` agent is refused while that skill is active, with the reason "an installed skill is directing this session; use its own agents or general-purpose", and the spawn does not run. Routing-only sessions keep their routed spawns.
+
 In eligible Smart Router Orchestrator launches, `tool.describe` replaces the native
 Agent/Task delegation advice with the orchestrator's instructions. It changes only the
 description, preserving the native input schema and execution. The host's `Usage notes`
@@ -194,6 +199,50 @@ Claude can recover the full workflow when its hook output is truncated.
 The old routing PreToolUse hook is no longer written, so a call is not routed twice. A
 `route-subagent` hook that an earlier UG version persisted still gets its PreToolUse
 response and plain-text notice.
+
+Routed launches install two managed settings hooks alongside that mod under the same
+`claude-router-hook` marker: a `PreToolUse` hold for `TaskOutput|BashOutput|Read|Bash`
+and a matching `PostToolUse` recorder that runs in the background (`async: true`), so
+only the hold hook can add latency.
+
+The hold hook runs before every `Read` and `Bash` call in a routed session, root session
+included. It runs the poll module directly rather than the `ug` CLI, whose import alone took
+about 230 ms per call. On a development install, measured over six runs, a call that is not a
+subagent poll now costs about 40 ms in the hook, and a subagent poll of a finished task costs
+about 200 ms because it also loads the routing gate.
+
+Inside a subagent, a poll of a *running* background task is held in the hook process
+until the task exits, the file changes past `min_hold` (60 s), or a 540 s ceiling, and
+then continues with its input unchanged. A poll is one of:
+
+- a `TaskOutput` call with `block: false` (a blocking `TaskOutput`, the default, waits
+  inside the tool call and is never held or counted);
+- a `BashOutput` call;
+- a read of the session's background-task output file `…/<session>/tasks/<id>.output`;
+- a Bash command built only from sleeps and `cat`/`tail`/`head`/`wc` of that path.
+
+The first poll of a task is never held or denied, and a finished task's output passes at
+once even past the backstop below. The poll key carries the read window or command, so
+paging through a running task's output is never held; only re-reading the same slice is.
+The hold keeps the 64 most recent reads per session, so an older read's next poll is a
+first poll again.
+
+The recorder runs after each completed poll. It counts consecutive byte-identical poll
+results (timestamps and durations stripped) per subagent, and consecutive polls of the same
+read as turns: paging through a log, which reads a new window each time, never adds turns. A
+denied call skips `PostToolUse`, so it is not counted. After 20 identical results, or 300
+turns while the output is still the one the last release saw, the next repeat of that same
+read of an already-observed running task is held for the hold ceiling and then denied with a reason
+pointing at the completion notification, so a denied loop is paced like held polls. A log
+that keeps growing is never denied on the turn limit. Reading a finished task's output clears that subagent's counters, so
+the denial lasts until the subagent reads a completed task, which is what the completion
+notification leads it to do. A task-id poll whose output file cannot be resolved is never
+denied, since its status is unknown.
+
+Both hooks fail open on any error, unknown shape, or root-session call. A session that
+turns smart routing off through its controls, or whose controls become unreadable, stops
+holding immediately. The hold ceiling stays below the hold hook's 600 s timeout, so a
+stalled hook can never gate a tool call.
 
 `constants.ts` holds the values the mod shares with UG's CLI and the gateway: the recipe
 body field, the disabled recipe, the CLI module, agent, and routing flags, and the
@@ -371,7 +420,7 @@ Claude savings with blinded subagent routing and orchestration. Select
 Other presets leave savings off.
 Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing flags
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
-`--enable-smart-routing` and managed routing default to `subagent_auto_savings_v0`
+`--enable-smart-routing` and managed routing default to `subagent_orch_v0_blind_subagent_model`
 unless another known version is selected.
 Session off/on hides/restores the row and excludes disabled turns from its totals.
 Re-enabling starts a new introduction and requires a new reader acknowledgement

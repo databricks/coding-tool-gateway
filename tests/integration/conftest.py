@@ -31,6 +31,7 @@ def pytest_configure(config):
     if root not in sys.path:
         sys.path.insert(0, root)
     config.pluginmanager.import_plugin("tests.quarantine")
+    config.pluginmanager.import_plugin("tests.retry_budget")
 
 
 def pytest_collection_modifyitems(config, items):

@@ -2,8 +2,9 @@
 
 Kilo is a fork of OpenCode and reads the same config schema and plugin files, so the Databricks
 auth plugin, the provider ids ug manages, the model and version checks and the writing of the
-config file and its `mcp` table are defined once here. `opencode.py` and `kilo.py` call these
-functions and keep the values that tests patch (versions, paths, tokens and state saving).
+config file, its `mcp` table and the provider overlay are defined once here. `opencode.py` and
+`kilo.py` call these functions and keep the values that tests patch (versions, paths, tokens and
+state saving).
 
 The auth prelude is built once at import from `PROVIDER_IDS`."""
 
@@ -11,7 +12,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,8 +23,13 @@ from ucode.config_io import (
     read_json_safe,
     write_json_file,
 )
+from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
+from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import build_auth_token_argv
 from ucode.state import mark_tool_managed
+from ucode.workspace import workspace_headers
+
+from .request_tags import request_tags_header_value
 
 # The providers ug writes into the config, and the ones the auth plugin refreshes tokens for.
 PROVIDER_IDS = ("databricks-anthropic", "databricks-google", "databricks-oss")
@@ -155,7 +161,7 @@ def render_auth_plugin(state: dict, *, v2: bool) -> str:
     """
     argv = build_auth_token_argv(
         state["workspace"],
-        state.get("profile"),
+        state_cli_profile(state),
         use_pat=bool(state.get("use_pat")),
     )
     # A 401 must not return the same still-unexpired cached credential.
@@ -282,6 +288,105 @@ def default_model(settings: FamilySettings, state: dict) -> str | None:
     return oss[0] if oss else None
 
 
+# Looks up the `limit` entry (context and output) for a model id, or None when there is none.
+LimitsLookup = Callable[[str], dict[str, int] | None]
+
+
+def model_overlay(model: str, headers: dict[str, str], limits: LimitsLookup | None) -> dict:
+    """Return the per-model entry: the headers, plus `limit` when `limits` knows the model.
+
+    `limit` lets OpenCode clamp `max_tokens` to a value the gateway accepts. The schema reads
+    it as a context and output pair, so the lookup supplies both."""
+    overlay: dict = {"headers": headers}
+    limit = limits(model) if limits is not None else None
+    if limit is not None:
+        overlay["limit"] = limit
+    return overlay
+
+
+def render_overlay(
+    model: str,
+    token: str,
+    opencode_base_urls: dict[str, str],
+    opencode_models: dict[str, list[str]],
+    *,
+    user_agent: str,
+    limits: Mapping[str, LimitsLookup],
+) -> tuple[dict, list[list[str]]]:
+    """Return (overlay, managed_key_paths) for the agent's config file.
+
+    `user_agent` is the full header value. `limits` maps a provider bucket (`anthropic`,
+    `gemini` or `oss`) to the lookup that supplies its models' `limit`; a bucket that is
+    not in the mapping gets none."""
+    auth_headers = {"Authorization": f"Bearer {token}"}
+    # OpenCode sets its own `User-Agent` for every provider after the AI SDK merges headers,
+    # which overrides the provider-level `headers`. Per-model `headers` are merged after that
+    # and win, so the User-Agent lives on each model entry. Request tags ride there too.
+    ua_header = {"User-Agent": user_agent}
+    request_tags = request_tags_header_value()
+    if request_tags:
+        ua_header[AI_GATEWAY_REQUEST_TAGS_HEADER] = request_tags
+    gateway_url = next(iter(opencode_base_urls.values()), None)
+    selector = workspace_headers(gateway_url) if gateway_url else {}
+    auth_headers.update(selector)
+    ua_header.update(selector)
+
+    anthropic_models = opencode_models.get("anthropic") or []
+    gemini_models = opencode_models.get("gemini") or []
+    oss_models = opencode_models.get("oss") or []
+
+    providers: dict = {}
+    keys: list[list[str]] = [["model"]]
+    if anthropic_models:
+        # @ai-sdk/anthropic injects `eager_input_streaming: true` on tool definitions, which the
+        # Databricks gateway's validator rejects. OpenCode's auto-disable skips models whose id
+        # contains "claude", so each model opts out here. The setting is read from the per-model
+        # `options`, not the provider `options`.
+        providers["databricks-anthropic"] = {
+            "npm": "@ai-sdk/anthropic",
+            "options": {
+                "baseURL": opencode_base_urls["anthropic"],
+                "apiKey": token,
+                "headers": auth_headers,
+            },
+            "models": {
+                m: {
+                    **model_overlay(m, ua_header, limits.get("anthropic")),
+                    "options": {"toolStreaming": False},
+                }
+                for m in anthropic_models
+            },
+        }
+        keys.append(["provider", "databricks-anthropic"])
+    if gemini_models:
+        providers["databricks-google"] = {
+            "npm": "@ai-sdk/google",
+            "options": {
+                "baseURL": opencode_base_urls["gemini"],
+                "apiKey": token,
+                "headers": auth_headers,
+            },
+            "models": {m: model_overlay(m, ua_header, limits.get("gemini")) for m in gemini_models},
+        }
+        keys.append(["provider", "databricks-google"])
+    if oss_models:
+        providers["databricks-oss"] = {
+            "npm": "@ai-sdk/openai",
+            "options": {
+                "baseURL": opencode_base_urls["oss"],
+                "apiKey": token,
+                "headers": auth_headers,
+            },
+            "models": {m: model_overlay(m, ua_header, limits.get("oss")) for m in oss_models},
+        }
+        keys.append(["provider", "databricks-oss"])
+
+    overlay: dict = {"model": resolve_model_selector(model, opencode_models)}
+    if providers:
+        overlay["provider"] = providers
+    return overlay, keys
+
+
 def write_tool_config(
     settings: FamilySettings,
     state: dict,
@@ -303,7 +408,7 @@ def write_tool_config(
     """
     backup_existing_file(config_path, backup_path)
     if token is None:
-        token = get_token(state["workspace"], state.get("profile"))
+        token = get_token(state["workspace"], state_cli_profile(state))
     opencode_base_urls = state.get("base_urls", {}).get("opencode") or build_base_urls(
         state["workspace"]
     )
