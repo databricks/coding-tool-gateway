@@ -318,7 +318,8 @@ def test_user_agent_carries_the_settled_entrypoint(
     assert result.returncode == 0, result.stdout + result.stderr
     assert agents, "Claude sent no /v1/messages request"
     token = f"{expected} " if expected else ""
-    assert agents[0] == f"ucode/1 claude/2 {token}{_PLATFORM}"
+    for user_agent in agents:
+        assert user_agent == f"ucode/1 claude/2 {token}{_PLATFORM}"
 
 
 def test_native_options_are_launch_local(native_binary, tmp_path):
