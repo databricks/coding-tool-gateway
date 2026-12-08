@@ -381,6 +381,9 @@ CLI's Smart Router offers them. A profile larger than the router's 128-candidate
 and resumed agents keep their existing behavior.
 Before authenticating, each hook checks that Desktop still selects the matching Gateway
 profile and workspace ID. A stale plugin left behind by a failed workspace refresh stays inactive.
+Routing reads the current profile's models, display names and source headers on each hook; a changed profile
+gets a new validation result. Restart Desktop after changing its profile so the picker and hooks
+use the same configuration.
 
 As with the CLI's default `subagent_orch_savings_v0_blind_subagent_model` version, enabling routing also turns on Smart Router
 Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and

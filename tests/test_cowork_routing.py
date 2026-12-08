@@ -113,6 +113,49 @@ class _Response:
         return False
 
 
+def test_hook_refreshes_active_profile_models_and_source(configured, tmp_path, monkeypatch):
+    config_path = tmp_path / "routing.json"
+    config_path.write_text(json.dumps(configured))
+    profile_path = desktop.claude_desktop_directory() / f"{desktop.PROFILE_ID}.json"
+    profile = json.loads(profile_path.read_text())
+    glm = "anthropic-aigw-77df06ea-system.ai.glm-5-3"
+    validation_options = []
+
+    def validate(workspace, token, options, **kwargs):
+        validation_options.append((options, kwargs.get("provider")))
+        return {"routing_disabled": False}
+
+    monkeypatch.setattr(route_validation, "validate", validate)
+    profile["inferenceModels"] = [{"name": SONNET}, {"name": glm, "labelOverride": "GLM 5.3"}]
+    profile["inferenceCustomHeaders"] = {MODEL_PROVIDER_SERVICE_HEADER: "main.models.provider"}
+    profile_path.write_text(json.dumps(profile))
+    opener, requests = transport(glm)
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        result = cowork_routing.run_hook(spawn(), config_path, WORKSPACE)
+    assert result["model"] == glm
+    assert result["display_model"] == "GLM 5.3"
+    assert [row["model"] for row in json.loads(requests[0][0].data)["route_options"]] == [
+        SONNET,
+        glm,
+    ]
+    assert (
+        requests[0][0].get_header(MODEL_PROVIDER_SERVICE_HEADER.capitalize())
+        == "main.models.provider"
+    )
+
+    profile["inferenceModels"] = [{"name": SONNET}]
+    profile["inferenceCustomHeaders"] = {}
+    profile_path.write_text(json.dumps(profile))
+    opener, requests = transport(SONNET)
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        assert cowork_routing.run_hook(spawn(), config_path, WORKSPACE)["model"] == SONNET
+    assert [row["model"] for row in json.loads(requests[0][0].data)["route_options"]] == [SONNET]
+    assert validation_options == [
+        ([(SONNET, "claude"), (glm, "claude")], "main.models.provider"),
+        ([(SONNET, "claude")], None),
+    ]
+
+
 @pytest.mark.parametrize("tool", ["Agent", "Task"])
 @pytest.mark.parametrize("selected", [HAIKU, SONNET])
 def test_hook_routes_preserves_assignment_and_records_model(configured, selected, tool):

@@ -64,6 +64,26 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         return None
     if profile is None or state.get("custom_oauth"):
         raise RuntimeError("Configure a supported Unity Gateway Desktop profile before routing.")
+    return {
+        "version": 1,
+        "workspace": state["workspace"],
+        "workspace_id": state.get("workspace_id"),
+        "profile": state["profile"],
+        "use_pat": bool(state.get("use_pat")),
+        **_profile_routing_fields(profile),
+        "router_name": routing.configured_router_name(),
+        # Cowork hooks run under Desktop, not a ug launch, so the policy layer is
+        # captured here at configure time like router_name instead of read from
+        # the live env. The raw env read would miss a SMART_ROUTER_CONFIG_VERSION
+        # preset the configure flow never expanded, so resolve it here; a preset
+        # change needs a reconfigure to reach Desktop, as with router_name.
+        "policy_version": routing.configured_policy_version(
+            resolve_environment(agent=AGENT_CLAUDE)
+        ),
+    }
+
+
+def _profile_routing_fields(profile: dict) -> dict:
     models = list(
         dict.fromkeys(
             model
@@ -76,11 +96,6 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
     models = routing.capped_route_models(models)
     headers = profile.get("inferenceCustomHeaders") or {}
     return {
-        "version": 1,
-        "workspace": state["workspace"],
-        "workspace_id": state.get("workspace_id"),
-        "profile": state["profile"],
-        "use_pat": bool(state.get("use_pat")),
         "models": models,
         "model_display_names": {
             entry["name"]: label
@@ -90,15 +105,6 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
             and isinstance(label := entry.get("labelOverride"), str)
             and label.strip()
         },
-        "router_name": routing.configured_router_name(),
-        # Cowork hooks run under Desktop, not a ug launch, so the policy layer is
-        # captured here at configure time like router_name instead of read from
-        # the live env. The raw env read would miss a SMART_ROUTER_CONFIG_VERSION
-        # preset the configure flow never expanded, so resolve it here; a preset
-        # change needs a reconfigure to reach Desktop, as with router_name.
-        "policy_version": routing.configured_policy_version(
-            resolve_environment(agent=AGENT_CLAUDE)
-        ),
         "headers": {
             name: value
             for name, value in headers.items()
@@ -458,8 +464,10 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
         config = json.loads(path.read_text(encoding="utf-8"))
         if config.get("version") != 1 or config.get("workspace") != workspace:
             return {}
-        if active_gateway_profile(workspace, config.get("workspace_id")) is None:
+        profile = active_gateway_profile(workspace, config.get("workspace_id"))
+        if profile is None:
             return {}
+        config.update(_profile_routing_fields(profile))
         return hook_output(payload, config)
     except Exception as exc:  # noqa: BLE001 -- Routing hooks preserve normal delegation on failure.
         logging.getLogger(__name__).warning(

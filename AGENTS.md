@@ -455,6 +455,8 @@ token, SessionStart validation, UserPromptSubmit context, and a native stream/sp
 The module labels recorded activity with the selected model and task under server review;
 it preserves every other reviewed argument. Native spawning retains role instructions.
 Routing uses the validated Desktop profile inventory and preserves other specialized/resumed agents.
+Each hook reads the current active profile's models, display names and source headers; profile
+changes use a new validation cache key. Restart Desktop after profile changes to update the native picker.
 Hook failures retain normal delegation; hooks check the saved preference before making requests.
 The runtime also checks the selected Desktop profile's workspace URL and selector headers
 before authentication, so a retained plugin cannot route another workspace's assignments.
