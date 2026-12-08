@@ -928,3 +928,35 @@ def test_apply_config_keeps_an_exported_policy_version_for_an_unknown_selector()
 
     assert config.apply_config(env, agent=AGENT_CLAUDE) == {}
     assert env[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_toggle_writes_only_the_listed_vars(agent):
+    assert config.routing_toggle_values(False, agent=agent) == dict.fromkeys(
+        config.ROUTING_TOGGLE_ENV_KEYS, "0"
+    )
+    # A routed session's environment restores its launch preset through the same keys.
+    source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_V1}
+    assert config.routing_toggle_values(True, source, agent=agent) == {
+        ENABLE_SMART_ROUTING_ENV_VAR: "1",
+        ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
+        ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
+    }
+    # A session that started with routing off carries no preset; on uses the default version.
+    assert config.routing_toggle_values(True, {}, agent=agent) == {
+        ENABLE_SMART_ROUTING_ENV_VAR: "0",
+        ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
+        ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
+    }
+
+
+def test_session_routing_enabled_reads_the_listed_vars(tmp_path):
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    assert session_env.session_routing_enabled(controls, retry=False)
+    controls.write_text('{"ENABLE_SMART_ROUTING_SUBAGENT_ONLY":"1"}')
+    assert session_env.session_routing_enabled(controls, retry=False)
+    controls.write_text('{"ENABLE_SMART_ROUTING_V2":"1"}')
+    assert session_env.session_routing_enabled(controls, retry=False)
+    controls.write_text('{"ENABLE_SMART_ROUTING_V2":"1","ENABLE_SMART_ROUTING_SUBAGENT_ONLY":"1"}')
+    assert session_env.session_routing_enabled(controls, retry=False)
