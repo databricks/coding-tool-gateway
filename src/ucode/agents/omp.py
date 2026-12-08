@@ -38,6 +38,7 @@ from ucode.launcher import exec_or_spawn
 from ucode.os_compatibility import subprocess_cross_os, system_cross_os
 from ucode.state import mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.ug_headers import CODING_AGENT_HEADER
 from ucode.ui import print_warning
 from ucode.workspace import workspace_headers
 
@@ -45,6 +46,7 @@ from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_ar
 from .request_tags import request_tags_header_value
 
 OMP_BINARY = "omp"
+OMP_CODING_AGENT = "oh-my-pi"
 OMP_UCODE_HOME = APP_DIR / "omp-home"
 OMP_AGENT_DIR = OMP_UCODE_HOME / ".omp" / "agent"
 OMP_MODELS_PATH = OMP_AGENT_DIR / "models.yml"
@@ -278,6 +280,7 @@ def render_overlay(
     """Return ``(overlay, managed_key_paths)`` for Oh My Pi's private ``models.yml``."""
     ua_headers: dict[str, str] = {
         "User-Agent": ucode_user_agent(ug_version(), f"omp/{_version()}"),
+        CODING_AGENT_HEADER: OMP_CODING_AGENT,
     }
     request_tags = request_tags_header_value()
     if request_tags:

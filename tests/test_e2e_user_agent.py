@@ -909,6 +909,9 @@ class TestOmpUserAgent:
             "/ai-gateway/anthropic",
         )
 
+        from ucode.ug_headers import CODING_AGENT_HEADER
+
         req = capture_server.first_request_with_path_prefix("/ai-gateway/anthropic")
         assert req is not None, _no_request_msg(capture_server, result)
         _assert_ua(req, _expected_ua("omp", "omp"))
+        assert _header(req, CODING_AGENT_HEADER) == omp.OMP_CODING_AGENT

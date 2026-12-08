@@ -14,6 +14,7 @@ import yaml
 from ucode.agents import omp
 from ucode.agents.args import LaunchOptions
 from ucode.telemetry import client_platform
+from ucode.ug_headers import CODING_AGENT_HEADER
 
 WS = "https://example.databricks.com"
 
@@ -133,6 +134,7 @@ class TestRenderOverlay:
         for name in omp.PROVIDER_NAMES:
             headers = overlay["providers"][name]["headers"]
             assert headers["User-Agent"] == expected_ua
+            assert headers[CODING_AGENT_HEADER] == "oh-my-pi"
             assert headers["Databricks-Ai-Gateway-Request-Tags"] == tags
 
         dumped = yaml.safe_dump(overlay, sort_keys=False)
