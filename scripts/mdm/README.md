@@ -12,11 +12,11 @@ MCP servers and skills as well. Use a dedicated OAuth secret with the `ai-gatewa
 
 ## 2. Choose your platform
 
-| Platform | Provisioning script | Deployment instructions |
-| --- | --- | --- |
-| macOS | [macos-provision.sh](macos-provision.sh) | [Jamf Pro setup](macos-setup.md) |
-| Linux | [linux-provision.sh](linux-provision.sh) | [Linux](#linux) below |
-| Windows | [windows-provision.ps1](windows-provision.ps1) | [Intune Win32 setup](windows-setup.md) |
+| Platform | Provisioning script | Uninstall script | Deployment instructions |
+| --- | --- | --- | --- |
+| macOS | [macos-provision.sh](macos-provision.sh) | [macos-uninstall.sh](../uninstall/macos-uninstall.sh) | [Jamf Pro setup](macos-setup.md) |
+| Linux | [linux-provision.sh](linux-provision.sh) | — | [Linux](#linux) below |
+| Windows | [windows-provision.ps1](windows-provision.ps1) | [windows-uninstall.ps1](../uninstall/windows-uninstall.ps1) | [Intune Win32 setup](windows-setup.md) |
 
 For Windows, follow the numbered Intune guide in order: prepare the package, create a one-device
 group, configure the app, assign it, and verify installation. Package preparation can use a
@@ -112,3 +112,15 @@ sudo bash linux-provision.sh _ _ _ https://myws.cloud.databricks.com "$CLIENT_ID
 The client secret is visible to other local users in the process list while the script runs, as
 with any tool that passes it as an argument. The service principal setup in
 [macos-setup.md](macos-setup.md) applies unchanged.
+
+## Uninstall
+
+Remove the device from the MDM provisioning policy's scope first so a later check-in does not
+reinstall `ug`, then run the standalone uninstall script in [scripts/uninstall/](../uninstall/README.md):
+
+- macOS (Jamf / `root`): [scripts/uninstall/macos-uninstall.sh](../uninstall/macos-uninstall.sh)
+- Windows (Intune `SYSTEM` / Administrator): [scripts/uninstall/windows-uninstall.ps1](../uninstall/windows-uninstall.ps1) (or the bundled `windows-provision.ps1 -Uninstall` command)
+
+See [scripts/uninstall/README.md](../uninstall/README.md) for all options (`--dry-run`,
+`--purge-agent-settings`, `--skip-revert`, `--remove-mdm-tools`, `--all-users`), fallback behavior,
+and recovery-state retention rules.
