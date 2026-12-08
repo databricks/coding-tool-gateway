@@ -9,10 +9,17 @@
 // startup before any mod runs; the token is omitted when that value is unset, longer than 64
 // characters, or not `[A-Za-z0-9._-]`. It is the process entrypoint: Claude Desktop's per-request
 // `CLAUDE_CODE_ENTRYPOINT_ON_REQUESTS` isn't reflected. The entrypoint is per process, so it is
-// never persisted in the managed User-Agent: ug's managed mods insert it before each request.
+// never persisted in the managed User-Agent: the recipe mod (`register.ts` beside this file)
+// inserts it before each request.
 
 const ENTRYPOINT_VALUE = /^[A-Za-z0-9._-]{1,64}$/;
 const ENTRYPOINT_TOKEN = /[ \t]+entrypoint\/\S*/g;
+
+function depthAt(text: string, end: number): number {
+  let depth = 0;
+  for (const char of text.slice(0, end)) depth += char === '(' ? 1 : char === ')' ? -1 : 0;
+  return depth;
+}
 
 // `headers` with this launch's token in each ucode User-Agent line, replacing any token already
 // there, or undefined when nothing changes. Other headers and non-ucode User-Agents are left alone.
@@ -25,9 +32,11 @@ export function withEntrypoint(headers: string | undefined, entrypoint: string |
     if (colon <= 0 || line.slice(0, colon).trim().toLowerCase() !== 'user-agent' || !value.startsWith('ucode/')) {
       return line;
     }
-    const comment = /^(.*?)( \([^()]*\))?$/.exec(value)!;
-    const agents = (comment[1] ?? '').replace(ENTRYPOINT_TOKEN, '');
-    return `${line.slice(0, colon + 1)} ${agents}${token}${comment[2] ?? ''}`;
+    const comment = /^(.*?)(?:[ \t]+(\([^()]*\)))?$/.exec(value)!;
+    // A stale token is dropped only as a top-level product, never inside a parenthesised comment.
+    const agents = (comment[1] ?? '').replace(ENTRYPOINT_TOKEN, (match, offset: number, whole: string) =>
+      depthAt(whole, offset) === 0 ? '' : match);
+    return `${line.slice(0, colon + 1)} ${agents}${token}${comment[2] ? ` ${comment[2]}` : ''}`;
   });
   const tagged = lines.join('\n');
   return tagged === headers.split(/\r?\n/).join('\n') ? undefined : tagged;

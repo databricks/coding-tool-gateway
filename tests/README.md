@@ -913,8 +913,15 @@ skips on a machine with Claude managed settings, which would replace the fixture
 the plugin, revert removing the files and keeping the guard, the sudo allowlist, `header_mod_active`
 needing every file, an unreadable mod folder, and non-UTF-8 managed settings. It also covers
 headless configure (installing beside an existing managed file, skipping without one, and a
-terminal hint when sudo needs a password), and the Windows install and removal under Program Files. `native_claude/test_mod.py` validates the mod and runs its merge tests
-(`native_claude/header_mod_tests`). Claude re-reading `ANTHROPIC_CUSTOM_HEADERS` per request was
+terminal hint when sudo needs a password), and the Windows install and removal under Program Files. The entrypoint token on the User-Agent has two tests here: one per configure mode (bare,
+`--global` and `--user`: the recipe mod's `user-agent.ts` is installed and enabled, or neither mod
+is, and no settings file carries a token), and one for the write order (each module precedes the
+`register.ts` that imports it). `native_claude/test_mod.py` validates the mods and runs their merge
+tests (`native_claude/header_mod_tests`, `native_claude/recipe_mod_tests`, which also holds the
+`withEntrypoint` cases). Its `test_user_agent_carries_the_settled_entrypoint` runs real Claude
+through Linux bubblewrap, which gives only that process a managed policy, against a fake API, for
+both mods, the recipe mod alone, the header mod alone and no mod; it skips without bubblewrap or
+unprivileged user namespaces, and only the recipe mod sends the token (once). Claude re-reading `ANTHROPIC_CUSTOM_HEADERS` per request was
 checked by hand on Claude 2.1.304. The existing organization mod reads the effective language and adds shared context only in routed
 sessions, without rewriting Agent inputs or changing HTTP transport. It preserves other context,
 translation targets, quotations and code identifiers, and follows the assigned task when the

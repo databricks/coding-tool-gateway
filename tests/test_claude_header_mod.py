@@ -100,8 +100,8 @@ def test_configure_installs_and_enables_mod_then_stays_put(tmp_path, monkeypatch
 def test_entrypoint_token_rides_on_the_managed_mods_in_each_configure_mode(
     tmp_path, monkeypatch, scope, machine_wide_only, mods_installed
 ):
-    """The token is per process, so no settings file carries it: the installed mods add it, and
-    `--user` installs none, so its launches send no token."""
+    """The token is per process, so no settings file carries it: the installed recipe mod adds it,
+    and `--user` installs no mods, so its launches send no token."""
     managed_path, root, _writes = _managed_env(tmp_path, monkeypatch)
     monkeypatch.setattr(managed_files, "CLAUDE_HEADER_MOD_ROOTS", {OS.LINUX: root})
     monkeypatch.setattr(claude, "claude_header_mod_root", managed_files.claude_header_mod_root)
@@ -111,8 +111,10 @@ def test_entrypoint_token_rides_on_the_managed_mods_in_each_configure_mode(
 
     claude.write_tool_config({"workspace": WS, "codex_models": []}, "databricks-claude-sonnet-4")
 
-    for mod in ("ug-headers", claude.CLAUDE_ROUTER_MOD_NAME):
-        assert (root / mod / "hooks/user-agent.ts").is_file() is mods_installed
+    assert (
+        root / claude.CLAUDE_ROUTER_MOD_NAME / "hooks/user-agent.ts"
+    ).is_file() is mods_installed
+    assert not (root / "ug-headers/hooks/user-agent.ts").exists()
     assert claude.header_mod_active(require_current=True) is mods_installed
     assert claude.recipe_mod_active() is mods_installed
     written = [path for path in tmp_path.rglob("*.json") if path.is_file()]
@@ -124,9 +126,9 @@ def test_each_mod_module_is_written_before_the_register_that_imports_it(tmp_path
     """Privileged writes land one at a time in mapping order, so an interrupted upgrade must not
     leave a `register.ts` importing a `user-agent.ts` that isn't there yet."""
     order = list(claude.managed_mod_files(tmp_path))
-    for mod in ("ug-headers", claude.CLAUDE_ROUTER_MOD_NAME):
-        hooks = tmp_path / mod / "hooks"
-        assert order.index(hooks / "user-agent.ts") < order.index(hooks / "register.ts")
+    hooks = tmp_path / claude.CLAUDE_ROUTER_MOD_NAME / "hooks"
+    for module in ("constants.ts", "extra-body.ts", "routing-state.ts", "user-agent.ts"):
+        assert order.index(hooks / module) < order.index(hooks / "register.ts")
 
 
 def test_launch_never_installs_or_enables_the_mod(tmp_path, monkeypatch):

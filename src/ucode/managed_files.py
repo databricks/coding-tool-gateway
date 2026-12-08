@@ -93,7 +93,6 @@ CLAUDE_HEADER_MOD_FILES = (
     "ug-headers/.claude-plugin/plugin.json",
     "ug-headers/hooks/hooks.json",
     "ug-headers/hooks/register.ts",
-    "ug-headers/hooks/user-agent.ts",
     "ug-smart-router-recipe/.claude-plugin/plugin.json",
     "ug-smart-router-recipe/hooks/hooks.json",
     "ug-smart-router-recipe/hooks/register.ts",

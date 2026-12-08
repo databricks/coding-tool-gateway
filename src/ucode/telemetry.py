@@ -14,8 +14,8 @@ more than two fields, and its usage logs keep the raw User-Agent.
 
 Claude Code requests may carry one `entrypoint/<value>` token after the agent tokens and before
 the platform comment, e.g. `ucode/0.2.1 claude/2.1.300 entrypoint/sdk-cli (macos 15.1; arm64)`.
-It is per process, so this module never emits it: ug's managed Claude mods insert Claude's own
-`CLAUDE_CODE_ENTRYPOINT` before each request (`agents/claude_header_mod/user-agent.ts`).
+It is per process, so this module never emits it: ug's managed Claude recipe mod inserts Claude's own
+`CLAUDE_CODE_ENTRYPOINT` before each request (`agents/claude_recipe_mod/user-agent.ts`).
 
 The helpers fall back to "unknown" rather than raising — telemetry must
 never block a launch.

@@ -1,11 +1,10 @@
 import type { EngineInterface, On } from 'claude-code';
-import { withEntrypoint } from './user-agent.ts';
 
 // Adds the launch's `UG_HEADERS` lines (`ug --header`) to `ANTHROPIC_CUSTOM_HEADERS` for this
 // process only. ug installs it as the organization's mod, the one tier allowed to change a variable
 // managed settings set. A header whose name is already present is left alone, so neither ug's nor an
-// admin's header can be replaced from a launch. It also adds the entrypoint token to the ucode
-// User-Agent (see `user-agent.ts`) and supplies language context for routed sessions.
+// admin's header can be replaced from a launch. It also supplies language context for routed sessions.
+// The recipe mod, not this one, adds the entrypoint token to the User-Agent.
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
@@ -36,10 +35,11 @@ export function headerLines(base: string | undefined, extra: string | undefined)
 
 async function apply($: EngineInterface): Promise<void> {
   // Claude's capability scanner requires literal environment-variable names.
-  const current = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
-  const merged = headerLines(current, await $.env.get('UG_HEADERS')) ?? current;
-  const tagged = withEntrypoint(merged, await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? merged;
-  if (tagged !== current) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged as string);
+  const merged = headerLines(
+    await $.env.get('ANTHROPIC_CUSTOM_HEADERS'),
+    await $.env.get('UG_HEADERS'),
+  );
+  if (merged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', merged);
 }
 
 async function routingEnabled($: EngineInterface): Promise<boolean> {

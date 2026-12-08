@@ -1,6 +1,7 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
 import { RECIPE_FIELD } from '../hooks/constants.ts';
+import { withEntrypoint } from '../hooks/user-agent.ts';
 
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 const body = '{"caller_field":"keep"}';
@@ -13,7 +14,7 @@ function setup(on: On, env: Record<string, string | undefined>) {
   return env;
 }
 
-test('a run without the header mod still gets the entrypoint token, and no launch headers', async ($, on) => {
+test('session start adds the entrypoint token to the ucode User-Agent, and no launch headers', async ($, on) => {
   const env = setup(on, {
     ANTHROPIC_CUSTOM_HEADERS: 'x-a: 1\nUser-Agent: ucode/1 claude/2 (macos 15.1; arm64)',
     UG_HEADERS: 'x-launch: 1',
@@ -21,6 +22,51 @@ test('a run without the header mod still gets the entrypoint token, and no launc
   });
   await $.session.start(start);
   expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe('x-a: 1\nUser-Agent: ucode/1 claude/2 entrypoint/sdk-cli (macos 15.1; arm64)');
+});
+
+test('the entrypoint token goes before the platform comment of a ucode User-Agent only', () => {
+  const ua = 'User-Agent: ucode/0.2.1 claude/2.1.300 (linux ubuntu-24.04; x86_64; mdm)';
+  expect(withEntrypoint(ua, 'cli')).toBe(
+    'User-Agent: ucode/0.2.1 claude/2.1.300 entrypoint/cli (linux ubuntu-24.04; x86_64; mdm)',
+  );
+  expect(withEntrypoint('user-agent: ucode/1 claude/2', 'cli')).toBe('user-agent: ucode/1 claude/2 entrypoint/cli');
+  expect(withEntrypoint('User-Agent: claude-cli/2.1 (external, cli)', 'cli')).toBeUndefined();
+  expect(withEntrypoint(undefined, 'cli')).toBeUndefined();
+});
+
+test('the current entrypoint replaces an inherited token, and reapplying changes nothing', () => {
+  const ua = 'x-a: 1\nUser-Agent: ucode/1 claude/2 entrypoint/cli (macos 15.1; arm64)';
+  expect(withEntrypoint(ua, 'cli')).toBeUndefined();
+  expect(withEntrypoint(ua, 'sdk-cli')).toBe('x-a: 1\nUser-Agent: ucode/1 claude/2 entrypoint/sdk-cli (macos 15.1; arm64)');
+});
+
+test('a tab-separated stale token leaves exactly one current token', () => {
+  const ua = 'User-Agent: ucode/1 claude/2\tentrypoint/cli (macos 15.1; arm64)';
+  expect(withEntrypoint(ua, 'sdk-cli')).toBe('User-Agent: ucode/1 claude/2 entrypoint/sdk-cli (macos 15.1; arm64)');
+});
+
+test('a tab before the platform comment still places the token before it', () => {
+  const ua = 'User-Agent: ucode/1 claude/2\t(macos 15.1; arm64)';
+  expect(withEntrypoint(ua, 'cli')).toBe('User-Agent: ucode/1 claude/2 entrypoint/cli (macos 15.1; arm64)');
+});
+
+test('a token inside a parenthesised comment is not stale', () => {
+  const ua = 'User-Agent: ucode/1 claude/2 (launcher entrypoint/custom) (macos 15.1; arm64)';
+  const tagged = withEntrypoint(ua, 'cli');
+  expect(tagged).toBe('User-Agent: ucode/1 claude/2 (launcher entrypoint/custom) entrypoint/cli (macos 15.1; arm64)');
+  expect(withEntrypoint(tagged, 'sdk-cli')).toBe(
+    'User-Agent: ucode/1 claude/2 (launcher entrypoint/custom) entrypoint/sdk-cli (macos 15.1; arm64)',
+  );
+});
+
+test('an unknown, invalid or over-64-character entrypoint omits the token', () => {
+  const ua = 'User-Agent: ucode/1 claude/2 (macos 15.1; arm64)';
+  const stale = 'User-Agent: ucode/1 claude/2 entrypoint/cli (macos 15.1; arm64)';
+  for (const value of [undefined, '', 'a b', 'x/y', 'a'.repeat(65)]) {
+    expect(withEntrypoint(ua, value)).toBeUndefined();
+    expect(withEntrypoint(stale, value)).toBe(ua);
+  }
+  expect(withEntrypoint(ua, 'a'.repeat(64))).toBe(`User-Agent: ucode/1 claude/2 entrypoint/${'a'.repeat(64)} (macos 15.1; arm64)`);
 });
 
 test('a non-ug launch keeps its request body', async ($, on) => {

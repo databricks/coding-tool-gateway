@@ -377,12 +377,16 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
   date, the launch warns and Claude doesn't send them.
 
 ug's `User-Agent` is `ucode/<v> <agent>/<v> (<os> <os_ver>; <arch>[; mdm])`. ug's managed Claude
-Code mods also add Claude's own entrypoint before the platform comment, e.g.
+Code recipe mod also adds Claude's own entrypoint before the platform comment, e.g.
 `ucode/0.2.1 claude/2.1.325 entrypoint/sdk-cli (macos 15.1; arm64)`, so the gateway can tell
-interactive (`cli`) from headless (`sdk-*`) use; without the mods, as under `--user`, it is omitted.
-When another tool's copy of the header mod is the active one, no token is sent. The token is the
-process entrypoint: Claude Desktop's per-request `CLAUDE_CODE_ENTRYPOINT_ON_REQUESTS` isn't
-reflected.
+interactive (`cli`) from headless (`sdk-*`) use. It is sent whenever ug's managed mods are enabled:
+after a bare or `--global` `ug configure`, and on published-config runs. It is not sent when they
+aren't: under `--user` or `UG_SKIP_OS_SETTINGS=1` on a machine never configured machine-wide, on a
+platform without machine-wide Claude settings, or when the install failed. After a ug upgrade the
+installed mod is still the old one, which sends no token, until `ug configure` runs again. `--user`
+after an earlier machine-wide configure leaves that managed file in place, so its mods still send
+the token. The token is the process entrypoint: Claude Desktop's per-request
+`CLAUDE_CODE_ENTRYPOINT_ON_REQUESTS` isn't reflected.
 
 Available coding agents are `codex`, `claude`, `gemini`, `opencode`,
 `kilo`, `copilot`, `pi`, and `antigravity`. `cursor` can be included in `--agents` for MCP-only setup;

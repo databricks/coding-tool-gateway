@@ -161,7 +161,7 @@ def test_header_mod_validation_and_merge(native_binary, tmp_path):
             assert "ANTHROPIC_BASE_URL" not in writes
             assert "CLAUDE_CODE_GATEWAY_HINT_HEADERS" not in writes
             reads = next(line for line in result.stdout.splitlines() if "env reads:" in line)
-            assert "CLAUDE_CODE_ENTRYPOINT" in reads
+            assert "CLAUDE_CODE_ENTRYPOINT" not in reads
 
 
 def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
@@ -180,7 +180,7 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
         if command == "validate":
             writes = next(line for line in result.stdout.splitlines() if "env writes:" in line)
             assert "CLAUDE_CODE_EXTRA_BODY" in writes
-            # The entrypoint token only: a published-config managed run enables this mod alone.
+            # The entrypoint token only; this mod is the one that tags the User-Agent.
             assert "ANTHROPIC_CUSTOM_HEADERS" in writes
             assert "ANTHROPIC_BASE_URL" not in writes
             reads = next(line for line in result.stdout.splitlines() if "env reads:" in line)
@@ -209,7 +209,7 @@ def _bwrap_or_skip() -> str:
 @pytest.mark.parametrize(
     ("mods", "user_agent", "environ", "expected"),
     [
-        # `ug configure` (bare or --global) enables both mods.
+        # `ug configure` (bare or --global) enables both mods: one token, written by the recipe mod.
         (BOTH_MODS := ("header", "recipe"), "ucode/1 claude/2", {}, "entrypoint/sdk-cli"),
         # Claude settles an inherited `cli` to `sdk-cli` for `-p`, as for `claude -p` run from an
         # interactive session, before the mod reads it.
@@ -226,10 +226,21 @@ def _bwrap_or_skip() -> str:
         (BOTH_MODS, "ucode/1 claude/2 entrypoint/cli", {}, "entrypoint/sdk-cli"),
         # A published-config managed run enables the recipe mod alone.
         (("recipe",), "ucode/1 claude/2", {}, "entrypoint/sdk-cli"),
-        # `ug configure --user` installs no mod, so the token is absent.
+        # The header mod never tags, so it alone sends no token (ug never enables it alone).
+        (("header",), "ucode/1 claude/2", {}, None),
+        # `ug configure --user` on an unconfigured machine installs no mod, so the token is absent.
         ((), "ucode/1 claude/2", {}, None),
     ],
-    ids=["print", "inherited-cli", "sdk-child", "renamed", "stale-token", "recipe-only", "no-mods"],
+    ids=[
+        "print",
+        "inherited-cli",
+        "sdk-child",
+        "renamed",
+        "stale-token",
+        "recipe-only",
+        "header-only",
+        "no-mods",
+    ],
 )
 def test_user_agent_carries_the_settled_entrypoint(
     native_binary, tmp_path, mods, user_agent, environ, expected

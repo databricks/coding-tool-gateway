@@ -2390,7 +2390,9 @@ def managed_mod_files(root: Path) -> dict[Path, str]:
     """The marketplace and plugins ug installs at ``root`` for its Claude managed mods.
 
     Also the managed run's file contract: ``published_agent_config`` installs these files
-    itself, since it is the only writer its machines have.
+    itself, since it is the only writer its machines have. The recipe mod's ``register.ts``
+    imports ``constants.ts``, ``extra-body.ts``, ``routing-state.ts`` and ``user-agent.ts``, so a
+    vendored copy of that mod needs all of them beside it.
     """
     description = "Adds `ug --header` / UG_HEADERS to Claude's gateway requests."
     recipe_description = "Adds the Unity Gateway smart-router recipe to Claude's requests."
@@ -2420,9 +2422,7 @@ def managed_mod_files(root: Path) -> dict[Path, str]:
     # `register.ts` that imports it and the JSON that names it: an interrupted upgrade never leaves
     # a mod importing a module that isn't there yet.
     header_mod = Path(__file__).with_name("claude_header_mod")
-    user_agent = header_mod / "user-agent.ts"
     files = {
-        root / "ug-headers/hooks/user-agent.ts": user_agent.read_text(encoding="utf-8"),
         root / "ug-headers/hooks/register.ts": (header_mod / "register.ts").read_text(
             encoding="utf-8"
         ),
@@ -2434,7 +2434,7 @@ def managed_mod_files(root: Path) -> dict[Path, str]:
         ("constants.ts", mods / "constants.ts"),
         ("extra-body.ts", mods / "extra-body.ts"),
         ("routing-state.ts", mods / "routing-state.ts"),
-        ("user-agent.ts", user_agent),
+        ("user-agent.ts", recipe_mod / "user-agent.ts"),
         ("register.ts", recipe_mod / "register.ts"),
     ):
         files[root / CLAUDE_ROUTER_MOD_NAME / "hooks" / name] = origin.read_text(encoding="utf-8")
@@ -2495,8 +2495,8 @@ def _install_header_mod(root: Path | None, *, managed_file_exists: bool) -> bool
     that file. A failure only costs ``ug --header`` and the managed recipe write for Claude; the
     caller then doesn't enable the mods.
 
-    The mods also add the User-Agent's `entrypoint/<value>` token, so it is missing wherever they
-    aren't installed (`ug configure --user`, `UG_SKIP_OS_SETTINGS=1`) and an older installed copy
+    The recipe mod also adds the User-Agent's `entrypoint/<value>` token, so it is missing wherever
+    the mods aren't installed (`ug configure --user`, `UG_SKIP_OS_SETTINGS=1`) and an older installed copy
     sends the old behavior until the next `ug configure` after an upgrade."""
     if root is None or is_dry_run():
         return False

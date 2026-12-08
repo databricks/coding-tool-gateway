@@ -10,8 +10,9 @@ import { withEntrypoint } from './user-agent.ts';
 // A `/smart-router` toggle lands in the environment during its command, and this mod re-reads
 // the flags on every turn step, so the next request carries it whatever the order of the mods.
 // Only the recipe field is managed: every other request field is preserved, and a session ug did
-// not route is left untouched. It also adds the entrypoint token to the ucode User-Agent, the same
-// way ug-headers does, since a published-config managed run enables this mod alone.
+// not route is left untouched. It also adds the entrypoint token to the ucode User-Agent. This is the
+// only mod that does: ug enables it with ug-headers in every configure mode and a published-config
+// managed run enables it alone, so `ANTHROPIC_CUSTOM_HEADERS` has one entrypoint writer.
 
 async function routingFlags($: EngineInterface): Promise<Record<string, unknown> | null> {
   // Claude's capability scanner requires literal environment-variable names.
@@ -50,7 +51,7 @@ async function childStateKey($: EngineInterface, agentId: string): Promise<strin
   return `cowork:${await $.session.id()}:${agentId}`;
 }
 
-// Only the User-Agent's entrypoint token: a managed run doesn't forward per-launch headers.
+// Only the User-Agent's entrypoint token; ug-headers merges the launch headers.
 async function tagUserAgent($: EngineInterface): Promise<void> {
   // Claude's capability scanner requires literal environment-variable names.
   const current = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
