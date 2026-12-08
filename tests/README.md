@@ -3001,7 +3001,10 @@ the footer suppressed during that turn, and leaves routing controls unchanged.
 Tests cover exact cached pricing, per-response costs, bounded history with retained
 totals, extra cost, wrong-root rejection, and disabled, pending, incomplete,
 expired and cold-resumed accounting. The report path makes no model or price-refresh
-calls. A native Codex skill invocation with live model calls remains unverified.
+calls. A concurrency regression checks that on/off commands, including the required
+off feedback, complete while a usage report is held pending, and that the report
+does not undo the changed routing state. A native Codex skill invocation with live
+model calls remains unverified.
 
 CUJ4 runs the complete correlated parent/child file-task journey with
 `subagent_auto_savings_v0` for Claude and Codex, and uses that preset for both Auto

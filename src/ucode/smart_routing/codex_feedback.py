@@ -331,7 +331,13 @@ class CodexSmartRouter:
                     raise ValueError(
                         "Enter your reason in the Smart Router feedback prompt. Routing is unchanged."
                     )
-            async with self.lock:
+            # Reporting can wait on the savings worker without changing router state.
+            guard = (
+                contextlib.nullcontext()
+                if isinstance(arguments, dict) and arguments.get("action") == "usage"
+                else self.lock
+            )
+            async with guard:
                 thread_id = params.get("threadId")
                 if (
                     isinstance(thread_id, str)

@@ -347,6 +347,65 @@ def test_native_usage_without_accounting_does_not_toggle(native_router, inline_f
     popen.assert_not_called()
 
 
+@pytest.mark.parametrize("action", ["on", "off"])
+def test_native_usage_does_not_block_routing_changes(native_router, inline_feedback, action):
+    import asyncio
+    import threading
+
+    controls, run, popen, _ = inline_feedback
+    if action == "on":
+        controls.write_text(json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
+    assert session_env.session_routing_enabled(controls) is (action == "off")
+    expected_report = "Completed-turn usage report"
+
+    async def run_test():
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+
+        def report(thread, turn):
+            assert (thread, turn) == (SESSION_ID, "usage-turn")
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(5):
+                raise RuntimeError("Usage report was not released")
+            return expected_report
+
+        async def ask(_):
+            return ["Provide a reason", f"user_note: {REASON}"]
+
+        native_router.usage_report = report
+        task = asyncio.create_task(
+            native_router.call(
+                {"threadId": SESSION_ID, "turnId": "usage-turn", "arguments": {"action": "usage"}}
+            )
+        )
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            result = await asyncio.wait_for(
+                native_router.call(
+                    {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": action}},
+                    ask,
+                ),
+                2,
+            )
+            assert result["success"], result
+            assert session_env.session_routing_enabled(controls) is (action == "on")
+            assert not task.done()
+        finally:
+            release.set()
+            reported = await asyncio.wait_for(task, 2)
+        assert reported["success"], reported
+        assert json.loads(reported["contentItems"][0]["text"]) == {"report": expected_report}
+        assert session_env.session_routing_enabled(controls) is (action == "on")
+
+    asyncio.run(run_test())
+    if action == "off":
+        popen.assert_called_once()
+    else:
+        run.assert_not_called()
+        popen.assert_not_called()
+
+
 def test_native_starts_isaac_with_evidence_and_then_disables(native_router, inline_feedback):
     controls, run, popen, calls = inline_feedback
     assert native_call(native_router, "off")["needs_reason"]

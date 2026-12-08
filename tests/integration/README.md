@@ -3057,6 +3057,9 @@ Component collector cleanup joins the worker before fixture-owned accounting clo
 `$smart-router usage` currently has component coverage, including the native tool
 request and response through the interposer, completed-turn pricing that excludes
 the requesting command, request-history limits and unchanged routing controls.
+A component concurrency regression holds the report pending while on/off commands
+complete, including off feedback, and checks that the later report preserves the
+updated routing state. This does not establish live command responsiveness.
 It still needs a native Codex skill invocation after a live routed task; the existing
 routing journeys do not establish this report's end-to-end behavior.
 Footer polling tolerates transient Windows read-sharing errors within the existing four-second
