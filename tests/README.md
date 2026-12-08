@@ -538,8 +538,8 @@ Native macOS Cowork inference is covered by `cowork-inference-macos` in
 `.github/workflows/integration.yml`, alongside the Windows job. On a disposable
 `macos-15-intel` runner it installs signed Claude Desktop 4.23118.0, configures
 installed UG through its CLI, and asserts a completed exact-answer task through macOS
-Accessibility for each model source: Databricks Hosted, the Anthropic MPS, and the
-Anthropic relay MPS (see `scripts/cowork-inference/README.md`). Both jobs block the
+Accessibility for the Claude Databricks Hosted and Anthropic relay MPS sources
+(see `scripts/cowork-inference/README.md`). Both jobs block the
 integration gate. Each macOS model source is one matrix leg that completes first-launch
 onboarding and the folded-in file read in one owned Desktop session, then runs that
 source's remaining capability checks sequentially: skill execution, the separate Smart
