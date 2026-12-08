@@ -485,25 +485,35 @@ def configured_router_name() -> str:
     return os.environ.get(ROUTER_NAME_ENV_VAR, "").strip() or ROUTER_NAME
 
 
-def configured_policy_version() -> str:
+def configured_policy_version(env: Mapping[str, str] | None = None) -> str:
     """The preset-selected routing policy version; blank or "0" sends today's requests.
 
     ROUTER_POLICIES_VERSION is internal, set by the SMART_ROUTER_CONFIG_VERSION
     presets. "0" comes from the flag-style clears that turn routing off wholesale.
+    ``env`` lets a caller pass a preset-resolved environment (Cowork captures the
+    policy at configure time, before any launch applied the selector).
     """
-    value = os.environ.get(ROUTER_POLICIES_VERSION_ENV_VAR, "").strip()
+    source = os.environ if env is None else env
+    value = source.get(ROUTER_POLICIES_VERSION_ENV_VAR, "").strip()
     return "" if value == "0" else value
 
 
 # The router needs the user's latest intent, not a pasted document; this stays well
 # inside server request limits. Pasted documents usually put the actual instruction
-# after them, so the tail is kept.
+# after them, so the tail is kept. The byte bound backs the character cap for
+# wide scripts, where 8192 characters would exceed the advertised size.
 MAX_USER_INSTRUCTION_CHARS = 8192
+MAX_USER_INSTRUCTION_BYTES = 8192
 
 
 def capped_user_instruction(text: str) -> str:
     """Bound the latest-user instruction, keeping the tail where the instruction lives."""
-    return text[-MAX_USER_INSTRUCTION_CHARS:]
+    tail = text[-MAX_USER_INSTRUCTION_CHARS:]
+    encoded = tail.encode("utf-8")
+    if len(encoded) > MAX_USER_INSTRUCTION_BYTES:
+        # Byte-slicing can split a codepoint; the ignored partial is dropped.
+        tail = encoded[-MAX_USER_INSTRUCTION_BYTES:].decode("utf-8", errors="ignore")
+    return tail
 
 
 def route_selector(

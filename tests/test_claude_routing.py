@@ -388,8 +388,9 @@ def test_latest_user_instruction_joins_text_blocks(transcript):
 
 def test_latest_user_instruction_skips_tool_result_entries(transcript):
     lines = [
-        _user([{"type": "tool_result", "content": "tool output"}]),
         _user("Use GPT 6.1 Sol for this"),
+        # The excluded entries follow, so the reverse scan must skip them.
+        _user([{"type": "tool_result", "content": "tool output"}]),
     ]
     assert transcript(lines) == "Use GPT 6.1 Sol for this"
 
@@ -405,12 +406,12 @@ def test_latest_user_instruction_strips_embedded_system_reminders(transcript):
 
 
 def test_latest_user_instruction_skips_meta_entries(transcript):
-    lines = [_user("a meta notification", isMeta=True), _user("the real prompt")]
+    lines = [_user("the real prompt"), _user("a meta notification", isMeta=True)]
     assert transcript(lines) == "the real prompt"
 
 
 def test_latest_user_instruction_skips_compact_summaries(transcript):
-    lines = [_user("a compact summary", isCompactSummary=True), _user("the real prompt")]
+    lines = [_user("the real prompt"), _user("a compact summary", isCompactSummary=True)]
     assert transcript(lines) == "the real prompt"
 
 
@@ -428,9 +429,9 @@ def test_latest_user_instruction_skips_harness_wrapper_lines(transcript):
 
 def test_latest_user_instruction_skips_bash_mode_command_output(transcript):
     lines = [
+        _user("the real prompt"),
         _user("<bash-input>!ls</bash-input>"),
         _user("<bash-stdout>file.txt</bash-stdout>"),
-        _user("the real prompt"),
     ]
     assert transcript(lines) == "the real prompt"
 
@@ -469,6 +470,18 @@ def test_latest_user_instruction_keeps_the_tail_when_capping(transcript):
     result = transcript(lines)
     assert len(result) == routing.MAX_USER_INSTRUCTION_CHARS
     assert result == "y" * (routing.MAX_USER_INSTRUCTION_CHARS - len(suffix)) + suffix
+
+
+def test_latest_user_instruction_is_byte_bounded_for_wide_scripts(transcript):
+    # 8192 CJK characters would be 24 KB on the wire; the byte bound holds.
+    suffix = " 實際の指示"
+    head = "字" * routing.MAX_USER_INSTRUCTION_CHARS
+    lines = [_user(head + suffix)]
+
+    result = transcript(lines)
+
+    assert len(result.encode("utf-8")) <= routing.MAX_USER_INSTRUCTION_BYTES
+    assert result.endswith(suffix)
 
 
 def test_latest_user_instruction_derives_the_transcript_from_the_session_id(monkeypatch, tmp_path):

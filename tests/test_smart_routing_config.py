@@ -878,3 +878,40 @@ def test_first_prompt_preset_routes_and_attaches_the_policy_layer():
     assert resolved[ENABLE_SMART_ROUTING_ENV_VAR] == "1"
     assert resolved[ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "0"
     assert resolved[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+
+
+def test_apply_config_drops_and_restores_an_exported_policy_version():
+    # A legacy launch (no selector) must not inherit a shell-exported policy.
+    exported = {
+        ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
+        "INHERITED_SETTING": "kept",
+    }
+
+    previous = config.apply_config(exported, agent=AGENT_CLAUDE)
+
+    assert previous == {ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1"}
+    assert ROUTER_POLICIES_VERSION_ENV_VAR not in exported
+    assert exported["INHERITED_SETTING"] == "kept"
+    # The embedding process gets its export back after the launch.
+    v2.restore_smart_routing_env(previous, exported)
+    assert exported[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+
+
+def test_apply_config_keeps_a_consumed_presets_policy_version(monkeypatch):
+    # A preset consumed by an earlier apply_config owns the value; a later
+    # no-selector call inside the same launch's version scope must not drop it.
+    monkeypatch.setenv(
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1
+    )
+    env = {
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
+        ROUTER_POLICIES_VERSION_ENV_VAR: "shell-export",
+    }
+
+    with config.version_scope():
+        previous = config.apply_config(env, agent=AGENT_CLAUDE)
+        env.pop(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, None)
+        assert config.apply_config(env, agent=AGENT_CLAUDE) == {}
+
+    assert env[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+    assert previous[ROUTER_POLICIES_VERSION_ENV_VAR] == "shell-export"

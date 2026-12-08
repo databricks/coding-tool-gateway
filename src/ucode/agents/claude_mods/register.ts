@@ -343,6 +343,8 @@ async function setRouting(
     ENABLE_SMART_ROUTING_SAVINGS: enabled ? original('ENABLE_SMART_ROUTING_SAVINGS') : '0',
     ENABLE_SMART_ROUTER_AUTO_MODE: original('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: enabled ? original('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI') : '0',
+    // The preset-scoped policy version is preserved across toggles, never cleared.
+    ROUTER_POLICIES_VERSION: original('ROUTER_POLICIES_VERSION'),
   };
   try {
     await writeEnvironment($, environment);

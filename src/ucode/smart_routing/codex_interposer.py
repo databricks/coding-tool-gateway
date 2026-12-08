@@ -29,6 +29,7 @@ SETTINGS_UPDATE = "thread/settings/update"
 ITEM_STARTED = "item/started"
 ITEM_COMPLETED = "item/completed"
 TURN_START = "turn/start"
+TURN_STEER = "turn/steer"
 TURN_STARTED = "turn/started"
 
 RouteDecisionFn = Callable[[str], tuple[routing.RoutingDecision | None, str | None]]
@@ -95,14 +96,23 @@ class _Session:
         if not isinstance(msg, dict):
             return TuiFrameResult(raw, needs_settings_update=False)
         params = msg.get("params")
-        if msg.get("method") == TURN_START and isinstance(params, dict):
+        method = msg.get("method")
+        if (
+            self.record_user_instruction is not None
+            and method in (TURN_START, TURN_STEER)
+            and isinstance(params, dict)
+        ):
+            # Every human turn or steering message updates the shared latest-
+            # instruction state for subagent hooks, which run in separate
+            # processes from this one. A turn without plaintext clears it so
+            # hooks never see a stale one; a steer without text leaves the
+            # original turn's words standing.
+            instruction = _prompt_from_turn(params)
+            if method == TURN_START or instruction is not None:
+                self.record_user_instruction(instruction)
+        if method == TURN_START and isinstance(params, dict):
             if isinstance(params.get("threadId"), str):
                 self.thread_id = params["threadId"]
-            # Every human turn updates the shared latest-instruction state for
-            # subagent hooks, which run in separate processes from this one; a
-            # turn without plaintext clears it so hooks never see a stale one.
-            if self.record_user_instruction is not None:
-                self.record_user_instruction(_prompt_from_turn(params))
             if self.first_turn_seen:
                 return TuiFrameResult(raw, needs_settings_update=False)
             self.first_turn_seen = True

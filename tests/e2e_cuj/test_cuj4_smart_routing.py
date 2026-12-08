@@ -1030,8 +1030,10 @@ class TestCujSmartRouting(BaseCujTest):
                 tui.exit_normally()
 
             requests = recorder.requests_after(checkpoint)
+            # A native retry can add calls; every recorded select is this spawn's,
+            # so the first carries the contract.
             routes = [request for request in requests if request.path == ROUTING_PATH]
-            assert len(routes) == 1, (agent, routes)
+            assert routes, (agent, requests)
             smart_router = routes[0].payload["route_selector"]["config"]["smart_router"]
             assert smart_router["policy_version"] == "router-policies-v1"
             assert task.marker in smart_router["latest_user_instruction"], smart_router
