@@ -2538,3 +2538,140 @@ class TestMdmOs:
         assert self._saved() == {"mdm_os": "Windows"}
         assert not mc_mod.USER_MANAGED_CONFIG_PATH.exists()
         assert mc_mod.saved_mdm_os() == "Windows"
+
+
+class TestForceAgentConfig:
+    """--force-agent-config / UG_FORCE_AGENT_CONFIG opt-in fetch and cache behavior."""
+
+    def test_fetch_list_adds_include_opt_in_only_when_true(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_get(url, token, timeout=10, headers=None):
+            urls.append(url)
+            return ({"coding_agent_configs": []}, None)
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        db_mod.fetch_managed_coding_agent_configs("https://ws", "tok")
+        db_mod.fetch_managed_coding_agent_configs("https://ws", "tok", include_opt_in=True)
+
+        assert urls == [
+            "https://ws/api/ai-gateway/v2/coding-agent-configs",
+            "https://ws/api/ai-gateway/v2/coding-agent-configs?include_opt_in=true",
+        ]
+
+    def test_resolve_merges_include_opt_in_with_target_params(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_get(url, token, timeout=10, headers=None):
+            urls.append(url)
+            return ({"coding_agent_config": RAW_MANIFEST}, None)
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        db_mod.resolve_managed_coding_agent_config("https://ws", "tok", include_opt_in=True)
+        db_mod.resolve_managed_coding_agent_config(
+            "https://ws", "tok", principal="a@b.com", include_opt_in=True
+        )
+        db_mod.resolve_managed_coding_agent_config(
+            "https://ws", "tok", groups=["g1", "g2"], include_opt_in=True
+        )
+
+        assert urls == [
+            "https://ws/api/ai-gateway/v2/coding-agent-configs:resolveCodingAgentConfig?include_opt_in=true",
+            "https://ws/api/ai-gateway/v2/coding-agent-configs:resolveCodingAgentConfig?principal=a%40b.com&include_opt_in=true",
+            "https://ws/api/ai-gateway/v2/coding-agent-configs:resolveCodingAgentConfig?groups=g1&groups=g2&include_opt_in=true",
+        ]
+
+    def test_normalize_preserves_opt_in_only_only_when_true(self):
+        assert "opt_in_only" not in normalize_managed_config(RAW_MANIFEST)
+        opt_in_raw = {**RAW_MANIFEST, "opt_in_only": True}
+        assert normalize_managed_config(opt_in_raw)["opt_in_only"] is True
+
+    @pytest.mark.parametrize("via_env", [False, True])
+    def test_get_managed_config_passes_include_opt_in_to_resolve_and_list(
+        self, monkeypatch, via_env
+    ):
+        resolve_calls: list[bool] = []
+        list_calls: list[bool] = []
+
+        def fake_resolve(workspace, token, **kwargs):
+            resolve_calls.append(bool(kwargs.get("include_opt_in", False)))
+            return (None, "HTTP 404 Not Found")
+
+        def fake_list(workspace, token, **kwargs):
+            list_calls.append(bool(kwargs.get("include_opt_in", False)))
+            return ([{**RAW_MANIFEST, "opt_in_only": True}], None)
+
+        monkeypatch.setattr(mc_mod, "resolve_managed_coding_agent_config", fake_resolve)
+        monkeypatch.setattr(mc_mod, "fetch_managed_coding_agent_configs", fake_list)
+
+        if via_env:
+            monkeypatch.setenv("UG_FORCE_AGENT_CONFIG", "1")
+        else:
+            mc_mod.request_force_agent_config(True)
+
+        manifest, reason = mc_mod.get_managed_config(WORKSPACE, "tok")
+        assert reason is None
+        assert manifest is not None
+        assert manifest["opt_in_only"] is True
+        assert resolve_calls == [True]
+        assert list_calls == [True]
+
+    def test_machine_cached_none_is_bypassed_when_forced_without_installing(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: True)
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", lambda ws, prof: "tok")
+        opt_in_raw = {**RAW_MANIFEST, "opt_in_only": True}
+
+        fetch_count = {"n": 0}
+
+        def fake_get(ws, tok):
+            fetch_count["n"] += 1
+            if mc_mod.force_agent_config_enabled():
+                return (opt_in_raw, None)
+            return (None, None)
+
+        monkeypatch.setattr(mc_mod, "get_managed_config", fake_get)
+
+        # Plain launch caches outcome=none.
+        assert refresh_managed_config(_state()) == (None, False)
+        assert fetch_count["n"] == 1
+        assert refresh_managed_config(_state()) == (None, False)
+        assert fetch_count["n"] == 1
+
+        # Forced launch bypasses cached none and applies the opt-in config without installing.
+        monkeypatch.setenv("UG_FORCE_AGENT_CONFIG", "1")
+        result = refresh_managed_config(_state())
+        assert fetch_count["n"] == 2
+        assert result == (normalize_managed_config(opt_in_raw), False)
+        assert not mc_mod.MANAGED_CONFIG_PATH.exists()
+
+    def test_user_cache_opt_in_bypasses_none_and_rolls_back_when_unset(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", lambda ws, prof: "tok")
+        opt_in_raw = {**RAW_MANIFEST, "opt_in_only": True}
+
+        fetch_count = {"n": 0}
+
+        def fake_get(ws, tok):
+            fetch_count["n"] += 1
+            if mc_mod.force_agent_config_enabled():
+                return (opt_in_raw, None)
+            return (None, None)
+
+        monkeypatch.setattr(mc_mod, "get_managed_config", fake_get)
+
+        # Plain launch caches outcome=none in user cache.
+        assert refresh_managed_config(_state()) == (None, False)
+        assert fetch_count["n"] == 1
+
+        # Forced launch bypasses cached none and caches the opt-in config.
+        monkeypatch.setenv("UG_FORCE_AGENT_CONFIG", "1")
+        assert refresh_managed_config(_state()) == (normalize_managed_config(opt_in_raw), False)
+        assert fetch_count["n"] == 2
+        # Repeated forced launch replays from cache.
+        assert refresh_managed_config(_state()) == (normalize_managed_config(opt_in_raw), False)
+        assert fetch_count["n"] == 2
+
+        # Unsetting the env var rolls back immediately instead of replaying opt_in_only=True.
+        monkeypatch.delenv("UG_FORCE_AGENT_CONFIG")
+        assert refresh_managed_config(_state()) == (None, False)
+        assert fetch_count["n"] == 3

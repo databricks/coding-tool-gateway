@@ -13546,3 +13546,84 @@ def test_claude_hook_routes_when_the_orchestrator_is_off():
     assert result.exit_code == 0, result.output
     assert result.output == ""
     token.assert_called_once()
+
+
+class TestForceAgentConfigCli:
+    def test_status_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def fake_status():
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with patch("ucode.cli.status", side_effect=fake_status):
+            result = runner.invoke(app, ["status", "--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False
+
+    def test_claude_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def fake_launch(*args, **kwargs):
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with patch("ucode.cli._launch_tool", side_effect=fake_launch):
+            result = runner.invoke(app, ["claude", "--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False
+
+    def test_codex_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def fake_launch(*args, **kwargs):
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with patch("ucode.cli._launch_tool", side_effect=fake_launch):
+            result = runner.invoke(app, ["codex", "--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False
+
+    def test_configure_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def fake_configure(*args, **kwargs):
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with (
+            patch("ucode.cli.configure_workspace_command", side_effect=fake_configure),
+            patch("ucode.cli.save_requested_mdm_os"),
+            patch("ucode.cli.save_config_scope"),
+        ):
+            result = runner.invoke(app, ["configure", "--user", "--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False
+
+    def test_bare_ug_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def fake_default(*args, **kwargs):
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with patch("ucode.cli._launch_managed_default", side_effect=fake_default):
+            result = runner.invoke(app, ["--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False
