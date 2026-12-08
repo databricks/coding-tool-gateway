@@ -1792,7 +1792,8 @@ def _configure_workspace_command(
                     state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
                 )
         if no_overlap:
-            raise RuntimeError("No coding agents are available on this workspace.")
+            print_note("No coding agents selected — nothing to configure.")
+            return 0
         _summarize_managed_config(summary_managed, configured_tools, registered_mcps)
         _fail_machine_wide_run(failed_tools)
         return 0

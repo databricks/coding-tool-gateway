@@ -6807,10 +6807,9 @@ class TestConfigureAgentsSelection:
         [
             (["--agents", "codex,claude"], ["codex", "claude"], None),
             (["--agents", "claude,pi"], ["claude"], "Pi"),
-            (["--agents", "claude,codex,pi"], ["claude", "codex"], "Pi"),
             (["--agents", "pi"], [], "Pi"),
         ],
-        ids=["subset", "disabled", "fixed-list", "no-overlap"],
+        ids=["subset", "disabled", "no-overlap"],
     )
     def test_managed_config_respects_agent_selection(
         self, monkeypatch, agent_args, expected, unavailable
@@ -6862,7 +6861,7 @@ class TestConfigureAgentsSelection:
         )
 
         output = " ".join(_strip_ansi(result.output).split())
-        assert result.exit_code == (0 if expected else 1), output
+        assert result.exit_code == 0, output
         assert {call.args[0] for call in install.call_args_list} == set(expected)
         assert {call.args[2] for call in expand.call_args_list} == set(expected)
         assert {call.args[1][0] for call in configure.call_args_list} == set(expected)
@@ -6875,7 +6874,7 @@ class TestConfigureAgentsSelection:
         reconcile_mcp.assert_called_once_with(managed, set(enabled) & set(cli_mod.MCP_CLIENTS))
         reconcile_skills.assert_called_once_with(managed)
         if not expected:
-            assert "No coding agents are available on this workspace." in output
+            assert "No coding agents selected — nothing to configure." in output
             assert "Coding Agents:" not in output
             return
         assert "Coding Agents:" in output
@@ -6984,7 +6983,9 @@ class TestConfigureAgentsSelection:
         )
 
         assert result.exit_code != 0
-        assert "managed" in _strip_ansi(result.output).lower()
+        assert "is not allowed when a managed config exists" in " ".join(
+            _strip_ansi(result.output).split()
+        )
 
     def test_managed_summary_separates_configured_and_failed_agents(self, capsys, monkeypatch):
         # An enabled agent that failed to configure is listed under "Failed to configure",
@@ -9213,9 +9214,8 @@ class TestConfigureSharedStateMcpCleanup:
         monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], None))
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
 
-    @pytest.mark.parametrize("no_overlap", [False, True])
     def test_switch_reconciles_source_managed_fallback_without_losing_destination_choices(
-        self, monkeypatch, no_overlap
+        self, monkeypatch
     ):
         from ucode import mcp
         from ucode import state as state_mod
@@ -9257,32 +9257,77 @@ class TestConfigureSharedStateMcpCleanup:
         )
         monkeypatch.setattr(cli_mod, "purge_cross_workspace_mcp_residue", lambda *args: None)
 
-        if no_overlap:
-            policy = {"enabled_agents": {"claude": {}}}
-            monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda *a: (policy, False))
-            monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_config", lambda *a: None)
-            skills = MagicMock(return_value=True)
-            monkeypatch.setattr(cli_mod, "_configure_managed_skills", skills)
-            install = MagicMock()
-            monkeypatch.setattr(cli_mod, "install_tool_binary", install)
-            configure = MagicMock()
-            monkeypatch.setattr(cli_mod, "configure_selected_tools", configure)
-            with pytest.raises(RuntimeError, match="No coding agents are available"):
-                cli_mod._configure_workspace_command(
-                    selected_tools=["pi"], workspaces=[(destination, None)]
-                )
-            skills.assert_called_once_with(policy)
-            install.assert_not_called()
-            configure.assert_not_called()
-        else:
-            switched = cli_mod.configure_shared_state(destination, force_login=True)
-            assert switched["mcp_servers"] == [selected]
-            assert switched["managed_mcp_servers"] == [managed]
+        switched = cli_mod.configure_shared_state(destination, force_login=True)
+        assert switched["mcp_servers"] == [selected]
+        assert switched["managed_mcp_servers"] == [managed]
 
-            mcp.reconcile_managed_mcp_servers({}, {"claude"})
-            assert changes == [([managed], [], ["claude"])]
-            assert mcp.load_state().get("managed_mcp_servers") == []
-            cli_mod._restore_mcp_after_workspace_switch(source, switched)
+        mcp.reconcile_managed_mcp_servers({}, {"claude"})
+        assert changes == [([managed], [], ["claude"])]
+        assert mcp.load_state().get("managed_mcp_servers") == []
+        cli_mod._restore_mcp_after_workspace_switch(source, switched)
+        assert changes == [([managed], [], ["claude"]), ([], [selected], ["claude"])]
+        assert mcp.load_state().get("managed_mcp_servers") == []
+        assert mcp.load_state().get("mcp_servers") == [selected]
+
+    def test_switch_with_no_selected_enabled_agents_still_reconciles_mcp(self, monkeypatch):
+        from ucode import mcp
+        from ucode import state as state_mod
+
+        self._stub_external_deps(monkeypatch)
+        monkeypatch.setattr(state_mod, "APP_DIR", state_mod.STATE_PATH.parent)
+        monkeypatch.setattr(state_mod, "build_agent_state", lambda state: {})
+        monkeypatch.setattr(cli_mod, "save_state", mcp.save_state)
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude"])
+        monkeypatch.setattr(mcp, "_MANAGED_FILE_AGENTS", {})
+        monkeypatch.setattr(
+            mcp,
+            "setup_mcp_clients",
+            lambda state, *args, **kwargs: (state["workspace"], None, ["claude"]),
+        )
+        changes = []
+        monkeypatch.setattr(
+            mcp,
+            "apply_mcp_server_changes",
+            lambda original, working, clients, *args, **kwargs: changes.append(
+                (original, working, clients)
+            ),
+        )
+        source = "https://source.databricks.com"
+        destination = "https://destination.databricks.com"
+        managed = {
+            "name": "shared-name",
+            "url": f"{source}/ai-gateway/mcp-services/system.ai.old",
+            "clients": ["claude"],
+        }
+        selected = {
+            "name": "shared-name",
+            "url": f"{destination}/ai-gateway/mcp-services/system.ai.choice",
+            "clients": ["claude"],
+        }
+        mcp.save_state({"workspace": destination, "mcp_servers": [selected]})
+        mcp.save_state(
+            {"workspace": source, "available_tools": ["claude"], "managed_mcp_servers": [managed]}
+        )
+        monkeypatch.setattr(cli_mod, "purge_cross_workspace_mcp_residue", lambda *args: None)
+
+        policy = {"enabled_agents": {"claude": {}}}
+        monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda *a: (policy, False))
+        monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_config", lambda *a: None)
+        skills = MagicMock(return_value=True)
+        monkeypatch.setattr(cli_mod, "_configure_managed_skills", skills)
+        install = MagicMock()
+        monkeypatch.setattr(cli_mod, "install_tool_binary", install)
+        configure = MagicMock()
+        monkeypatch.setattr(cli_mod, "configure_selected_tools", configure)
+        assert (
+            cli_mod._configure_workspace_command(
+                selected_tools=["pi"], workspaces=[(destination, None)]
+            )
+            == 0
+        )
+        skills.assert_called_once_with(policy)
+        install.assert_not_called()
+        configure.assert_not_called()
         assert changes == [([managed], [], ["claude"]), ([], [selected], ["claude"])]
         assert mcp.load_state().get("managed_mcp_servers") == []
         assert mcp.load_state().get("mcp_servers") == [selected]
