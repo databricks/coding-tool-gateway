@@ -56,7 +56,15 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         if (-not $partial.controlReadError -or $null -eq $partial.foregroundHandle) {
             throw 'Unavailable controls must retain foreground observations and an explicit read error'
         }
-        Save-CoworkFolderActivation -OutputPath (Join-Path $activationPath 'missing.jsonl') -Phase button-before -Control $control
+        $captureOutput = @(& {
+            $ErrorActionPreference = 'Continue'
+            Save-CoworkFolderActivation -OutputPath (Join-Path $activationPath 'missing.jsonl') -Phase button-before -Control $control
+        } 2>&1 3>&1)
+        if ($captureOutput.Count -ne 1 -or $captureOutput[0] -isnot [System.Management.Automation.WarningRecord] -or
+            $captureOutput[0].Message -notlike 'Folder activation capture failed:*' -or
+            $captureOutput[0].Message.Contains($activationPath)) {
+            throw 'Artifact write failures must emit only a metadata warning, independent of caller error preferences'
+        }
     } finally {
         $form.Dispose()
         Remove-Item -LiteralPath $activationPath -Force

@@ -128,7 +128,7 @@ function Save-CoworkFolderActivation {
     param([string]$OutputPath, [ValidateSet('button-before', 'button-after', 'choice-before', 'choice-after')][string]$Phase, $Control)
     try {
         if (-not ('CoworkForegroundWindow' -as [type])) {
-            Add-Type @'
+            Add-Type -ErrorAction Stop @'
 using System;
 using System.Runtime.InteropServices;
 public static class CoworkForegroundWindow {
@@ -161,7 +161,7 @@ public static class CoworkForegroundWindow {
             $row.focused = $current.HasKeyboardFocus
             $row.patterns = @($Control.GetSupportedPatterns() | ForEach-Object ProgrammaticName)
         } catch { $row.controlReadError = $_.Exception.GetType().FullName }
-        $row | ConvertTo-Json -Compress -Depth 3 | Add-Content -LiteralPath $OutputPath -Encoding utf8
+        $row | ConvertTo-Json -Compress -Depth 3 | Add-Content -LiteralPath $OutputPath -Encoding utf8 -ErrorAction Stop
     } catch {
         # Capture must not replace the original native UI failure.
         Write-Warning "Folder activation capture failed: $($_.Exception.GetType().FullName)"
