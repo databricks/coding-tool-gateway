@@ -149,6 +149,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "UCODE_CLAUDE_PTY_DEBUG",
         "UCODE_CLAUDE_V2_SOCKET",
         "UCODE_CLAUDE_WEB_SEARCH_PROVIDER",
+        "UCODE_CODEX_SUBSCRIPTION_RELAY",
         "UCODE_DEBUG",
         "UCODE_MANAGED_CONFIG_STUB",
         "UCODE_RELAYED_PROXY_DIAGNOSTICS",

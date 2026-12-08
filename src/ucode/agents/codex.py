@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired, list2cmdline
@@ -2754,12 +2755,13 @@ def launch(
             relay=relay,
         )
     finally:
-        for (server, cache, client), started in reversed(proxies):
-            cache.stop()
-            if started:
-                server.shutdown()
-            server.server_close()
-            client.close()
+        with ExitStack() as cleanup:
+            for (server, cache, client), started in proxies:
+                cleanup.callback(client.close)
+                cleanup.callback(server.server_close)
+                if started:
+                    cleanup.callback(server.shutdown)
+                cleanup.callback(cache.stop)
 
 
 def _launch_smart_routing(

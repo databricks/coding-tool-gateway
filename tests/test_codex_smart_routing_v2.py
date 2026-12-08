@@ -369,10 +369,10 @@ class TestLaunchCodex:
         assert "--model" not in processes[1].argv
 
     @pytest.mark.parametrize("relayed", [False, True], ids=["otel", "relay"])
-    @pytest.mark.parametrize("fail", [False, True], ids=["exit", "failure"])
+    @pytest.mark.parametrize("failure", ["none", "launch", "thread", "cleanup"])
     @pytest.mark.parametrize("tool_args", [[], ["resume", "--last"], ["fork", "--last"]])
     def test_unrouted_session_owns_proxy_lifecycle(
-        self, tmp_path, monkeypatch, relayed, fail, tool_args
+        self, tmp_path, monkeypatch, relayed, failure, tool_args
     ):
         from ucode import gateway_proxy
         from ucode.smart_routing.session_env import CODEX_RELAY_ENV_VAR
@@ -396,13 +396,18 @@ class TestLaunchCodex:
         start = Mock(return_value=proxy)
         monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start)
         monkeypatch.setattr(gateway_proxy, "start_otel_proxy", start)
-        monkeypatch.setattr(codex.threading, "Thread", lambda **_kw: Mock())
+        thread = Mock()
+        if failure == "thread":
+            thread.start.side_effect = RuntimeError("proxy thread failed")
+        if failure == "cleanup":
+            cache.stop.side_effect = RuntimeError("proxy cleanup failed")
+        monkeypatch.setattr(codex.threading, "Thread", lambda **_kw: thread)
         observed = []
 
         def launch_v2(_state, args, **kwargs):
             assert args == tool_args
             observed.append((kwargs, os.environ[CODEX_RELAY_ENV_VAR]))
-            if fail:
+            if failure == "launch":
                 raise RuntimeError("app-server startup failed")
 
         monkeypatch.setattr(v2, "launch_codex", launch_v2)
@@ -412,26 +417,27 @@ class TestLaunchCodex:
             "codex_otel_tracing": not relayed,
             "_codex_launch_login_checked": True,
         }
-        if fail:
-            with pytest.raises(RuntimeError, match="app-server startup failed"):
-                codex.launch(state, tool_args, options=LaunchOptions())
-        else:
+        if failure == "none":
             codex.launch(state, tool_args, options=LaunchOptions())
-        assert len(observed) == 1
-        kwargs, marker = observed[0]
-        assert kwargs["initial_routing"] is False
-        assert marker == ("1" if relayed else "0")
-        if relayed:
-            assert kwargs["launch_config"]["model_providers"][provider]["base_url"] == (
-                "http://127.0.0.1:4321/v1"
-            )
         else:
-            assert kwargs["launch_config"]["otel"]["trace_exporter"]["otlp-http"]["endpoint"] == (
-                "http://127.0.0.1:4321/v1/traces"
-            )
+            with pytest.raises(RuntimeError):
+                codex.launch(state, tool_args, options=LaunchOptions())
+        assert len(observed) == (0 if failure == "thread" else 1)
+        if observed:
+            kwargs, marker = observed[0]
+            assert kwargs["initial_routing"] is False
+            assert marker == ("1" if relayed else "0")
+            if relayed:
+                assert kwargs["launch_config"]["model_providers"][provider]["base_url"] == (
+                    "http://127.0.0.1:4321/v1"
+                )
+            else:
+                assert kwargs["launch_config"]["otel"]["trace_exporter"]["otlp-http"][
+                    "endpoint"
+                ] == ("http://127.0.0.1:4321/v1/traces")
         start.assert_called_once()
         cache.stop.assert_called_once_with()
-        server.shutdown.assert_called_once_with()
+        assert server.shutdown.call_count == (0 if failure == "thread" else 1)
         server.server_close.assert_called_once_with()
         client.close.assert_called_once_with()
         assert CODEX_RELAY_ENV_VAR not in os.environ
