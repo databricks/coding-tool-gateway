@@ -2593,10 +2593,8 @@ def launch(
     provider = pinned_provider
     if not (provider or parent_schema or state.get("_codex_launch_model_service")):
         provider = get_provider_service(state, AGENT_CODEX)
-    interactive = (
-        bool(state.get("_codex_interactive_session"))
-        or is_codex_interactive_launch(tool_args)
-        or tool_args[:1] in (["resume"], ["fork"])
+    interactive = bool(state.get("_codex_interactive_session")) or is_codex_interactive_launch(
+        tool_args
     )
     if options.launch_smart_routing and not (provider or parent_schema):
         _launch_smart_routing(state, tool_args)

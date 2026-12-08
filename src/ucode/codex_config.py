@@ -207,9 +207,14 @@ def codex_config_args(config: dict) -> list[str]:
 
 
 def is_codex_interactive_launch(tool_args: list[str]) -> bool:
-    """Whether arguments leave no positionals after UG's model/config options."""
+    """Whether arguments select an interactive Codex session."""
     from ucode.agents.args import has_explicit_model_arg
 
+    if tool_args[:1] in (["resume"], ["fork"]):
+        args = tool_args[1 : tool_args.index("--")] if "--" in tool_args else tool_args[1:]
+        return not any(
+            arg.partition("=")[0] in {"-h", "--help", "-V", "--version", "--remote"} for arg in args
+        )
     index = 0
     while index < len(tool_args):
         arg = tool_args[index]

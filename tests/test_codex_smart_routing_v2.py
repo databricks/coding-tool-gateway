@@ -204,6 +204,8 @@ class TestLaunchCodex:
         [
             (["exec", "fix this"], False),
             (["review"], False),
+            (["resume", "--help"], False),
+            (["fork", "--help"], False),
             (["app-server"], False),
             (["update"], False),
             (["--model", "gpt-5.6-sol"], True),

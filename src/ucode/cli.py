@@ -4663,11 +4663,7 @@ def _smart_routing_launch_shape(tool: str, tool_args: list[str], explicit_prompt
     if not tool_args or explicit_prompt:
         return True
     if tool == AGENT_CODEX:
-        return (
-            is_codex_interactive_launch(tool_args)
-            or is_codex_app_server_launch(tool_args)
-            or tool_args[:1] in (["resume"], ["fork"])
-        )
+        return is_codex_interactive_launch(tool_args) or is_codex_app_server_launch(tool_args)
     return tool == "claude" and tool_args[0].startswith("-")
 
 
