@@ -1,0 +1,251 @@
+"""Shared Codex configuration helpers."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from enum import StrEnum
+from pathlib import Path
+
+import tomlkit
+from tomlkit.items import Item
+
+from ucode.config_io import read_json_safe, read_toml_safe
+from ucode.env import env_bool
+from ucode.managed_files import OS, current_os, windows_codex_managed_settings_path
+from ucode.ui import print_warning
+
+CODEX_PROFILE_NAME = "ucode"
+_CONFIG_OPTIONS = {"-c", "--config"}
+DEFAULT_CODEX_CONFIG_PATH = Path.home() / ".codex" / f"{CODEX_PROFILE_NAME}.config.toml"
+# Codex keeps its hook-trust bookkeeping (each hook source's approved
+# ``trusted_hash``) under ``hooks.state`` in the user's ``config.toml`` and
+# rewrites it whenever the user approves a hook. ug's profile layer must
+# neither carry nor forward it: a forwarded snapshot outranks ``config.toml``,
+# so a stale hash would make Codex re-ask for hook approval on every launch.
+HOOK_TRUST_STATE_KEY = "state"
+CODEX_MODEL_PROVIDER_NAME = "Databricks"
+CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR = "UG_CODEX_CALLER_OWNS_APP_SERVER"
+
+
+class ModelVisibility(StrEnum):
+    """A model's visibility in Codex's picker/APIs (mirrors Codex's ModelVisibility)."""
+
+    LIST = "list"
+    HIDE = "hide"
+    NONE = "none"
+
+
+def codex_managed_config_path() -> Path | None:
+    """Codex's highest-precedence machine-wide file: ``managed_config.toml`` on Linux/macOS,
+    ``requirements.toml`` on Windows."""
+    if current_os() in (OS.LINUX, OS.MACOS):
+        return Path("/etc/codex/managed_config.toml")
+    if current_os() is OS.WINDOWS:
+        return windows_codex_managed_settings_path()
+    return None
+
+
+def codex_config_precedence_paths(
+    managed_path: Path | None,
+    profile_path: Path,
+) -> tuple[Path, ...]:
+    """Return Codex config paths in managed, profile, then user precedence."""
+    config_home = os.environ.get("CODEX_HOME")
+    if config_home:
+        profile_path = Path(config_home).expanduser() / f"{CODEX_PROFILE_NAME}.config.toml"
+
+    # Highest precedence: machine-managed settings, normally /etc/codex/managed_config.toml.
+    managed_config = managed_path
+    # Middle precedence: Unity Gateway's ucode.config.toml layer passed to Codex via the CLI.
+    cli_config = profile_path
+    # Lowest precedence: $CODEX_HOME/config.toml, or ~/.codex/config.toml by default.
+    default_config = profile_path.parent / "config.toml"
+    return tuple(path for path in (managed_config, cli_config, default_config) if path is not None)
+
+
+def custom_catalog_path() -> Path | None:
+    """Resolve the configured model catalog using Codex config precedence."""
+    try:
+        paths = codex_config_precedence_paths(
+            codex_managed_config_path(),
+            DEFAULT_CODEX_CONFIG_PATH,
+        )
+    except OSError:
+        return None
+    for path in paths:
+        if not path.is_file():
+            continue
+        settings = read_toml_safe(path)
+        catalog_ref = settings.get("model_catalog_json")
+        if not isinstance(catalog_ref, str) or not catalog_ref.strip():
+            continue
+        return Path(catalog_ref).expanduser()
+    return None
+
+
+def provider_http_headers() -> dict[str, str]:
+    """The Databricks provider's request headers, merged across Codex's config layers."""
+    try:
+        paths = codex_config_precedence_paths(
+            codex_managed_config_path(), DEFAULT_CODEX_CONFIG_PATH
+        )
+    except OSError:
+        return {}
+    headers: dict[str, tuple[str, str]] = {}
+    for path in reversed(paths):
+        providers = read_toml_safe(path).get("model_providers")
+        provider = (
+            providers.get(CODEX_MODEL_PROVIDER_NAME) if isinstance(providers, Mapping) else None
+        )
+        if not isinstance(provider, Mapping):
+            continue
+        static = provider.get("http_headers")
+        from_env = provider.get("env_http_headers")
+        pairs = list(static.items()) if isinstance(static, Mapping) else []
+        if isinstance(from_env, Mapping):
+            pairs += [(name, os.environ.get(str(var), "")) for name, var in from_env.items()]
+        for name, value in pairs:
+            if isinstance(value, str) and value:
+                headers[str(name).casefold()] = (str(name), str(value))
+    return dict(headers.values())
+
+
+def custom_catalog_models() -> list[str] | None:
+    """Read model slugs from the configured model_catalog_json, if present."""
+    catalog_path = custom_catalog_path()
+    if catalog_path is None:
+        return None
+    slugs = catalog_slugs(read_json_safe(catalog_path), required_visibility=ModelVisibility.LIST)
+    if slugs:
+        return slugs
+    print_warning(
+        f"Codex smart routing could not read models from the custom catalog {catalog_path}; "
+        "falling back to the cached model services."
+    )
+    return None
+
+
+def catalog_slugs(
+    catalog: Mapping, *, required_visibility: ModelVisibility | None = None
+) -> list[str]:
+    """Extract deduplicated model slugs from a Codex custom catalog mapping."""
+    models = catalog.get("models")
+    if not isinstance(models, list):
+        return []
+    slugs: list[str] = []
+    seen: set[str] = set()
+    for row in models:
+        if not isinstance(row, dict) or not isinstance(row.get("slug"), str):
+            continue
+        if required_visibility is not None and row.get("visibility") != required_visibility:
+            continue
+        slug = row["slug"].strip()
+        if not slug or slug in seen:
+            continue
+        seen.add(slug)
+        slugs.append(slug)
+    return slugs
+
+
+def _toml_item(value: object) -> Item:
+    if isinstance(value, Mapping):
+        inline = tomlkit.inline_table()
+        for key, child in value.items():
+            inline[str(key)] = _toml_item(child)
+        return inline
+    if isinstance(value, list):
+        array = tomlkit.array()
+        for child in value:
+            array.append(_toml_item(child))
+        return array
+    if isinstance(value, Item):
+        return value
+    return tomlkit.item(value)
+
+
+def _toml_value(value: object) -> str:
+    return _toml_item(value).as_string()
+
+
+def strip_hook_trust_state(config: dict) -> bool:
+    """Drop Codex's ``hooks.state`` trust bookkeeping from a parsed document.
+
+    Returns True when an entry was removed; an emptied ``hooks`` table is
+    removed with it.
+    """
+    hooks = config.get("hooks")
+    if not isinstance(hooks, dict) or HOOK_TRUST_STATE_KEY not in hooks:
+        return False
+    hooks.pop(HOOK_TRUST_STATE_KEY, None)
+    if not hooks:
+        config.pop("hooks", None)
+    return True
+
+
+def codex_config_args(config: dict) -> list[str]:
+    """Render a Codex config layer as repeatable ``--config`` overrides."""
+    args: list[str] = []
+    for key, value in config.items():
+        # These maps contain named entries. Override each entry individually so
+        # the rest of the user's base map remains intact.
+        if key in {"hooks", "model_providers", "mcp_servers"} and isinstance(value, dict):
+            for entry_name, entry_config in value.items():
+                if key == "hooks" and entry_name == HOOK_TRUST_STATE_KEY:
+                    # Codex owns hook trust in the user's config.toml; forwarding
+                    # a snapshot would override its saved approvals.
+                    continue
+                args.extend(
+                    [
+                        "--config",
+                        f"{key}.{entry_name}={_toml_value(entry_config)}",
+                    ]
+                )
+        else:
+            args.extend(["--config", f"{key}={_toml_value(value)}"])
+    return args
+
+
+def is_codex_interactive_launch(tool_args: list[str]) -> bool:
+    """Whether arguments leave no positionals after UG's model/config options."""
+    from ucode.agents.args import has_explicit_model_arg
+
+    index = 0
+    while index < len(tool_args):
+        arg = tool_args[index]
+        if arg == "--":
+            return index == len(tool_args) - 1
+        if arg.partition("=")[0] in {"-h", "--help", "-V", "--version", "--remote"}:
+            return False
+        if not arg.startswith("-") or arg == "-":
+            return False
+        takes_model_value = has_explicit_model_arg([arg]) and "=" not in arg
+        if arg in _CONFIG_OPTIONS or takes_model_value:
+            if index + 1 == len(tool_args):
+                return False
+            index += 2
+        else:
+            index += 1
+    return True
+
+
+def is_codex_app_server_launch(tool_args: list[str]) -> bool:
+    """Whether the arguments run Codex's app-server, after any leading ``-c`` settings.
+
+    A caller that runs the app-server for its own clients can set
+    ``UG_CODEX_CALLER_OWNS_APP_SERVER=1``, so the options before ``app-server`` don't matter.
+    """
+    # Codex's own child processes inherit the variable, so it counts only next to `app-server`.
+    if env_bool(CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR) and "app-server" in tool_args:
+        return True
+    index = 0
+    while index < len(tool_args):
+        if tool_args[index] in _CONFIG_OPTIONS and index + 1 < len(tool_args):
+            index += 2
+        elif tool_args[index].startswith("--config="):
+            index += 1
+        else:
+            break
+    command = tool_args[index:]
+    # `app-server` followed by a word is one of its subcommands, such as `generate-ts`.
+    return command[:1] == ["app-server"] and (len(command) == 1 or command[1].startswith("-"))

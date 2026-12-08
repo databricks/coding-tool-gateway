@@ -1,0 +1,258 @@
+"""Databricks Unity Gateway routing helpers for Codex sessions and subagents.
+
+Codex-specific configuration on top of the shared :mod:`ucode.smart_routing.routing`
+core: the workspace-backed route options, the ``spawn_agent`` tool
+detector, the Codex model-id translation, and the artifact paths.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+
+# Re-exported so tests can patch the shared ``urlopen`` seam via
+# ``codex_routing.urllib.request`` — the actual call lives in ``routing``, but
+# Python modules are singletons so patching this name patches the one call site.
+import urllib.request  # noqa: F401
+from collections.abc import Callable, Mapping
+from dataclasses import replace
+from typing import Any
+
+from ucode.codex_config import provider_http_headers
+from ucode.config_io import APP_DIR
+from ucode.constants import AGENT_CODEX
+from ucode.smart_routing import (
+    orchestrator,
+    route_validation,
+    routing,
+    session_env,
+    session_log,
+)
+from ucode.smart_routing.routing import RoutingDecision
+
+ROUTER_NAME = routing.ROUTER_NAME
+ROUTING_PATH = routing.ROUTING_PATH
+REQUEST_TIMEOUT_S = routing.REQUEST_TIMEOUT_S
+SPAWN_AGENT_TOOL_SUFFIX = "spawn_agent"
+CANARY_PATH = APP_DIR / "codex-smart-routing-canary.json"
+AUDIT_PATH = APP_DIR / "codex-smart-routing-audit.jsonl"
+DECISIONS_PATH = APP_DIR / "codex-smart-routing-decisions.jsonl"
+MAX_AUDIT_RATIONALE_CHARS = 1000
+SUBAGENT_NOTICE_CONFIG = routing.SubagentNoticeConfig(
+    name_field="task_name",
+    prompt_field="message",
+    leading_newline=True,
+)
+
+_GPT_RE = re.compile(r"gpt-(\d+)(?:[.-](\d+))?(?:[.-](\d+))?(-.+|[a-z].*)?")
+
+
+def prioritize_gpt_models(models: list[str]) -> list[str]:
+    """Prefer numbered GPT targets while preserving provider IDs and relative order."""
+    return list(dict.fromkeys([*(model for model in models if _GPT_RE.search(model)), *models]))
+
+
+def codex_route_options(available_models: list[str]) -> list[tuple[str, str]]:
+    models = list(dict.fromkeys(available_models))
+    if len(models) > routing.MAX_ROUTE_OPTIONS:
+        models = prioritize_gpt_models(models)[: routing.MAX_ROUTE_OPTIONS]
+    return routing.route_options_for(models, "codex")
+
+
+def validate_codex_model_list(
+    workspace: str,
+    token: str,
+    available_models: list[str],
+    *,
+    provider: str | None = None,
+) -> dict[str, Any]:
+    """Return the shared route validation verdict for the Codex model list."""
+    return route_validation.validate(
+        workspace,
+        token,
+        codex_route_options(available_models),
+        router_name=routing.configured_router_name(),
+        provider=provider,
+        available_harness=AGENT_CODEX,
+    )
+
+
+def request_routing_decision(
+    workspace: str,
+    token: str,
+    task: str,
+    available_models: list[str],
+    *,
+    timeout: float = REQUEST_TIMEOUT_S,
+    log: Callable[[str], None] | None = None,
+    attribution_headers: Mapping[str, str] | None = None,
+    provider: str | None = None,
+    policy_version: str | None = None,
+    latest_user_instruction: str | None = None,
+) -> tuple[RoutingDecision | None, str | None]:
+    """Ask the router for a servable Codex model."""
+    route_options = codex_route_options(available_models)
+    if not route_options:
+        return None, "no cached model services are available"
+    if attribution_headers is None:
+        attribution_headers = routing.attribution_headers(
+            "codex", harness_headers=provider_http_headers()
+        )
+    router_name = routing.configured_router_name()
+    if log is not None:
+        # latest_user_instruction is user content, so it stays out of the logged body.
+        payload = {
+            "route_options": [
+                {"model": model, "harness": harness} for model, harness in route_options
+            ],
+            "task": {"prompt": task},
+            "route_selector": routing.route_selector(router_name, policy_version=policy_version),
+        }
+        url = workspace.rstrip("/") + ROUTING_PATH
+        log(f"[ROUTE] request POST {url}: {json.dumps(payload, separators=(',', ':'))}")
+    return routing.select_route(
+        workspace,
+        token,
+        task,
+        route_options,
+        router_name=router_name,
+        timeout=timeout,
+        attribution_headers=attribution_headers,
+        **({"provider": provider} if provider else {}),
+        **(
+            {
+                "policy_version": policy_version,
+                "latest_user_instruction": latest_user_instruction,
+            }
+            if policy_version
+            else {}
+        ),
+    )
+
+
+def _latest_user_instruction() -> str | None:
+    """The human's latest turn, shared by the interposer through the session controls."""
+    try:
+        return session_env.read_latest_user_instruction(session_env.session_env_path())
+    except (OSError, RuntimeError):
+        return None
+
+
+def route_pre_tool_use(
+    payload: dict[str, Any],
+    *,
+    workspace: str,
+    token: str,
+    available_models: list[str],
+    timeout: float = REQUEST_TIMEOUT_S,
+    audit_decision: bool = False,
+    provider: str | None = None,
+    show_notice: bool = True,
+) -> dict[str, Any] | None:
+    """Route one Codex ``spawn_agent`` call and rewrite its model."""
+    record = None
+    attribution = routing.attribution_headers(
+        "codex",
+        session_id=payload.get("session_id"),
+        # Codex's root thread ID is its session ID, which its own inference sends as thread-id.
+        agent_id=payload.get("agent_id") or payload.get("session_id"),
+        harness_headers=provider_http_headers(),
+    )
+    if audit_decision:
+        started = time.monotonic()
+
+        def record(payload, task, decision, requested):
+            routing_ms = round((time.monotonic() - started) * 1000)
+            # Bound diagnostic text without changing the router input or native hook output.
+            audit = replace(
+                decision,
+                rationale=decision.rationale[:MAX_AUDIT_RATIONALE_CHARS],
+                raw_rationale=decision.raw_rationale[:MAX_AUDIT_RATIONALE_CHARS]
+                if decision.raw_rationale is not None
+                else None,
+            )
+            routing.write_decision_record(
+                DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
+            )
+            session_log.append_decision(
+                AGENT_CODEX, payload, task, decision, requested, routing_ms=routing_ms
+            )
+
+    name_suffix = " [orchestrator on]" if orchestrator.enabled(agent=AGENT_CODEX) else ""
+    # The interposer records the human's latest turn beside the session controls;
+    # hook subprocesses read it there. The shared state is only read when the
+    # policy layer is opted into; missing state just leaves the field out.
+    policy_version = routing.configured_policy_version()
+    user_instruction = _latest_user_instruction() if policy_version else None
+    return routing.route_spawn_tool(
+        payload,
+        is_spawn_agent=is_spawn_agent_tool,
+        decision_fn=lambda task: request_routing_decision(
+            workspace,
+            token,
+            task,
+            available_models,
+            timeout=timeout,
+            attribution_headers=attribution,
+            policy_version=policy_version,
+            latest_user_instruction=user_instruction,
+            **({"provider": provider} if provider else {}),
+        ),
+        model_id_mapper=codex_model_id,
+        notice_config=replace(
+            SUBAGENT_NOTICE_CONFIG, name_suffix=name_suffix, show_message=show_notice
+        ),
+        record_decision=record,
+    )
+
+
+def is_spawn_agent_tool(tool_name: Any) -> bool:
+    """Return whether a hook payload names Codex's subagent spawn tool."""
+    if not isinstance(tool_name, str):
+        return False
+    normalized = tool_name.strip().lower()
+    return normalized == "agent" or normalized.endswith(SPAWN_AGENT_TOOL_SUFFIX)
+
+
+def record_session_start(payload: dict[str, Any]) -> None:
+    """Write a canary proving Codex trusted and ran the routing hooks."""
+    routing.record_session_start(CANARY_PATH, payload)
+
+
+def record_subagent_start(payload: dict[str, Any]) -> dict[str, Any]:
+    """Append the model Codex actually selected for a routed subagent."""
+    return routing.record_subagent_start(DECISIONS_PATH, AUDIT_PATH, payload)
+
+
+def clear_routing_artifacts() -> None:
+    """Remove ucode-owned routing canary and audit files."""
+    routing.clear_artifacts((CANARY_PATH, AUDIT_PATH, DECISIONS_PATH))
+
+
+def codex_model_id(model: str) -> str:
+    """Map a UC GPT service ID to Codex's bundled catalog slug.
+
+    Codex's bundled GPT catalog owns the model metadata for these aliases,
+    while the Unity Gateway resolves them back to the matching ``system.ai`` service.
+    Leave non-GPT models unchanged because their metadata comes from the gateway catalog.
+    """
+    tail = model.rsplit("/", 1)[-1]
+    if tail in {"databricks-gpt-5-2-codex", "databricks-gpt-5-4-nano"}:
+        return tail
+    if model.startswith("system.ai."):
+        bare = model.removeprefix("system.ai.")
+    elif tail.startswith("databricks-"):
+        bare = tail.removeprefix("databricks-")
+    else:
+        return model
+    match = _GPT_RE.fullmatch(bare)
+    if not match:
+        return model
+    major, minor, patch, suffix = match.groups()
+    version = major
+    if minor is not None:
+        version += f".{minor}"
+    if patch is not None:
+        version += f".{patch}"
+    return f"gpt-{version}{suffix or ''}"

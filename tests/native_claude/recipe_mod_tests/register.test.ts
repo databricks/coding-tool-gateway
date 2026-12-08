@@ -1,0 +1,151 @@
+import type { On } from 'claude-code';
+import { expect, test } from 'claude-code/testing';
+import { RECIPE_FIELD } from '../hooks/constants.ts';
+
+const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
+const body = '{"caller_field":"keep"}';
+const routed = { ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' };
+
+function setup(on: On, env: Record<string, string | undefined>) {
+  on('env.get', ($, e) => ({ value: env[e.name] }));
+  on('env.set', ($, e) => { env[e.name] = e.value; return { value: undefined }; });
+  on('session.start', ($, e) => ({ cwd: e.cwd }));
+  return env;
+}
+
+test('a non-ug launch keeps its request body', async ($, on) => {
+  const env = setup(on, { SMART_ROUTER_NAME: 'task_v3', CLAUDE_CODE_EXTRA_BODY: body });
+  await $.session.start(start);
+  expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(body);
+});
+
+test('a never-routed body does not gain a disabled recipe', async ($, on) => {
+  const env = setup(on, { ...routed, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', CLAUDE_CODE_EXTRA_BODY: body });
+  await $.session.start(start);
+  expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(body);
+});
+
+test('invalid and non-object bodies are left alone', async ($, on) => {
+  const env = setup(on, { ...routed });
+  for (const value of ['not json', '[]', 'null']) {
+    env.CLAUDE_CODE_EXTRA_BODY = value;
+    await $.session.start(start);
+    expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(value);
+  }
+});
+
+test('the default recipe preserves caller fields', async ($, on) => {
+  const env = setup(on, { ...routed, CLAUDE_CODE_EXTRA_BODY: body });
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+});
+
+test('session controls override the launch flags', async ($, on) => {
+  const env = setup(on, {
+    ...routed, SMART_ROUTER_NAME: 'task_v3', UCODE_SESSION_ENV_FILE: '/session/env.json',
+    CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${RECIPE_FIELD}":"task_v3"}`,
+  });
+  let enabled = false;
+  on('fs.read', () => ({ value: JSON.stringify({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: enabled ? '1' : '0' }) }));
+  const event = { turnId: 'parent', index: 0, model: 'parent-model', messageCount: 1 } as const;
+  const chunk = { kind: 'text', index: 0, text: 'Answer' } as const;
+  const result = { turnId: event.turnId, index: event.index, answer: chunk.text, toolUses: [], stopReason: 'end_turn', usage: null } as const;
+  on('turn.step', async function* () { yield chunk; return result; });
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'DISABLED' });
+  for (const value of [true, false] as const) {
+    enabled = value;
+    // Settings can reload between steps and restore a stale body.
+    env.CLAUDE_CODE_EXTRA_BODY = `{"caller_field":"keep","${RECIPE_FIELD}":"stale"}`;
+    const stream = $.turn.step(event);
+    expect(await stream.next()).toEqual({ done: false, value: chunk });
+    expect(await stream.next()).toEqual({ done: true, value: result });
+    expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+      caller_field: 'keep', [RECIPE_FIELD]: value ? 'task_v3' : 'DISABLED',
+    });
+  }
+});
+
+test('Cowork toggles freeze the current turn and each launched child independently', async ($, on) => {
+  const env = setup(on, {...routed, ENABLE_SMART_ROUTING_V2: '1', SMART_ROUTER_NAME: 'task_v3',
+    UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json', CLAUDE_CODE_EXTRA_BODY: body});
+  let enabled = true;
+  const stored = new Map<string, any>();
+  on('fs.read', () => ({value: JSON.stringify({ENABLE_SMART_ROUTING_SUBAGENT_ONLY: enabled ? '1' : '0'})}));
+  on('store.get', ($, e) => ({value: stored.get(e.key)}));
+  on('store.set', ($, e) => {stored.set(e.key, e.value); return {value: undefined};});
+  on('session.id', () => ({value: 'cowork-session'}));
+  on('session.end', () => ({sessionId: 'cowork-session'}));
+  on('agent.spawn', ($, e) => ({agentId: e.name, model: e.parentModel}));
+  const observed: {turn: string; agent?: string; recipe: string}[] = [];
+  on('turn.step', async function* ($, e) {
+    observed.push({turn: e.turnId, agent: e.agentId, recipe: JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!).smart_router_recipe_name});
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], stopReason: 'end_turn', usage: null};
+  });
+  const step = async (turnId: string, agentId?: string) => {
+    const stream = $.turn.step({turnId, agentId, index: 0, model: 'parent', messageCount: 1});
+    await stream.next();
+  };
+  const spawn = async (name: string, resume?: string) => $.agent.spawn({tool_use_id: name, name, resume,
+    description: name, subagentType: 'general-purpose', provider: {plugin: 'engine', tier: 'core'},
+    prompt: 'Read the file', parentModel: 'parent', background: true, fork: false,
+    permissionMode: 'default', cwd: '/work'});
+  await $.session.start(start);
+  await step('parent-on');
+  await spawn('child-on');
+  enabled = false;
+  await step('parent-on');
+  await step('child-first-turn', 'child-on');
+  await step('parent-off');
+  await spawn('child-off');
+  enabled = true;
+  await step('child-off-first-turn', 'child-off');
+  await step('parent-back-on');
+  await spawn('child-on', 'child-on');
+  await step('resumed-child', 'child-on');
+  await $.session.end({reason: 'resume'});
+  enabled = false;
+  await step('restored-child', 'child-on');
+  expect(observed.map(row => row.recipe)).toEqual([
+    'task_v3', 'task_v3', 'task_v3', 'DISABLED', 'DISABLED', 'task_v3', 'task_v3', 'task_v3',
+  ]);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!).caller_field).toBe('keep');
+  expect(stored.size).toBe(2);
+});
+
+test('invalid Cowork controls disable attribution until repaired', async ($, on) => {
+  const env = setup(on, {...routed, ENABLE_SMART_ROUTING_V2: '1', SMART_ROUTER_NAME: 'task_v3',
+    UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json', CLAUDE_CODE_EXTRA_BODY: body});
+  let contents = '';
+  on('fs.read', () => {
+    if (contents === 'unreadable') throw new Error('Controls are unreadable');
+    return {value: contents};
+  });
+  on('turn.step', async function* ($, e) {
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], stopReason: 'end_turn', usage: null};
+  });
+  const cases = ['{broken', 'null', '[]', '{}',
+    '{"ENABLE_SMART_ROUTING_SUBAGENT_ONLY":"yes"}',
+    '{"ENABLE_SMART_ROUTING_SUBAGENT_ONLY":true}', 'unreadable',
+    '{"ENABLE_SMART_ROUTING_SUBAGENT_ONLY":"1"}'];
+  for (const [index, value] of cases.entries()) {
+    contents = value;
+    const stream = $.turn.step({turnId: `turn-${index}`, index: 0, model: 'parent', messageCount: 1});
+    await stream.next();
+    expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({caller_field: 'keep',
+      [RECIPE_FIELD]: index === cases.length - 1 ? 'task_v3' : 'DISABLED'});
+  }
+});
+
+test('unavailable attribution storage preserves an admitted Cowork child', async ($, on) => {
+  setup(on, {...routed, UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json'});
+  on('fs.read', () => ({value: JSON.stringify(routed)}));
+  on('session.id', () => ({value: 'session-one'}));
+  on('store.set', () => {throw new Error('Storage unavailable');});
+  on('agent.spawn', () => ({agentId: 'child-one', model: 'child-model'}));
+  const result = await $.agent.spawn({tool_use_id: 'one', name: 'child', description: 'Read file',
+    subagentType: 'general-purpose', provider: {plugin: 'engine', tier: 'core'},
+    prompt: 'Read the file', parentModel: 'parent', background: true, fork: false,
+    permissionMode: 'default', cwd: '/work'});
+  expect(result).toEqual({agentId: 'child-one', model: 'child-model'});
+});
