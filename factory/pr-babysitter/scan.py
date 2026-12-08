@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -41,7 +42,6 @@ LABEL_FACTORY_APPROVAL = "ci-factory-approval"
 
 STATE_MARKER = "pr-babysitter:state"
 STATE_RE = re.compile(r"<!--\s*pr-babysitter:state\s+(\{.*?\})\s*-->", re.DOTALL)
-LOCK_RE = re.compile(r"<!--\s*pr-babysitter:lock state=(held|free) at=(\S+)(?: token=(\S+))?\s*-->")
 MAX_EVENTS = 200
 
 
@@ -59,7 +59,6 @@ class Caps:
     label_lag: timedelta = timedelta(minutes=10)  # bot review -> label
     settle: timedelta = timedelta(minutes=5)  # head must be quiet before /integration-test
     missing_checks: timedelta = timedelta(minutes=30)  # required checks never appeared
-    lock_ttl: timedelta = timedelta(minutes=60)
 
 
 DEFAULT_CAPS = Caps()
@@ -154,17 +153,6 @@ def main_failing_from_history(commits: list[dict]) -> set[str]:
         for name, (_, state) in latest.items():
             verdict.setdefault(name, state)
     return {name for name, state in verdict.items() if state == "failure"}
-
-
-def lock_is_held(body: str | None, now: datetime, ttl: timedelta) -> bool:
-    match = LOCK_RE.search(body or "")
-    return bool(match and match.group(1) == "held" and now - _ts(match.group(2)) < ttl)
-
-
-def render_lock(state: str, now: datetime, token: str = "") -> str:
-    suffix = f" token={token}" if token else ""
-    stamp = f"state={state} at={now.isoformat()}{suffix}"
-    return f"PR babysitter cycle lock.\n<!-- pr-babysitter:lock {stamp} -->"
 
 
 def _entry(pr: dict, action: str, reason: str, **extra: object) -> dict:
@@ -789,16 +777,25 @@ def apply_entry(repo: str, entry: dict, now: datetime, trusted: set[str]) -> lis
     return done
 
 
-def summary_issue_number(repo: str) -> int:
-    issues = json.loads(
-        gh(
-            "issue", "list", "--repo", repo, "--state", "open", "--search",
-            f'"{SUMMARY_ISSUE_TITLE}" in:title', "--json", "number,title",
-        )
-    )  # fmt: skip
-    for issue in issues:
-        if issue["title"] == SUMMARY_ISSUE_TITLE:
-            return issue["number"]
+def summary_issue_number(repo: str, trusted: set[str]) -> int:
+    """The open summary issue a trusted identity created, lowest number first.
+
+    Listed through the REST issues endpoint, not `gh issue list --search`, whose index lags a new
+    issue: a lookup just after a create missed it and created a duplicate. The lowest number keeps
+    every caller on one issue if duplicates exist. Only `scan --apply` calls this, under the cycle
+    lock, so two cycles can't both create one.
+    """
+    numbers = []
+    for creator in sorted(trusted):
+        out = gh(
+            "api", "--paginate", f"repos/{repo}/issues?state=open&creator={creator}&per_page=100",
+            "--jq", ".[] | select(.pull_request == null) | {number, title}",
+        )  # fmt: skip
+        for line in out.splitlines():
+            if line.strip() and (issue := json.loads(line))["title"] == SUMMARY_ISSUE_TITLE:
+                numbers.append(issue["number"])
+    if numbers:
+        return min(numbers)
     url = gh(
         "issue", "create", "--repo", repo, "--title", SUMMARY_ISSUE_TITLE,
         "--body", "Daily status of PRs carrying the `babysit` label, one comment per UTC day.",
@@ -808,7 +805,7 @@ def summary_issue_number(repo: str) -> int:
 
 def post_daily_summary(repo: str, plan: list[dict], now: datetime, trusted: set[str]) -> str:
     date = now.strftime("%Y-%m-%d")
-    number = summary_issue_number(repo)
+    number = summary_issue_number(repo, trusted)
     existing = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "comments"))
     if any(
         f"pr-babysitter:daily date={date}" in c["body"]
@@ -829,55 +826,198 @@ def post_daily_summary(repo: str, plan: list[dict], now: datetime, trusted: set[
     return f"commented on #{number}"
 
 
-def _lock_comment(repo: str, number: int, trusted: set[str]) -> dict | None:
-    out = gh(
-        "api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100",
-        "--jq", ".[] | {id, author: .user.login, body}",
-    )  # fmt: skip
-    mine = [json.loads(line) for line in out.splitlines() if line.strip()]
-    return next((c for c in mine if c["author"] in trusted and LOCK_RE.search(c["body"])), None)
+# The cycle lock is a git ref whose commit message carries the holder. GitHub applies ref
+# creation and non-force updates atomically: creating an existing ref is refused, and an update
+# is refused unless the new commit descends from the ref's current commit. Every change is a
+# commit whose parent is the commit it read, so of two cycles that read the same lock only the
+# first update lands (compare-and-swap). A namespace outside heads/ and tags/ is covered by no
+# branch ruleset and triggers no workflow.
+LOCK_REF = "refs/pr-babysitter/lock"
+LOCK_BASE_BRANCH = "main"  # its tree is reused for the lock's first commit
+LOCK_TTL = timedelta(minutes=20)  # under two 15-minute ticks, so a dead cycle blocks at most one
+LOCK_FIELDS_RE = re.compile(r"(\w+)=(\S+)")
+REF_CONFLICTS = ("Reference already exists", "not a fast forward", "Reference does not exist")
 
 
-def lock_token(body: str | None) -> str | None:
-    match = LOCK_RE.search(body or "")
-    return match.group(3) if match else None
+class RefConflict(Exception):
+    """GitHub refused a ref change because another writer changed the ref first."""
 
 
-def lock_owned(repo: str, token: str, trusted: set[str]) -> bool:
-    existing = _lock_comment(repo, summary_issue_number(repo), trusted)
-    return bool(existing and token and lock_token(existing["body"]) == token)
+@dataclass(frozen=True)
+class LockRecord:
+    sha: str  # the lock commit the ref points at
+    tree: str
+    state: str  # held | free
+    token: str = ""
+    holder: str = ""
+    acquired: datetime | None = None
+    heartbeat: datetime | None = None
+    expires: datetime | None = None
+
+    def live(self, now: datetime) -> bool:
+        return self.state == "held" and self.expires is not None and now < self.expires
 
 
-def acquire_lock(repo: str, now: datetime, trusted: set[str]) -> str | None:
-    """Take the cycle lock and return this cycle's token, or None if another cycle holds it.
+def render_lock_message(
+    state: str,
+    token: str = "",
+    holder: str = "",
+    acquired: datetime | None = None,
+    heartbeat: datetime | None = None,
+    expires: datetime | None = None,
+) -> str:
+    fields = {"state": state, "token": token, "holder": re.sub(r"\s+", "_", holder)}
+    for name, value in (("acquired", acquired), ("heartbeat", heartbeat), ("expires", expires)):
+        if value is not None:
+            fields[name] = value.isoformat()
+    return "pr-babysitter:lock " + " ".join(f"{k}={v}" for k, v in fields.items() if v)
 
-    Best effort, not atomic: after writing, it re-reads the comment and gives up if another
-    cycle's token won the race. Schedule overlap `skip` is the primary guard.
-    """
-    number = summary_issue_number(repo)
-    existing = _lock_comment(repo, number, trusted)
-    if existing and lock_is_held(existing["body"], now, DEFAULT_CAPS.lock_ttl):
-        return None
+
+def parse_lock(sha: str, tree: str, message: str) -> LockRecord:
+    fields = dict(LOCK_FIELDS_RE.findall(message))
+    # Anything unreadable counts as free, so a mangled message can't wedge the lock forever.
+    try:
+        stamp = {k: _ts(fields[k]) for k in ("acquired", "heartbeat", "expires") if fields.get(k)}
+    except ValueError:
+        stamp, fields = {}, {}
+    state = fields.get("state") if fields.get("state") in ("held", "free") else "free"
+    return LockRecord(sha, tree, state, fields.get("token", ""), fields.get("holder", ""), **stamp)
+
+
+def _age(now: datetime, then: datetime | None) -> str:
+    if then is None:
+        return "?"
+    seconds = int((now - then).total_seconds())
+    sign, seconds = ("-" if seconds < 0 else ""), abs(seconds)
+    return f"{sign}{seconds // 60}m{seconds % 60:02d}s"
+
+
+def describe_lock(lock: LockRecord | None, now: datetime) -> str:
+    """One line saying who holds the lock and for how long, for the cycle's transcript."""
+    if lock is None:
+        return "no lock ref yet"
+    if lock.state == "free":
+        return f"free since {_age(now, lock.heartbeat)} ago"
+    when = "expired" if not lock.live(now) else "expires in"
+    left = _age(lock.expires, now) if lock.live(now) else f"{_age(now, lock.expires)} ago"
+    return (
+        f"held by token={lock.token} holder={lock.holder or '?'}, acquired "
+        f"{_age(now, lock.acquired)} ago, heartbeat {_age(now, lock.heartbeat)} ago, "
+        f"{when} {left} (at {lock.expires.isoformat() if lock.expires else '?'})"
+    )
+
+
+class GitHubRefs:
+    """The git data API calls the lock needs; tests replace this with an in-memory store."""
+
+    def __init__(self, repo: str):
+        self.repo = repo
+
+    def _api(self, *args: str) -> str:
+        try:
+            return gh("api", *args)
+        except RuntimeError as error:
+            if "HTTP 422" in str(error) and any(c in str(error) for c in REF_CONFLICTS):
+                raise RefConflict(str(error)) from error
+            raise
+
+    def read(self, ref: str) -> tuple[str, str, str] | None:
+        """(commit sha, tree sha, message) of the commit `ref` points at, or None if absent."""
+        try:
+            sha = gh("api", f"repos/{self.repo}/git/{_ref_path(ref)}", "-q", ".object.sha")
+        except RuntimeError as error:
+            if "HTTP 404" in str(error):
+                return None
+            raise
+        commit = json.loads(gh("api", f"repos/{self.repo}/git/commits/{sha.strip()}"))
+        return commit["sha"], commit["tree"]["sha"], commit["message"]
+
+    def base_tree(self) -> str:
+        head = self.read(f"refs/heads/{LOCK_BASE_BRANCH}")
+        if head is None:
+            raise RuntimeError(f"branch {LOCK_BASE_BRANCH} not found")
+        return head[1]
+
+    def commit(self, message: str, tree: str, parent: str | None) -> str:
+        args = ["-X", "POST", f"repos/{self.repo}/git/commits", "-f", f"message={message}"]
+        args += ["-f", f"tree={tree}"] + (["-f", f"parents[]={parent}"] if parent else [])
+        return self._api(*args, "-q", ".sha").strip()
+
+    def create(self, ref: str, sha: str) -> None:
+        self._api(
+            "-X", "POST", f"repos/{self.repo}/git/refs", "-f", f"ref={ref}", "-f", f"sha={sha}"
+        )
+
+    def advance(self, ref: str, sha: str) -> None:
+        """Moves `ref` to `sha` only as a fast forward, so it fails if `ref` moved since read."""
+        path = f"repos/{self.repo}/git/refs/{ref.removeprefix('refs/')}"
+        self._api("-X", "PATCH", path, "-f", f"sha={sha}", "-F", "force=false")
+
+
+def _ref_path(ref: str) -> str:
+    return "ref/" + ref.removeprefix("refs/")
+
+
+def read_lock(refs) -> LockRecord | None:
+    found = refs.read(LOCK_REF)
+    return parse_lock(*found) if found else None
+
+
+def acquire_lock(
+    refs, now: datetime, holder: str, ttl: timedelta = LOCK_TTL
+) -> tuple[str | None, str]:
+    """(this cycle's token or None, a line saying why). Takes a free or expired lock atomically."""
+    current = read_lock(refs)
+    if current is not None and current.live(now):
+        return None, f"locked: {describe_lock(current, now)}"
     token = uuid.uuid4().hex[:12]
-    body = render_lock("held", now, token)
-    if existing:
-        path = f"repos/{repo}/issues/comments/{existing['id']}"
-        gh("api", "-X", "PATCH", path, "-F", "body=@-", input_text=body)
-    else:
-        gh("issue", "comment", str(number), "--repo", repo, "--body-file", "-", input_text=body)
-    time.sleep(3)
-    return token if lock_owned(repo, token, trusted) else None
+    message = render_lock_message("held", token, holder, now, now, now + ttl)
+    previous = describe_lock(current, now)
+    try:
+        if current is None:
+            refs.create(LOCK_REF, refs.commit(message, refs.base_tree(), None))
+        else:
+            refs.advance(LOCK_REF, refs.commit(message, current.tree, current.sha))
+    except RefConflict:
+        winner = describe_lock(read_lock(refs), now)
+        return None, f"locked: another cycle took the lock first; now {winner}"
+    return token, f"acquired (was: {previous}); expires at {(now + ttl).isoformat()}"
 
 
-def release_lock(repo: str, token: str, now: datetime, trusted: set[str]) -> bool:
-    """Free the lock only if it still carries this cycle's token (a later cycle may own it)."""
-    number = summary_issue_number(repo)
-    existing = _lock_comment(repo, number, trusted)
-    if not existing or not token or lock_token(existing["body"]) != token:
-        return False
-    path = f"repos/{repo}/issues/comments/{existing['id']}"
-    gh("api", "-X", "PATCH", path, "-F", "body=@-", input_text=render_lock("free", now))
-    return True
+def renew_lock(
+    refs, token: str, now: datetime, ttl: timedelta = LOCK_TTL, force: bool = False
+) -> tuple[bool, str]:
+    """Confirms `token` still holds the lock, extending it once half its TTL is used (always with
+    `force`). An expired lock nobody took is still ours to renew; the compare-and-swap decides any
+    race with a taker."""
+    current = read_lock(refs)
+    if not token or current is None or current.state != "held" or current.token != token:
+        return False, f"lost: {describe_lock(current, now)}"
+    if not force and current.expires is not None and current.expires - now > ttl / 2:
+        return True, f"ok: {describe_lock(current, now)}"
+    message = render_lock_message("held", token, current.holder, current.acquired, now, now + ttl)
+    try:
+        refs.advance(LOCK_REF, refs.commit(message, current.tree, current.sha))
+    except RefConflict:
+        return (
+            False,
+            f"lost: another cycle took the lock; now {describe_lock(read_lock(refs), now)}",
+        )
+    return True, f"ok: renewed; expires at {(now + ttl).isoformat()}"
+
+
+def release_lock(refs, token: str, now: datetime) -> tuple[bool, str]:
+    """Frees the lock only while it carries `token`, so it is safe on every exit path, including
+    after the lock was lost: a later holder's lock is never touched."""
+    current = read_lock(refs)
+    if not token or current is None or current.state != "held" or current.token != token:
+        return False, f"not released: the lock is not ours; {describe_lock(current, now)}"
+    message = render_lock_message("free", heartbeat=now)
+    try:
+        refs.advance(LOCK_REF, refs.commit(message, current.tree, current.sha))
+    except RefConflict:
+        return False, f"not released: another cycle took it; {describe_lock(read_lock(refs), now)}"
+    return True, "released"
 
 
 def pr_head(repo: str, number: int) -> str:
@@ -916,9 +1056,12 @@ def build_parser() -> argparse.ArgumentParser:
     guard_p.add_argument("--pr", type=int, required=True)
     guard_p.add_argument("--start-sha", required=True)
 
-    lock_p = sub.add_parser("lock", help="cycle lock held on the summary issue")
-    lock_p.add_argument("action", choices=["acquire", "verify", "release"])
-    lock_p.add_argument("--token", default="", help="this cycle's token (verify, release)")
+    lock_p = sub.add_parser("lock", help=f"cycle lock, the git ref {LOCK_REF}")
+    lock_p.add_argument("action", choices=["acquire", "verify", "renew", "release", "status"])
+    lock_p.add_argument("--token", default="", help="this cycle's token (verify, renew, release)")
+    lock_p.add_argument(
+        "--holder", default=socket.gethostname(), help="who holds it, shown to blocked cycles"
+    )
     return parser
 
 
@@ -959,16 +1102,20 @@ def main(argv: list[str] | None = None) -> int:
         print("ok" if ok else f"abort: head moved {args.start_sha[:8]} -> {remote[:8]}")
         return 0 if ok else 1
     if args.command == "lock":
+        refs = GitHubRefs(repo)
+        if args.action == "status":
+            print(f"lock {describe_lock(read_lock(refs), now)}")
+            return 0
         if args.action == "acquire":
-            token = acquire_lock(repo, now, trusted)
-            print(f"ok token={token}" if token else "locked: another cycle holds the lock")
+            token, why = acquire_lock(refs, now, args.holder)
+            print(f"ok token={token} | {why}" if token else why)
             return 0 if token else 1
-        if args.action == "verify":
-            owned = lock_owned(repo, args.token, trusted)
-            print("ok" if owned else "lost: another cycle owns the lock; abort this cycle")
+        if args.action in ("verify", "renew"):
+            owned, why = renew_lock(refs, args.token, now, force=args.action == "renew")
+            print(why if owned else f"{why}; abort this cycle")
             return 0 if owned else 1
-        released = release_lock(repo, args.token, now, trusted)
-        print("released" if released else "not released: the lock is not ours any more")
+        released, why = release_lock(refs, args.token, now)
+        print(why)
         return 0 if released else 1
 
     if args.apply and args.label != LABEL_OPT_IN:
@@ -993,9 +1140,11 @@ def main(argv: list[str] | None = None) -> int:
             if entry["action"] == "skip":
                 applied[entry["number"]] = []
                 continue
-            if args.lock_token and not lock_owned(repo, args.lock_token, trusted):
-                applied[entry["number"]] = {"error": "cycle lock lost; not acting"}
-                break
+            if args.lock_token:
+                owned, why = renew_lock(GitHubRefs(repo), args.lock_token, datetime.now(UTC))
+                if not owned:
+                    applied[entry["number"]] = {"error": f"cycle lock {why}; not acting"}
+                    break
             try:
                 applied[entry["number"]] = apply_entry(repo, entry, now, trusted)
             except RuntimeError as error:  # one failing gh call must not abort the other PRs

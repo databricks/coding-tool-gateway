@@ -32,9 +32,9 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
 - Counters restart when a human removes `babysit:needs-human`: only events after the latest
   removal count (the one-time `ack` is kept).
 - Gate: only PRs with the `babysit` label are read at all. There is no repo-level kill switch;
-  to stop everything, pause or delete the Omnigent scheduled task. A cycle lock (a comment on
-  the daily summary issue, 60 minute TTL) additionally guards against overlapping cycles;
-  the schedule uses overlap `skip` too.
+  to stop everything, pause or delete the Omnigent scheduled task. The cycle lock (the git
+  ref `refs/pr-babysitter/lock`, 20 minute TTL renewed by heartbeats) is the only guard against
+  overlapping cycles: the Omnigent schedule runs with overlap `allow`, its only supported mode.
 - Caps: 3 review-fix rounds per PR, 2 ci-fix attempts per PR, 2 conflict fixes per PR, 3 fixes
   per cycle, 3 `/ug-review` and 2 `/integration-test` requests per head.
 - CI failures: a required check that also fails in main's newest completed run is escalated as
@@ -61,10 +61,15 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
 - `/integration-test` is posted as `/integration-test <head sha>`, so a later push cannot get
   a secret-bearing run on a commit the babysitter did not plan; the SHA is recorded in the
   state event.
-- The cycle lock is best effort (re-read after write, 60 minute TTL, unique token per cycle).
-  Release and each write-side step verify the token, so a cycle that outlives the TTL can
-  neither free nor act under another cycle's lock; overlap `skip` on the
-  schedule is the primary guard. A failing `gh` call during `--apply` is recorded under
+- The cycle lock is a compare-and-swap on a git ref. Its commit message holds the holder's
+  token, holder, acquire time, heartbeat and expiry. Taking, renewing and releasing it each
+  write a commit whose parent is the lock commit just read and move the ref without force, so
+  GitHub accepts only one of two writers that read the same lock (a create of an existing ref,
+  or a move that isn't a fast forward, gets HTTP 422). A lock expires 20 minutes after its last
+  renewal (under two 15 minute ticks); `lock verify` renews it once half the TTL is used, and
+  release frees it only while it carries the cycle's token, so it is safe on every exit path.
+  The namespace is outside `refs/heads` and `refs/tags`, so no branch ruleset or workflow applies.
+  `lock acquire`, `verify`, `release` and `status` each print the holder, age and expiry. A failing `gh` call during `--apply` is recorded under
   `applied` for that PR and does not abort the others.
 - Only a MEMBER or OWNER may trigger `/integration-test` (and `/ug-review` on PRs they do not
   own); `rohita5l` qualifies.
@@ -79,7 +84,7 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
 | permission_mode | full-access |
 | rrule | `FREQ=MINUTELY;INTERVAL=15` |
 | execution_target | `managed_sandbox` |
-| overlap | skip |
+| overlap | allow (the only mode Omnigent accepts; the cycle lock prevents overlap) |
 | cost cap | none |
 | prompt | `Read and follow factory/pr-babysitter/SKILL.md on databricks/unity-gateway` |
 
