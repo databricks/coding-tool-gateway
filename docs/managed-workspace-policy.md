@@ -5,6 +5,15 @@
 `/etc/unitygateway/managed-settings.json` on Linux/macOS or
 `%ProgramData%\UnityGateway\managed-settings.json` on Windows.
 
+When overrides are defined, a run without `--principal` or `--group` — including `ug configure
+--user`, `UG_SKIP_OS_SETTINGS=1`, an OS without machine policy, and non-`--mdm` `--global` — reads
+`GET /api/ai-gateway/v2/coding-agent-configs:resolveCodingAgentConfig`, which applies the overrides
+for the signed-in caller (`UserContext`) and falls back to the base listing on any resolution
+error. `--global --mdm` without either option skips the resolve and applies the base configuration,
+so a provisioning service principal never matches overrides meant for users. `ug configure --global
+--principal` and `--global --group` resolve them for another user or groups (`--principal` and
+`--group` require `--global`), and `overrides` are never written to this file.
+
 The file contains only:
 
 ```json
