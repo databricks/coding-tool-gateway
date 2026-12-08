@@ -171,3 +171,15 @@ function Get-CoworkResponseError {
     }
     return $null
 }
+
+function Save-CoworkPackageProbeEvidence {
+    param([string]$Line, [Collections.IDictionary]$Report, [string]$OutputPath)
+    if ($Line -notmatch 'Desktop package probe phase: (not-observed|query-packages|query-manifest|check-executable)(?:\s|$)') { return }
+    $Report.desktopPackageProbePhase = $Matches[1]
+    $Report.probeObservedAt = [DateTime]::UtcNow.ToString('o')
+    $Report.runId = $env:GITHUB_RUN_ID
+    $Report.runAttempt = $env:GITHUB_RUN_ATTEMPT
+    $Report.job = $env:GITHUB_JOB
+    $Report.commit = $env:GITHUB_SHA
+    $Report | ConvertTo-Json | Set-Content -LiteralPath $OutputPath
+}

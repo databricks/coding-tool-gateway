@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/diagnostics.ps1"
 if (-not $env:UCODE_TEST_WORKSPACE -or -not ($env:DATABRICKS_BEARER -or $env:DATABRICKS_BEARER_COMMAND)) {
     throw 'Existing CI workspace and a bearer or bearer command are required'
 }
@@ -47,16 +48,10 @@ $patArgs = @(if ($usePat) { '--use-pat' })
     --agents claude --user --disable-databricks-ai-tools --skip-validate --skip-upgrade @providerArgs @mcpArgs @patArgs |
     ForEach-Object {
         Write-Host $_
-        if ($_ -match 'Desktop package probe phase: (not-observed|query-packages|query-manifest|check-executable)\b') {
-            $report.desktopPackageProbePhase = $Matches[1]
-            $report.probeObservedAt = [DateTime]::UtcNow.ToString('o')
-            $report.runId = $env:GITHUB_RUN_ID
-            $report.runAttempt = $env:GITHUB_RUN_ATTEMPT
-            $report.job = $env:GITHUB_JOB
-            $report.commit = $env:GITHUB_SHA
-            $report | ConvertTo-Json |
-                Set-Content "$env:RUNNER_TEMP/cowork-inference/configuration.json"
-        }
+        try {
+            Save-CoworkPackageProbeEvidence -Line ([string]$_) -Report $report `
+                -OutputPath "$env:RUNNER_TEMP/cowork-inference/configuration.json"
+        } catch { Write-Warning "Package probe evidence capture failed: $($_.Exception.GetType().Name)" }
     }
 if ($LASTEXITCODE -ne 0) { throw 'UG configure failed' }
 $profilePath = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json'
