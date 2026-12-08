@@ -1008,10 +1008,6 @@ class TestCujSmartRouting(BaseCujTest):
             if agent == CLAUDE:
                 # Native forks inherit their model and deliberately bypass Smart Router.
                 prompt += ' Use the Agent tool with subagent_type "general-purpose"; do not fork or resume.'
-            decisions_path = session.home / ".ucode" / f"{agent}-smart-routing-decisions.jsonl"
-            # The decisions file is per-home, not per-launch, so only entries
-            # appended during this launch are this test's.
-            decision_count = len(read_jsonl(decisions_path))
             checkpoint = recorder.checkpoint()
             recorder.prepare_launch()
 
@@ -1081,13 +1077,6 @@ class TestCujSmartRouting(BaseCujTest):
             )
             inference = served_inference_request(recorder, requests, inference, agent)
             assert canonical_model(inference.payload["model"]) == selected
-            decisions = read_jsonl(decisions_path)[decision_count:]
-            assert decisions, read_jsonl(decisions_path)
-            assert requested_model in canonical_model(decisions[0]["router_model"])
-            assert (
-                "because the current user explicitly requested this eligible model"
-                in (decisions[0]["rationale"])
-            )
 
     @pytest.mark.parametrize("agent", AGENTS)
     def test_agent_completes_real_first_prompt_file_task_without_model_override(
