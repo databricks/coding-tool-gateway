@@ -27,10 +27,19 @@ from typer.testing import CliRunner
 
 import ucode.cli as cli_mod
 import ucode.databricks as db_mod
+import ucode.managed_config as managed_config_mod
 import ucode.managed_files as managed_files
 import ucode.metrics as metrics_mod
 import ucode.state as state_mod
-from tests.conftest import metric_observations
+from tests.conftest import (
+    CLAUDE_ONLY_CODING_AGENT_CONFIG,
+    CUSTOM_OAUTH_PROFILE,
+    custom_oauth_launch_state,
+    install_profile_token_cli,
+    install_reauth_recovery_cli,
+    loopback_json_server,
+    metric_observations,
+)
 from ucode import agents, tls
 from ucode.agents import copilot as copilot_agent
 from ucode.cli import app
@@ -39,7 +48,7 @@ from ucode.databricks import GatewayProbe
 from ucode.managed_config import ManagedConfigResult, normalize_managed_config
 from ucode.mcp import McpRevertResult
 from ucode.smart_routing import config as smart_routing_config
-from ucode.smart_routing import session_log
+from ucode.smart_routing import orchestrator, session_log
 from ucode.smart_routing.claude_hooks import ROUTE_VALIDATION_MOD_EVENT
 from ucode.state import save_state as real_save_state
 
@@ -691,6 +700,10 @@ def _launch_policy_patches(
             "ucode.cli.list_anthropic_model_catalog", return_value=picker_catalog
         ) as list_catalog,
         patch("ucode.cli.configure_tool", return_value=launch_state) as configure,
+        # The auto-configure path reconfigures through the agents' configure_single_tool,
+        # which the launch patch above does not cover; without this, copilot launch tests
+        # write the real ~/.copilot/ucode.env and race other xdist workers on it.
+        patch("ucode.cli.configure_single_tool", return_value=launch_state),
         patch("ucode.cli.launch_agent") as launch,
     ):
         yield {
@@ -1277,7 +1290,9 @@ class TestSubcommandRouting:
             monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
         managed = {"enabled_agents": {"claude": {"smart_routing_enabled": True}}}
         monkeypatch.setattr("ucode.cli.install_databricks_cli", lambda *a, **k: None)
-        monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (managed, False))
+        monkeypatch.setattr(
+            "ucode.cli.refresh_managed_config", lambda state, **kwargs: (managed, False)
+        )
         before = _routing_env()
         observed = []
         with _launch_policy_patches(managed) as calls:
@@ -1574,7 +1589,9 @@ class TestSubcommandRouting:
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ONLY_V0)
         managed = {"enabled_agents": {"claude": {"smart_routing_enabled": True}}}
         monkeypatch.setattr("ucode.cli.install_databricks_cli", lambda *a, **k: None)
-        monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (managed, False))
+        monkeypatch.setattr(
+            "ucode.cli.refresh_managed_config", lambda state, **kwargs: (managed, False)
+        )
         observed = []
 
         with _launch_policy_patches(managed) as calls:
@@ -1583,6 +1600,99 @@ class TestSubcommandRouting:
 
         assert result.exit_code == 0, result.output
         assert observed == [_version_routing_env(smart_routing_config.SUBAGENT_ONLY_V0, "claude")]
+
+    def test_bare_launch_policy_read_may_reauth(self, tmp_path, monkeypatch):
+        # Bare `ug` launches an unsaved policy read that may re-authenticate: the expired
+        # session signs in through `auth login --no-browser` and the read carries the fresh
+        # token over the wire.
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        log, signed_in = install_reauth_recovery_cli(monkeypatch, tmp_path)
+        with loopback_json_server(
+            monkeypatch, {"coding_agent_configs": [CLAUDE_ONLY_CODING_AGENT_CONFIG]}
+        ) as (workspace, requests):
+            monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **k: None)
+            monkeypatch.setattr(
+                cli_mod,
+                "_launch_workspace_state",
+                lambda _workspace: custom_oauth_launch_state(workspace, profile="expired-default"),
+            )
+            with patch("ucode.cli._launch_tool") as launch:
+                result = runner.invoke(app, [])
+
+        assert result.exit_code == 0, result.output
+        launch.assert_called_once()
+        assert signed_in.exists()
+        assert f"auth login --host {workspace} --profile {CUSTOM_OAUTH_PROFILE} --no-browser" in (
+            log.read_text().splitlines()
+        )
+        assert [authorization for _, authorization in requests] == ["Bearer reauthorized-token"]
+
+    def test_warm_custom_oauth_launch_makes_no_default_profile_fetch(self, tmp_path, monkeypatch):
+        """A warm custom-OAuth `ug claude` launch: every in-process token fetch authenticates
+        with the saved launch profile, so no caller falls back to the credential-less default."""
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
+        workspace = "https://ws.example.databricks.com"
+        # The profile a `--client-id` configure derives for this workspace and client.
+        custom = f"ug-oauth-{urlsplit(workspace).hostname}-isaac"
+        log = install_profile_token_cli(monkeypatch, tmp_path, custom)
+        real_save_state(
+            {
+                "workspace": workspace,
+                "available_tools": ["claude"],
+                "web_search_model": "system.ai.gpt-5",
+                "gateway_verified": {
+                    "at": time.time() - 60,
+                    "profile": None,
+                    "auth": "custom_oauth",
+                    "custom_oauth": {
+                        "client_id": "isaac",
+                        "scopes": ["all-apis", "offline_access"],
+                        "redirect_url": "http://localhost:8020",
+                        "profile": custom,
+                    },
+                    "version": cli_mod.ug_version(),
+                },
+                "custom_oauth": {
+                    "client_id": "isaac",
+                    "redirect_url": "http://localhost:8020",
+                    "scopes": ["offline_access", "all-apis"],
+                    "profile": custom,
+                },
+            }
+        )
+        # The policy a prior launch read and cached per user, so this one replays it offline.
+        managed_config_mod._save_user_cache(
+            workspace, CLAUDE_ONLY_CODING_AGENT_CONFIG, outcome="published"
+        )
+
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            # configure_tool registers the web-search MCP server through the `claude` CLI; a
+            # registration stub keeps the launch hermetic on runners without Claude Code.
+            patch("ucode.agents.claude.add_claude_mcp_server"),
+            patch("ucode.agents.claude.remove_claude_mcp_server", return_value=False),
+            patch("ucode.cli.launch_agent"),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "claude",
+                    "--client-id",
+                    "isaac",
+                    "--redirect-url",
+                    "http://localhost:8020",
+                    "--scopes",
+                    "offline_access,all-apis",
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        token_fetches = [
+            line for line in log.read_text().splitlines() if line.startswith("auth token")
+        ]
+        assert token_fetches, "the warm launch should still authenticate"
+        assert all(f"--profile {custom}" in line for line in token_fetches)
 
     @pytest.mark.parametrize("command", ["antigravity", "agy"])
     def test_antigravity_commands_launch_with_provider_and_model(self, command):
@@ -11318,7 +11428,7 @@ class TestInstalledMachineWorkspace:
             selected.append(workspace)
             state["workspace"] = workspace
 
-        def refresh(current):
+        def refresh(current, **kwargs):
             refreshed.append(current["workspace"])
             return managed, False
 
@@ -11372,12 +11482,15 @@ class TestFetchManagedConfig:
 
     def test_fetches_fresh_when_enabled(self, monkeypatch):
         monkeypatch.setattr(
-            "ucode.cli.refresh_managed_config", lambda state: ({"enabled_agents": {}}, False)
+            "ucode.cli.refresh_managed_config",
+            lambda state, **kwargs: ({"enabled_agents": {}}, False),
         )
         assert self._fetch({"workspace": "https://w"}) == ({"enabled_agents": {}}, False)
 
     def test_feature_disabled_returns_none_and_the_flag(self, monkeypatch):
-        monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (None, True))
+        monkeypatch.setattr(
+            "ucode.cli.refresh_managed_config", lambda state, **kwargs: (None, True)
+        )
         assert self._fetch({"workspace": "https://w"}) == (None, True)
 
 
@@ -11394,7 +11507,9 @@ class TestManagedConfigDecidesDiscoveryFromFreshRead:
         }
         fresh = {"enabled_agents": {"claude": {"model_config": {}}}}
         monkeypatch.setattr("ucode.cli.load_managed_state", lambda ws: stale_cache)
-        monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (fresh, False))
+        monkeypatch.setattr(
+            "ucode.cli.refresh_managed_config", lambda state, **kwargs: (fresh, False)
+        )
 
         state = dict(MINIMAL_STATE)
         with (
@@ -11433,9 +11548,13 @@ class TestBareUcode:
         monkeypatch.setattr("ucode.cli.load_state", lambda: {"workspace": "https://w"})
 
         if coding_agent_config_feature_disabled:
-            monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (None, True))
+            monkeypatch.setattr(
+                "ucode.cli.refresh_managed_config", lambda state, **kwargs: (None, True)
+            )
         else:
-            monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (managed, False))
+            monkeypatch.setattr(
+                "ucode.cli.refresh_managed_config", lambda state, **kwargs: (managed, False)
+            )
 
         monkeypatch.setattr("ucode.cli.load_managed_state", lambda ws: cached)
         monkeypatch.setattr(
@@ -11566,7 +11685,9 @@ class TestBareUcode:
             "default_agent": "claude",
             "enabled_agents": {"claude": {"model_config": {"default_model": "m"}}},
         }
-        monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (managed, False))
+        monkeypatch.setattr(
+            "ucode.cli.refresh_managed_config", lambda state, **kwargs: (managed, False)
+        )
         monkeypatch.setattr("ucode.cli._fetch_budget_recommendation", lambda state, m: None)
         monkeypatch.setattr("ucode.cli._print_managed_summary", lambda *a, **k: None)
         seen: dict = {}
@@ -11650,6 +11771,32 @@ class TestBudgetRecommendationAtLaunch:
         assert cfg.call_args.args[0] == "claude"
         assert cfg.call_args.args[2] == "system.ai.claude-opus-4-8"
         assert result.output.count("Could not check your budget") == warnings
+
+    def test_budget_check_fetches_with_the_launch_profile(self, tmp_path, monkeypatch):
+        # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
+        # profile, so the budget read must authenticate with it, never the default one.
+        log = install_profile_token_cli(monkeypatch, tmp_path, CUSTOM_OAUTH_PROFILE)
+        # The file's autouse stub keeps launches off real auth; this test drives the real fetch.
+        monkeypatch.setattr(cli_mod, "get_databricks_token", db_mod.get_databricks_token)
+        tokens = []
+
+        def recommendation(workspace, token):
+            tokens.append(token)
+            return {"agent": "claude"}, None
+
+        monkeypatch.setattr(cli_mod, "get_model_recommendation", recommendation)
+
+        result = cli_mod._fetch_budget_recommendation(
+            custom_oauth_launch_state(MINIMAL_STATE["workspace"]),
+            {"smart_defaults": {"tiers": [{"recommended_agent": "claude"}]}},
+        )
+
+        assert result == {"agent": "claude"}
+        assert tokens == ["custom-token"]
+        assert log.read_text().splitlines() == [
+            "auth token --host https://example.databricks.com "
+            f"--profile {CUSTOM_OAUTH_PROFILE} --output json"
+        ]
 
     def test_bare_launch_reuses_recommended_agent_and_model(self, monkeypatch):
         """The new checked flag must preserve an existing successful agent/model override."""
@@ -13303,6 +13450,33 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
         assert len(calls["catalog_calls"]) == 1
 
 
+def test_claude_launch_keeps_catalog_out_of_persisted_state():
+    with _launch_policy_patches(None) as calls:
+        catalog = db_mod.AnthropicModelCatalog(
+            model_ids=["catalog-model"],
+            model_id_to_display_name={},
+            raw_models=[
+                {"id": "catalog-model", "extra": "catalog-only", "sentinel": "test-secret"}
+            ],
+            request_identity="fixture-digest",
+        )
+        calls["list_catalog"].return_value = catalog
+
+        def launch(_tool, state, _args, *, options):
+            assert options.claude_gateway_catalog is catalog
+            real_save_state(state)
+            persisted = state_mod.STATE_PATH.read_text()
+            assert "test-secret" not in persisted
+            assert "catalog-only" not in persisted
+
+        calls["launch"].side_effect = launch
+        result = runner.invoke(app, ["claude"])
+
+    assert result.exit_code == 0, result.output
+    real_save_state(calls["state"])
+    assert state_mod.load_state()["workspace"] == calls["state"]["workspace"]
+
+
 class TestSpeculativePickerCatalogJoin:
     """The speculation's join drops the result unless the launch identity and the catalog
     scope it started with still match; None sends that caller to the serial fetch."""
@@ -13330,3 +13504,68 @@ class TestSpeculativePickerCatalogJoin:
         assert catalog_calls == [
             ("https://example.databricks.com", {"parent_schema": "main.default"})
         ]
+
+
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        ("route-subagent-mod", {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}),
+        (
+            "route-subagent",
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL,
+                }
+            },
+        ),
+    ],
+)
+def test_claude_hook_refuses_an_installed_skill_spawn_without_a_router_token(event, expected):
+    spawn = json.dumps(
+        {
+            "session_id": "s1",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+        }
+    )
+    with (
+        patch("ucode.cli._router_hook_token", return_value=None) as token,
+        patch("ucode.smart_routing.v2.smart_routing_enabled", return_value=True),
+        patch("ucode.smart_routing.orchestrator.enabled", return_value=True),
+        patch("ucode.smart_routing.orchestrator.installed_skill_active", return_value=True),
+    ):
+        result = runner.invoke(
+            app,
+            ["claude-router-hook", event, "--host", "https://example.com"],
+            input=spawn,
+        )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == expected
+    token.assert_not_called()
+
+
+def test_claude_hook_routes_when_the_orchestrator_is_off():
+    spawn = json.dumps(
+        {
+            "session_id": "s1",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+        }
+    )
+    with (
+        patch("ucode.cli._router_hook_token", return_value=None) as token,
+        patch("ucode.smart_routing.v2.smart_routing_enabled", return_value=True),
+        patch("ucode.smart_routing.orchestrator.enabled", return_value=False),
+        patch("ucode.smart_routing.orchestrator.installed_skill_active", return_value=True),
+    ):
+        result = runner.invoke(
+            app,
+            ["claude-router-hook", "route-subagent-mod", "--host", "https://example.com"],
+            input=spawn,
+        )
+    # No refusal: the hook goes on to the router, which here has no token to answer with.
+    assert result.exit_code == 0, result.output
+    assert result.output == ""
+    token.assert_called_once()

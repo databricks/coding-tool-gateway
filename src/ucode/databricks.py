@@ -6,6 +6,7 @@ from __future__ import annotations
 import configparser
 import contextvars
 import functools
+import hashlib
 import io
 import json
 import logging
@@ -146,6 +147,32 @@ class AnthropicModelCatalog:
     # (max_input_tokens, max_tokens) for the models the gateway reports limits for; it reports 0
     # for unknown ones.
     model_id_to_limits: dict[str, tuple[int, int]] = field(default_factory=dict)
+    raw_models: list[dict] | None = field(default=None, repr=False, compare=False)
+    request_identity: str | None = field(default=None, repr=False, compare=False)
+
+
+def _anthropic_request_identity(url: str, headers: dict[str, str]) -> str:
+    # The models metadata endpoint does not use the inference coding-agent-mode header.
+    request = urllib_request.Request(url, headers=headers)
+    normalized_headers = sorted(
+        (name.lower(), value)
+        for name, value in request.header_items()
+        if name.lower() != "x-databricks-use-coding-agent-mode"
+    )
+    identity = json.dumps((request.full_url, normalized_headers), separators=(",", ":")).encode(
+        "utf-8"
+    )
+    return hashlib.sha256(identity).hexdigest()
+
+
+def _anthropic_request_headers(url: str, token: str, headers: dict[str, str]) -> dict[str, str]:
+    return {
+        **ug_headers(),
+        **workspace_headers(url),
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+        **headers,
+    }
 
 
 class CodexMpsModelCatalogUnavailable(RuntimeError):
@@ -2401,6 +2428,28 @@ def fetch_databricks_token_untimed(
     )
 
 
+@metrics.timed(
+    metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS,
+    token_source="cli",
+    in_process_cache_hit=False,
+    continued_with_fallback=True,
+)
+def fetch_databricks_token_without_reauth(
+    workspace: str,
+    profile: str | None = None,
+) -> str:
+    """The best-effort token fetch: it never re-auths or opens a browser, and a credential
+    failure raises :class:`DatabricksLoginRequiredError` as a recovered error."""
+    return _fetch_databricks_token(
+        workspace,
+        profile,
+        force_refresh=False,
+        browser_login=False,
+        allow_reauth=False,
+        untimed=False,
+    )
+
+
 def _fetch_databricks_token(
     workspace: str,
     profile: str | None,
@@ -2467,7 +2516,8 @@ def get_databricks_token(
     :func:`fetch_databricks_token_untimed` instead, so a recovered speculation is not
     counted as a hard token-fetch failure and reports no duration observation of its
     own; the timed caller that reuses its token reports the fetch's duration as the
-    launch's cache miss. Only the untimed path skips the non-interactive re-auth."""
+    launch's cache miss. Only the untimed path and
+    :func:`fetch_databricks_token_without_reauth` skip the non-interactive re-auth."""
     return _fetch_databricks_token(
         workspace,
         profile,
@@ -4653,6 +4703,10 @@ def list_all_mcp_services(
     return sorted(names), None
 
 
+def _anthropic_models_url(workspace: str, params: dict[str, str] | None = None) -> str:
+    return f"{workspace_origin(workspace)}{ANTHROPIC_MODELS_PATH}?{urlencode(params or {'limit': '1000'})}"
+
+
 def _get_anthropic_models_json(
     workspace: str,
     token: str,
@@ -4663,30 +4717,44 @@ def _get_anthropic_models_json(
     params: dict[str, str] | None = None,
     timeout: float = 10,
     max_retries: int = _ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
-) -> tuple[dict | list | None, str | None]:
+) -> tuple[dict | list | None, str | None, str]:
     if provider is not None:
         headers = {**(headers or {}), MODEL_PROVIDER_SERVICE_HEADER: provider}
     elif parent_schema is not None:
         headers = {**(headers or {}), MODEL_SERVICE_PARENT_SCHEMA_HEADER: parent_schema}
-    url = f"{workspace_origin(workspace)}{ANTHROPIC_MODELS_PATH}?{urlencode(params or {'limit': '1000'})}"
-    return _http_get_json(
+    url = _anthropic_models_url(workspace, params)
+    headers = _anthropic_request_headers(url, token, headers or {})
+    identity = _anthropic_request_identity(url, headers)
+    payload, reason = _http_get_json(
         url,
         token,
         max_retries=max_retries,
+        headers=headers,
         **({"timeout": timeout} if timeout != 10 else {}),
-        **({"headers": headers} if headers is not None else {}),
     )
+    return payload, reason, identity
 
 
 @metrics.timed(
     metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS,
     reason_result=True,
     continued_with_fallback=True,
+    cache_hit=False,
 )
 def fetch_anthropic_gateway_models(
-    workspace: str, token: str, *, headers: dict[str, str]
+    workspace: str,
+    token: str,
+    *,
+    headers: dict[str, str],
+    catalog: AnthropicModelCatalog | None = None,
 ) -> tuple[list[dict] | None, str | None]:
     """Fetch every page without holding launch beyond the refresh deadline."""
+    if catalog is not None and catalog.raw_models is not None:
+        url = _anthropic_models_url(workspace)
+        request_headers = _anthropic_request_headers(url, token, headers)
+        if catalog.request_identity == _anthropic_request_identity(url, request_headers):
+            metrics.annotate(cache_hit=True)
+            return catalog.raw_models, None
     deadline = time.monotonic() + 2.0
     result: Future[tuple[list[dict] | None, str | None]] = Future()
 
@@ -4707,6 +4775,14 @@ def fetch_anthropic_gateway_models(
         return None, "Claude gateway model catalog refresh deadline exceeded"
 
 
+def _valid_anthropic_models(models: list) -> list[dict]:
+    return [
+        model
+        for model in models
+        if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
+    ]
+
+
 def _fetch_anthropic_gateway_models(
     workspace: str, token: str, headers: dict[str, str], deadline: float
 ) -> tuple[list[dict] | None, str | None]:
@@ -4717,7 +4793,7 @@ def _fetch_anthropic_gateway_models(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return None, "Claude gateway model catalog refresh deadline exceeded"
-        payload, reason = _get_anthropic_models_json(
+        payload, reason, _ = _get_anthropic_models_json(
             workspace, token, headers=headers, params=params, timeout=remaining, max_retries=0
         )
         if payload is None:
@@ -4726,12 +4802,7 @@ def _fetch_anthropic_gateway_models(
         page = data.get("data")
         if not isinstance(page, list):
             return None, "AI Gateway returned an invalid Anthropic model catalog"
-        # Skip malformed entries, as list_anthropic_model_catalog does.
-        models.extend(
-            model
-            for model in page
-            if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
-        )
+        models.extend(_valid_anthropic_models(page))
         if not data.get("has_more"):
             return (models, None) if models else (None, "AI Gateway returned no Anthropic models")
         cursor = data.get("last_id")
@@ -4769,7 +4840,7 @@ def list_anthropic_model_catalog(
     provider: str | None = None,
 ) -> AnthropicModelCatalog:
     """Return advertised Anthropic model ids and their optional display metadata."""
-    payload, reason = _get_anthropic_models_json(
+    payload, reason, identity = _get_anthropic_models_json(
         workspace,
         token,
         parent_schema=parent_schema,
@@ -4779,7 +4850,13 @@ def list_anthropic_model_catalog(
         return AnthropicModelCatalog(model_ids=[], model_id_to_display_name={}, error_msg=reason)
 
     data = cast(dict, payload) if isinstance(payload, dict) else {}
-    return anthropic_model_catalog_from_models(data.get("data", []))
+    page = data.get("data", [])
+    catalog = anthropic_model_catalog_from_models(page)
+    if isinstance(page, list) and not data.get("has_more"):
+        models = _valid_anthropic_models(page)
+        if models:
+            return replace(catalog, raw_models=models, request_identity=identity)
+    return catalog
 
 
 def anthropic_model_catalog_from_models(models: list) -> AnthropicModelCatalog:
@@ -4826,7 +4903,7 @@ def discover_claude_models(workspace: str, token: str) -> tuple[dict[str, str], 
     describes why the dict is empty (HTTP error, network error, or no models
     matching the expected naming convention).
     """
-    payload, reason = _get_anthropic_models_json(workspace, token)
+    payload, reason, _ = _get_anthropic_models_json(workspace, token)
     if payload is None:
         return {}, reason
 

@@ -220,6 +220,7 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
     ENABLE_SMART_ROUTING_SAVINGS: await readSavingsFlag($),
     ENABLE_SMART_ROUTER_AUTO_MODE: await $.env.get('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI'),
+    ROUTER_POLICIES_VERSION: await $.env.get('ROUTER_POLICIES_VERSION'),
   };
 }
 
@@ -236,6 +237,7 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
         'ENABLE_SMART_ROUTING_SAVINGS',
         'ENABLE_SMART_ROUTER_AUTO_MODE',
         'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI',
+        'ROUTER_POLICIES_VERSION',
       ]) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
       }
@@ -281,10 +283,27 @@ async function refreshRoutingLogsPane($: EngineInterface, options: PluginOptions
   if (note) $.ui.log(note, { to: 'debug' });
 }
 
+// The routing hooks record an installed skill at the path the launch passes in, since the mod
+// cannot read the transcript. Read on every check, not cached: the hooks can reset the record.
+async function installedSkillActive($: EngineInterface, options: PluginOptions): Promise<boolean> {
+  const recordPath = options.installedSkillRecord as string | undefined;
+  if (!recordPath) return false;
+  try {
+    const sessionId = await $.session.id();
+    const record = JSON.parse(await $.fs.read(recordPath));
+    // A record from another session (after /clear or a resume) installs nothing here.
+    return record?.installed === true && record?.session_id === sessionId;
+  } catch {
+    return false;
+  }
+}
+
 async function readOrchestratorState($: EngineInterface, options: PluginOptions, snapshot?: Environment): Promise<boolean> {
   if (!options.orchestratorInstructions) return false;
   const current = snapshot ?? await readSessionEnvironment($);
-  return isRoutingEnabled(current) && current.ENABLE_SMART_ROUTER_ORCHESTRATOR === '1';
+  // An installed skill supersedes the orchestrator workflow, so its advice steps aside.
+  return isRoutingEnabled(current) && current.ENABLE_SMART_ROUTER_ORCHESTRATOR === '1'
+    && !await installedSkillActive($, options);
 }
 
 async function writeEnvironment($: EngineInterface, env: Environment): Promise<void> {
@@ -296,6 +315,7 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
   try { await $.env.set('ENABLE_SMART_ROUTING_SAVINGS', env.ENABLE_SMART_ROUTING_SAVINGS); } catch {}
   await $.env.set('ENABLE_SMART_ROUTER_AUTO_MODE', env.ENABLE_SMART_ROUTER_AUTO_MODE);
   await $.env.set('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI', env.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI);
+  await $.env.set('ROUTER_POLICIES_VERSION', env.ROUTER_POLICIES_VERSION);
   // `CLAUDE_CODE_EXTRA_BODY` is never written here: the guard denies that variable to the user
   // tier, and ug's managed recipe mod owns it at the policy tier instead.
 }
@@ -340,6 +360,8 @@ async function setRouting(
     ENABLE_SMART_ROUTING_SAVINGS: enabled ? original('ENABLE_SMART_ROUTING_SAVINGS') : '0',
     ENABLE_SMART_ROUTER_AUTO_MODE: original('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: enabled ? original('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI') : '0',
+    // The preset-scoped policy version is preserved across toggles, never cleared.
+    ROUTER_POLICIES_VERSION: original('ROUTER_POLICIES_VERSION'),
   };
   try {
     await writeEnvironment($, environment);
@@ -1385,7 +1407,7 @@ export function register(on: On, options: PluginOptions): void {
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
     if (auto && !e.agentId) routingSync.turnActive = false;
-    endSubagentRoutingTurn(e.isAborted);
+    endSubagentRoutingTurn(e.isAborted, e.agentId);
     if (endStatusBandTurn()) $.ui.invalidate('ui.render');
     const result = await next(e);
     if (auto && !e.agentId && modelRequest && !manualOffRequest && !autoSave && !switchingAuto) {

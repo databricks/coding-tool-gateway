@@ -22,6 +22,7 @@ from tests.e2e_cuj.helpers.constants import (
     INFERENCE_PATHS,
     CodingAgent,
 )
+from tests.e2e_cuj.helpers.desktop import PERSONAL_DESKTOP_FILES, enable_claude_desktop
 from tests.e2e_cuj.helpers.evidence import (
     assert_inference_evidence,
     assert_models,
@@ -75,6 +76,36 @@ def test_redact_scrubs_bearers_replaced_by_a_refresh_or_phase_switch(tmp_path):
     session.install_bearer("phase-b-token")
     redacted = session.redact("first-token second-token phase-b-token")
     assert redacted == "<redacted> <redacted> <redacted>"
+
+
+def test_desktop_setup_can_repeat_in_a_shared_cuj_home(tmp_path):
+    session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "token")
+    workspace = "https://workspace.example.com"
+    config_library = enable_claude_desktop(session, workspace)
+    unrelated = config_library / "other-profile.json"
+    unrelated.write_bytes(b'{"userSetting":"keep"}')
+
+    assert enable_claude_desktop(session, workspace) == config_library
+
+    assert unrelated.read_bytes() == b'{"userSetting":"keep"}'
+    for name, contents in PERSONAL_DESKTOP_FILES.items():
+        assert (config_library / name).read_bytes() == contents
+    assert Path(session.env["DATABRICKS_CONFIG_FILE"]).read_text() == (
+        f"[cuj-managed]\nhost = {workspace}\nauth_type = databricks-cli\n"
+    )
+
+
+@pytest.mark.parametrize("conflict", ["Claude-3p", "Claude-3p/configLibrary"])
+def test_desktop_setup_rejects_a_file_where_a_directory_is_needed(tmp_path, conflict):
+    session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "token")
+    path = Path(session.env["XDG_CONFIG_HOME"]) / conflict
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"keep")
+
+    with pytest.raises(FileExistsError):
+        enable_claude_desktop(session, "https://workspace.example.com")
+
+    assert path.read_bytes() == b"keep"
 
 
 def _leak_fixture(tmp_path, monkeypatch, leaked_names):
@@ -135,7 +166,13 @@ def _fake_ug(tmp_path, body):
 @requires_pty
 @pytest.mark.parametrize(
     ("version", "review_hooks"),
-    [("0.154.0", False), ("0.165.0", False), ("0.165.0", True)],
+    [
+        ("0.154.0", False),
+        ("0.165.0", False),
+        ("0.165.0", True),
+        ("0.174.0", False),
+        ("0.174.0", True),
+    ],
 )
 def test_codex_boot_waits_for_session_after_startup_draft(tmp_path, version, review_hooks):
     """Replay startup screens offline; the draft can precede native hook review."""
@@ -146,6 +183,8 @@ def test_codex_boot_waits_for_session_after_startup_draft(tmp_path, version, rev
         draft = draft.replace(str(cwd), "loading")
     status = f"  GPT-6-Sol default · {cwd}"
     ready = header + f"\n\n› Ask Codex to do anything\n\n{status}\n  ? for shortcuts"
+    if version == "0.174.0":
+        ready = ready.replace(f"\n\n{status}", f"\n───\n\n===\n{status}")
     review = (
         "  Hooks need review\n  2 hooks are new or changed.\n"
         "  Hooks can run outside the sandbox after you trust them.\n\n"
@@ -153,6 +192,8 @@ def test_codex_boot_waits_for_session_after_startup_draft(tmp_path, version, rev
         "  3. Continue without trusting (hooks won't run)\n\n"
         "  enter confirm · esc skip"
     )
+    if version == "0.174.0":
+        review = ready + "\n\n" + review
     selected = review.replace("› 1.", "  1.").replace("  2.", "› 2.")
     session = _fake_ug(
         tmp_path,
@@ -1319,3 +1360,57 @@ def test_codex_exec_final_answer_is_empty_without_a_completed_turn():
         {"type": "turn.failed", "error": {"message": "boom"}},
     )
     assert codex_exec_final_answer(stdout) == ""
+
+
+@pytest.mark.parametrize("title_first", [True, False])
+def test_cuj2_marker_request_ignores_title_generation(title_first):
+    from tests.integration.utils.request_recorder import RecordedRequest, RecordedResponse
+
+    marker = "CUJ2-CLAUDE-ROUTER-e11989dde085"
+    prompt = cuj2._agent_prompt(marker)
+    title = {
+        "model": "claude-haiku-5-5",
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            f"<session>\n{prompt}\n</session>\n\n"
+                            "Write the title in the predominant language of the session — a stray word or "
+                            "code token in another language doesn't change it, and neither does the English "
+                            "of these instructions."
+                        ),
+                    }
+                ],
+            }
+        ],
+        "output_config": {
+            "effort": "high",
+            "format": {
+                "type": "json_schema",
+                "schema": {
+                    "type": "object",
+                    "properties": {"title": {"type": "string"}},
+                    "required": ["title"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+    }
+    primary = {
+        "model": "claude-sonnet-5-5[1m]",
+        "tools": [{"name": "read_file"}],
+        "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}]}],
+    }
+    requests = [
+        RecordedRequest(i, "POST", INFERENCE_PATHS[CLAUDE], {}, json.dumps(payload).encode())
+        for i, payload in enumerate([title, primary] if title_first else [primary, title], 1)
+    ]
+    recorder = SimpleNamespace(
+        requests_after=lambda checkpoint: requests,
+        response_for=lambda request, timeout: RecordedResponse(200, {}, b"response"),
+    )
+    request = cuj2._served_marker_request(recorder, 0, CLAUDE, marker)
+    assert request.payload["model"] == "claude-sonnet-5-5[1m]"

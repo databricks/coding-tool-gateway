@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager, nullcontext, redirect_stdout
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from importlib import metadata
 from pathlib import Path
@@ -81,6 +81,7 @@ from ucode.custom_oauth import (
     CUSTOM_OAUTH_CLI_ENV_VAR,
     custom_oauth_cli_enabled,
     ensure_custom_oauth_cli_token,
+    state_cli_profile,
 )
 from ucode.databricks import (
     SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION,
@@ -1004,7 +1005,7 @@ def configure_shared_state(
             state["gemini_models"] = gemini_models
         if want_codex:
             state["codex_models"] = codex_models
-        if want_claude and want_codex:
+        if want_claude:
             web_search_model = claude_agent.select_web_search_model(codex_models)
             if web_search_model:
                 state["web_search_model"] = web_search_model
@@ -1299,7 +1300,7 @@ def _expand_managed_model_sources(
         managed,
         tool,
         state["workspace"],
-        lambda: get_databricks_token(state["workspace"], _get_catalog_profile(state)),
+        lambda: get_databricks_token(state["workspace"], state_cli_profile(state)),
         fallbacks=fallbacks,
     )
 
@@ -1493,7 +1494,7 @@ def _maybe_select_provider_service(tool: str, state: dict) -> dict:
     # Probe first so we only offer the picker when it's actually usable. The
     # interactive path always reaches here, so explain any fallback rather than
     # silently dropping back to Databricks.
-    token = get_databricks_token(state["workspace"], state.get("profile"))
+    token = get_databricks_token(state["workspace"], state_cli_profile(state))
     with spinner("Checking for model provider services..."):
         choices, reason = tool_provider_service_choices(tool, state["workspace"], token)
     offers_location = tool in MODEL_LOCATION_TOOLS
@@ -2523,7 +2524,7 @@ def agents_add(
         workspace = state.get("workspace")
         if not workspace:
             raise RuntimeError("No workspace configured. Run `ug configure` first.")
-        managed, _ = _fetch_managed_config(state)
+        managed, _ = _fetch_managed_config(state, allow_reauth=True)
         management = _agent_management(managed, state, tool)
         if management is AgentManagement.ADMIN:
             print_note(
@@ -2559,7 +2560,7 @@ def agents_remove(
         state = load_state()
         if not state.get("workspace"):
             raise RuntimeError("No workspace configured. Run `ug configure` first.")
-        managed, _ = _fetch_managed_config(state)
+        managed, _ = _fetch_managed_config(state, allow_reauth=True)
         management = _agent_management(managed, state, tool)
         if management is AgentManagement.ADMIN:
             raise RuntimeError(
@@ -2590,7 +2591,7 @@ def agents_list_cmd() -> None:
         state = load_state()
         if not state.get("workspace"):
             raise RuntimeError("No workspace configured. Run `ug configure` first.")
-        managed, _ = _fetch_managed_config(state)
+        managed, _ = _fetch_managed_config(state, allow_reauth=True)
 
         print_section("Agents")
         print_kv("Workspace", state["workspace"])
@@ -3905,7 +3906,13 @@ def smart_router_logs_cmd(
                         if r.get("type") == session_log.DECISION_TYPE
                     ],
                     "route_validations": [
-                        {key: value for key, value in r.items() if key != "validation_diagnostics"}
+                        session_log.with_display_names(
+                            {
+                                key: value
+                                for key, value in r.items()
+                                if key != "validation_diagnostics"
+                            }
+                        )
                         for r in records
                         if r.get("type") == session_log.ROUTE_VALIDATION_TYPE
                     ],
@@ -3917,7 +3924,9 @@ def smart_router_logs_cmd(
     record = next((r for r in records if r.get("decision_id") == decision), None)
     if record is None:
         raise fail("decision not found")
-    sys.stdout.write(json.dumps({"v": 1, "decision": record}) + "\n")
+    sys.stdout.write(
+        json.dumps({"v": 1, "decision": session_log.with_display_names(record)}) + "\n"
+    )
 
 
 @app.command("claude-router-hook", hidden=True)
@@ -4001,6 +4010,13 @@ def claude_router_hook_cmd(
         # routing already injected the selected model, so emit nothing.
         return
     if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
+        return
+    # A refusal needs no router token, so it holds even when the token cannot be fetched.
+    refusal = smart_routing_v2.installed_skill_refusal(
+        payload, hook_output=event == "route-subagent"
+    )
+    if refusal is not None:
+        sys.stdout.write(json.dumps(refusal))
         return
     token = _router_hook_token(host, profile, use_pat)
     if not token:
@@ -4432,14 +4448,16 @@ def _reject_managed_launch_source_options(
         )
 
 
-def _fetch_managed_config(state: dict) -> ManagedConfigResult:
+def _fetch_managed_config(state: dict, *, allow_reauth: bool = False) -> ManagedConfigResult:
     """The workspace's managed config for this launch, plus whether the feature is disabled.
 
     ``ManagedConfigResult(None, True)`` when the workspace has the feature disabled server-side;
     ``ManagedConfigResult(None, False)`` when the feature is on but no config is published.
+    Commands that decide what the workspace governs (``ug agents``) pass ``allow_reauth=True`` so
+    an expired session recovers instead of looking like a workspace without a policy.
     """
     with spinner("Loading..."):
-        return refresh_managed_config(state)
+        return refresh_managed_config(state, allow_reauth=allow_reauth)
 
 
 def _note_recommended_agent(recommendation: dict | None, tool: str) -> None:
@@ -4477,7 +4495,7 @@ def _fetch_budget_recommendation(state: dict, managed: dict | None) -> dict | No
         try:
             recommendation, reason = get_model_recommendation(
                 state["workspace"],
-                get_databricks_token(state["workspace"], state.get("profile")),
+                get_databricks_token(state["workspace"], state_cli_profile(state)),
             )
         except (RuntimeError, OSError) as exc:
             # A token that lapsed since the config refresh — or a Databricks CLI that isn't
@@ -4704,21 +4722,6 @@ def _skip_model_discovery(
         or managed_supplies_models(managed, tool)
         or family_defaults is not None
     )
-
-
-def _get_catalog_profile(state: dict) -> str | None:
-    """The Databricks CLI profile used to fetch the Claude model catalog.
-
-    Custom OAuth CLI setup (e.g. Isaac) authenticates a separate CLI profile and saves it in
-    ``state["custom_oauth"]["profile"]``. Use that profile when it exists; otherwise use the
-    workspace profile.
-    """
-    custom_oauth_config = state.get("custom_oauth")
-    if isinstance(custom_oauth_config, dict):
-        custom_profile = custom_oauth_config.get("profile")
-        if custom_profile:
-            return custom_profile
-    return state.get("profile")
 
 
 @dataclass
@@ -5042,6 +5045,7 @@ def _launch_tool(
         # `configure_shared_state` runs. A launch shape whose routing wouldn't read the catalog
         # abandons the request on its daemon thread.
         picker_catalog_speculation: _SpeculativePickerCatalog | None = None
+        launch_catalog: AnthropicModelCatalog | None = None
         launch_only_auto_picker = (
             tool == AGENT_CLAUDE
             and smart_routing_config.auto_mode_enabled()
@@ -5085,7 +5089,7 @@ def _launch_tool(
             picker_catalog_scope = {}
         if unmanaged_picker_catalog or scoped_picker_catalog:
             picker_catalog_speculation = _SpeculativePickerCatalog.start(
-                state, _get_catalog_profile(state), **picker_catalog_scope
+                state, state_cli_profile(state), **picker_catalog_scope
             )
 
         state = configure_shared_state(
@@ -5154,7 +5158,7 @@ def _launch_tool(
         # lookup via resolve_gemini_provider_model (below), and uses no family model map.
         provider_models = None
         picker_catalog = None
-        catalog_profile = _get_catalog_profile(state)
+        catalog_profile = state_cli_profile(state)
         relayed = False
         coding_agent_config_defaults = (
             managed_claude_family_models(managed) or {}
@@ -5238,8 +5242,12 @@ def _launch_tool(
         )
         if should_fetch_claude_picker_catalog:
             picker_catalog = _picker_catalog(
-                picker_catalog_speculation, state, catalog_profile, picker_catalog_scope
+                picker_catalog_speculation,
+                state,
+                catalog_profile,
+                picker_catalog_scope,
             )
+            launch_catalog = picker_catalog
             error = picker_catalog.error_msg
             if error:
                 if provider:
@@ -5347,8 +5355,12 @@ def _launch_tool(
         # launch_only_auto_picker was settled above, where the speculative catalog started.
         if unmanaged_picker_catalog:
             discovered = _picker_catalog(
-                picker_catalog_speculation, state, catalog_profile, picker_catalog_scope
+                picker_catalog_speculation,
+                state,
+                catalog_profile,
+                picker_catalog_scope,
             )
+            launch_catalog = discovered
             if discovered.model_ids:
                 picker_catalog = claude_agent.default_model_picker_catalog(
                     state.get("claude_models") or {},
@@ -5483,6 +5495,8 @@ def _launch_tool(
             # session_model is set for claude only.
             launch_model=managed_model if tool == "copilot" else session_model,
         )
+        if tool == AGENT_CLAUDE:
+            launch_options = replace(launch_options, claude_gateway_catalog=launch_catalog)
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
             launch_agent(tool, state, ctx.args, options=launch_options)
@@ -5661,7 +5675,9 @@ def _launch_managed_default(
         managed = load_managed_state(state_workspace_key(state))
     else:
         with spinner("Loading..."):
-            managed, coding_agent_config_feature_disabled = refresh_managed_config(state)
+            managed, coding_agent_config_feature_disabled = refresh_managed_config(
+                state, allow_reauth=True
+            )
     if coding_agent_config_feature_disabled:
         print_note(
             "Run `ug configure` to set up your coding agents, then launch one with "

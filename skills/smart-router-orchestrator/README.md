@@ -43,6 +43,13 @@ Explicit user requests for subagents still use native harness behavior while rou
 is off, without the Smart Router Orchestrator workflow.
 User instructions take precedence, and easy tasks remain in the root.
 
+When a Claude session invokes an installed skill (a user, project or plugin skill; built-in
+skills and UG's own skills do not count), the prompt and compaction hook replaces this
+workflow with one line deferring to that skill, and spawns of `ug-smart-router:<role>`
+agents are denied by the routing hook, in both the native mod and the PreToolUse path. The
+Agent tool description drops the orchestrator advice too. The hook reads only the transcript
+bytes appended since its last call, so long sessions stay within the hook timeout.
+
 Claude loads the bundled roles as `ug-smart-router:<role>` in its temporary
 routing plugin. Claude omits model overrides; its bundled roles default to Sonnet.
 Codex requests Luna without a reasoning effort override. The routing hook can
@@ -66,11 +73,17 @@ must belong directly to this session and have completed its latest revision succ
 A `SendMessage` resume invalidates its previous answer. Background answers must match
 their completion notification. Invalid selections fail with a nonzero exit status.
 
-The launcher buffers native stream-json output until exit, then renders the requested
-text, JSON or stream-json format. It rewrites the final root text and result, retaining
-usage, costs, stderr and exit status. Partial events stay raw. The result's
-`ug_answer_delivery` field and session-local `claude-answer-delivery-receipts.json`
-record selection receipts with hashes, without answer bodies.
+The launcher relays native stream-json output as it arrives. It holds back the latest root
+text message and the result. A root message without a directive is released once later
+output shows it is not the final answer. A root message with a directive is a barrier: every
+later event is held until a newer root text message supersedes it or the session ends, since
+only the last root text can be rewritten. When delivery later rejects the selection, a root
+message already emitted is emitted again with the rejection text and a `ug_answer_delivery`
+field marked `"replaces": true`. Text and JSON output are rendered after the
+session exits. The final root text and result are rewritten, retaining usage, costs, stderr
+and exit status. Partial events stay raw. The result's `ug_answer_delivery` field and session-local
+`claude-answer-delivery-receipts.json` record selection receipts with hashes, without answer
+bodies.
 
 `--input-format stream-json` bypasses delivery and first-prompt routing so native control
 responses and multi-turn input remain live. Interactive Claude and Codex also retain
