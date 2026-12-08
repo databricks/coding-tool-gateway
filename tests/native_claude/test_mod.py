@@ -596,10 +596,12 @@ def test_savings_tracking_obeys_cli_session_controls(native_binary, tmp_path):
                 )
                 assert result.returncode == 0, result.stderr
                 saved_controls = json.loads(controls.read_text())
+                # The toggle writes only the listed routing vars: savings stays a
+                # separate axis the mod's own read gates on routing being on.
                 if action == "disable":
-                    assert saved_controls["ENABLE_SMART_ROUTING_SAVINGS"] == "0"
+                    assert saved_controls == routing_toggle_values(False, agent="claude")
                 else:
-                    assert saved_controls == {}
+                    assert saved_controls == routing_toggle_values(True, env=env, agent="claude")
                 assert session.send("Reply with done again.")["result"] == "done"
             recorded = _recorded_usage(Path(options["savings_usage_dir"]), 1, output_tokens=16)
         assert len(requests) == 3
