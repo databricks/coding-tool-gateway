@@ -8,6 +8,7 @@ import re
 import subprocess
 import threading
 import urllib.error
+import urllib.parse
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -3904,6 +3905,18 @@ class TestResolveManagedMcpServers:
     def _no_real_token_lookup(self, monkeypatch):
         monkeypatch.setattr(mcp, "get_databricks_token", lambda *a, **k: "tok")
 
+    @staticmethod
+    def _capture_listing_views(monkeypatch, responses):
+        views = []
+
+        def fake_get(url, token, timeout=30):
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            views.append(query["view"][0])
+            return responses[len(views) - 1]
+
+        monkeypatch.setattr(databricks, "_http_get_json", fake_get)
+        return views
+
     def test_location_registers_the_whole_schema(self, monkeypatch):
         captured: dict = {}
 
@@ -3921,22 +3934,32 @@ class TestResolveManagedMcpServers:
         assert captured["original"] == []
         assert [s["name"] for s in out] == ["system-ai-a"]
 
-    @pytest.mark.parametrize("strict_listing", [False, True])
     def test_full_metadata_failure_retries_basic_without_leaking_partial_metadata(
-        self, monkeypatch, strict_listing
+        self, monkeypatch
     ):
-        calls = []
-
-        def fake_list(ws, token, parent, **kwargs):
-            calls.append(kwargs)
-            if kwargs.get("view") == "FULL":
-                kwargs["metadata"]["system.ai.github"] = {
-                    "source_connection_securable_kind": "CONNECTION_HTTP_OAUTH_U2M_MAPPING"
-                }
-                return ["system.ai.github"], "HTTP 500 Server Error"
-            return ["system.ai.github"], None
-
-        monkeypatch.setattr(mcp, "list_mcp_services", fake_list)
+        views = self._capture_listing_views(
+            monkeypatch,
+            [
+                (
+                    {
+                        "mcp_services": [
+                            {
+                                "name": "mcp-services/system.ai.github",
+                                "config": {
+                                    "source_connection": {
+                                        "securable_kind": "CONNECTION_HTTP_OAUTH_U2M_MAPPING"
+                                    }
+                                },
+                            }
+                        ],
+                        "next_page_token": "next",
+                    },
+                    None,
+                ),
+                (None, "HTTP 500 Server Error"),
+                ({"mcp_services": [{"name": "mcp-services/system.ai.github"}]}, None),
+            ],
+        )
         metadata = {}
         servers = mcp._resolve_location_mcp_servers(
             WS,
@@ -3945,14 +3968,19 @@ class TestResolveManagedMcpServers:
             "system.ai",
             [],
             token="token",
-            strict_listing=strict_listing,
             connection_metadata=metadata,
         )
 
-        assert calls[0]["view"] == "FULL" and calls[0]["strict"] is True
-        assert calls[1] == {"strict": strict_listing}
+        assert views == ["FULL", "FULL", "BASIC"]
         assert metadata == {}
-        assert set(servers[0]) == {"name", "url", "auth", "clients"}
+        assert servers == [
+            {
+                "name": "system-ai-github",
+                "url": mcp.build_mcp_service_url(WS, "system.ai.github"),
+                "auth": "proxy",
+                "clients": ["claude"],
+            }
+        ]
 
     @pytest.mark.parametrize(
         ("basic_reason", "error_type", "message"),
@@ -3969,14 +3997,9 @@ class TestResolveManagedMcpServers:
     def test_basic_fallback_preserves_listing_error_outcomes(
         self, monkeypatch, basic_reason, error_type, message
     ):
-        calls = []
-
-        def fake_list(ws, token, parent, **kwargs):
-            calls.append(kwargs)
-            reason = "HTTP 502 Server Error" if kwargs.get("view") == "FULL" else basic_reason
-            return [], reason
-
-        monkeypatch.setattr(mcp, "list_mcp_services", fake_list)
+        views = self._capture_listing_views(
+            monkeypatch, [(None, "HTTP 502 Server Error"), (None, basic_reason)]
+        )
         with pytest.raises(error_type, match=message):
             mcp._resolve_location_mcp_servers(
                 WS,
@@ -3988,19 +4011,26 @@ class TestResolveManagedMcpServers:
                 connection_metadata={},
             )
 
-        assert calls[0]["view"] == "FULL" and calls[0]["strict"] is True
-        assert calls[1] == {"strict": False}
+        assert views == ["FULL", "BASIC"]
 
     def test_full_metadata_is_invocation_local_and_legacy_location_stays_basic(self, monkeypatch):
-        full_metadata = {"system.ai.github": {"source_connection_securable_kind": "KIND"}}
-        calls = []
-
-        def fake_list(ws, token, parent, **kwargs):
-            calls.append(kwargs)
-            kwargs["metadata"].update(full_metadata)
-            return ["system.ai.github"], None
-
-        monkeypatch.setattr(mcp, "list_mcp_services", fake_list)
+        views = self._capture_listing_views(
+            monkeypatch,
+            [
+                (
+                    {
+                        "mcp_services": [
+                            {
+                                "name": "mcp-services/system.ai.github",
+                                "config": {"source_connection": {"securable_kind": "KIND"}},
+                            }
+                        ]
+                    },
+                    None,
+                ),
+                ({"mcp_services": [{"name": "mcp-services/system.ai.github"}]}, None),
+            ],
+        )
         metadata = {}
         servers = mcp._resolve_location_mcp_servers(
             WS,
@@ -4011,20 +4041,23 @@ class TestResolveManagedMcpServers:
             token="token",
             connection_metadata=metadata,
         )
-        assert calls[0]["view"] == "FULL"
-        assert calls[0]["strict"] is True
-        assert "metadata" in calls[0]
-        assert metadata == full_metadata
-        assert set(servers[0]) == {"name", "url", "auth", "clients"}
+        assert metadata["system.ai.github"]["source_connection_securable_kind"] == "KIND"
+        assert servers == [
+            {
+                "name": "system-ai-github",
+                "url": mcp.build_mcp_service_url(WS, "system.ai.github"),
+                "auth": "proxy",
+                "clients": ["claude"],
+            }
+        ]
 
-        calls.clear()
-        monkeypatch.setattr(
-            mcp,
-            "list_mcp_services",
-            lambda *args, **kwargs: (calls.append(kwargs) or ["system.ai.github"], None),
+        legacy_servers = mcp._resolve_location_mcp_servers(
+            WS, None, ["claude"], "system.ai", [], token="token"
         )
-        mcp._resolve_location_mcp_servers(WS, None, ["claude"], "system.ai", [], token="token")
-        assert calls == [{"parent": "system.ai"}]
+
+        assert views == ["FULL", "BASIC"]
+        assert metadata["system.ai.github"]["source_connection_securable_kind"] == "KIND"
+        assert legacy_servers == servers
 
     def test_names_build_entries_directly_without_discovery(self, monkeypatch):
         # Explicit FQNs register without a ListMcpServices round-trip: the proxy URL is

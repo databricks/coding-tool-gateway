@@ -3489,7 +3489,7 @@ def list_mcp_services(
     parent: str | None = "system.ai",
     *,
     max_pages: int = 100,
-    view: str = "BASIC",
+    view: Literal["BASIC", "FULL"] = "BASIC",
     metadata: dict[str, dict] | None = None,
     on_services: Callable[[list[str]], None] | None = None,
     deadline: float | None = None,
