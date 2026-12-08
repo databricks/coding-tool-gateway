@@ -384,6 +384,9 @@ profile and workspace ID. A stale plugin left behind by a failed workspace refre
 Routing reads the current profile's models, display names and source headers on each hook; a changed profile
 gets a new validation result. Restart Desktop after changing its profile so the picker and hooks
 use the same configuration.
+Session controls keep the generated plugin identity across those edits, so an explicit session off
+survives. A profile with no models disables routing without authentication; prompt/compaction context
+stays disabled and the off command still responds.
 
 As with the CLI's default `subagent_orch_savings_v0_blind_subagent_model` version, enabling routing also turns on Smart Router
 Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and

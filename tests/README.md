@@ -25,7 +25,10 @@ The configure journey also generates the real routing plugin from a saved manage
 Retained-hook cases cover changed hosts, workspace IDs, selected profiles and missing profiles,
 plus failed MCP/skill refreshes, requiring no authentication for stale bindings. Active-profile
 refresh covers model additions/removals, display names, changed provider source and revalidation
-with the changed inventory/provider. Startup
+with the changed inventory/provider. The same component path keeps an explicit session off across
+model/provider/label edits by retaining the generated controls identity while validation changes.
+Empty live profiles keep prompt/compaction context disabled, allow off/on command responses, and do
+not authenticate or route. Startup
 auth/cache failures suppress orchestration until successful validation and still permit retries.
 The delayed-HTTP case reuses the request recorder to correlate prompt, offered models,
 HTTP 200 response and decision identity; its upstream is controlled, not a live gateway.
