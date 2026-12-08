@@ -25,8 +25,12 @@ def ago(minutes: float) -> datetime:
     return NOW - timedelta(minutes=minutes)
 
 
-def comment(body: str, minutes_ago: float, author: str = ME) -> dict:
-    return {"author": author, "body": body, "at": ago(minutes_ago)}
+def ev(kind: str, minutes_ago: float, **attrs: str) -> dict:
+    return {"kind": kind, "at": ago(minutes_ago), **attrs}
+
+
+def acked() -> dict:
+    return ev("ack", 300)
 
 
 def make_pr(**overrides) -> dict:
@@ -46,11 +50,13 @@ def make_pr(**overrides) -> dict:
         "labels": {"babysit", "ready-to-approve"},
         "approved": False,
         "touches_cli_py": False,
+        "reset_at": None,
         "threads": [],
         "bot_reviews": [{"commit": HEAD, "at": ago(60)}],
-        "comments": [comment(f"{scan.ACK_MARKER} hi", 200)],
+        "events": [acked()],
         "checks": {"test": "success", "e2e": "success"},
         "failed_runs": {},
+        "failed_conclusions": {},
         "fork_integration": "success",
     }
     pr.update(overrides)
@@ -58,11 +64,15 @@ def make_pr(**overrides) -> dict:
 
 
 def run(pr: dict, **kwargs) -> dict:
-    return scan.decide(pr, now=NOW, trusted={ME}, **kwargs)
+    return scan.decide(pr, now=NOW, **kwargs)
 
 
-def dispatch_marker(kind: str, minutes_ago: float, sha: str = HEAD) -> dict:
-    return comment(scan.marker("dispatch", kind=kind, sha=sha), minutes_ago)
+def dispatch(task: str, minutes_ago: float) -> dict:
+    return ev("dispatch", minutes_ago, task=task, sha=OLD_HEAD)
+
+
+def requested(cmd: str, minutes_ago: float, sha: str = HEAD) -> dict:
+    return ev("requested", minutes_ago, cmd=cmd, sha=sha)
 
 
 def bot_thread(resolved: bool = False, author: str = "github-actions") -> dict:
@@ -90,42 +100,40 @@ class TestSkips:
         assert reason in entry["reason"]
 
     def test_skipped_pr_never_gets_ack(self):
-        assert "post_ack" not in run(make_pr(is_draft=True, comments=[]))
+        assert "post_ack" not in run(make_pr(is_draft=True, events=[]))
 
 
 class TestAck:
     def test_ack_when_missing_combines_with_next_action(self):
-        entry = run(make_pr(comments=[], mergeable="CONFLICTING"))
+        entry = run(make_pr(events=[], mergeable="CONFLICTING"))
         assert entry["post_ack"] is True
-        assert entry["action"] == "dispatch-fixer"
+        assert entry["action"] == "fix"
 
     def test_ack_never_repeated(self):
         assert run(make_pr())["post_ack"] is False
 
-    def test_ack_marker_from_untrusted_author_does_not_count(self):
-        pr = make_pr(comments=[comment(scan.ACK_MARKER, 100, author="mallory")])
-        assert run(pr)["post_ack"] is True
+    def test_ack_survives_a_counter_reset(self):
+        pr = make_pr(events=[ev("ack", 500)], reset_at=ago(100))
+        assert run(pr)["post_ack"] is False
 
 
 class TestConflict:
-    def test_conflict_dispatches_conflict_fixer(self):
+    def test_conflict_fix(self):
         entry = run(make_pr(mergeable="CONFLICTING"))
-        assert (entry["action"], entry["task"]) == ("dispatch-fixer", "conflict")
+        assert (entry["action"], entry["task"]) == ("fix", "conflict")
 
     def test_conflict_cap_escalates(self):
-        comments = [
-            comment(scan.ACK_MARKER, 300),
-            dispatch_marker("conflict", 200, OLD_HEAD),
-            dispatch_marker("conflict", 100, OLD_HEAD),
-        ]
-        entry = run(make_pr(mergeable="CONFLICTING", comments=comments))
-        assert entry["action"] == "escalate"
+        pr = make_pr(
+            mergeable="CONFLICTING",
+            events=[acked(), dispatch("conflict", 200), dispatch("conflict", 100)],
+        )
+        assert run(pr)["action"] == "escalate"
 
     def test_conflict_allowed_on_factory_approved_pr(self):
         pr = make_pr(
             mergeable="CONFLICTING", labels={"babysit", "ci-factory-approval"}, approved=True
         )
-        assert run(pr)["action"] == "dispatch-fixer"
+        assert run(pr)["action"] == "fix"
 
     def test_fork_without_maintainer_edits_escalates(self):
         entry = run(make_pr(mergeable="CONFLICTING", cross_repo=True))
@@ -134,54 +142,44 @@ class TestConflict:
 
     def test_fork_with_maintainer_edits_is_fixable(self):
         pr = make_pr(mergeable="CONFLICTING", cross_repo=True, maintainer_can_modify=True)
-        assert run(pr)["action"] == "dispatch-fixer"
+        assert run(pr)["action"] == "fix"
 
 
-class TestInflightFixer:
-    def test_recent_dispatch_on_same_head_waits(self):
-        pr = make_pr(mergeable="CONFLICTING", comments=[dispatch_marker("conflict", 10)])
-        entry = run(pr)
-        assert (entry["action"], entry["reason"]) == ("wait", "fixer in flight")
+class TestCapReset:
+    def test_attempts_before_needs_human_removal_do_not_count(self):
+        events = [acked(), dispatch("conflict", 200), dispatch("conflict", 150)]
+        pr = make_pr(mergeable="CONFLICTING", events=events, reset_at=ago(100))
+        assert run(pr)["action"] == "fix"
 
-    def test_done_marker_ends_flight(self):
-        comments = [
-            dispatch_marker("conflict", 10),
-            comment(scan.marker("fixer-done", sha=HEAD), 5),
-        ]
-        pr = make_pr(mergeable="CONFLICTING", comments=comments + [comment(scan.ACK_MARKER, 99)])
-        assert run(pr)["action"] == "dispatch-fixer"
+    def test_attempts_after_removal_count(self):
+        events = [acked(), dispatch("conflict", 90), dispatch("conflict", 80)]
+        pr = make_pr(mergeable="CONFLICTING", events=events, reset_at=ago(100))
+        assert run(pr)["action"] == "escalate"
 
-    def test_stale_dispatch_ends_flight(self):
-        pr = make_pr(mergeable="CONFLICTING", comments=[dispatch_marker("conflict", 90)])
-        assert run(pr)["action"] == "dispatch-fixer"
-
-    def test_dispatch_on_older_head_ends_flight(self):
-        pr = make_pr(mergeable="CONFLICTING", comments=[dispatch_marker("conflict", 5, OLD_HEAD)])
-        assert run(pr)["action"] == "dispatch-fixer"
+    def test_old_requests_on_same_head_are_forgotten_after_reset(self):
+        events = [acked(), requested("ug-review", 30)]
+        pr = make_pr(bot_reviews=[], events=events, reset_at=ago(10))
+        assert run(pr)["action"] == "comment-ug-review"
 
 
 class TestReviewThreads:
-    def test_unresolved_bot_thread_dispatches(self):
+    def test_unresolved_bot_thread_fix(self):
         entry = run(make_pr(threads=[bot_thread()]))
-        assert (entry["action"], entry["task"]) == ("dispatch-fixer", "review-fix")
+        assert (entry["action"], entry["task"]) == ("fix", "review-fix")
         assert entry["thread_ids"] == ["T1"]
 
     def test_resolved_bot_thread_ignored(self):
         assert run(make_pr(threads=[bot_thread(resolved=True)]))["action"] == "merge-ready"
 
     def test_round_cap_escalates(self):
-        comments = [comment(scan.ACK_MARKER, 900)] + [
-            dispatch_marker("review-fix", 600 - i * 100, OLD_HEAD) for i in range(3)
-        ]
-        entry = run(make_pr(threads=[bot_thread()], comments=comments))
+        events = [acked()] + [dispatch("review-fix", 600 - i * 100) for i in range(3)]
+        entry = run(make_pr(threads=[bot_thread()], events=events))
         assert entry["action"] == "escalate"
         assert "cap" in entry["reason"]
 
-    def test_two_rounds_still_dispatch(self):
-        comments = [comment(scan.ACK_MARKER, 900)] + [
-            dispatch_marker("review-fix", 600 - i * 100, OLD_HEAD) for i in range(2)
-        ]
-        assert run(make_pr(threads=[bot_thread()], comments=comments))["action"] == "dispatch-fixer"
+    def test_two_rounds_still_fix(self):
+        events = [acked()] + [dispatch("review-fix", 600 - i * 100) for i in range(2)]
+        assert run(make_pr(threads=[bot_thread()], events=events))["action"] == "fix"
 
     def test_factory_approved_pr_is_not_pushed_to(self):
         pr = make_pr(
@@ -191,7 +189,7 @@ class TestReviewThreads:
 
     def test_label_without_approval_still_fixable(self):
         pr = make_pr(threads=[bot_thread()], labels={"babysit", "ci-factory-approval"})
-        assert run(pr)["action"] == "dispatch-fixer"
+        assert run(pr)["action"] == "fix"
 
     def test_human_thread_blocks_ready_but_is_not_fixed(self):
         entry = run(make_pr(threads=[bot_thread(author="bob")]))
@@ -201,49 +199,68 @@ class TestReviewThreads:
 class TestFailedChecks:
     failed = {"checks": {"test": "failure", "e2e": "success"}, "failed_runs": {"test": 99}}
 
-    def test_flake_reruns(self):
-        entry = run(make_pr(**self.failed), failure_classes={"test": "flake"})
+    def test_non_infra_failure_gets_one_rerun_first(self):
+        entry = run(make_pr(**self.failed), failure_classes={"test": "other"})
         assert entry["action"] == "rerun-failed"
         assert entry["run_ids"] == [99]
 
-    def test_two_reruns_on_this_head_escalate(self):
-        reruns = [comment(scan.marker("rerun", sha=HEAD, n=i), 50 - i) for i in (1, 2)]
-        pr = make_pr(**self.failed, comments=[comment(scan.ACK_MARKER, 99), *reruns])
-        assert run(pr, failure_classes={"test": "flake"})["action"] == "escalate"
+    def test_after_the_rerun_a_non_infra_failure_is_fixed(self):
+        pr = make_pr(**self.failed, events=[acked(), ev("rerun", 30, sha=HEAD)])
+        entry = run(pr, failure_classes={"test": "other"})
+        assert (entry["action"], entry["task"]) == ("fix", "ci-fix")
+
+    def test_unclassified_failure_is_non_infra(self):
+        pr = make_pr(**self.failed, events=[acked(), ev("rerun", 30, sha=HEAD)])
+        assert run(pr)["task"] == "ci-fix"
+
+    def test_infra_failure_gets_two_reruns_then_escalates(self):
+        classes = {"test": "infra"}
+        one = make_pr(**self.failed, events=[acked(), ev("rerun", 30, sha=HEAD)])
+        assert run(one, failure_classes=classes)["action"] == "rerun-failed"
+        two = make_pr(
+            **self.failed, events=[acked(), ev("rerun", 30, sha=HEAD), ev("rerun", 20, sha=HEAD)]
+        )
+        assert run(two, failure_classes=classes)["action"] == "escalate"
 
     def test_reruns_on_older_head_do_not_count(self):
-        reruns = [comment(scan.marker("rerun", sha=OLD_HEAD), 50 - i) for i in (1, 2)]
-        pr = make_pr(**self.failed, comments=[comment(scan.ACK_MARKER, 99), *reruns])
-        assert run(pr, failure_classes={"test": "flake"})["action"] == "rerun-failed"
+        pr = make_pr(**self.failed, events=[acked(), ev("rerun", 30, sha=OLD_HEAD)])
+        assert run(pr, failure_classes={"test": "other"})["action"] == "rerun-failed"
 
-    def test_real_failure_dispatches_ci_fix(self):
-        entry = run(make_pr(**self.failed), failure_classes={"test": "real"})
-        assert (entry["action"], entry["task"]) == ("dispatch-fixer", "ci-fix")
-
-    def test_unclassified_failure_is_real(self):
-        assert run(make_pr(**self.failed))["task"] == "ci-fix"
-
-    def test_real_failure_cap_escalates(self):
-        comments = [comment(scan.ACK_MARKER, 900)] + [
-            dispatch_marker("ci-fix", 600 - i * 100, OLD_HEAD) for i in range(2)
+    def test_ci_fix_cap_escalates(self):
+        events = [
+            acked(),
+            ev("rerun", 30, sha=HEAD),
+            dispatch("ci-fix", 200),
+            dispatch("ci-fix", 100),
         ]
-        pr = make_pr(**self.failed, comments=comments)
-        assert run(pr, failure_classes={"test": "real"})["action"] == "escalate"
+        assert run(make_pr(**self.failed, events=events))["action"] == "escalate"
 
-    def test_real_wins_over_flake(self):
+    def test_failing_on_main_escalates_instead_of_fixing(self):
+        entry = run(make_pr(**self.failed), main_failing={"test"})
+        assert entry["action"] == "escalate"
+        assert "pre-existing on main" in entry["reason"]
+
+    def test_mixed_failures_are_treated_as_non_infra(self):
         pr = make_pr(
-            checks={"test": "failure", "e2e": "failure"}, failed_runs={"test": 1, "e2e": 2}
+            checks={"test": "failure", "e2e": "failure"},
+            failed_runs={"test": 1, "e2e": 2},
+            events=[acked(), ev("rerun", 30, sha=HEAD)],
         )
-        entry = run(pr, failure_classes={"test": "flake", "e2e": "real"})
+        entry = run(pr, failure_classes={"test": "infra", "e2e": "other"})
         assert entry["task"] == "ci-fix"
 
     def test_missing_run_id_escalates(self):
         pr = make_pr(checks={"test": "failure", "e2e": "success"})
-        assert run(pr, failure_classes={"test": "flake"})["action"] == "escalate"
+        assert run(pr)["action"] == "escalate"
 
     def test_approved_pr_not_pushed_for_real_failure(self):
-        pr = make_pr(**self.failed, labels={"babysit", "ci-factory-approval"}, approved=True)
-        assert run(pr, failure_classes={"test": "real"})["action"] == "wait"
+        pr = make_pr(
+            **self.failed,
+            labels={"babysit", "ci-factory-approval"},
+            approved=True,
+            events=[acked(), ev("rerun", 30, sha=HEAD)],
+        )
+        assert run(pr)["action"] == "wait"
 
     def test_conflict_precedes_review_threads_precedes_failures(self):
         pr = make_pr(mergeable="CONFLICTING", threads=[bot_thread()], **self.failed)
@@ -252,29 +269,70 @@ class TestFailedChecks:
         assert run(pr)["task"] == "review-fix"
 
 
-class TestClassifyFailure:
-    def test_also_failing_on_main_is_flake(self):
-        assert scan.classify_failure("e2e", "assert 1 == 2", {"e2e"}) == "flake"
+class TestMissingChecks:
+    def test_checks_never_started_escalate_after_30_minutes(self):
+        pr = make_pr(checks={"e2e": "success"}, head_committed_at=ago(31))
+        assert run(pr)["action"] == "escalate"
 
+    def test_checks_not_yet_started_wait(self):
+        pr = make_pr(checks={}, head_committed_at=ago(10))
+        assert run(pr)["action"] == "wait"
+
+
+class TestClassifyFailure:
     @pytest.mark.parametrize(
         "log",
         [
             "The runner has received a shutdown signal",
-            "requests.exceptions.ReadTimeout: HTTPSConnectionPool",
-            "Temporary failure in name resolution",
-            "ERROR: HTTP 503 from registry",
-            "No space left on device",
+            "The hosted runner: GitHub Actions 12 lost communication with the server",
+            "GitHub Actions had an internal error",
+            "Failed to download uv",
+            "Set up job failed",
         ],
     )
-    def test_infra_log_is_flake(self, log):
-        assert scan.classify_failure("test", log, set()) == "flake"
+    def test_runner_and_setup_failures_are_infra(self, log):
+        assert scan.classify_failure(log) == "infra"
 
-    def test_assertion_failure_is_real(self):
-        log = "FAILED tests/test_x.py::test_y - AssertionError: assert 1 == 2"
-        assert scan.classify_failure("test", log, {"e2e"}) == "real"
+    def test_startup_failure_conclusion_is_infra(self):
+        assert scan.classify_failure("", "STARTUP_FAILURE") == "infra"
 
-    def test_empty_log_is_real(self):
-        assert scan.classify_failure("test", "", set()) == "real"
+    @pytest.mark.parametrize(
+        "log",
+        [
+            "FAILED tests/test_x.py::test_y - AssertionError",
+            "requests.exceptions.ReadTimeout: HTTPSConnectionPool",
+            "ERROR: HTTP 503 from registry",
+            "Connection refused",
+            "The operation was canceled.",
+            "",
+        ],
+    )
+    def test_everything_else_is_not_infra(self, log):
+        assert scan.classify_failure(log) == "other"
+
+
+class TestMainFailing:
+    def check(self, name, conclusion, status="COMPLETED", started="2026-12-08T10:00:00Z"):
+        return {"name": name, "status": status, "conclusion": conclusion, "startedAt": started}
+
+    def test_latest_completed_run_decides(self):
+        commits = [
+            {"checks": [self.check("test", None, "IN_PROGRESS")]},
+            {"checks": [self.check("test", "FAILURE"), self.check("e2e", "SUCCESS")]},
+            {"checks": [self.check("e2e", "FAILURE")]},
+        ]
+        assert scan.main_failing_from_history(commits) == {"test"}
+
+    def test_latest_attempt_wins_within_a_commit(self):
+        commits = [
+            {
+                "checks": [
+                    self.check("test", "FAILURE", started="2026-12-08T09:00:00Z"),
+                    self.check("test", "SUCCESS", started="2026-12-08T10:00:00Z"),
+                ]
+            }
+        ]
+        assert scan.main_failing_from_history(commits) == set()
 
 
 class TestUgReview:
@@ -282,37 +340,35 @@ class TestUgReview:
         entry = run(make_pr(bot_reviews=[{"commit": OLD_HEAD, "at": ago(500)}], labels={"babysit"}))
         assert entry["action"] == "comment-ug-review"
 
-    def test_recent_request_waits(self):
-        pr = make_pr(
-            bot_reviews=[], comments=[comment(scan.ACK_MARKER, 99), comment("/ug-review", 10)]
-        )
+    def test_recent_request_for_this_head_waits(self):
+        pr = make_pr(bot_reviews=[], events=[acked(), requested("ug-review", 10)])
         assert run(pr)["action"] == "wait"
 
-    def test_request_before_head_commit_does_not_count(self):
-        pr = make_pr(
-            bot_reviews=[],
-            head_committed_at=ago(30),
-            comments=[comment(scan.ACK_MARKER, 99), comment("/ug-review", 40, author="alice")],
-        )
+    def test_request_for_another_head_does_not_count(self):
+        pr = make_pr(bot_reviews=[], events=[acked(), requested("ug-review", 5, OLD_HEAD)])
         assert run(pr)["action"] == "comment-ug-review"
 
-    def test_request_by_anyone_counts(self):
-        pr = make_pr(
-            bot_reviews=[],
-            comments=[comment(scan.ACK_MARKER, 99), comment("/ug-review", 5, author="alice")],
-        )
-        assert run(pr)["action"] == "wait"
-
     def test_old_unanswered_request_is_retried(self):
-        pr = make_pr(
-            bot_reviews=[], comments=[comment(scan.ACK_MARKER, 199), comment("/ug-review", 100)]
-        )
+        pr = make_pr(bot_reviews=[], events=[acked(), requested("ug-review", 100)])
         assert run(pr)["action"] == "comment-ug-review"
 
     def test_three_unanswered_requests_escalate(self):
-        requests = [comment("/ug-review", 110 - 10 * i) for i in range(3)]
-        pr = make_pr(bot_reviews=[], comments=[comment(scan.ACK_MARKER, 199), *requests])
-        assert run(pr)["action"] == "escalate"
+        reqs = [requested("ug-review", 200 - 50 * i) for i in range(3)]
+        assert run(make_pr(bot_reviews=[], events=[acked(), *reqs]))["action"] == "escalate"
+
+    def test_rerequest_on_reviewed_head_waits_for_the_new_review(self):
+        pr = make_pr(
+            events=[acked(), requested("ug-review", 5)],
+            bot_reviews=[{"commit": HEAD, "at": ago(30)}],
+        )
+        assert run(pr)["action"] == "wait"
+
+    def test_rerequest_answered_by_a_newer_review_proceeds(self):
+        pr = make_pr(
+            events=[acked(), requested("ug-review", 20)],
+            bot_reviews=[{"commit": HEAD, "at": ago(10)}],
+        )
+        assert run(pr)["action"] == "merge-ready"
 
 
 class TestReviewOutcome:
@@ -336,35 +392,43 @@ class TestReviewOutcome:
 
 class TestForkIntegration:
     def test_missing_status_requests_integration_test(self):
-        entry = run(make_pr(fork_integration=None))
-        assert entry["action"] == "comment-integration-test"
+        assert run(make_pr(fork_integration=None))["action"] == "comment-integration-test"
 
     def test_fresh_head_settles_first(self):
         pr = make_pr(fork_integration=None, head_committed_at=ago(2))
         assert run(pr)["action"] == "wait"
 
     def test_recent_request_waits(self):
-        pr = make_pr(
-            fork_integration=None,
-            comments=[comment(scan.ACK_MARKER, 199), comment("/integration-test", 15)],
-        )
+        pr = make_pr(fork_integration=None, events=[acked(), requested("integration-test", 15)])
         assert run(pr)["action"] == "wait"
 
+    def test_requests_for_another_head_do_not_count(self):
+        pr = make_pr(
+            fork_integration=None, events=[acked(), requested("integration-test", 5, OLD_HEAD)]
+        )
+        assert run(pr)["action"] == "comment-integration-test"
+
     def test_stale_requests_escalate_at_cap(self):
-        requests = [comment("/integration-test", 100 - 20 * i) for i in range(2)]
-        pr = make_pr(fork_integration=None, comments=[comment(scan.ACK_MARKER, 199), *requests])
-        assert run(pr)["action"] == "escalate"
+        reqs = [requested("integration-test", 200 - 60 * i) for i in range(2)]
+        assert run(make_pr(fork_integration=None, events=[acked(), *reqs]))["action"] == "escalate"
 
     def test_pending_waits(self):
         assert run(make_pr(fork_integration="pending"))["action"] == "wait"
 
     def test_failure_retries_once_then_escalates(self):
-        first = [comment(scan.ACK_MARKER, 199), comment("/integration-test", 60)]
-        assert run(make_pr(fork_integration="failure", comments=first))["action"] == (
-            "comment-integration-test"
+        first = [acked(), requested("integration-test", 90)]
+        assert (
+            run(make_pr(fork_integration="failure", events=first))["action"]
+            == "comment-integration-test"
         )
-        second = [*first, comment("/integration-test", 30)]
-        assert run(make_pr(fork_integration="failure", comments=second))["action"] == "escalate"
+        second = [*first, requested("integration-test", 60)]
+        assert run(make_pr(fork_integration="failure", events=second))["action"] == "escalate"
+
+    def test_failure_after_repost_is_pending_for_45_minutes(self):
+        pr = make_pr(
+            fork_integration="failure", events=[acked(), requested("integration-test", 20)]
+        )
+        assert run(pr)["action"] == "wait"
 
     def test_integration_requested_only_after_review_is_approved(self):
         pr = make_pr(fork_integration=None, labels={"babysit"})
@@ -373,11 +437,7 @@ class TestForkIntegration:
 
 class TestReadyAndWaiting:
     def test_pending_required_check_waits(self):
-        pr = make_pr(checks={"test": "pending", "e2e": "success"})
-        assert run(pr)["action"] == "wait"
-
-    def test_missing_required_check_waits(self):
-        assert run(make_pr(checks={"test": "success"}))["action"] == "wait"
+        assert run(make_pr(checks={"test": "pending", "e2e": "success"}))["action"] == "wait"
 
     def test_unknown_mergeability_waits(self):
         assert run(make_pr(mergeable="UNKNOWN"))["action"] == "wait"
@@ -388,19 +448,39 @@ class TestReadyAndWaiting:
         assert set(entry) >= {"number", "url", "reason"}
 
 
-class TestMarkers:
-    def test_roundtrip_and_ordering(self):
-        comments = [
-            comment(scan.marker("rerun", sha=HEAD, n=2), 5),
-            comment(f"text {scan.marker('rerun', sha=HEAD, n=1)}", 10),
-            comment(scan.marker("rerun", sha=HEAD), 1, author="mallory"),
+class TestStateComment:
+    def test_roundtrip(self):
+        events = [ev("ack", 10), ev("requested", 5, cmd="ug-review", sha=HEAD)]
+        body = scan.render_state(events)
+        state = scan.extract_state([{"id": 5, "author": ME, "body": body}], {ME})
+        assert state["id"] == 5
+        assert [(e["kind"], e["at"]) for e in state["events"]] == [
+            (e["kind"], e["at"]) for e in events
         ]
-        markers = scan.parse_markers(comments, {ME})
-        assert [m["attrs"]["n"] for m in markers] == ["1", "2"]
-        assert markers[0]["attrs"]["sha"] == HEAD
+        assert state["events"][1]["sha"] == HEAD
 
-    def test_marker_without_attrs(self):
-        assert scan.parse_markers([comment(scan.ACK_MARKER, 1)], {ME})[0]["kind"] == "ack"
+    def test_state_from_untrusted_author_is_ignored(self):
+        body = scan.render_state([ev("ack", 10)])
+        assert scan.extract_state([{"id": 1, "author": "mallory", "body": body}], {ME}) is None
+
+    def test_state_is_capped(self):
+        body = scan.render_state([ev("rerun", 1, sha=str(i)) for i in range(scan.MAX_EVENTS + 50)])
+        state = scan.extract_state([{"id": 1, "author": ME, "body": body}], {ME})
+        assert len(state["events"]) == scan.MAX_EVENTS
+
+
+class TestCycleLock:
+    def test_recent_held_lock_blocks(self):
+        assert scan.lock_is_held(scan.render_lock("held", ago(10)), NOW, timedelta(minutes=30))
+
+    def test_stale_held_lock_does_not_block(self):
+        assert not scan.lock_is_held(scan.render_lock("held", ago(31)), NOW, timedelta(minutes=30))
+
+    def test_released_lock_does_not_block(self):
+        assert not scan.lock_is_held(scan.render_lock("free", ago(1)), NOW, timedelta(minutes=30))
+
+    def test_no_lock(self):
+        assert not scan.lock_is_held(None, NOW, timedelta(minutes=30))
 
 
 class TestAuthorWins:
@@ -414,26 +494,32 @@ class TestAuthorWins:
         assert not scan.fixer_may_push("", "")
 
 
+class TestCli:
+    def test_scan_options_exist_only_on_the_subcommand(self):
+        parser = scan.build_parser()
+        assert parser.parse_args(["scan", "--apply"]).apply is True
+        with pytest.raises(SystemExit):
+            parser.parse_args(["--apply"])
+
+    def test_subcommand_is_required(self):
+        with pytest.raises(SystemExit):
+            scan.build_parser().parse_args([])
+
+
 class TestPlanHelpers:
     def _plan(self, n):
         return [
-            {"number": i, "action": "dispatch-fixer", "reason": "x", "url": "", "author": "a"}
+            {"number": i, "action": "fix", "reason": "x", "url": "", "author": "a"}
             for i in range(1, n + 1)
         ]
 
-    def test_concurrency_cap_defers_extra_dispatches(self):
-        plan = scan.limit_fixers(self._plan(5), in_flight=0)
-        assert [e["action"] for e in plan] == ["dispatch-fixer"] * 3 + ["wait"] * 2
-
-    def test_in_flight_fixers_use_up_the_budget(self):
-        plan = scan.limit_fixers(self._plan(3), in_flight=2)
-        assert [e["action"] for e in plan] == ["dispatch-fixer", "wait", "wait"]
+    def test_cycle_cap_defers_extra_fixes(self):
+        plan = scan.limit_fixes(self._plan(5))
+        assert [e["action"] for e in plan] == ["fix"] * 3 + ["wait"] * 2
 
     def test_summarize(self):
-        assert scan.summarize([{"action": "wait"}, {"action": "wait"}, {"action": "skip"}]) == {
-            "wait": 2,
-            "skip": 1,
-        }
+        counts = scan.summarize([{"action": "wait"}, {"action": "wait"}, {"action": "skip"}])
+        assert counts == {"wait": 2, "skip": 1}
 
     def test_summary_lists_ready_and_escalated(self):
         plan = [
@@ -446,7 +532,7 @@ class TestPlanHelpers:
 
 
 class TestNormalize:
-    def _node(self, contexts):
+    def _node(self, contexts, unlabeled=()):
         return {
             "number": 1,
             "url": "u",
@@ -464,6 +550,9 @@ class TestNormalize:
             "reviewThreads": {"nodes": []},
             "reviews": {"nodes": []},
             "comments": {"nodes": []},
+            "timelineItems": {
+                "nodes": [{"createdAt": at, "label": {"name": name}} for name, at in unlabeled]
+            },
             "commits": {
                 "nodes": [
                     {
@@ -476,45 +565,43 @@ class TestNormalize:
             },
         }
 
+    def _check(self, conclusion, started, name="test", url=""):
+        return {
+            "__typename": "CheckRun",
+            "name": name,
+            "status": "COMPLETED" if conclusion else "IN_PROGRESS",
+            "conclusion": conclusion,
+            "startedAt": started,
+            "detailsUrl": url,
+        }
+
     def test_checks_and_fork_integration(self):
         contexts = [
-            {
-                "__typename": "CheckRun",
-                "name": "test",
-                "status": "COMPLETED",
-                "conclusion": "FAILURE",
-                "startedAt": "2026-12-08T10:01:00Z",
-                "detailsUrl": "https://github.com/o/r/actions/runs/123/job/4",
-            },
-            {
-                "__typename": "CheckRun",
-                "name": "e2e",
-                "status": "IN_PROGRESS",
-                "conclusion": None,
-                "startedAt": "2026-12-08T10:01:00Z",
-                "detailsUrl": "",
-            },
+            self._check("FAILURE", "2026-12-08T10:01:00Z", url="https://x/actions/runs/123/job/4"),
+            self._check(None, "2026-12-08T10:01:00Z", name="e2e"),
             {"__typename": "StatusContext", "context": "Fork integration", "state": "SUCCESS"},
         ]
         pr = scan.normalize_pr(self._node(contexts))
         assert pr["checks"] == {"test": "failure", "e2e": "pending"}
         assert pr["failed_runs"] == {"test": 123}
+        assert pr["failed_conclusions"] == {"test": "FAILURE"}
         assert pr["fork_integration"] == "success"
         assert pr["touches_cli_py"] is True
 
     def test_rerun_attempt_supersedes_older_failure(self):
-        def check(conclusion, started):
-            return {
-                "__typename": "CheckRun",
-                "name": "test",
-                "status": "COMPLETED",
-                "conclusion": conclusion,
-                "startedAt": started,
-                "detailsUrl": "",
-            }
-
         contexts = [
-            check("SUCCESS", "2026-12-08T11:00:00Z"),
-            check("FAILURE", "2026-12-08T10:00:00Z"),
+            self._check("SUCCESS", "2026-12-08T11:00:00Z"),
+            self._check("FAILURE", "2026-12-08T10:00:00Z", url="https://x/actions/runs/9/job/1"),
         ]
-        assert scan.normalize_pr(self._node(contexts))["checks"]["test"] == "success"
+        pr = scan.normalize_pr(self._node(contexts))
+        assert pr["checks"]["test"] == "success"
+        assert pr["failed_runs"] == {}
+
+    def test_reset_is_latest_needs_human_removal(self):
+        unlabeled = [
+            ("babysit:needs-human", "2026-12-07T10:00:00Z"),
+            ("other", "2026-12-08T11:00:00Z"),
+            ("babysit:needs-human", "2026-12-08T09:00:00Z"),
+        ]
+        pr = scan.normalize_pr(self._node([], unlabeled))
+        assert pr["reset_at"] == datetime(2026, 12, 8, 9, 0, tzinfo=UTC)

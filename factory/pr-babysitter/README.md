@@ -14,26 +14,44 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
 ## Files
 
 - `SKILL.md`: the cycle the scheduled agent follows.
-- `scan.py`: GraphQL scan plus pure decision logic, `--apply` for cheap actions, and the helper
-  subcommands `mark`, `guard`, and `escalate`. Tests: `tests/test_pr_babysitter_scan.py`.
-- `fixer.md`: prompt template for a child fixer session.
+- `scan.py`: GraphQL scan plus pure decision logic. Subcommands: `scan` (`--apply` for cheap
+  actions), `mark`, `guard`, `escalate`, `lock`. Tests: `tests/test_pr_babysitter_scan.py`.
+- `fixer.md`: the per-fix procedure the same agent follows, one PR at a time.
 
 ## Design notes
 
-- State lives in GitHub only. Counters are hidden markers
-  (`<!-- pr-babysitter:<kind> key=value -->`) in comments posted by `rohita5l`: `ack` (the
-  one-time pickup comment), `dispatch kind=<task> sha=<head>` (fixer attempts and in-flight
-  detection), `fixer-done`, `rerun sha=<head>`, `escalated`, `daily date=`. `/ug-review` and
-  `/integration-test` requests are counted from the comments themselves, since those commands
-  must be exact; a request counts when posted after the head commit's commit time.
+- One agent per cycle. The scheduled agent clones `main` to `/tmp/ug-main`, runs `scan.py` from
+  there, and performs at most 3 fixes itself, sequentially, each in its own clone of the PR
+  branch. There are no child sessions and nothing in flight across cycles. `scan.py` helper
+  commands always run from the main clone, never from PR code.
+- State lives in GitHub only: one comment per PR by `rohita5l` holds a hidden JSON event log
+  (`ack`, `dispatch`, `fixer-done`, `rerun`, `requested`, `escalated`), edited in place and
+  located by paginating all comments. A `/ug-review` or `/integration-test` request is recorded
+  with the head SHA it was posted for and counts as pending for 45 minutes, so head association
+  does not depend on commit timestamps.
+- Counters restart when a human removes `babysit:needs-human`: only events after the latest
+  removal count (the one-time `ack` is kept).
 - Gate: only PRs with the `babysit` label are read at all. There is no repo-level kill switch;
-  to stop everything, pause or delete the Omnigent scheduled task.
-- Caps: 3 review-fix rounds per PR, 2 flaky reruns per head SHA, 2 ci-fix attempts per PR, 2
-  conflict-fix attempts per PR, 3 concurrent fixers.
-- Flake versus real failure: a required check that is also red on the last 5 `main` commits, or
-  whose failed-job log shows runner, network, or setup errors, is retried with
-  `gh run rerun --failed`. CI already skips quarantined tests (docs/flaky-test-quarantine.md),
-  so a quarantined test does not fail the check and needs no separate handling.
+  to stop everything, pause or delete the Omnigent scheduled task. A cycle lock (a comment on
+  the daily summary issue, 30 minute TTL) additionally guards against overlapping cycles;
+  the schedule uses overlap `skip` too.
+- Caps: 3 review-fix rounds per PR, 2 ci-fix attempts per PR, 2 conflict fixes per PR, 3 fixes
+  per cycle, 3 `/ug-review` and 2 `/integration-test` requests per head.
+- CI failures: a required check that also fails in main's newest completed run is escalated as
+  pre-existing. Runner/setup failures (runner lost or shut down, setup or package download
+  failures, startup failure, GitHub internal error) are infra: `gh run rerun --failed`, up to 2
+  per head. Any other failure gets one rerun per head (pytest already reruns once, so this is a
+  cheap second chance), then a fix attempt (max 2), then escalation. Network or server errors
+  inside a test run are not treated as infra. CI itself skips quarantined tests
+  (docs/flaky-test-quarantine.md), so they need no handling here. Required checks that never
+  start for 30 minutes escalate.
+- Pushes are plain `git push` after confirming the head is unchanged and contains the start
+  SHA; a rejection means the author pushed, and the work is discarded.
+- A decline-only review fix (all threads resolved, nothing pushed) re-posts `/ug-review` once on
+  the same head. A same-head re-run re-evaluates the label: `ug-review.yml` adds
+  `ready-to-approve` on an approve recommendation and removes it otherwise.
+- Only a MEMBER or OWNER may trigger `/integration-test` (and `/ug-review` on PRs they do not
+  own); `rohita5l` qualifies.
 - Pending required checks do not delay `/ug-review` or `/integration-test`; only the final
   "ready" verdict waits for them.
 
@@ -55,9 +73,9 @@ Point it at `main`, so the skill is only live once this directory is merged.
 
 1. Make sure the labels `babysit` and `babysit:needs-human` exist.
 2. Dry-run: schedule with the skill told not to pass `--apply` (or run
-   `python3 factory/pr-babysitter/scan.py` by hand) and check the JSON plan on a few labeled PRs.
+   `python3 factory/pr-babysitter/scan.py scan` by hand) and check the JSON plan on a few labeled PRs.
    `--label <other-label>` (simulates opt-in for PRs with that label) exists for read-only
    exploration and is refused with `--apply`.
-3. Apply: switch the cycle to `scan.py --apply --daily-summary` once the plans look right.
+3. Apply: switch the cycle to `scan.py scan --apply --daily-summary` once the plans look right.
 
 To stop everything immediately, pause or delete the Omnigent scheduled task.

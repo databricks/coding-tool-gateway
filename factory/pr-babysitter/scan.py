@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Scan opted-in PRs (label `babysit`) and plan the next pr-babysitter action for each.
 
-Read-only by default (dry-run). `--apply` executes the cheap actions only (comments, reruns,
-labels). Fixer dispatch is left to the agent; see SKILL.md.
+Subcommands: `scan` (plan; `--apply` executes the cheap actions only), `mark`, `guard`,
+`escalate`, `lock`. Read-only unless `--apply` or a write subcommand is used. Fixes that need
+code changes are performed by the agent running the cycle; see SKILL.md and fixer.md.
 
-All state is derived from GitHub: labels, review threads, check runs, and hidden markers in
-comments the babysitter itself posted (`<!-- pr-babysitter:<kind> key=value ... -->`).
+All state lives on GitHub. Per PR, one comment by the babysitter holds a hidden JSON event log
+(`<!-- pr-babysitter:state {...} -->`) that is edited in place. Counters are derived from
+events since the latest removal of the `babysit:needs-human` label, so a human unblocking a PR
+resets its caps.
 
-The decision logic (`decide`, `classify_failure`, `parse_markers`, `fixer_may_push`) is pure and
-unit-tested; everything that talks to `gh` lives in the I/O section at the bottom.
+The decision logic (`decide`, `classify_failure`, `extract_state`, `fixer_may_push`, ...) is pure
+and unit-tested; everything that talks to `gh` lives in the I/O section at the bottom.
 """
 
 from __future__ import annotations
@@ -34,24 +37,27 @@ LABEL_NEEDS_HUMAN = "babysit:needs-human"
 LABEL_READY = "ready-to-approve"
 LABEL_FACTORY_APPROVAL = "ci-factory-approval"
 
-ACK_MARKER = "<!-- pr-babysitter:ack -->"
-MARKER_RE = re.compile(r"<!--\s*pr-babysitter:([a-z-]+)((?:\s+[\w-]+=[^\s>]*)*)\s*-->")
+STATE_MARKER = "pr-babysitter:state"
+STATE_RE = re.compile(r"<!--\s*pr-babysitter:state\s+(\{.*?\})\s*-->", re.DOTALL)
+LOCK_RE = re.compile(r"<!--\s*pr-babysitter:lock state=(held|free) at=(\S+)\s*-->")
+MAX_EVENTS = 200
 
 
 @dataclass(frozen=True)
 class Caps:
     review_fix_rounds: int = 3  # per PR
-    flaky_reruns_per_sha: int = 2
+    flaky_reruns_per_sha: int = 2  # infra failures
+    other_reruns_per_sha: int = 1  # non-infra failures get one cheap second chance
     ci_fix_attempts: int = 2  # per PR
     conflict_fix_attempts: int = 2  # per PR
-    review_requests_per_sha: int = 3  # `/ug-review` comments on one head
-    integration_requests_per_sha: int = 2  # `/integration-test` comments on one head
-    max_concurrent_fixers: int = 3
-    fixer_ttl: timedelta = timedelta(minutes=60)  # in-flight window of a dispatched fixer
-    review_pending: timedelta = timedelta(minutes=45)  # ug-review job timeout is 30 min
-    integration_pending: timedelta = timedelta(minutes=45)  # fork integration takes 11-24 min
+    review_requests_per_sha: int = 3  # `/ug-review` posts on one head
+    integration_requests_per_sha: int = 2  # `/integration-test` posts on one head
+    max_fixes_per_cycle: int = 3
+    request_pending: timedelta = timedelta(minutes=45)  # ug-review 30 min; fork integration 11-24
     label_lag: timedelta = timedelta(minutes=10)  # bot review -> label
     settle: timedelta = timedelta(minutes=5)  # head must be quiet before /integration-test
+    missing_checks: timedelta = timedelta(minutes=30)  # required checks never appeared
+    lock_ttl: timedelta = timedelta(minutes=30)
 
 
 DEFAULT_CAPS = Caps()
@@ -62,21 +68,39 @@ DEFAULT_CAPS = Caps()
 # --------------------------------------------------------------------------------------------
 
 
-def parse_markers(comments: list[dict], trusted: set[str]) -> list[dict]:
-    """Return markers posted by trusted logins as {kind, attrs, at}, oldest first."""
-    found = []
-    for comment in comments:
-        if comment.get("author") not in trusted:
+def _ts(value: str | None) -> datetime:
+    if not value:
+        return datetime.min.replace(tzinfo=UTC)
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def extract_state(comments: list[dict], trusted: set[str] | frozenset[str]) -> dict | None:
+    """Find the babysitter's state comment; returns {id, events} or None."""
+    for item in comments:
+        if item.get("author") not in trusted:
             continue
-        for match in MARKER_RE.finditer(comment.get("body") or ""):
-            attrs = dict(pair.split("=", 1) for pair in match.group(2).split())
-            found.append({"kind": match.group(1), "attrs": attrs, "at": comment["at"]})
-    return sorted(found, key=lambda m: m["at"])
+        match = STATE_RE.search(item.get("body") or "")
+        if match:
+            raw = json.loads(match.group(1)).get("events", [])
+            events = [{**e, "at": _ts(e["at"])} for e in raw]
+            return {"id": item.get("id"), "events": sorted(events, key=lambda e: e["at"])}
+    return None
 
 
-def marker(marker_kind: str, /, **attrs: object) -> str:
-    body = "".join(f" {key}={value}" for key, value in attrs.items())
-    return f"<!-- pr-babysitter:{marker_kind}{body} -->"
+def render_state(events: list[dict]) -> str:
+    kept = [
+        {**e, "at": e["at"].isoformat() if isinstance(e["at"], datetime) else e["at"]}
+        for e in events
+    ]
+    payload = json.dumps({"events": kept[-MAX_EVENTS:]}, separators=(",", ":"))
+    return (
+        "PR babysitter state (maintained by automation; edited in place, safe to ignore).\n"
+        f"<!-- pr-babysitter:state {payload} -->"
+    )
+
+
+def make_event(kind: str, now: datetime, **attrs: str) -> dict:
+    return {"kind": kind, "at": now, **{k: v for k, v in attrs.items() if v}}
 
 
 def fixer_may_push(start_sha: str, remote_head_sha: str) -> bool:
@@ -85,51 +109,53 @@ def fixer_may_push(start_sha: str, remote_head_sha: str) -> bool:
 
 
 _INFRA_PATTERNS = re.compile(
-    r"(The runner has received a shutdown signal|runner .* lost communication|"
-    r"The operation was canceled|No space left on device|Temporary failure in name resolution|"
-    r"Could not resolve host|Connection (reset|refused|timed out)|ConnectionResetError|"
-    r"ReadTimeout|ConnectTimeout|TLS handshake timeout|HTTP (50[0234])|"
-    r"\b50[234] (Server|Bad Gateway|Service)|rate limit exceeded|"
-    r"Failed to (download|fetch)|Unable to (download|resolve)|npm ERR! network|"
-    r"Error: The process '.*' failed with exit code 128|Set up job.*failed|"
-    r"Download the quarantine list.*failed)",
+    r"(The runner has received a shutdown signal|"
+    r"The hosted runner .* lost communication|runner .* lost communication|"
+    r"lost communication with the server|"
+    r"GitHub Actions had an internal error|An internal error occurred|"
+    r"Set up job.*failed|Unable to (download|find) (action|tool)|"
+    r"Failed to (download|install) (uv|python|setup-uv)|setup-uv.*(failed|error)|"
+    r"error: Failed to (fetch|download) .*(pypi|files\.pythonhosted|uv)|"
+    r"Failed to download (package|archive|artifact))",
     re.IGNORECASE,
 )
 
 
-def classify_failure(check: str, log_text: str, main_failing: set[str]) -> str:
-    """Return "flake" for infra/known-flaky failures, else "real".
+def classify_failure(log_text: str, conclusion: str | None = None) -> str:
+    """Return "infra" only for runner/setup failures, else "other".
 
-    CI itself skips quarantined tests, so a quarantined test never fails the check; the signals
-    here are a check that is also red on recent main, and runner/network/setup errors in the
-    failed-job log.
+    Network and server errors inside a test run are deliberately not infra: they may be real.
     """
-    if check in main_failing:
-        return "flake"
-    if _INFRA_PATTERNS.search(log_text or ""):
-        return "flake"
-    return "real"
+    if conclusion == "STARTUP_FAILURE":
+        return "infra"
+    return "infra" if _INFRA_PATTERNS.search(log_text or "") else "other"
 
 
-def _count(markers: list[dict], marker_kind: str, **attrs: str) -> int:
-    return sum(
-        1
-        for item in markers
-        if item["kind"] == marker_kind and all(item["attrs"].get(k) == v for k, v in attrs.items())
+def main_failing_from_history(commits: list[dict]) -> set[str]:
+    """Check names whose newest completed run on main (newest commit first) failed."""
+    verdict: dict[str, str] = {}
+    for commit in commits:
+        latest: dict[str, tuple[datetime, str]] = {}
+        for ctx in commit["checks"]:
+            if ctx["status"] != "COMPLETED":
+                continue
+            started = _ts(ctx.get("startedAt"))
+            if ctx["name"] not in latest or started >= latest[ctx["name"]][0]:
+                latest[ctx["name"]] = (started, _check_state(ctx))
+        for name, (_, state) in latest.items():
+            verdict.setdefault(name, state)
+    return {name for name, state in verdict.items() if state == "failure"}
+
+
+def lock_is_held(body: str | None, now: datetime, ttl: timedelta) -> bool:
+    match = LOCK_RE.search(body or "")
+    return bool(match and match.group(1) == "held" and now - _ts(match.group(2)) < ttl)
+
+
+def render_lock(state: str, now: datetime) -> str:
+    return (
+        f"PR babysitter cycle lock.\n<!-- pr-babysitter:lock state={state} at={now.isoformat()} -->"
     )
-
-
-def _since(comments: list[dict], body: str, since: datetime) -> list[dict]:
-    return [c for c in comments if (c["body"] or "").strip() == body and c["at"] >= since]
-
-
-def inflight_fixer(markers: list[dict], head_sha: str, now: datetime, caps: Caps) -> bool:
-    """A fixer is in flight if the last dispatch is recent, on this head, and not marked done."""
-    events = [m for m in markers if m["kind"] in ("dispatch", "fixer-done")]
-    if not events or events[-1]["kind"] != "dispatch":
-        return False
-    last = events[-1]
-    return last["attrs"].get("sha") == head_sha and now - last["at"] < caps.fixer_ttl
 
 
 def _entry(pr: dict, action: str, reason: str, **extra: object) -> dict:
@@ -144,22 +170,32 @@ def _entry(pr: dict, action: str, reason: str, **extra: object) -> dict:
     }
 
 
+def active_events(pr: dict) -> list[dict]:
+    """Events that count toward caps: those after the latest needs-human removal."""
+    reset = pr.get("reset_at")
+    return [e for e in pr["events"] if reset is None or e["at"] > reset]
+
+
+def _matching(events: list[dict], kind: str, **attrs: str) -> list[dict]:
+    return [e for e in events if e["kind"] == kind and all(e.get(k) == v for k, v in attrs.items())]
+
+
 def decide(
     pr: dict,
     *,
     now: datetime,
     failure_classes: dict[str, str] | None = None,
+    main_failing: set[str] | frozenset[str] = frozenset(),
     caps: Caps = DEFAULT_CAPS,
-    trusted: frozenset[str] | set[str] = frozenset({"rohita5l"}),
 ) -> dict:
     """Pick the single next action for one normalized PR (first matching rule wins).
 
     Actions: skip, wait, wait-human-threads, comment-ug-review, comment-integration-test,
-    rerun-failed, dispatch-fixer, escalate, merge-ready. `post_ack` is set independently.
+    rerun-failed, fix, escalate, merge-ready. `post_ack` is set independently.
     """
     failure_classes = failure_classes or {}
     labels = pr["labels"]
-    markers = parse_markers(pr["comments"], trusted)
+    events = active_events(pr)
     head = pr["head_sha"]
 
     # 0. skip
@@ -174,8 +210,8 @@ def decide(
     if pr["base"] != "main":
         return _entry(pr, "skip", "base is not main")
 
-    # 1. acknowledgement (combines with the action chosen below)
-    needs_ack = not any(m["kind"] == "ack" for m in markers)
+    # 1. acknowledgement (combines with the action chosen below; lifetime, not reset)
+    needs_ack = not any(e["kind"] == "ack" for e in pr["events"])
 
     def out(action: str, reason: str, **extra: object) -> dict:
         return _entry(pr, action, reason, post_ack=needs_ack, **extra)
@@ -189,12 +225,16 @@ def decide(
     def fix(task: str, cap: int, reason: str, **extra: object) -> dict:
         if not fixable:
             return escalate(f"{reason}; fork PR without maintainer edits enabled")
-        if _count(markers, "dispatch", kind=task) >= cap:
+        if len(_matching(events, "dispatch", task=task)) >= cap:
             return escalate(f"{reason}; {task} attempt cap ({cap}) reached")
-        return out("dispatch-fixer", reason, task=task, **extra)
+        return out("fix", reason, task=task, **extra)
 
-    if inflight_fixer(markers, head, now, caps):
-        return out("wait", "fixer in flight")
+    def requests(cmd: str) -> list[dict]:
+        return _matching(events, "requested", cmd=cmd, sha=head)
+
+    def pending(cmd: str) -> bool:
+        reqs = requests(cmd)
+        return bool(reqs) and now - max(e["at"] for e in reqs) < caps.request_pending
 
     # 2. merge conflict (allowed even on approved PRs)
     if pr["mergeable"] == "CONFLICTING":
@@ -212,38 +252,50 @@ def decide(
             thread_ids=[t["id"] for t in bot_threads],
         )
 
-    # 4. failed required checks
+    # 4. required checks: never started, or failed
+    missing = [n for n in REQUIRED_CHECKS if n not in pr["checks"]]
+    if missing and now - pr["head_committed_at"] > caps.missing_checks:
+        return escalate(f"required check(s) {missing} never started on the head")
     failed = [n for n in REQUIRED_CHECKS if pr["checks"].get(n) == "failure"]
     if failed:
-        real = [n for n in failed if failure_classes.get(n, "real") == "real"]
-        if real:
-            if approved_frozen:
-                return out("wait", "approved by factory; not pushing for CI failures")
-            return fix("ci-fix", caps.ci_fix_attempts, f"required check(s) failed: {real}")
-        if _count(markers, "rerun", sha=head) >= caps.flaky_reruns_per_sha:
-            return escalate(
-                f"flaky/infra failure of {failed} persists after {caps.flaky_reruns_per_sha} reruns"
-            )
+        preexisting = [n for n in failed if n in main_failing]
+        if preexisting:
+            return escalate(f"pre-existing on main: {preexisting} also fail on main's latest run")
+        non_infra = [n for n in failed if failure_classes.get(n, "other") != "infra"]
+        reruns = len(_matching(events, "rerun", sha=head))
         run_ids = sorted({pr["failed_runs"][n] for n in failed if n in pr["failed_runs"]})
+        if non_infra:
+            if reruns >= caps.other_reruns_per_sha:
+                if approved_frozen:
+                    return out("wait", "approved by factory; not pushing for CI failures")
+                return fix("ci-fix", caps.ci_fix_attempts, f"required check(s) failed: {non_infra}")
+            reason = f"check(s) {failed} failed; one rerun before attempting a fix"
+        else:
+            if reruns >= caps.flaky_reruns_per_sha:
+                return escalate(
+                    f"infra failure of {failed} persists after {caps.flaky_reruns_per_sha} reruns"
+                )
+            reason = f"infra failure of {failed}"
         if not run_ids:
             return escalate(f"cannot find the workflow run of failed check(s) {failed}")
-        return out(
-            "rerun-failed", f"flaky/infra failure of {failed}", run_ids=run_ids, checks=failed
-        )
+        return out("rerun-failed", reason, run_ids=run_ids, checks=failed)
 
     # 5. ug-review on the current head
     reviews_on_head = [r for r in pr["bot_reviews"] if r["commit"] == head]
+    review_requests = requests("ug-review")
+    newest_review = max((r["at"] for r in reviews_on_head), default=None)
+    if pending("ug-review") and (
+        newest_review is None or max(e["at"] for e in review_requests) > newest_review
+    ):
+        return out("wait", "ug-review requested; waiting for the bot review")
     if not reviews_on_head:
-        requests = _since(pr["comments"], "/ug-review", pr["head_committed_at"])
-        if requests and now - max(c["at"] for c in requests) < caps.review_pending:
-            return out("wait", "ug-review requested; waiting for the bot review")
-        if len(requests) >= caps.review_requests_per_sha:
-            return escalate(f"ug-review produced no review after {len(requests)} requests")
+        if len(review_requests) >= caps.review_requests_per_sha:
+            return escalate(f"ug-review produced no review after {len(review_requests)} requests")
         return out("comment-ug-review", "no ug-review on the current head")
 
     # 6. review done but not approved
     if LABEL_READY not in labels:
-        if now - max(r["at"] for r in reviews_on_head) < caps.label_lag:
+        if now - newest_review < caps.label_lag:
             return out("wait", "review just finished; waiting for ready-to-approve")
         why = (
             "touches src/ucode/cli.py (reviewer fails closed)"
@@ -254,27 +306,29 @@ def decide(
 
     # 7. fork integration on the final head
     state = pr["fork_integration"]
-    if state is None:
-        if now - pr["head_committed_at"] < caps.settle:
+    integration_requests = requests("integration-test")
+    if state is None or state in ("failure", "error"):
+        if state is None and now - pr["head_committed_at"] < caps.settle:
             return out("wait", "head just pushed; letting it settle")
-        requests = _since(pr["comments"], "/integration-test", pr["head_committed_at"])
-        if requests and now - max(c["at"] for c in requests) < caps.integration_pending:
+        if pending("integration-test"):
             return out("wait", "integration test requested; waiting for its status")
-        if len(requests) >= caps.integration_requests_per_sha:
-            return escalate(f"no Fork integration status after {len(requests)} requests")
-        return out("comment-integration-test", "no Fork integration status on the head")
-    if state in ("failure", "error"):
-        requests = _since(pr["comments"], "/integration-test", pr["head_committed_at"])
-        if len(requests) >= caps.integration_requests_per_sha:
-            return escalate(f"Fork integration {state} on the head after {len(requests)} runs")
-        return out("comment-integration-test", f"Fork integration {state}; retrying")
+        if len(integration_requests) >= caps.integration_requests_per_sha:
+            return escalate(
+                f"Fork integration {state or 'missing'} on the head after "
+                f"{len(integration_requests)} requests"
+            )
+        return out(
+            "comment-integration-test",
+            "no Fork integration status on the head"
+            if state is None
+            else f"Fork integration {state}; retrying",
+        )
     if state == "pending":
         return out("wait", "Fork integration running")
 
     # 8. everything green?
-    unresolved = [t for t in pr["threads"] if not t["resolved"]]
-    if unresolved:
-        return out("wait-human-threads", f"{len(unresolved)} unresolved non-bot thread(s)")
+    if [t for t in pr["threads"] if not t["resolved"]]:
+        return out("wait-human-threads", "unresolved non-bot thread(s)")
     if pr["mergeable"] != "MERGEABLE":
         return out("wait", f"mergeability is {pr['mergeable']}")
     if any(pr["checks"].get(n) != "success" for n in REQUIRED_CHECKS):
@@ -289,17 +343,17 @@ def summarize(plan: list[dict]) -> dict[str, int]:
     return counts
 
 
-def limit_fixers(plan: list[dict], in_flight: int, caps: Caps = DEFAULT_CAPS) -> list[dict]:
-    """Defer dispatches beyond the concurrent-fixer cap (lowest PR numbers go first)."""
-    budget = max(caps.max_concurrent_fixers - in_flight, 0)
+def limit_fixes(plan: list[dict], caps: Caps = DEFAULT_CAPS) -> list[dict]:
+    """Defer fixes beyond the per-cycle cap (lowest PR numbers go first)."""
+    budget = caps.max_fixes_per_cycle
     for entry in sorted(plan, key=lambda e: e["number"]):
-        if entry["action"] != "dispatch-fixer":
+        if entry["action"] != "fix":
             continue
         if budget > 0:
             budget -= 1
         else:
             entry["action"] = "wait"
-            entry["reason"] = "fixer concurrency cap reached; will dispatch next run"
+            entry["reason"] = "per-cycle fix cap reached; will fix in a later cycle"
     return plan
 
 
@@ -309,7 +363,7 @@ def render_summary(plan: list[dict], date: str) -> str:
         f"<!-- pr-babysitter:daily date={date} -->",
         f"### {date}",
         "",
-        "Counts of the next action per open PR at the time of this scan: "
+        "Counts of the next action per babysat PR at the time of this scan: "
         + ", ".join(f"{k}: {v}" for k, v in sorted(counts.items())),
         "",
     ]
@@ -331,12 +385,6 @@ def render_summary(plan: list[dict], date: str) -> str:
 # --------------------------------------------------------------------------------------------
 
 
-def _ts(value: str | None) -> datetime:
-    if not value:
-        return datetime.min.replace(tzinfo=UTC)
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
-
-
 def _check_state(node: dict) -> str:
     if node.get("status") != "COMPLETED":
         return "pending"
@@ -352,6 +400,7 @@ def normalize_pr(node: dict) -> dict:
     contexts = ((commit_node.get("statusCheckRollup") or {}).get("contexts") or {}).get("nodes", [])
     checks: dict[str, str] = {}
     failed_runs: dict[str, int] = {}
+    failed_conclusions: dict[str, str] = {}
     fork_integration = None
     latest: dict[str, datetime] = {}
     for ctx in contexts:
@@ -362,9 +411,12 @@ def normalize_pr(node: dict) -> dict:
                 continue
             latest[name] = started
             checks[name] = state
-            match = re.search(r"/actions/runs/(\d+)", ctx.get("detailsUrl") or "")
-            if state == "failure" and match:
-                failed_runs[name] = int(match.group(1))
+            failed_runs.pop(name, None)
+            if state == "failure":
+                failed_conclusions[name] = ctx.get("conclusion") or ""
+                match = re.search(r"/actions/runs/(\d+)", ctx.get("detailsUrl") or "")
+                if match:
+                    failed_runs[name] = int(match.group(1))
         elif ctx.get("context") == FORK_INTEGRATION_CONTEXT:
             fork_integration = _status_state(ctx["state"])
 
@@ -372,6 +424,12 @@ def normalize_pr(node: dict) -> dict:
     for review in node["reviews"]["nodes"]:
         if review["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED") and review["author"]:
             latest_review[review["author"]["login"]] = review["state"]
+
+    resets = [
+        _ts(item["createdAt"])
+        for item in node["timelineItems"]["nodes"]
+        if (item.get("label") or {}).get("name") == LABEL_NEEDS_HUMAN
+    ]
 
     return {
         "number": node["number"],
@@ -389,6 +447,7 @@ def normalize_pr(node: dict) -> dict:
         "labels": {label["name"] for label in node["labels"]["nodes"]},
         "approved": "APPROVED" in latest_review.values(),
         "touches_cli_py": any(f["path"] == "src/ucode/cli.py" for f in node["files"]["nodes"]),
+        "reset_at": max(resets, default=None),
         "threads": [
             {
                 "id": thread["id"],
@@ -406,15 +465,18 @@ def normalize_pr(node: dict) -> dict:
         ],
         "comments": [
             {
+                "id": c["databaseId"],
                 "author": (c["author"] or {}).get("login"),
                 "body": c["body"],
-                "at": _ts(c["createdAt"]),
             }
             for c in node["comments"]["nodes"]
         ],
         "checks": checks,
         "failed_runs": failed_runs,
+        "failed_conclusions": failed_conclusions,
         "fork_integration": fork_integration,
+        "events": [],
+        "state_comment_id": None,
     }
 
 
@@ -430,7 +492,8 @@ PR_FIELDS = """
         files(first: 100) { nodes { path } }
         reviewThreads(first: 100) { nodes { id isResolved comments(first: 1) { nodes { author { login } } } } }
         reviews(last: 60) { nodes { state submittedAt author { login } commit { oid } } }
-        comments(last: 100) { nodes { author { login } body createdAt } }
+        comments(last: 100) { nodes { databaseId author { login } body } }
+        timelineItems(last: 30, itemTypes: [UNLABELED_EVENT]) { nodes { ... on UnlabeledEvent { createdAt label { name } } } }
         commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: 100) { nodes {
           __typename
           ... on CheckRun { name status conclusion startedAt detailsUrl }
@@ -457,7 +520,7 @@ query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { target { ... on Commit { history(first: 5) { nodes {
       statusCheckRollup { contexts(first: 100) { nodes {
-        __typename ... on CheckRun { name status conclusion } } } }
+        __typename ... on CheckRun { name status conclusion startedAt } } } }
     } } } } }
   }
 }
@@ -492,13 +555,16 @@ def graphql(query: str, **variables: str | None) -> dict:
 def fetch_main_failing_checks(repo: str) -> set[str]:
     owner, name = repo.split("/")
     repository = graphql(MAIN_HISTORY_QUERY, owner=owner, name=name)["repository"]
-    failing: set[str] = set()
+    commits = []
     for commit in repository["defaultBranchRef"]["target"]["history"]["nodes"]:
         rollup = commit["statusCheckRollup"] or {}
-        for ctx in (rollup.get("contexts") or {}).get("nodes", []):
-            if ctx["__typename"] == "CheckRun" and _check_state(ctx) == "failure":
-                failing.add(ctx["name"])
-    return failing
+        runs = [
+            c
+            for c in (rollup.get("contexts") or {}).get("nodes", [])
+            if c["__typename"] == "CheckRun"
+        ]
+        commits.append({"checks": runs})
+    return main_failing_from_history(commits)
 
 
 def fetch_candidate_prs(repo: str, label: str = LABEL_OPT_IN) -> list[dict]:
@@ -515,18 +581,63 @@ def fetch_candidate_prs(repo: str, label: str = LABEL_OPT_IN) -> list[dict]:
     raise RuntimeError("too many result pages")
 
 
+def find_state_comment(repo: str, number: int, trusted: set[str]) -> dict | None:
+    """Paginate every comment of the PR; the state comment may be outside the 100 newest."""
+    out = gh(
+        "api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100",
+        "--jq", ".[] | {id, author: .user.login, body}",
+    )  # fmt: skip
+    comments = [json.loads(line) for line in out.splitlines() if line.strip()]
+    return extract_state(comments, trusted)
+
+
+def attach_state(repo: str, pr: dict, trusted: set[str]) -> None:
+    state = extract_state(pr["comments"], trusted) or find_state_comment(
+        repo, pr["number"], trusted
+    )
+    if state:
+        pr["events"], pr["state_comment_id"] = state["events"], state["id"]
+
+
+def append_event(repo: str, number: int, event: dict, trusted: set[str]) -> None:
+    """Append one event to the PR's state comment, creating the comment on first use."""
+    state = find_state_comment(repo, number, trusted)
+    events = [*(state["events"] if state else []), event]
+    body = render_state(events)
+    if state:
+        gh(
+            "api",
+            "-X",
+            "PATCH",
+            f"repos/{repo}/issues/comments/{state['id']}",
+            "-F",
+            "body=@-",
+            input_text=body,
+        )
+    else:
+        gh(
+            "api",
+            "-X",
+            "POST",
+            f"repos/{repo}/issues/{number}/comments",
+            "-F",
+            "body=@-",
+            input_text=body,
+        )
+
+
 def failed_log(repo: str, run_id: int, limit: int = 200_000) -> str:
     return gh("run", "view", str(run_id), "--repo", repo, "--log-failed", check=False)[-limit:]
 
 
-def build_failure_classes(repo: str, pr: dict, main_failing: set[str]) -> dict[str, str]:
+def build_failure_classes(repo: str, pr: dict) -> dict[str, str]:
     classes: dict[str, str] = {}
     if pr["is_draft"] or pr["base"] != "main" or LABEL_NEEDS_HUMAN in pr["labels"]:
         return classes  # decide() skips these PRs; do not spend a log download on them
     for name in REQUIRED_CHECKS:
         if pr["checks"].get(name) == "failure":
             log = failed_log(repo, pr["failed_runs"][name]) if name in pr["failed_runs"] else ""
-            classes[name] = classify_failure(name, log, main_failing)
+            classes[name] = classify_failure(log, pr["failed_conclusions"].get(name))
     return classes
 
 
@@ -534,42 +645,48 @@ def comment(repo: str, number: int, body: str) -> None:
     gh("pr", "comment", str(number), "--repo", repo, "--body-file", "-", input_text=body)
 
 
-def apply_entry(repo: str, entry: dict) -> list[str]:
-    """Execute the cheap actions of one plan entry; returns what was done."""
+def apply_entry(repo: str, entry: dict, now: datetime, trusted: set[str]) -> list[str]:
+    """Execute the cheap actions of one plan entry; returns what was done.
+
+    The request or rerun event is recorded before the command is posted, so a failed state
+    write can never cause a duplicate post on the next cycle.
+    """
     done = []
     number = entry["number"]
+    sha = entry["head_sha"]
     if entry.get("post_ack"):
+        append_event(repo, number, make_event("ack", now), trusted)
         comment(
             repo,
             number,
-            f"{ACK_MARKER}\nPR babysitter picked this up, @{entry['author']}: it will fix merge "
-            "conflicts (by merging `main`), address `/ug-review` comments, retry flaky CI, and "
-            "re-request `/ug-review` and `/integration-test` after pushes. Your own commits "
-            f"always win. Remove the `{LABEL_OPT_IN}` label to stop.",
+            f"PR babysitter picked this up, @{entry['author']}: it will fix merge conflicts (by "
+            "merging `main`), address `/ug-review` comments, retry flaky CI, and re-request "
+            "`/ug-review` and `/integration-test` after pushes. Your own commits always win. "
+            f"Remove the `{LABEL_OPT_IN}` label to stop.",
         )
         done.append("ack")
     action = entry["action"]
     if action == "comment-ug-review":
+        append_event(repo, number, make_event("requested", now, cmd="ug-review", sha=sha), trusted)
         comment(repo, number, "/ug-review")
     elif action == "comment-integration-test":
+        append_event(
+            repo, number, make_event("requested", now, cmd="integration-test", sha=sha), trusted
+        )
         comment(repo, number, "/integration-test")
     elif action == "rerun-failed":
+        append_event(repo, number, make_event("rerun", now, sha=sha), trusted)
         for run_id in entry["run_ids"]:
             gh("run", "rerun", str(run_id), "--repo", repo, "--failed")
-        comment(
-            repo,
-            number,
-            f"pr-babysitter: re-ran failed jobs of {entry['checks']} (flaky/infra failure). "
-            + marker("rerun", sha=entry["head_sha"], runs=",".join(map(str, entry["run_ids"]))),
-        )
     elif action == "escalate":
+        append_event(repo, number, make_event("escalated", now, sha=sha), trusted)
         gh("pr", "edit", str(number), "--repo", repo, "--add-label", LABEL_NEEDS_HUMAN)
         comment(
             repo,
             number,
-            f"@{entry['author']} pr-babysitter needs a human here: {entry['reason']}. "
-            f"I skip this PR until the `{LABEL_NEEDS_HUMAN}` label is removed. "
-            + marker("escalated", sha=entry["head_sha"]),
+            f"@{entry['author']} pr-babysitter needs a human here: {entry['reason']}. I skip "
+            f"this PR until the `{LABEL_NEEDS_HUMAN}` label is removed; removing it also resets "
+            "my attempt counters.",
         )
     else:
         return done
@@ -577,29 +694,67 @@ def apply_entry(repo: str, entry: dict) -> list[str]:
     return done
 
 
-def post_daily_summary(repo: str, plan: list[dict], now: datetime) -> str:
-    date = now.strftime("%Y-%m-%d")
+def summary_issue_number(repo: str) -> int:
     issues = json.loads(
         gh(
             "issue", "list", "--repo", repo, "--state", "open", "--search",
             f'"{SUMMARY_ISSUE_TITLE}" in:title', "--json", "number,title",
         )
     )  # fmt: skip
-    body = render_summary(plan, date)
-    number = next((i["number"] for i in issues if i["title"] == SUMMARY_ISSUE_TITLE), None)
-    if number is None:
-        url = gh(
-            "issue", "create", "--repo", repo, "--title", SUMMARY_ISSUE_TITLE, "--body", body
-        ).strip()
-        return f"created {url}"
-    existing = json.loads(
-        gh("issue", "view", str(number), "--repo", repo, "--json", "comments,body")
-    )
-    seen = [existing["body"], *(c["body"] for c in existing["comments"])]
-    if any(f"pr-babysitter:daily date={date}" in b for b in seen):
+    for issue in issues:
+        if issue["title"] == SUMMARY_ISSUE_TITLE:
+            return issue["number"]
+    url = gh(
+        "issue", "create", "--repo", repo, "--title", SUMMARY_ISSUE_TITLE,
+        "--body", "Daily status of PRs carrying the `babysit` label, one comment per UTC day.",
+    ).strip()  # fmt: skip
+    return int(url.rsplit("/", 1)[1])
+
+
+def post_daily_summary(repo: str, plan: list[dict], now: datetime) -> str:
+    date = now.strftime("%Y-%m-%d")
+    number = summary_issue_number(repo)
+    existing = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "comments"))
+    if any(f"pr-babysitter:daily date={date}" in c["body"] for c in existing["comments"]):
         return "already posted today"
-    gh("issue", "comment", str(number), "--repo", repo, "--body-file", "-", input_text=body)
+    gh(
+        "issue",
+        "comment",
+        str(number),
+        "--repo",
+        repo,
+        "--body-file",
+        "-",
+        input_text=render_summary(plan, date),
+    )
     return f"commented on #{number}"
+
+
+def set_lock(repo: str, acquire: bool, now: datetime, trusted: set[str]) -> bool:
+    """Acquire or release the cycle lock; returns False if another cycle holds it."""
+    number = summary_issue_number(repo)
+    out = gh(
+        "api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100",
+        "--jq", ".[] | {id, author: .user.login, body}",
+    )  # fmt: skip
+    mine = [json.loads(line) for line in out.splitlines() if line.strip()]
+    existing = next((c for c in mine if c["author"] in trusted and LOCK_RE.search(c["body"])), None)
+    if acquire and existing and lock_is_held(existing["body"], now, DEFAULT_CAPS.lock_ttl):
+        return False
+    body = render_lock("held" if acquire else "free", now)
+    if existing:
+        gh(
+            "api",
+            "-X",
+            "PATCH",
+            f"repos/{repo}/issues/comments/{existing['id']}",
+            "-F",
+            "body=@-",
+            input_text=body,
+        )
+    else:
+        gh("issue", "comment", str(number), "--repo", repo, "--body-file", "-", input_text=body)
+    return True
 
 
 def pr_head(repo: str, number: int) -> str:
@@ -608,24 +763,24 @@ def pr_head(repo: str, number: int) -> str:
     ).strip()
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=DEFAULT_REPO)
-    sub = parser.add_subparsers(dest="command")
+    sub = parser.add_subparsers(dest="command", required=True)
 
-    scan_p = sub.add_parser("scan", help="print the plan (default command)")
-    for p in (parser, scan_p):
-        p.add_argument("--apply", action="store_true", help="execute cheap actions")
-        p.add_argument("--daily-summary", action="store_true", help="with --apply: daily issue")
-        p.add_argument(
-            "--label", default=LABEL_OPT_IN, help="dry-run only: scan PRs with this label instead"
-        )
-        p.add_argument("--only", type=int, action="append", help="restrict to these PR numbers")
+    scan_p = sub.add_parser("scan", help="print the plan; --apply executes cheap actions")
+    scan_p.add_argument("--apply", action="store_true", help="execute cheap actions")
+    scan_p.add_argument("--daily-summary", action="store_true", help="with --apply: daily issue")
+    scan_p.add_argument(
+        "--label", default=LABEL_OPT_IN, help="dry-run only: scan PRs with this label instead"
+    )
+    scan_p.add_argument("--only", type=int, action="append", help="restrict to these PR numbers")
 
-    mark_p = sub.add_parser("mark", help="record a fixer dispatch / completion marker")
+    mark_p = sub.add_parser("mark", help="record a fix attempt, completion, or posted command")
     mark_p.add_argument("--pr", type=int, required=True)
-    mark_p.add_argument("--kind", required=True, choices=["dispatch", "fixer-done"])
+    mark_p.add_argument("--kind", required=True, choices=["dispatch", "fixer-done", "requested"])
     mark_p.add_argument("--task", choices=["conflict", "review-fix", "ci-fix"])
+    mark_p.add_argument("--cmd", choices=["ug-review", "integration-test"])
     mark_p.add_argument("--sha", required=True)
     mark_p.add_argument("--outcome", default="")
 
@@ -637,16 +792,27 @@ def main(argv: list[str] | None = None) -> int:
     guard_p.add_argument("--pr", type=int, required=True)
     guard_p.add_argument("--start-sha", required=True)
 
+    lock_p = sub.add_parser("lock", help="cycle lock held on the summary issue")
+    lock_p.add_argument("action", choices=["acquire", "release"])
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
     repo = args.repo
+    now = datetime.now(UTC)
+    trusted = {"rohita5l", gh("api", "user", "-q", ".login").strip()}
 
     if args.command == "mark":
-        attrs = {"sha": args.sha}
-        if args.kind == "dispatch":
-            attrs["kind"] = args.task
-        elif args.outcome:
-            attrs["outcome"] = args.outcome
-        comment(repo, args.pr, f"pr-babysitter: {args.kind} {marker(args.kind, **attrs)}")
+        if args.kind == "dispatch" and not args.task:
+            parser.error("mark --kind dispatch requires --task")
+        if args.kind == "requested" and not args.cmd:
+            parser.error("mark --kind requested requires --cmd")
+        event = make_event(
+            args.kind, now, sha=args.sha, task=args.task, cmd=args.cmd, outcome=args.outcome
+        )
+        append_event(repo, args.pr, event, trusted)
         return 0
     if args.command == "escalate":
         info = json.loads(
@@ -659,17 +825,20 @@ def main(argv: list[str] | None = None) -> int:
             "head_sha": info["headRefOid"],
             "reason": args.reason,
         }
-        print(apply_entry(repo, entry))
+        print(apply_entry(repo, entry, now, trusted))
         return 0
     if args.command == "guard":
         remote = pr_head(repo, args.pr)
         ok = fixer_may_push(args.start_sha, remote)
         print("ok" if ok else f"abort: head moved {args.start_sha[:8]} -> {remote[:8]}")
         return 0 if ok else 1
+    if args.command == "lock":
+        acquired = set_lock(repo, args.action == "acquire", now, trusted)
+        print("ok" if acquired else "locked: another cycle started less than 30 minutes ago")
+        return 0 if acquired else 1
 
     if args.apply and args.label != LABEL_OPT_IN:
         parser.error("--label is dry-run only")
-    now = datetime.now(UTC)
     prs = fetch_candidate_prs(repo, args.label)
     main_failing = fetch_main_failing_checks(repo)
     if args.only:
@@ -677,23 +846,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.label != LABEL_OPT_IN:
         for pr in prs:  # dry-run simulation: pretend these PRs opted in
             pr["labels"].add(LABEL_OPT_IN)
-    trusted = {"rohita5l", gh("api", "user", "-q", ".login").strip()}
     plan = []
     for pr in prs:
-        classes = build_failure_classes(repo, pr, main_failing)
-        plan.append(decide(pr, now=now, failure_classes=classes, trusted=trusted))
-
-    in_flight = sum(
-        1
-        for pr in prs
-        if inflight_fixer(parse_markers(pr["comments"], trusted), pr["head_sha"], now, DEFAULT_CAPS)
-    )
-    plan = limit_fixers(plan, in_flight)
+        attach_state(repo, pr, trusted)
+        classes = build_failure_classes(repo, pr)
+        plan.append(decide(pr, now=now, failure_classes=classes, main_failing=main_failing))
+    plan = limit_fixes(plan)
 
     applied = {}
     if args.apply:
         for entry in plan:
-            applied[entry["number"]] = apply_entry(repo, entry) if entry["action"] != "skip" else []
+            applied[entry["number"]] = (
+                apply_entry(repo, entry, now, trusted) if entry["action"] != "skip" else []
+            )
     result = {
         "dry_run": not args.apply,
         "main_failing_checks": sorted(main_failing),

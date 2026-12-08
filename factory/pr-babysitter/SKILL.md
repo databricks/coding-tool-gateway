@@ -1,106 +1,113 @@
 ---
 name: pr-babysitter
-description: Run one scan cycle of the PR babysitter on databricks/unity-gateway. Drives PRs carrying the `babysit` label to a merge-ready state by fixing conflicts and ug-review comments, retrying flaky CI, and requesting /ug-review and /integration-test. Use when a scheduled task says "Read and follow factory/pr-babysitter/SKILL.md".
+description: Run one cycle of the PR babysitter on databricks/unity-gateway. Drives PRs carrying the `babysit` label to a merge-ready state by fixing conflicts and ug-review comments, retrying CI, and requesting /ug-review and /integration-test. Use when a scheduled task says "Read and follow factory/pr-babysitter/SKILL.md".
 ---
 
 # PR babysitter cycle
 
-One invocation is one cycle in a fresh sandbox. Nothing is remembered between cycles: all state
-is read from GitHub (labels, review threads, checks, and hidden `<!-- pr-babysitter:... -->`
-markers in comments posted as `rohita5l`). Run as `rohita5l` (`gh auth status`).
+One invocation is one cycle in a fresh sandbox, run by a single agent (you) as `rohita5l`.
+Nothing is remembered between cycles; all state is on GitHub. Per PR, one comment by
+`rohita5l` holds a hidden JSON event log (`<!-- pr-babysitter:state {...} -->`, edited in place)
+that `scan.py` reads and writes. Never edit it by hand.
 
 Opt-in only: a PR is in scope when it is open, not a draft, based on `main`, and carries the
-`babysit` label. Removing the label is how an author stops it. Everything else is ignored
-entirely: no comments, no reruns.
+`babysit` label. Removing the label stops the babysitter on that PR. The global stop is pausing
+or deleting the Omnigent scheduled task. No fixer sessions are spawned: you do the fixes
+yourself, one after another, inside this cycle.
 
 Ready means reported in the daily summary only. Do not ping code owners, do not enqueue the PR
-for merge, do not approve. The separate Approval Factory approves PRs that have `ready-to-approve`.
+for merge, do not approve. The separate Approval Factory approves PRs with `ready-to-approve`.
 
-## 1. Gate
-
-The `babysit` label is the only gate; there is no repo-level switch. The global stop is pausing
-or deleting the Omnigent scheduled task that runs this skill. A PR's author (or anyone) stops it
-on one PR by removing the label.
-
-## 2. Scan
+## 1. Setup
 
 ```bash
-python3 factory/pr-babysitter/scan.py                  # dry-run: prints the JSON plan, changes nothing
-python3 factory/pr-babysitter/scan.py --apply --daily-summary
+gh auth status || { echo "pr-babysitter: gh is not authenticated; aborting cycle"; exit 1; }
+gh auth setup-git
+gh repo clone databricks/unity-gateway /tmp/ug-main
+cd /tmp/ug-main
+python3 factory/pr-babysitter/scan.py --help >/dev/null
 ```
 
-Run from a checkout of `main`. Rollout is dry-run first: while the README's rollout is in the
-dry-run phase, never pass `--apply`; just report the plan.
+If `gh auth status` fails, stop the cycle and say so; do nothing else. Run every `scan.py`
+command in this skill (`scan`, `lock`, `mark`, `guard`, `escalate`) from `/tmp/ug-main`, never
+from a PR checkout, so PR code can never change the automation.
 
-`--apply` executes only the cheap actions: the one-time acknowledgement comment, `/ug-review` and
-`/integration-test` comments, `gh run rerun --failed` (plus a rerun marker comment), and
-escalation (`babysit:needs-human` label plus one comment mentioning the author). It also posts the
-daily summary once per UTC day (see section 5). It never pushes code.
+Take the cycle lock when applying (skip this in a dry run). If it prints `locked`, another cycle
+started less than 30 minutes ago: end this cycle.
 
-The plan lists one action per PR:
+```bash
+python3 factory/pr-babysitter/scan.py lock acquire   # release it at the very end, even on failure
+```
+
+## 2. Scan and cheap actions
+
+```bash
+python3 factory/pr-babysitter/scan.py scan                              # dry-run: JSON plan only
+python3 factory/pr-babysitter/scan.py scan --apply --daily-summary      # execute cheap actions
+```
+
+During the dry-run rollout phase never pass `--apply`; report the plan. `--apply` executes only
+cheap actions, and records each one in the PR's state comment first: the one-time
+acknowledgement comment, `/ug-review` and `/integration-test` comments, `gh run rerun --failed`,
+and escalation (`babysit:needs-human` label plus one comment mentioning the author). It also
+posts the daily summary once per UTC day. It never pushes code.
 
 | action | meaning | who executes |
 | --- | --- | --- |
 | `skip`, `wait`, `wait-human-threads`, `merge-ready` | nothing to do | nobody |
 | `comment-ug-review`, `comment-integration-test`, `rerun-failed`, `escalate` | cheap action | `scan.py --apply` |
-| `dispatch-fixer` (`task` = `conflict`, `review-fix`, `ci-fix`) | needs code changes | you, section 3 |
+| `fix` (`task` = `conflict`, `review-fix`, `ci-fix`) | needs code changes | you, section 3 |
 
 Decision order, first match wins, one action per PR per run: skip rules, merge conflict,
-unresolved bot review threads, failed required checks (`test`, `e2e`), no `/ug-review` on the
-head, review finished without `ready-to-approve`, no `Fork integration` status on the head,
-all green. A fixer already in flight, pending checks, and pending reviews or integration runs
-all mean `wait`.
+unresolved bot review threads, required checks (never started for 30 minutes: escalate; failed:
+pre-existing on main: escalate; infra: rerun up to 2 per head; anything else: one rerun, then a
+fix), no `/ug-review` on the head, review finished without `ready-to-approve`, no
+`Fork integration` status on the head, all green. A requested `/ug-review` or
+`/integration-test` counts as pending for 45 minutes. A PR with pending checks still gets its
+`/ug-review` and `/integration-test`; only the final "ready" verdict waits for the checks. A PR
+you fix this cycle gets its commands from the fixer procedure after the push, not from the plan.
 
-## 3. Dispatch fixers
+## 3. Fixes
 
-For each `dispatch-fixer` entry in the plan (`scan.py` already caps the plan at 3 fixers in
-flight; never exceed it yourself):
+`scan.py` already limits the plan to 3 `fix` entries per cycle (the rest wait for the next
+cycle). Do them sequentially. For each, follow `factory/pr-babysitter/fixer.md` with the
+placeholders filled in (`PR`, `TASK`, `START_SHA` = the plan's `head_sha`, `THREAD_IDS`,
+`FAILED_CHECKS`), in its own fresh clone of the PR branch (never `/tmp/ug-main`). A fix starts
+and finishes inside this cycle; nothing stays in flight afterwards. In a dry run, only list what
+would be fixed.
 
-1. Record the dispatch before launching, so the attempt counts even if the fixer dies:
-   `python3 factory/pr-babysitter/scan.py mark --pr <N> --kind dispatch --task <task> --sha <head_sha>`
-2. Start a child Omnigent session with `mcp__omnigent__sys_session_create`: placement
-   `managed`, workspace = `databricks/unity-gateway`, prompt = the contents of
-   `factory/pr-babysitter/fixer.md` with the placeholders filled in: `{{PR}}`, `{{TASK}}`,
-   `{{START_SHA}}` (the plan's `head_sha`), `{{THREAD_IDS}}` (for `review-fix`; else empty),
-   `{{FAILED_CHECKS}}` (for `ci-fix`; else empty).
-3. Do not wait for the child. It posts a `fixer-done` marker itself when it finishes, and a
-   dispatch older than 60 minutes counts as dead. The next cycle picks the PR up again from
-   whatever head the PR then has.
+## 4. Guardrails
 
-If `--apply` was not used (dry-run), do not dispatch; list what would be dispatched.
-
-## 4. Guardrails (apply to you and to fixers)
-
-- The author's changes always win. Never revert or overwrite author commits. Never force-push
-  over anyone. Merge `main` into the branch; never rebase.
-- A fixer pushes at most once, and only if the remote head still equals the SHA it started from
-  (`scan.py guard`). If the author pushed meanwhile, the fixer discards its work.
+- The author's changes always win. Never revert or overwrite author commits. Merge `main`;
+  never rebase, reset, squash, or force-push.
+- A fix pushes at most once with a plain `git push`, and only if the PR head is still the SHA
+  the fix started from. A rejected push means the author pushed meanwhile: discard the work;
+  the next cycle starts from the author's head.
 - Never push to a PR that has `ci-factory-approval` and an approval, unless it has a merge
   conflict. Pushes dismiss factory approvals. (`scan.py` already plans `wait` for those.)
-- Never touch drafts, PRs without the `babysit` label, PRs labeled `babysit:needs-human`, or PRs
-  whose base is not `main`.
-- Caps (all derived from GitHub markers, so they survive restarts): 3 review-fix rounds per PR,
-  2 flaky reruns per head SHA, 2 real-failure (ci-fix) attempts per PR, 2 conflict-fix attempts
-  per PR, 3 `/ug-review` requests per head, 2 `/integration-test` requests per head, 3
-  concurrent fixers. Hitting a cap escalates; do not keep looping.
-- Never comment on, label, rerun, or push to a PR the plan does not list with an action.
-- No Omnigent schedules or other recurring jobs are created by this skill.
+- Never touch drafts, PRs without the `babysit` label, PRs labeled `babysit:needs-human`, or
+  PRs whose base is not `main`. Never act on a PR the plan does not list with an action.
+- Caps, derived from the state comments: 3 review-fix rounds per PR, 2 flaky (infra) reruns and
+  1 rerun of other failures per head SHA, 2 ci-fix attempts per PR, 2 conflict fixes per PR, 3
+  `/ug-review` and 2 `/integration-test` requests per head, 3 fixes per cycle. Hitting a cap
+  escalates; never loop.
+- When a human removes `babysit:needs-human`, the attempt counters restart: only events after
+  the latest removal count.
+- Create no Omnigent schedules or other recurring jobs.
 
 ## 5. Escalation and daily summary
 
-Escalation is `scan.py --apply` adding `babysit:needs-human` plus one comment mentioning the
-author with the reason. The PR stays labeled `babysit` but is skipped until a human removes
-`babysit:needs-human`. Fixers escalate the same way for anything outside their remit:
-`python3 factory/pr-babysitter/scan.py escalate --pr <N> --reason "<why>"`. Escalate, do not
+Escalation adds `babysit:needs-human` and one comment mentioning the author. Escalate, do not
 loop, for: `src/ucode/cli.py` PRs (the reviewer fails closed and never adds the label), a
-correctness or security review comment the fixer disagrees with, and any cap hit.
+correctness or security review comment you disagree with, a failure that also fails on `main`,
+semantic conflicts, and any cap hit. From a fix:
+`python3 factory/pr-babysitter/scan.py escalate --pr <N> --reason "<why>"`.
 
-The daily summary is a single open issue titled `PR babysitter daily summary`; `--daily-summary`
-creates it if missing and adds one comment per UTC day (idempotent via a `daily date=` marker).
-It lists the count per action plus merge-ready, escalated, and waiting-on-human PRs. Tell the
-user in your final message which PRs are merge-ready and which were escalated.
+The daily summary is a comment on the single open issue titled `PR babysitter daily summary`
+(created if missing), at most one per UTC day. The same issue holds the cycle lock comment.
 
-## 6. Final message
+## 6. Finish
 
-Report: counts per action, what `--apply` did, which fixers were dispatched
-(PR, task, session), and anything escalated.
+Release the lock: `python3 factory/pr-babysitter/scan.py lock release`. Report counts per
+action, what `--apply` did, which fixes you made (PR, task, outcome), which PRs are merge-ready,
+and anything escalated.
