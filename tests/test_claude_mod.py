@@ -197,6 +197,7 @@ def test_launch_options_preserve_empty_and_absent_values():
         "ENABLE_SMART_ROUTING_SAVINGS": "",
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "",
+        "ROUTER_POLICIES_VERSION": "",
         "unset": [
             key
             for key in SMART_ROUTING_ENV_KEYS

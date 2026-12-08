@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from ucode import metrics
-from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
+from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, ROUTER_POLICIES_VERSION_ENV_VAR
 from ucode.smart_routing.rationale import format_rationale
 from ucode.string_utils import unqualified_model_name
 from ucode.telemetry import ucode_user_agent, ug_version
@@ -505,6 +505,63 @@ def configured_router_name() -> str:
     return os.environ.get(ROUTER_NAME_ENV_VAR, "").strip() or ROUTER_NAME
 
 
+def configured_policy_version(env: Mapping[str, str] | None = None) -> str:
+    """The preset-selected routing policy version; blank or "0" sends today's requests.
+
+    ROUTER_POLICIES_VERSION is internal, set by the SMART_ROUTER_CONFIG_VERSION
+    presets. "0" comes from the flag-style clears that turn routing off wholesale.
+    ``env`` lets a caller pass a preset-resolved environment (Cowork captures the
+    policy at configure time, before any launch applied the selector).
+    """
+    source = os.environ if env is None else env
+    value = source.get(ROUTER_POLICIES_VERSION_ENV_VAR, "").strip()
+    return "" if value == "0" else value
+
+
+# The router needs the user's latest intent, not a pasted document; this stays well
+# inside server request limits. Pasted documents usually put the actual instruction
+# after them, so the tail is kept. The byte bound backs the character cap for
+# wide scripts, where 8192 characters would exceed the advertised size.
+MAX_USER_INSTRUCTION_CHARS = 8192
+MAX_USER_INSTRUCTION_BYTES = 8192
+
+
+def capped_user_instruction(text: str) -> str:
+    """Bound the latest-user instruction, keeping the tail where the instruction lives."""
+    tail = text[-MAX_USER_INSTRUCTION_CHARS:]
+    # Transcripts can carry lone surrogates (a pasted half-emoji from JSON);
+    # "replace" keeps the encode from raising and failing the routing call.
+    encoded = tail.encode("utf-8", errors="replace")
+    if len(encoded) > MAX_USER_INSTRUCTION_BYTES:
+        # Byte-slicing can split a codepoint; the ignored partial is dropped.
+        tail = encoded[-MAX_USER_INSTRUCTION_BYTES:].decode("utf-8", errors="ignore")
+    return tail
+
+
+def route_selector(
+    router_name: str,
+    *,
+    policy_version: str | None = None,
+    latest_user_instruction: str | None = None,
+) -> dict[str, Any]:
+    """Build the ``route_selector`` request field.
+
+    Subagent-spawn and first-prompt callers opt into the shared policy layer by
+    passing ``policy_version``; every other request keeps today's selector shape.
+    ``latest_user_instruction`` is the human's most recent message — never subagent
+    task text — and is user content, so callers must not log it unredacted.
+    """
+    selector: dict[str, Any] = {"router_name": router_name}
+    if policy_version:
+        smart_router: dict[str, str] = {"policy_version": policy_version}
+        if isinstance(latest_user_instruction, str) and latest_user_instruction.strip():
+            smart_router["latest_user_instruction"] = capped_user_instruction(
+                latest_user_instruction
+            )
+        selector["config"] = {"smart_router": smart_router}
+    return selector
+
+
 def route_options_for(models: Iterable[str], harness: str) -> list[tuple[str, str]]:
     """Return one ``(model, harness)`` option per distinct model id, unchanged and in order."""
     return [(model, harness) for model in dict.fromkeys(models)]
@@ -577,6 +634,8 @@ def select_route(
     provider: str | None = None,
     timeout: float = REQUEST_TIMEOUT_S,
     attribution_headers: Mapping[str, str] | None = None,
+    policy_version: str | None = None,
+    latest_user_instruction: str | None = None,
 ) -> tuple[RoutingDecision | None, str | None]:
     """POST one ``routes:select`` request and return the router's pick.
 
@@ -592,7 +651,11 @@ def select_route(
             {"model": model, "harness": harness} for model, harness in offered_routes
         ],
         "task": {"prompt": task},
-        "route_selector": {"router_name": router_name},
+        "route_selector": route_selector(
+            router_name,
+            policy_version=policy_version,
+            latest_user_instruction=latest_user_instruction,
+        ),
     }
     request = urllib.request.Request(
         workspace.rstrip("/") + ROUTING_PATH,
