@@ -204,6 +204,23 @@ Component coverage exercises shared-session handoff, missing evidence and startu
 failures, as well as standalone routing-on/off gates. Native validation must cover the current
 consolidated workflow; earlier separate routing-on/off runs do not validate this sequencing.
 
+macOS results retain `taskPassed` when a later VM startup, session-control, or cleanup phase
+fails. `failurePhase` identifies the failed phase; each `vmStartupPhases` entry has its own
+`passed` verdict. `responseAsserted` and the process exit still require the complete journey.
+Desktop receives up to 60 seconds to finish its VM shutdown after termination is requested;
+an unresponsive app is then killed and reaped within another 10 seconds. This bounds teardown
+without retrying a task or accepting failed VM startup.
+
+The manual `harness-latest.yml` dispatch input `cowork_experiment=true` selects only the
+isolated native lifecycle comparison, with no Slack notification. It runs three fresh-runner
+attempts per arm on `macos-15-intel`, sequentially, using the same pinned Desktop build.
+The baseline is frozen at `a6e09e6074ee0d8c28bba602fb5c69f848972355`; the candidate uses the
+dispatched revision. Existing verified CLI/runtime dependency caches must be present; missing
+caches fail setup rather than downloading packages from a public registry. Every attempt
+retains failures and unexecuted phases, resource metadata, exact source revision, and VM
+startup timings in its artifact. Startup, routing, model-display and local-control assertions
+remain mandatory. These runs measure a lifecycle hypothesis, not a confirmed VM fix.
+
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,
 offered model and requested/selected model equality. Decisions for explicitly failed or

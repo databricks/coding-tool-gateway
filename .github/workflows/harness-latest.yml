@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '0 22 * * 1-5'
   workflow_dispatch:
+    inputs:
+      cowork_experiment:
+        description: Run the isolated three-attempt Cowork lifecycle comparison
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,6 +24,7 @@ env:
 
 jobs:
   resolve-versions:
+    if: ${{ !inputs.cowork_experiment }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     outputs:
@@ -52,6 +58,7 @@ jobs:
 
   # The latest-agent harness currently covers smart routing only.
   harness-latest:
+    if: ${{ !inputs.cowork_experiment }}
     name: harness-latest · ${{ matrix.suite }}
     needs: resolve-versions
     runs-on: ${{ matrix.runner }}
@@ -178,7 +185,7 @@ jobs:
 
   notify:
     needs: [resolve-versions, harness-latest]
-    if: ${{ always() && (needs.harness-latest.result == 'success' || needs.harness-latest.result == 'failure' || needs.resolve-versions.result == 'failure') }}
+    if: ${{ always() && !inputs.cowork_experiment && (needs.harness-latest.result == 'success' || needs.harness-latest.result == 'failure' || needs.resolve-versions.result == 'failure') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:
@@ -200,3 +207,8 @@ jobs:
           CLAUDE_VERSION: ${{ needs.resolve-versions.outputs.claude }}
           CODEX_VERSION: ${{ needs.resolve-versions.outputs.codex }}
         run: python3 .github/scripts/slack-notify/notify.py
+
+  cowork-experiment:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cowork_experiment }}
+    uses: ./.github/workflows/cowork-native-experiment.yml
+    secrets: inherit

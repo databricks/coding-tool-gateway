@@ -1940,6 +1940,87 @@ def test_vm_startup_gate_rejects_failure_or_incomplete_current_launch(
     assert (harness.probe.EVIDENCE / "vm-startup.json").exists()
 
 
+@pytest.mark.parametrize("shutdown_seconds", [12, None])
+def test_desktop_shutdown_allows_vm_drain_and_reaps_a_stuck_app(harness, shutdown_seconds):
+    class App:
+        termination_requested = False
+        killed = False
+        reaped = False
+
+        def terminate(self):
+            self.termination_requested = True
+
+        def wait(self, *, timeout):
+            assert self.termination_requested
+            if not self.killed and (shutdown_seconds is None or shutdown_seconds > timeout):
+                raise subprocess.TimeoutExpired("Claude", timeout)
+            self.reaped = True
+
+        def kill(self):
+            self.killed = True
+
+        def poll(self):
+            assert self.reaped
+            return -signal.SIGKILL if self.killed else 0
+
+    app = App()
+    assert harness.probe.stop_app(app) == (-signal.SIGKILL if shutdown_seconds is None else 0)
+    assert app.killed is (shutdown_seconds is None)
+    assert app.reaped
+
+
+def test_native_experiment_summary_retains_failures_and_first_guest_connection(tmp_path):
+    summarize = runpy.run_path(str(SCRIPTS / "experiment-summary.py"))["summarize"]
+    (tmp_path / "tested-sha.txt").write_text("tested-commit\n")
+    (tmp_path / "experiment.txt").write_text("baseline 1\n")
+    phase = tmp_path / "routing-on"
+    phase.mkdir()
+    (phase / "result.json").write_text(
+        json.dumps(
+            {
+                "passed": False,
+                "taskPassed": True,
+                "failurePhase": "vm_startup",
+                "prompt": "must not be copied",
+                "session": {"status": "passed", "parentModels": ["sonnet"], "childModels": ["glm"]},
+                "vmStartupPhases": {
+                    "routing": {
+                        "startupState": "starting",
+                        "passed": False,
+                        "timeline": {
+                            "events": [
+                                {"at": "2026-12-08 01:00:00", "event": "vm_boot_completed"},
+                                {
+                                    "at": "2026-12-08 01:00:43",
+                                    "event": "guest_vsock_connect_completed",
+                                },
+                                {
+                                    "at": "2026-12-08 01:00:56",
+                                    "event": "guest_vsock_connect_completed",
+                                },
+                                {"at": "2026-12-08 01:01:00", "event": "guest_vsock_timeout"},
+                            ]
+                        },
+                    }
+                },
+            }
+        )
+    )
+    result = summarize(tmp_path)
+    assert result["allPhasesPassed"] is False
+    assert result["phases"]["file"]["status"] == "not_run"
+    routing = result["phases"]["routing-on"]
+    assert routing["taskPassed"] is True
+    assert routing["status"] == "failed"
+    assert routing["failurePhase"] == "vm_startup"
+    assert routing["vmStartup"]["routing"]["secondsAfterBoot"] == {
+        "vm_boot_completed": 0.0,
+        "guest_vsock_connect_completed": 43.0,
+        "guest_vsock_timeout": 60.0,
+    }
+    assert "must not be copied" not in json.dumps(result)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
 @pytest.mark.parametrize(
     ("failure", "expected_error"),
@@ -2048,7 +2129,12 @@ def test_routing_bootstrap_gates_baseline_startup_through_intentional_close(
         assert expected_error.lower() in diagnostic.lower()
     assert report["responseFinished"] is True
     assert report["expectedResponse"] == "48213"
+    assert report["taskPassed"] is True
     assert report["responseAsserted"] is (failure is None)
+    if failure:
+        assert report["failurePhase"] == (
+            "cleanup" if failure == "missing_shutdown" else "vm_startup"
+        )
     assert events.index("baseline-response") < events.index("startup-before-stop")
     assert events.index("stop-app") < events.index("verify-cleanup")
     assert result == (0 if failure is None else 1)
@@ -2082,15 +2168,17 @@ def test_routing_bootstrap_gates_baseline_startup_through_intentional_close(
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
 @pytest.mark.parametrize(
-    ("capability", "task_succeeds", "toggles"),
+    ("capability", "task_succeeds", "startup_succeeds", "toggles"),
     [
-        ("routing-on", True, True),
-        ("routing-off", True, False),
-        ("routing-on", False, False),
+        ("routing-on", True, True, True),
+        ("routing-off", True, True, False),
+        ("routing-on", False, True, False),
+        ("routing-on", True, False, False),
+        ("routing-off", True, False, False),
     ],
 )
 def test_routing_capabilities_gate_after_successful_task_before_toggles(
-    harness, tasks, monkeypatch, capability, task_succeeds, toggles
+    harness, tasks, monkeypatch, capability, task_succeeds, startup_succeeds, toggles
 ):
     private = harness.root / "private"
     private.mkdir(mode=0o700)
@@ -2124,8 +2212,14 @@ def test_routing_capabilities_gate_after_successful_task_before_toggles(
         if not task_succeeds:
             raise RuntimeError("routing task failed")
         report["responseAsserted"] = True
+        report["routingDisplayVerified"] = capability == "routing-on"
         with vm_log.open("a") as output:
-            output.write("2026-12-06 01:01:00 [info] [VM:start] Startup complete\n")
+            marker = (
+                "[VM:start] Startup complete"
+                if startup_succeeds
+                else "Connection timeout after 60s"
+            )
+            output.write(f"2026-12-06 01:01:00 [info] {marker}\n")
         events.append("task-succeeded")
 
     wait_for_startup = harness.probe.wait_for_vm_startup
@@ -2167,17 +2261,26 @@ def test_routing_capabilities_gate_after_successful_task_before_toggles(
     assert events.count("task-submitted") == 1
     assert ("startup-gate" in events) is task_succeeds
     assert ("toggles" in events) is toggles
-    assert report["responseAsserted"] is task_succeeds
-    if task_succeeds:
+    assert report["taskPassed"] is task_succeeds
+    assert report["responseAsserted"] is (task_succeeds and startup_succeeds)
+    if task_succeeds and startup_succeeds:
         assert result == 0
         assert report["vmStartupPhases"]["startup-after-routing-task"]["startupState"] == "ready"
+        assert report["vmStartupPhases"]["startup-after-routing-task"]["passed"] is True
         assert events.index("task-succeeded") < events.index("startup-gate")
         if toggles:
             assert events.index("startup-gate") < events.index("toggles")
-    else:
+    elif not task_succeeds:
         assert result == 1
         assert "vmStartupPhases" not in report
         assert report["error"] == "routing task failed"
+        assert report["failurePhase"] == "inference"
+    else:
+        assert result == 1
+        assert report["failurePhase"] == "vm_startup"
+        assert report["vmStartupPhases"]["startup-after-routing-task"]["passed"] is False
+        assert report["routingDisplayVerified"] is (capability == "routing-on")
+        assert "startup failed" in report["error"]
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
