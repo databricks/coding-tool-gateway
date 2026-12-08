@@ -12,7 +12,7 @@ if [ "${COWORK_RUNTIME_CACHE_HIT:-}" != true ]; then
     --require-hashes -r "$RUNNER_TEMP/cowork-requirements.txt"
 fi
 PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$runtime/bin/python" -m pip install \
-  --disable-pip-version-check --index-url https://pypi.org/simple --no-deps .
+  --disable-pip-version-check --no-index --find-links "$runtime/build-wheels" --no-deps .
 echo "UG_COWORK_PYTHON=$runtime/bin/python" >> "$GITHUB_ENV"
 # UG writes its own path into Desktop's MCP connectors from PATH, as for an installed ug.
 echo "$runtime/bin" >> "$GITHUB_PATH"

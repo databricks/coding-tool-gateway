@@ -662,7 +662,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/macos-desktop-runtime
-          key: cowork-runtime-v2-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+          key: cowork-runtime-v3-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
       - name: Discard partial desktop runtime
         if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-cache.outputs.cache-matched-key != '' }}
         run: rm -rf "$RUNNER_TEMP/macos-desktop-runtime"
@@ -685,6 +685,11 @@ jobs:
             python -m venv "$RUNNER_TEMP/macos-desktop-runtime"
           fi
           PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip install --disable-pip-version-check uv==0.13.5 --index-url https://pypi.org/simple
+          # Keep PEP 517 build isolation without downloading backends on every cache hit.
+          PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip download \
+            --disable-pip-version-check --index-url https://pypi-proxy.cloud.databricks.com/simple/ \
+            --only-binary=:all: --dest "$RUNNER_TEMP/macos-desktop-runtime/build-wheels" \
+            hatchling 'uv-dynamic-versioning>=0.7.0'
       - name: Install desktop runtime dependencies
         if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true' }}
         run: |
@@ -696,7 +701,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/macos-desktop-runtime
-          key: cowork-runtime-v2-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+          key: cowork-runtime-v3-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
       - name: Install UG checkout
         env:
           COWORK_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-cache.outputs.cache-hit }}

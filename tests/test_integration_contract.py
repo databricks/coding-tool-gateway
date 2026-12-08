@@ -15,6 +15,7 @@ import sys
 import textwrap
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -4587,6 +4588,21 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
         '-o "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
     )
     assert '-r "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
+    # A restored runtime must also support an isolated checkout build without DNS.
+    initialize = job.split("      - name: Initialize desktop runtime\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "--only-binary=:all:" in initialize
+    assert '--dest "$RUNNER_TEMP/macos-desktop-runtime/build-wheels"' in initialize
+    project = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
+    for requirement in project["build-system"]["requires"]:
+        assert requirement in initialize
+    installer = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-dependencies.sh"
+    ).read_text()
+    assert '--no-index --find-links "$runtime/build-wheels" --no-deps .' in installer
+    assert "--no-build-isolation" not in installer
+    assert job.count("key: cowork-runtime-v3-") == 2
     desktop = (
         Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-desktop.sh"
     ).read_text()
