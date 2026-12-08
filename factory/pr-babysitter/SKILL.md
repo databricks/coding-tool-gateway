@@ -32,18 +32,26 @@ If `gh auth status` fails, stop the cycle and say so; do nothing else. Run every
 command in this skill (`scan`, `lock`, `mark`, `guard`, `escalate`) from `/tmp/ug-main`, never
 from a PR checkout, so PR code can never change the automation.
 
-Take the cycle lock when applying (skip this in a dry run). If it prints `locked`, another cycle
-holds it (the lock expires after 60 minutes): end this cycle. Otherwise note the printed token.
+Take the cycle lock when applying (skip this in a dry run). The lock is the git ref
+`refs/pr-babysitter/lock`; GitHub refuses a second taker atomically, and it expires 20 minutes
+after its last renewal. If `acquire` prints `locked: ...`, another cycle holds it: end this cycle,
+and quote that whole line (holder, age, expiry) in your report. Otherwise note the token.
 
 ```bash
-python3 factory/pr-babysitter/scan.py lock acquire   # prints "ok token=<TOKEN>"
+python3 factory/pr-babysitter/scan.py lock acquire --holder "pr-babysitter $(date -u +%FT%TZ)"
+# prints "ok token=<TOKEN> | acquired (was: ...)"; `lock status` shows the holder at any time
 ```
 
-A cycle that outlives the TTL may lose the lock to a later cycle. Before every write-side action
-(each fix, and each `mark` or `escalate` run on your own), run
-`python3 factory/pr-babysitter/scan.py lock verify --token <TOKEN>`; if it prints `lost`, abort
-the cycle immediately and do not release. Pass the token to the scan so it checks before each PR:
+Keep it alive: before every write-side action (each fix, and each `mark` or `escalate` run on
+your own) and at least every 10 minutes during long work such as tests, run
+`python3 factory/pr-babysitter/scan.py lock verify --token <TOKEN>`. It renews the lock once half
+its TTL is used. If it prints `lost: ...`, stop all work at once, push nothing, and go to
+section 6. Pass the token to the scan so it checks before each PR:
 `scan --apply --lock-token <TOKEN>`.
+
+**Always finish with section 6**, however the cycle ends: success, `lost`, a failed command, a
+cap, or an abort. Releasing is safe even after `lost`: it frees only a lock that still carries
+your token.
 
 ## 2. Scan and cheap actions
 
@@ -112,11 +120,14 @@ semantic conflicts, and any cap hit. From a fix:
 `python3 factory/pr-babysitter/scan.py escalate --pr <N> --reason "<why>"`.
 
 The daily summary is a comment on the single open issue titled `PR babysitter daily summary`
-(created if missing), at most one per UTC day. The same issue holds the cycle lock comment.
+(created if missing), at most one per UTC day. The cycle lock no longer lives on this issue;
+an old `pr-babysitter:lock` comment on it is ignored.
 
 ## 6. Finish
 
-Release the lock with your token: `python3 factory/pr-babysitter/scan.py lock release --token <TOKEN>`.
-It refuses (prints `not released`) if another cycle owns the lock now. Report counts per
+Release the lock with your token on every exit path, including after `lost` or an error:
+`python3 factory/pr-babysitter/scan.py lock release --token <TOKEN>`. It prints `released`, or
+`not released: ...` with the current holder if another cycle owns the lock now; include that line
+in the report. Skip this only if `acquire` never printed a token. Report counts per
 action, what `--apply` did (including any per-PR `error` under `applied`), which fixes you made (PR, task, outcome), which PRs are merge-ready,
 and anything escalated.
