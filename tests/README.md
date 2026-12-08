@@ -1969,7 +1969,8 @@ agent's setting, including an omitted setting, for Claude and Codex. `test_smart
 checks the dedicated session command's off/on behavior and rejection outside a session;
 `native_claude/test_mod.py` checks the native mod and session command together.
 The Claude launcher and native mod component tests check an off-at-start session keeps
-controls disabled until `/smart-router on`, including toggle validation setup.
+controls disabled until `/smart-router on`, including toggle validation setup and unreadable
+control-file handling. The CLI fallback can enable an off-start Claude session.
 These component checks do not establish a live workspace launch.
 
 `test_smart_routing_config.py` checks unset, disabled, enabled, and conflicting routing,

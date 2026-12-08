@@ -1302,6 +1302,7 @@ def launch_claude(
             }
             if not initial_routing:
                 mod_options["startupValidation"] = ""
+                env.update(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
             # The managed recipe mod, which alone writes the extra body, reads its recipe here:
             # pluginConfigs are the user tier's options and need not reach a policy-tier mod.
             env[routing.ROUTER_NAME_ENV_VAR] = (

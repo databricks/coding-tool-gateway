@@ -1007,6 +1007,8 @@ class TestV2Launch:
             controls = Path(settings["env"][v2.SESSION_ENV_VAR])
             assert json.loads(controls.read_text()) == dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")
             options = settings["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"]
+            assert settings["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "0"
+            assert options[v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
             assert options["startupValidation"] == ""
             assert options["validateCommand"]
             observed.append(options)

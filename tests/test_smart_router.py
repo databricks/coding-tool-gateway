@@ -149,8 +149,10 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
         )
         assert result.returncode == 0, result.stdout + result.stderr
         assert f"Smart Router is {action}" in result.stdout
-        expected = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if action == "off" else {}
-        assert json.loads(session_path.read_text()) == expected
+        saved = json.loads(session_path.read_text())
+        assert session_env.session_routing_enabled(session_path) is (action == "on")
+        if action == "off":
+            assert saved == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
 
 
 @pytest.mark.parametrize(
@@ -305,6 +307,49 @@ def test_session_command_toggles_routing(tmp_path, agent):
         result = runner.invoke(cli.app, ["smart-router-session", agent, action], env=env)
         assert result.exit_code == 0, result.output
         assert session_env.session_routing_enabled(session_file) is expected
+
+
+def test_claude_fallback_can_enable_a_session_started_off(tmp_path):
+    controls = tmp_path / "env.json"
+    controls.write_text(json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
+    env = {
+        session_env.SESSION_ENV_VAR: str(controls),
+        **dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
+    }
+    result = runner.invoke(cli.app, ["smart-router-session", "claude", "on"], env=env)
+    assert result.exit_code == 0, result.output
+    effective = session_env.effective_environment(env, agent="claude", strict=True)
+    assert v2.smart_routing_enabled(effective, default=False, agent="claude")
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_unreadable_controls_do_not_enable_orchestration(tmp_path, agent):
+    controls = tmp_path / "env.json"
+    controls.write_text("invalid")
+    env = {
+        session_env.SESSION_ENV_VAR: str(controls),
+        "ENABLE_SMART_ROUTER_ORCHESTRATOR": "1",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+    }
+    assert not orchestrator.enabled(env, agent=agent)
+
+
+def test_claude_hook_does_not_route_with_unreadable_controls(tmp_path, monkeypatch):
+    controls = tmp_path / "env.json"
+    controls.write_text("invalid")
+    route = Mock()
+    monkeypatch.setattr("ucode.smart_routing.claude_routing.record_subagent_start", route)
+    result = runner.invoke(
+        cli.app,
+        ["claude-router-hook", "record-subagent"],
+        input="{}",
+        env={
+            session_env.SESSION_ENV_VAR: str(controls),
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        },
+    )
+    assert result.exit_code == 0, result.output
+    route.assert_not_called()
 
 
 @pytest.mark.parametrize("args", [["claude", "on"], ["other", "on"], ["codex", "maybe"]])

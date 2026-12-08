@@ -98,7 +98,7 @@ test('a toggle moves the flags and never the protected body', { options: ROUTED 
 });
 
 test('an off-at-start session can enable routing', { options: ROUTED }, async ($, on) => {
-  const { env } = setup(on);
+  const { env } = setup(on, { launched: false });
   env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
   env.UCODE_SESSION_ENV_FILE = '/session/env.json';
   let controls = JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', ENABLE_SMART_ROUTER_ORCHESTRATOR: '0' });
@@ -114,6 +114,20 @@ test('an off-at-start session can enable routing', { options: ROUTED }, async ($
   expect((await $.command.run({ command: 'smart-router', args: 'on' })).text).toBe('Smart Router is on');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   expect(JSON.parse(controls)).toEqual({});
+});
+
+test('unreadable off-at-start controls keep routing off', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on, { launched: false });
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  on('fs.read', () => { throw new Error('unreadable controls'); });
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'unreadable controls' } }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('session.start', () => ({ cwd: '/work' }));
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect((await $.command.run({ command: 'smart-router', args: 'on' })).text).toContain('Could not update');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
 });
 
 test('a launch without routing keeps the command inert', { options: { ...ROUTED, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' } }, async ($, on) => {

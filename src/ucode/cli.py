@@ -3944,7 +3944,10 @@ def claude_router_hook_cmd(
     import json
     import sys
 
-    environment = effective_environment(agent=AGENT_CLAUDE)
+    try:
+        environment = effective_environment(agent=AGENT_CLAUDE, strict=True)
+    except (OSError, UnicodeError, ValueError):
+        return
     # The toggle validates while the session controls still keep routing off.
     if event != ROUTE_VALIDATION_MOD_EVENT and not smart_routing_v2.smart_routing_enabled(
         environment, default=False, agent=AGENT_CLAUDE
@@ -4349,8 +4352,18 @@ def _toggle_current_smart_routing_session(
             "The direct CLI command does not submit feedback."
         )
         raise typer.Exit(2)
+    overrides = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if not enabled else {}
+    if (
+        enabled
+        and agent == AGENT_CLAUDE
+        and not smart_routing_v2.smart_routing_enabled(None, default=False, agent=agent)
+    ):
+        baseline = smart_routing_config.resolve_environment(
+            smart_routing_config.with_default_version(), agent=agent
+        )
+        overrides = {key: baseline[key] for key in SMART_ROUTING_ENV_KEYS}
     try:
-        set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if not enabled else {})
+        set_session_environment(overrides)
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
