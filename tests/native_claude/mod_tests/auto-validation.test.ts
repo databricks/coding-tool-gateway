@@ -123,7 +123,11 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
     return { value };
   });
   on('process.run', async ($, e) => {
-    if (e.argv.includes('--disable-smart-routing')) {
+    // The toggle module is `python -m ucode.smart_routing.session_toggle <agent> on|off ...`,
+    // so the module name needs a substring match, unlike the exact action word.
+    const runsSessionToggle = (action: string) =>
+      e.argv.some(arg => arg.includes('session_toggle')) && e.argv.includes(action);
+    if (runsSessionToggle('off')) {
       native.offAttempts++;
       await native.beforeOff?.();
       if (native.offError) return {value:{exitCode:1, stderr:native.offError, stdout:''}};
@@ -132,7 +136,7 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
       const reasonIndex = e.argv.indexOf('--smart-router-feedback');
       const reason = reasonIndex < 0 ? '' : e.argv[reasonIndex + 1] ?? '';
       const controls = JSON.parse(files['/session/env.json'] ?? '{}');
-      const routed = !['ENABLE_SMART_ROUTING_V2', 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY'].every(key => controls[key] === '0');
+      const routed = !['ENABLE_SMART_ROUTING_V2', 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY', 'ENABLE_SMART_ROUTER_ORCHESTRATOR'].every(key => controls[key] === '0');
       if (routed && feedbackRequired && reason.trim().length < 16) {
         return {value:{exitCode:2, stderr:'Turning Smart Router off requires a reason of at least 16 characters.', stdout:''}};
       }
@@ -140,7 +144,7 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
         ENABLE_SMART_ROUTING_V2:'0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY:'0', ENABLE_SMART_ROUTER_ORCHESTRATOR:'0',
       });
     }
-    if (e.argv.includes('--enable-smart-routing')) files['/session/env.json'] = '{}';
+    if (runsSessionToggle('on')) files['/session/env.json'] = '{}';
     if (e.argv[1] === 'feedback') feedbackCommands.push([...e.argv]);
     if (e.argv[1] === VALIDATE[1]) {
       validator.runs++;

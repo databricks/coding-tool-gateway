@@ -398,7 +398,8 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
 
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
     if (e.args.trim() !== 'logs') return next(e);
-    if (!launchedEnabled) return { text: 'Smart Router was not enabled for this session.' };
+    // An off-start session can still turn routing on, so logs stay one toggle away.
+    if (!launchedEnabled) return { text: 'Smart Router logs are available while routing is on.' };
     detailRequest++;
     detail = null;
     validationDetail = null;

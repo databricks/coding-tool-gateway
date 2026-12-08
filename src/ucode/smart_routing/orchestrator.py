@@ -104,11 +104,10 @@ def enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
         # The marker is created only after UG selects a supported routing launch.
         if not session_env_path(source).is_file():
             return False
-    except (RuntimeError, OSError):
+        environment = effective_environment(source, agent=agent, strict=True)
+    except (RuntimeError, OSError, UnicodeError, ValueError):
         return False
-    return smart_routing_enabled(
-        effective_environment(source, agent=agent), default=False, agent=agent
-    )
+    return smart_routing_enabled(environment, default=False, agent=agent)
 
 
 def skill_directory() -> Path:

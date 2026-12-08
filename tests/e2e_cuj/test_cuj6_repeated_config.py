@@ -754,13 +754,6 @@ class TestCujRepeatedConfig(BaseCujTest):
         assert not tracing_enabled(codex) and not codex.get("http_headers")
         assert not config.get("skills")
 
-    def test_phase_c_managed_skill_stays_removed(self, journey, phase_c):
-        for root in SKILL_ROOTS:
-            assert skill_bundles(phase_c.final, root) == {USER_SKILL}
-            # skill_files lists files only; a leftover empty bundle directory would hide there.
-            assert not (journey.home / root / MANAGED_SKILL).exists()
-        assert MANAGED_SKILL not in phase_c.skills[CODEX], phase_c.skills[CODEX]
-
     def test_phase_c_terminal_configure_clears_phase_b_machine_wide_headers(self, phase_c):
         provider = phase_c.os_managed_codex["model_providers"]["Databricks"]
         stale = {RUN_HEADER, AGENT_HEADER, PARENT_SCHEMA_HEADER}

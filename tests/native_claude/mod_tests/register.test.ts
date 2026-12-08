@@ -97,14 +97,32 @@ test('a toggle moves the flags and never the protected body', { options: ROUTED 
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);
 });
 
-test('a launch without routing keeps the command inert', { options: { ...ROUTED, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' } }, async ($, on) => {
+test('an off-at-start session can enable routing', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  let controls = JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', ENABLE_SMART_ROUTER_ORCHESTRATOR: '0' });
+  on('fs.read', () => ({ value: controls }));
+  on('process.run', ($, e) => {
+    if (e.argv.some(arg => arg.includes('session_toggle')) && e.argv.includes('on')) controls = '{}';
+    return { value: { exitCode: 0, stdout: '', stderr: '' } };
+  });
+  on('session.start', () => ({ cwd: '/work' }));
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect((await $.command.run({ command: 'smart-router', args: 'on' })).text).toBe('Smart Router is on');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+});
+
+test('a launch without routing still answers off and logs', { options: { ...ROUTED, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' } }, async ($, on) => {
   const { env } = setup(on, { launched: false });
   on('session.start', () => ({ cwd: '/work' }));
   await $.session.start(start);
 
   const reply = await $.command.run({ command: 'smart-router', args: 'off' });
-
-  expect(reply.text).toContain('was not enabled');
+  expect(reply.text).toBe('Smart Router is already off for this session.');
+  const logs = await $.command.run({ command: 'smart-router', args: 'logs' });
+  expect(logs.text).toBe('Smart Router logs are available while routing is on.');
   const explain = await $.command.run({ command: 'smart-router', args: 'explain on' });
   expect(explain.text).toBe('Usage: /smart-router on|off|logs');
   const invalidExplain = await $.command.run({ command: 'smart-router', args: 'explain invalid' });
@@ -347,7 +365,7 @@ test('subagent routing guidance preserves the host description and is absent whe
   expect((await describe()).description).toBe(host);
 });
 
-const CLI_OFF = ['/ug/python', '-m', 'ucode.cli', 'claude', '--disable-smart-routing'];
+const CLI_OFF = ['/ug/python', '-m', 'ucode.smart_routing.session_toggle', 'claude', 'off'];
 const REASON = 'The routed model was too slow';
 const WITH_ISAAC = { ...ROUTED, isaacExecutable: '/isaac/bin/isaac', isaacFeedbackDirectory: '/isaac/feedback' };
 const FEEDBACK_PANE = {
@@ -369,7 +387,7 @@ function feedbackSession(on: On, extra: Record<string, string> = {}, offExitCode
   const panes: string[] = [];
   on('process.run', ($, e) => {
     runs.push(e.argv);
-    const exitCode = e.argv.includes('--disable-smart-routing') ? offExitCode : 0;
+    const exitCode = e.argv.some(arg => arg.includes('session_toggle')) && e.argv.includes('off') ? offExitCode : 0;
     return { value: { exitCode, stdout: e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '', stderr: '' } };
   });
   on('ui.log', ($, e) => {
@@ -447,7 +465,7 @@ test('cancelling an omni off form keeps routing on without a reply', { options: 
   expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBeUndefined();
   const form = await $.ui.mount(FEEDBACK_PANE);
   await form.press({ key: 'cancel' });
-  expect(runs.some((argv) => argv.includes('--disable-smart-routing'))).toBe(false);
+  expect(runs.some((argv) => argv.some(arg => arg.includes('session_toggle')) && argv.includes('off'))).toBe(false);
   expect(logs).toEqual([]);
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   await form.unmount();
@@ -480,7 +498,7 @@ for (const skip of [undefined, '0', '1', 'true']) {
       expect(reply.text).toBeUndefined();
       expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
       expect(panes).toEqual(['smart-router-feedback']);
-      expect(runs.some(argv => argv.includes('--disable-smart-routing'))).toBe(false);
+      expect(runs.some(argv => argv.some(arg => arg.includes('session_toggle')) && argv.includes('off'))).toBe(false);
     }
   });
 }

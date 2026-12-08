@@ -129,6 +129,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
     acquire_exclusive_file_lock,
     release_file_lock,
 )
+from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
@@ -3562,7 +3563,10 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
     discovery_catalog = _refresh_gateway_models_cache(state, options.claude_gateway_catalog)
-    if relayed and not options.launch_smart_routing:
+    # An interactive session that starts unrouted still gets Smart Router controls, so
+    # routing can be turned on inside it. A non-interactive or print launch never can.
+    interactive = options.prepare_session_routing
+    if relayed and not options.launch_smart_routing and not interactive:
         # The relayed settings don't pin a picked or launch-only model, so pass it the way the
         # gateway path does: Claude Code's own `--model`, unless the caller forwarded one.
         relayed_start_model = options.user_pinned_model or options.launch_model
@@ -3625,9 +3629,10 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
             for key in AUTO_CUSTOM_MODEL_ENV_KEYS:
                 os.environ.pop(key, None)
     routing_setup_failed = False
-    if options.launch_smart_routing:
+    if options.launch_smart_routing or interactive:
         # A missing recipe mod costs routed requests their recipe; a stale header mod only
         # language inheritance. A managed run intentionally installs only the recipe mod.
+        # An unrouted session warns only when its setup fails outright.
         managed_run = published_agent_config_used()
         checks = (
             (("the request recipe", recipe_mod_active()),)
@@ -3638,7 +3643,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
             )
         )
         unverifiable = [role for role, active in checks if not active]
-        if unverifiable:
+        if unverifiable and options.launch_smart_routing:
             remedy = (
                 "Have an administrator rerun `ug configure --global`."
                 if managed_run
@@ -3649,32 +3654,48 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 f"managed mods. {remedy} Routing continues."
             )
         try:
-            smart_routing_v2.launch_claude(
-                state,
-                tool_args,
-                binary=binary,
-                user_settings_path=CLAUDE_USER_SETTINGS_PATH,
-                launch_model=pinned_model,
-                default_model=session_model,
-                compose_settings=functools.partial(
-                    _compose_v2_settings, server_side_web_search=server_side_search
-                ),
-                launch_model_args=(
-                    _launch_model_args
-                    if not session_model
-                    else lambda args, model: _launch_model_args(args, model or session_model)
-                ),
-                model_name=_maybe_add_1m_suffix,
-                relayed=relayed,
-                discovery_catalog=discovery_catalog,
-            )
+            with smart_routing_config.version_scope():
+                previous = (
+                    {}
+                    if options.launch_smart_routing
+                    else smart_routing_v2.apply_enabled_version(agent="claude")
+                )
+                try:
+                    smart_routing_v2.launch_claude(
+                        state,
+                        tool_args,
+                        binary=binary,
+                        user_settings_path=CLAUDE_USER_SETTINGS_PATH,
+                        launch_model=pinned_model,
+                        default_model=session_model,
+                        compose_settings=functools.partial(
+                            _compose_v2_settings, server_side_web_search=server_side_search
+                        ),
+                        launch_model_args=(
+                            _launch_model_args
+                            if not session_model
+                            else lambda args, model: _launch_model_args(
+                                args, model or session_model
+                            )
+                        ),
+                        model_name=_maybe_add_1m_suffix,
+                        relayed=relayed,
+                        discovery_catalog=discovery_catalog,
+                        **({"initial_routing": False} if not options.launch_smart_routing else {}),
+                    )
+                finally:
+                    smart_routing_v2.restore_smart_routing_env(previous)
         except smart_routing_v2.ClaudeRoutingSetupError as exc:
             _debug("Claude smart-routing setup failed; launching normally", traceback.format_exc())
             print_warning(f"{exc}; starting Claude Code without Smart Routing.")
             routing_setup_failed = True
         else:
             return
-    if workspace and not custom_oauth_cli_enabled(state.get("custom_oauth")):
+    if (
+        workspace
+        and (not relayed or options.launch_smart_routing)
+        and not custom_oauth_cli_enabled(state.get("custom_oauth"))
+    ):
         os.environ["OAUTH_TOKEN"] = get_databricks_token(workspace, state_cli_profile(state))
     settings_override = None
     launch_args = list(tool_args)

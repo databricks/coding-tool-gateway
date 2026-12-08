@@ -85,8 +85,16 @@ FIRST_PROMPT_AND_SUBAGENT_ORCH_V0 = "first_prompt_and_subagent_orch_v0"
 # Preserve first_prompt_and_subagent_orch_v0 for Claude, with all Codex routing flags disabled.
 FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY = "first_prompt_and_subagent_orch_v0_claude_only"
 
-# Selected by --enable-smart-routing and managed smart routing when no known version is set.
+# Selected by managed smart routing when no known version is set.
 DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL
+
+# Routing is off exactly when all of these are "0"; every routing on/off toggle reads
+# and writes them together.
+ROUTING_TOGGLE_ENV_KEYS = (
+    ENABLE_SMART_ROUTING_ENV_VAR,
+    ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+    ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
+)
 
 _RESTORE_KEYS = (*SMART_ROUTING_ENV_KEYS, SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
 # A version token is at least two characters so a stray flag value ("0"/"1")
@@ -420,6 +428,22 @@ def with_default_version(env: Mapping[str, str] | None = None) -> dict[str, str]
     if not known_version(resolved):
         resolved[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = DEFAULT_ENABLED_VERSION
     return resolved
+
+
+def routing_toggle_values(
+    enabled: bool, env: Mapping[str, str] | None = None, *, agent: str
+) -> dict[str, str]:
+    """The session overrides a routing on/off toggle writes, through ``ROUTING_TOGGLE_ENV_KEYS``."""
+    if not enabled:
+        return dict.fromkeys(ROUTING_TOGGLE_ENV_KEYS, "0")
+    source = resolve_environment(env, agent=agent)
+    values = {key: source.get(key, "0") for key in ROUTING_TOGGLE_ENV_KEYS}
+    if all(value == "0" for value in values.values()):
+        # A session that started with routing off carries no preset in its environment;
+        # turn on with the default version's values.
+        source = resolve_environment(with_default_version(env), agent=agent)
+        values = {key: source.get(key, "0") for key in ROUTING_TOGGLE_ENV_KEYS}
+    return values
 
 
 def apply_enabled_version(

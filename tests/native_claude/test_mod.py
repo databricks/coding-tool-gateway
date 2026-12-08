@@ -27,6 +27,7 @@ from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import claude_statusline, config, orchestrator, savings, session_env
+from ucode.smart_routing.config import routing_toggle_values
 from ucode.smart_routing.v2 import (
     CLAUDE_SAVINGS_OPTION_DEFAULTS,
     _claude_mod_launch_options,
@@ -513,8 +514,15 @@ def test_savings_baseline_survives_routed_replay_and_later_model_change(
             steps.append(("enable", "sonnet", "third done"))
         for action, model, answer in steps:
             if action:
+                verb = "off" if action == "disable" else "on"
                 toggle = subprocess.run(
-                    [sys.executable, "-m", "ucode.cli", "claude", f"--{action}-smart-routing"],
+                    [
+                        sys.executable,
+                        "-m",
+                        "ucode.smart_routing.session_toggle",
+                        "claude",
+                        verb,
+                    ],
                     env=env,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
@@ -573,7 +581,13 @@ def test_savings_tracking_obeys_cli_session_controls(native_binary, tmp_path):
             _recorded_usage(Path(options["savings_usage_dir"]), 1, output_tokens=5)
             for action in ("disable", "enable"):
                 result = subprocess.run(
-                    [sys.executable, "-m", "ucode.cli", "claude", f"--{action}-smart-routing"],
+                    [
+                        sys.executable,
+                        "-m",
+                        "ucode.smart_routing.session_toggle",
+                        "claude",
+                        "off" if action == "disable" else "on",
+                    ],
                     env=env,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
@@ -582,10 +596,12 @@ def test_savings_tracking_obeys_cli_session_controls(native_binary, tmp_path):
                 )
                 assert result.returncode == 0, result.stderr
                 saved_controls = json.loads(controls.read_text())
+                # The toggle writes only the listed routing vars: savings stays a
+                # separate axis the mod's own read gates on routing being on.
                 if action == "disable":
-                    assert saved_controls["ENABLE_SMART_ROUTING_SAVINGS"] == "0"
+                    assert saved_controls == routing_toggle_values(False, agent="claude")
                 else:
-                    assert saved_controls == {}
+                    assert saved_controls == routing_toggle_values(True, env=env, agent="claude")
                 assert session.send("Reply with done again.")["result"] == "done"
             recorded = _recorded_usage(Path(options["savings_usage_dir"]), 1, output_tokens=16)
         assert len(requests) == 3
@@ -706,15 +722,18 @@ def test_orchestrator_instructions_follow_native_toggles(native_binary, tmp_path
                 assert agent_tool(session) == (routed_tool if action == "on" else native_tool)
                 saved = json.loads(controls.read_text())
                 if action == "on":
-                    assert saved == {}
+                    assert saved == routing_toggle_values(True, env=env, agent="claude")
                 else:
                     assert saved["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "0"
-            for action, flag in (
-                ("off", "--disable-smart-routing"),
-                ("on", "--enable-smart-routing"),
-            ):
+            for action in ("off", "on"):
                 result = subprocess.run(
-                    [sys.executable, "-m", "ucode.cli", "claude", flag],
+                    [
+                        sys.executable,
+                        "-m",
+                        "ucode.smart_routing.session_toggle",
+                        "claude",
+                        action,
+                    ],
                     env=env,
                     capture_output=True,
                     text=True,

@@ -25,10 +25,10 @@ from ucode.constants import (
     ISAAC_OMNI_LAUNCH_MODE,
     MODEL_PROVIDER_SERVICE_HEADER,
     ROUTER_HARNESS_CLAUDE_CODE,
-    SMART_ROUTING_ENV_KEYS,
 )
 from ucode.databricks import _HTTP_TRACE, _http_post_json, workspace_origin
 from ucode.smart_routing import routing
+from ucode.smart_routing.config import routing_toggle_values
 from ucode.smart_routing.session_env import SessionFileWrites, validation_result_path
 from ucode.workspace import WorkspaceSelectionReason
 
@@ -385,7 +385,7 @@ def start(
                     try:
                         atomic_write_json(
                             session_controls,
-                            dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
+                            routing_toggle_values(False, agent=available_harness),
                             create_parent=False,
                         )
                     except (OSError, RuntimeError):
