@@ -141,6 +141,14 @@ def _object(value: object) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _set_cache_creation(usage: dict) -> None:
+    # Only known base-write Responses models reach accounting with cache writes.
+    if usage.get("cache_creation_input_tokens"):
+        usage["cache_creation"] = {
+            "ephemeral_5m_input_tokens": usage["cache_creation_input_tokens"]
+        }
+
+
 def _report_cost(value: object) -> str:
     amount = Decimal(str(value))
     if 0 < abs(amount) < Decimal("0.000001"):
@@ -533,17 +541,9 @@ class Accounting:
                 document["entries"].append(entry)
             for name, value in usage.items():
                 entry["usage"][name] = entry["usage"].get(name, 0) + value
-            if entry["usage"].get("cache_creation_input_tokens"):
-                # Only known base-write Responses models reach here with writes.
-                # Keep that split explicit for the shared Claude/Codex pricer.
-                entry["usage"]["cache_creation"] = {
-                    "ephemeral_5m_input_tokens": entry["usage"]["cache_creation_input_tokens"]
-                }
+            _set_cache_creation(entry["usage"])
             counts: dict = dict(usage)
-            if counts.get("cache_creation_input_tokens"):
-                counts["cache_creation"] = {
-                    "ephemeral_5m_input_tokens": counts["cache_creation_input_tokens"]
-                }
+            _set_cache_creation(counts)
             document["requests"].append({"entry": {**entry, "usage": counts}, "at": at})
         # Responses from overlapping turns can be accounted in a different order.
         document["requests"].sort(key=lambda row: row["at"])

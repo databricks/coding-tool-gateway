@@ -447,7 +447,7 @@ render site inside that tab, so the UG pane is separate. Turning routing off clo
 an open UG pane, including after its estimate has expired.
 Without routing, savings opt-in, a reliable estimate and matching usage breakdown,
 `/smart-router usage` reports that usage is unavailable and points to `/usage`.
-An unavailable pane does the same. The command does not change routing settings.
+A panel-opening failure also points to `/usage`. The command does not change routing settings.
 UG requests full-window placement; Claude chooses
 the supported layout and scrolls overflowing content.
 

@@ -370,6 +370,22 @@ test('request history stays bounded across resume without reducing totals, and c
   expect(state.usage.request_history_complete).toBe(true);
 });
 
+test('untimed requests cannot prevent new responses from entering the history', { options }, async ($, on) => {
+  const entry = { agent: 'child', baseline: 'claude-opus-4-8', served: 'claude-sonnet-4-6',
+    before_user_switch: true, routed: true, usage: { input_tokens: 1, output_tokens: 1 } };
+  const { state, clock } = await savingsFixture($, on, {
+    storedUsage: { requests: Array.from({ length: 200 }, () => ({ entry })), request_history_complete: true,
+      entries: [{ ...entry, usage: { input_tokens: 200, output_tokens: 200 } }] },
+  });
+  await $.turn.step({ turnId: 'new', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.requests.some((request: any) => request.entry.agent === 'main')).toBe(true);
+  expect(state.usage.requests.length).toBe(200);
+  expect(state.usage.request_history_complete).toBe(false);
+  expect(state.usage.entries.find((item: any) => item.agent === 'child').usage.output_tokens).toBe(200);
+});
+
 for (const saved of [true, false]) {
   test(`/smart-router usage shows priced tokens and ${saved ? 'savings' : 'extra cost'} with access to native usage`, { options: publicationOptions }, async ($, on) => {
     let nativeCalls = 0;
@@ -538,7 +554,11 @@ for (const condition of ['disabled savings', 'unreadable savings flag', 'denied 
     if (condition === 'denied pane') state.denyPane = true;
     if (condition === 'unplaced pane') state.placePane = false;
     const controls = JSON.stringify(state.controls);
-    expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+    const response = await $.command.run({ command: 'smart-router', args: 'usage' });
+    expect(response.text).toContain('Use /usage');
+    if (condition === 'denied pane' || condition === 'unplaced pane') {
+      expect(response.text).toContain('could not be opened');
+    }
     expect(nativeCalls).toBe(0);
     expect(JSON.stringify(state.controls)).toBe(controls);
     expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);

@@ -156,7 +156,10 @@ def test_cuj4_claude_usage_requires_numeric_costs_and_request_pane():
         "Usage\nActual estimated cost: $0.4700\nBaseline estimated cost: $1.0000\n"
         "Smart Routing   Est. saved $0.53 (53%)\nOpen Claude's Usage screen\n"
         "Requests (completed responses; newest last)\nWhen Model Baseline Would cost Actual Saved\n"
+        "1s claude-sonnet-5 claude-opus-4-8 $1.0000 $0.4700 $0.5300\n"
+        "Usage by model\nclaude-sonnet-5 ($0.4700)\n"
     )
+    routed_models = {"system.ai.claude-sonnet-5"}
     for screen in (
         pane,
         pane.replace("$0.53", "<$0.01").replace("53%", "0%"),
@@ -164,7 +167,21 @@ def test_cuj4_claude_usage_requires_numeric_costs_and_request_pane():
         pane.replace("Est. saved", "Est. extra cost"),
         pane.replace("cost: ", "cost:\n"),
     ):
-        assert _claude_usage_report_is_visible(screen)
+        assert _claude_usage_report_is_visible(
+            screen, model_changed=True, routed_models=routed_models
+        )
+    unchanged = (
+        pane.replace("$0.53", "$0.00")
+        .replace("53%", "0%")
+        .replace("$0.4700", "$1.0000")
+        .replace("claude-opus-4-8", "claude-sonnet-5")
+    )
+    assert _claude_usage_report_is_visible(
+        unchanged, model_changed=False, routed_models=routed_models
+    )
+    assert not _claude_usage_report_is_visible(
+        pane, model_changed=False, routed_models=routed_models
+    )
     for screen in (
         pane + "❯ Ask Claude\n",
         pane.replace("$0.53", "$unknown"),
@@ -172,9 +189,12 @@ def test_cuj4_claude_usage_requires_numeric_costs_and_request_pane():
         pane.replace("$1.0000", "unavailable"),
         pane.replace("Requests (completed responses; newest last)", ""),
         pane.replace("Open Claude's Usage screen", ""),
+        pane.replace("1s claude-sonnet-5", "1s claude-sonnet-5-5"),
         "💰 Est. saved with smart routing $0.53 (53%)\n❯ \nAuto · smart router ON\n",
     ):
-        assert not _claude_usage_report_is_visible(screen)
+        assert not _claude_usage_report_is_visible(
+            screen, model_changed=True, routed_models=routed_models
+        )
 
 
 @pytest.mark.parametrize("enabled, first_prompt", [(True, True), (True, False), (False, False)])

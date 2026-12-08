@@ -2931,6 +2931,8 @@ not a live request-log demonstration.
 Native startup checks verify resolved model aliases and an empty, complete request
 history without rejecting additive snapshot metadata.
 A full request log retains each distinct response in a bounded, scrollable pane.
+Untimed rows cannot crowd out new responses; malformed zero-token history rows
+mark the history incomplete without changing valid session totals.
 
 Native savings component tests cover the on-demand `/smart-router usage` pane, its savings and
 extra-cost colors, actual and baseline gateway cost totals, per-model costs and token
@@ -2943,8 +2945,8 @@ keeps its original arguments and response when savings are available.
 `test_smart_routing_savings.py` checks that grouped model costs sum to the same
 actual total used for savings, including an unrouted child's unchanged baseline.
 Disabled, unreadable, incomplete, expired and pending data produce an unavailable
-message that points to `/usage`; denied or unplaced panes do the same. The new command
-leaves routing controls unchanged and works in Auto mode. Clear closes the pane and
+message that points to `/usage`; denied or unplaced panes identify a panel-opening failure.
+The new command leaves routing controls unchanged and works in Auto mode. Clear closes the pane and
 cannot show the previous session's total. Opening the command does not save or reprice
 usage; missing or malformed breakdowns cannot display a savings report. Native placement and
 keyboard navigation need separate TUI validation.
@@ -3014,11 +3016,13 @@ CUJ4 runs the complete correlated parent/child file-task journey with
 `subagent_auto_savings_v0` for Claude and Codex, and uses that preset for both Auto
 picker journeys. After the child and parent complete, the Claude journey opens
 `/smart-router usage` and requires numeric actual/baseline costs, savings, request
-history and the native Usage button, then closes the pane. The report can show zero
-savings when routing keeps the main model. Codex still requires a footer estimate
-only when routing changed a model. Offline negative controls reject the old Claude
-banner, quoted panes at a prompt, incomplete reports and malformed amounts. The
-journey retains native ANSI output, screens and model evidence before exit. Live CI
+history and the native Usage button, then closes the pane. Request rows must name
+the routed models, and the report must show zero savings when routing keeps the main model.
+Codex still requires a footer estimate only when routing changed a model.
+Offline negative controls reject the old Claude
+banner, quoted panes at a prompt, missing routed models, false savings for unchanged
+models, incomplete reports and malformed amounts. The journey retains native ANSI
+output, screens and model evidence before exit. Live CI
 remains required; these assertions do not establish a billing-reconciliation result.
 
 Config tests preserve model blinding and legacy defaults,

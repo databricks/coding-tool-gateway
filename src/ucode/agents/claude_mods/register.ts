@@ -790,7 +790,7 @@ export function register(on: On, options: PluginOptions): void {
                 if (state.requests.length > REQUEST_HISTORY_LIMIT) {
                   // The pricer sorts every displayed history; this sort chooses eviction.
                   // Async control reads can append responses out of completion order.
-                  state.requests.sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
+                  state.requests.sort((a, b) => (a.at ?? -Infinity) - (b.at ?? -Infinity));
                   state.requests.splice(0, state.requests.length - REQUEST_HISTORY_LIMIT);
                   state.requestHistoryComplete = false;
                 }
@@ -2193,7 +2193,10 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       // A missing estimate or unavailable pane must not reach the routing controls.
     }
     if (usagePaneOpen) await closeUsagePane($);
-    return { text: 'A Smart Routing usage estimate is not available yet. Use /usage for Claude usage and limits.' };
+    const reason = currentSavingsEstimate()?.usage
+      ? 'The Smart Routing usage panel could not be opened.'
+      : 'A Smart Routing usage estimate is not available yet.';
+    return { text: `${reason} Use /usage for Claude usage and limits.` };
   });
 
   if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') return;

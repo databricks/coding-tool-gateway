@@ -223,7 +223,16 @@ def test_request_log_preserves_negative_savings_and_unknown_completion_time(tmp_
     assert output["savings"] == cost_more("$0.18", "150%")
 
 
-@pytest.mark.parametrize("history", [None, [], [{"entry": {}, "at": 1}], [{"entry": {}, "at": -1}]])
+@pytest.mark.parametrize(
+    "history",
+    [
+        None,
+        [],
+        [{"entry": {}, "at": 1}],
+        [{"entry": {}, "at": -1}],
+        [{"entry": {**entry("child", OPUS_ID, SONNET_ID, {"input_tokens": 0}), "routed": "true"}}],
+    ],
+)
 def test_missing_request_history_preserves_totals_without_inventing_rows(
     tmp_path, price_cache, history
 ):

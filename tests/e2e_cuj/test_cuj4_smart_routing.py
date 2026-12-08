@@ -101,8 +101,8 @@ def _codex_savings_matches_selection(screen, *, model_changed):
     )
 
 
-def _claude_usage_report_is_visible(screen):
-    """Require the full usage pane, including numeric costs and native-screen navigation."""
+def _claude_usage_report_is_visible(screen, *, model_changed, routed_models):
+    """Require usage and request rows consistent with the observed routing decisions."""
     if re.search(r"(?m)^\s*❯", screen):
         return False
     patterns = (
@@ -112,7 +112,15 @@ def _claude_usage_report_is_visible(screen):
         r"Open Claude's Usage screen",
         r"Requests\s+\(completed responses; newest last\)",
     )
-    return all(re.search(pattern, screen) for pattern in patterns)
+    if not all(re.search(pattern, screen) for pattern in patterns):
+        return False
+    if not model_changed and not re.search(
+        r"Smart Routing\s+Est\.\s+saved\s+\$0\.00\s+\(0%\)", screen
+    ):
+        return False
+    history = re.split(r"Requests\s+\(completed responses; newest last\)", screen, maxsplit=1)[1]
+    history = re.split(r"Usage\s+by\s+model", history, maxsplit=1)[0]
+    return all(model.removeprefix("system.ai.") in history.split() for model in routed_models)
 
 
 @dataclass(frozen=True)
@@ -844,8 +852,10 @@ class TestCujSmartRouting(BaseCujTest):
                     if agent == CLAUDE:
                         tui.submit("/smart-router usage")
                         tui.wait_for(
-                            _claude_usage_report_is_visible,
-                            "Smart Router usage with numeric costs and request history",
+                            lambda screen: _claude_usage_report_is_visible(
+                                screen, model_changed=model_changed, routed_models=routed_models
+                            ),
+                            "Smart Router usage matching the routed models and unchanged cost",
                             stable_for=0.5,
                         )
                     else:

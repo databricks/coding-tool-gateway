@@ -214,6 +214,8 @@ def _price_usage_entry(
         usage, uncovered_writes_1h=not uses_base_cache_writes(served)
     )
     routed = entry.get("routed")
+    if agent != "main" and not isinstance(routed, bool):
+        return None
     baseline = served if agent != "main" and routed is False else entry.get("baseline")
     if not any(tokens):
         return _EntryPrice(
@@ -227,8 +229,6 @@ def _price_usage_entry(
             served_model=model_key(served),
             tokens=tokens,
         )
-    if agent != "main" and not isinstance(routed, bool):
-        return None
     if (
         (agent == "main" or routed)
         and document["version"] == 1
@@ -373,7 +373,6 @@ def usage_summary(document: dict, *, price_cache: Path) -> dict[str, object]:
 
 def usage_output(usage_path: Path, *, price_cache: Path, baseline_session_start: bool) -> str:
     """Savings and the matching usage breakdown, priced from one cache snapshot."""
-    # Kept for existing callers; each entry captured its baseline when it ran.
     _ = baseline_session_start
     # The mod must get a parseable line whatever goes wrong.
     try:
