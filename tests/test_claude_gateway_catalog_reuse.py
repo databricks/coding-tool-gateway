@@ -6,6 +6,7 @@ import json
 import threading
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -245,6 +246,15 @@ def test_cli_launch_threads_catalog_to_claude(
     monkeypatch.setattr(cli, "resolve_provider_models", lambda *_a, **_k: (None, None, False))
     picker_catalogs = []
 
+    # Exercise the real off-at-start setup without workspace credentials or a native child.
+    monkeypatch.setattr(claude.smart_routing_v2, "launch_token", lambda *_a, **_k: "token")
+    monkeypatch.setattr(
+        claude.smart_routing_v2.subprocess_cross_os,
+        "popen",
+        lambda *_a, **_k: SimpleNamespace(wait=lambda: 0),
+    )
+    for key in ("OAUTH_TOKEN", "UCODE_SESSION_ENV_FILE", "UCODE_SMART_ROUTER_PYTHON"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(claude, "agent_version", lambda _tool: "2.1.291")
 
     def configure(_tool, configured, *_args, **kwargs):
@@ -269,7 +279,9 @@ def test_cli_launch_threads_catalog_to_claude(
         assert options.claude_gateway_catalog.raw_models == pages["first"]["data"][:3]
         assert options.claude_gateway_catalog.request_identity is not None
         assert "authorization" not in repr(options)
-        claude.launch(configured, args, options=options)
+        with pytest.raises(SystemExit) as exc:
+            claude.launch(configured, args, options=options)
+        assert exc.value.code == 0
         launched_states.append(configured)
 
     monkeypatch.setattr(cli, "launch_agent", launch)

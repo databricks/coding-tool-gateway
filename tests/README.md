@@ -1970,7 +1970,10 @@ checks the dedicated session command's off/on behavior and rejection outside a s
 `native_claude/test_mod.py` checks the native mod and session command together.
 The Claude launcher and native mod component tests check an off-at-start session keeps
 controls disabled until `/smart-router on`, including toggle validation setup and unreadable
-control-file handling. The CLI fallback can enable an off-start Claude session.
+control-file handling. The CLI fallback can enable an off-start Claude session. Launcher tests
+also check that relayed and CLI-authenticated off-start sessions reuse an available model catalog
+without an extra token fetch, while fetching a token when discovery needs one. If that optional
+routing setup fails, they check the plain launch fallback preserves its authentication mode.
 These component checks do not establish a live workspace launch.
 
 `test_smart_routing_config.py` checks unset, disabled, enabled, and conflicting routing,

@@ -3927,6 +3927,47 @@ class TestClaudeLaunch:
         assert calls[0][1] == "1"
         assert "ENABLE_SMART_ROUTING_SUBAGENT_ONLY" not in os.environ
 
+    def test_off_relay_launch_falls_back_when_catalog_auth_fails(self, monkeypatch, capsys):
+        monkeypatch.setattr(claude, "_relayed_proxy", lambda _state: nullcontext())
+        monkeypatch.setattr(claude, "_refresh_gateway_models_cache", lambda *_a, **_kw: None)
+        monkeypatch.setattr(claude.smart_routing_v2, "_model_picker_catalog", lambda **_kw: None)
+        monkeypatch.setattr(
+            claude.smart_routing_v2,
+            "launch_token",
+            Mock(side_effect=RuntimeError("token unavailable")),
+        )
+        launch = Mock()
+        monkeypatch.setattr(claude, "_launch_relayed", launch)
+        state = {"workspace": WS, "claude_relayed": True}
+
+        claude.launch(state, [], options=LaunchOptions(prepare_session_routing=True))
+
+        launch.assert_called_once()
+        assert "token unavailable" in " ".join(capsys.readouterr().out.split())
+        fallback_env = launch.call_args.kwargs["settings_override"]["env"]
+        assert fallback_env["ENABLE_SMART_ROUTING_V2"] == "0"
+        assert fallback_env["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
+
+    def test_off_custom_cli_launch_does_not_fall_back_to_another_credential(self, monkeypatch):
+        monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
+        monkeypatch.setattr(claude, "_refresh_gateway_models_cache", lambda *_a, **_kw: None)
+        monkeypatch.setattr(claude.smart_routing_v2, "_model_picker_catalog", lambda **_kw: None)
+        monkeypatch.setattr(
+            claude.smart_routing_v2,
+            "launch_token",
+            Mock(side_effect=RuntimeError("token unavailable")),
+        )
+        token = Mock(side_effect=AssertionError("must not select another credential"))
+        launch = Mock()
+        monkeypatch.setattr(claude, "get_databricks_token", token)
+        monkeypatch.setattr(claude, "exec_or_spawn", launch)
+        state = {"workspace": WS, "custom_oauth": {"client_id": "fixture"}}
+
+        claude.launch(state, [], options=LaunchOptions(prepare_session_routing=True))
+
+        token.assert_not_called()
+        launch.assert_called_once()
+
     def test_gateway_discovery_enabled_for_relayed_provider(self, monkeypatch):
         calls: list[tuple[dict, str, list[str]]] = []
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")

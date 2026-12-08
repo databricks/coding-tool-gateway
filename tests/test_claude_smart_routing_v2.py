@@ -988,6 +988,106 @@ class TestSmartRoutingEnvVars:
 
 
 class TestV2Launch:
+    @pytest.mark.parametrize("auth_mode", ["gateway", "relay", "custom-cli", "custom-sdk"])
+    @pytest.mark.parametrize("catalog_source", ["discovery", "picker", "missing"])
+    @pytest.mark.parametrize("inherited_token", [False, True])
+    def test_off_start_fetches_token_only_when_needed(
+        self, tmp_path, monkeypatch, auth_mode, catalog_source, inherited_token
+    ):
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+        for key in (
+            "OAUTH_TOKEN",
+            "ENABLE_CUSTOM_OAUTH_FROM_CLI",
+            v2.SESSION_ENV_VAR,
+            v2.SESSION_PYTHON_ENV_VAR,
+        ):
+            monkeypatch.delenv(key, raising=False)
+        if inherited_token:
+            monkeypatch.setenv("OAUTH_TOKEN", "inherited-token")
+        state = {"workspace": "https://example.com"}
+        if auth_mode.startswith("custom-"):
+            state["custom_oauth"] = {"client_id": "fixture"}
+        if auth_mode == "custom-cli":
+            monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
+        catalog = AnthropicModelCatalog(
+            model_ids=["system.ai.claude-sonnet-5"],
+            model_id_to_display_name={"system.ai.claude-sonnet-5": "Sonnet"},
+        )
+        token = Mock(return_value="token")
+        fetch_catalog = Mock(return_value=catalog)
+        monkeypatch.setattr(v2, "launch_token", token)
+        monkeypatch.setattr(v2, "list_anthropic_model_catalog", fetch_catalog)
+        monkeypatch.setattr(
+            v2,
+            "_model_picker_catalog",
+            lambda **_kw: catalog if catalog_source == "picker" else None,
+        )
+        monkeypatch.setattr(claude, "relayed_launch_args", lambda *_a, **_kw: [])
+        child_environments = []
+
+        def launch(_argv, **kwargs):
+            child_environments.append(dict(kwargs.get("env", os.environ)))
+            return Mock(wait=lambda: 0)
+
+        monkeypatch.setattr(v2.subprocess_cross_os, "popen", launch)
+
+        with pytest.raises(SystemExit) as exc:
+            v2.launch_claude(
+                state,
+                [],
+                binary="claude",
+                user_settings_path=tmp_path / "user.json",
+                launch_model=None,
+                compose_settings=lambda args: ({}, args),
+                launch_model_args=lambda _args, _model: [],
+                model_name=str,
+                relayed=auth_mode == "relay",
+                discovery_catalog=catalog if catalog_source == "discovery" else None,
+                initial_routing=False,
+            )
+        assert exc.value.code == 0
+        assert token.call_count == (
+            1 if auth_mode in {"gateway", "custom-sdk"} or catalog_source == "missing" else 0
+        )
+        assert fetch_catalog.call_count == (1 if catalog_source == "missing" else 0)
+        if token.call_count:
+            assert os.environ["OAUTH_TOKEN"] == "token"
+            assert child_environments[0]["OAUTH_TOKEN"] == "token"
+        else:
+            assert os.environ.get("OAUTH_TOKEN") == ("inherited-token" if inherited_token else None)
+            assert "OAUTH_TOKEN" not in child_environments[0]
+
+    @pytest.mark.parametrize("auth_mode", ["gateway", "relay", "custom-cli", "custom-sdk"])
+    @pytest.mark.parametrize("initial_routing", [False, True])
+    def test_catalog_auth_failure_preserves_launch_auth_rules(
+        self, tmp_path, monkeypatch, initial_routing, auth_mode
+    ):
+        monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: None)
+        monkeypatch.setattr(v2, "launch_token", Mock(side_effect=RuntimeError("token unavailable")))
+        monkeypatch.delenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", raising=False)
+        state = {"workspace": "https://example.com"}
+        if auth_mode.startswith("custom-"):
+            state["custom_oauth"] = {"client_id": "fixture"}
+        if auth_mode == "custom-cli":
+            monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
+        may_fall_back = not initial_routing and auth_mode in {"relay", "custom-cli"}
+        error_type = v2.ClaudeRoutingSetupError if may_fall_back else RuntimeError
+        with pytest.raises(error_type, match="token unavailable") as exc:
+            v2.launch_claude(
+                state,
+                [],
+                binary="claude",
+                user_settings_path=tmp_path / "user.json",
+                launch_model=None,
+                compose_settings=lambda args: ({}, args),
+                launch_model_args=lambda _args, _model: [],
+                model_name=str,
+                relayed=auth_mode == "relay",
+                initial_routing=initial_routing,
+            )
+        assert type(exc.value) is error_type
+
     def test_off_at_start_keeps_session_controls_and_toggle_validation(self, tmp_path, monkeypatch):
         monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
         monkeypatch.setattr(v2, "launch_token", lambda *_a, **_kw: "token")

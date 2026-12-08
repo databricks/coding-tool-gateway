@@ -1063,10 +1063,22 @@ def launch_claude(
         raise RuntimeError(
             "Smart routing needs a configured workspace; run `ucode configure claude` first."
         )
-    token = launch_token(state, workspace)
-    os.environ[OAUTH_TOKEN_ENV_VAR] = token
-    # if modelPicker is defined, then skip model discovery.
+    # Off sessions with a catalog and native relay/CLI auth need no extra token at launch.
     picker_catalog = _model_picker_catalog(include_user=not relayed)
+    needs_token = (
+        initial_routing
+        or (picker_catalog is None and discovery_catalog is None)
+        or (not relayed and not custom_oauth_cli_enabled(state.get("custom_oauth")))
+        or savings_enabled()
+    )
+    try:
+        token = launch_token(state, workspace) if needs_token else ""
+    except RuntimeError as exc:
+        if not initial_routing and (relayed or custom_oauth_cli_enabled(state.get("custom_oauth"))):
+            raise ClaudeRoutingSetupError(f"Could not prepare Smart Router session: {exc}") from exc
+        raise
+    if needs_token:
+        os.environ[OAUTH_TOKEN_ENV_VAR] = token
     if picker_catalog is None:
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
@@ -1381,8 +1393,14 @@ def launch_claude(
                 )
             else:
                 metrics.agent_handoff()
+                child_env = None
+                if not needs_token:
+                    child_env = dict(os.environ)
+                    child_env.pop(OAUTH_TOKEN_ENV_VAR, None)
                 proc = subprocess_cross_os.popen(
-                    argv, stdin=subprocess.PIPE if stdin_prompt is not None else None
+                    argv,
+                    stdin=subprocess.PIPE if stdin_prompt is not None else None,
+                    **({"env": child_env} if child_env is not None else {}),
                 )
                 if stdin_prompt is not None and proc.stdin is not None:
                     # ug consumed stdin to route the prompt, so hand Claude the same bytes.

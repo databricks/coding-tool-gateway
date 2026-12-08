@@ -3670,7 +3670,11 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
             routing_setup_failed = True
         else:
             return
-    if workspace and not custom_oauth_cli_enabled(state.get("custom_oauth")):
+    if (
+        workspace
+        and (not relayed or options.launch_smart_routing)
+        and not custom_oauth_cli_enabled(state.get("custom_oauth"))
+    ):
         os.environ["OAUTH_TOKEN"] = get_databricks_token(workspace, state_cli_profile(state))
     settings_override = None
     launch_args = list(tool_args)
