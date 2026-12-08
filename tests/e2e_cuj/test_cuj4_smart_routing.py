@@ -156,8 +156,8 @@ def smart_router_preset(cuj, version):
     session, workspace, recorder = cuj
     previous = session.env.get("SMART_ROUTER_CONFIG_VERSION")
     session.env["SMART_ROUTER_CONFIG_VERSION"] = version
-    session.forget_claude_auto_main_model()
     try:
+        session.forget_claude_auto_main_model()
         configs = _assert_published_config_matches_expectations(workspace.config())
         recorder.configure_session(session, ["configure", "--disable-databricks-ai-tools"])
         yield session, workspace, recorder, configs
