@@ -102,7 +102,7 @@ def test_entrypoint_token_rides_on_the_managed_mods_in_each_configure_mode(
 ):
     """The token is per process, so no settings file carries it: the installed recipe mod adds it,
     and `--user` installs no mods, so its launches send no token."""
-    managed_path, root, _writes = _managed_env(tmp_path, monkeypatch)
+    _managed_path, root, _writes = _managed_env(tmp_path, monkeypatch)
     monkeypatch.setattr(managed_files, "CLAUDE_HEADER_MOD_ROOTS", {OS.LINUX: root})
     monkeypatch.setattr(claude, "claude_header_mod_root", managed_files.claude_header_mod_root)
     # The conftest's autouse fixture restores both on the monkeypatch undo stack.

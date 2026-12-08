@@ -378,8 +378,9 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
 
 ug's `User-Agent` is `ucode/<v> <agent>/<v> (<os> <os_ver>; <arch>[; mdm])`. ug's managed Claude
 Code recipe mod also adds Claude's own entrypoint before the platform comment, e.g.
-`ucode/0.2.1 claude/2.1.325 entrypoint/sdk-cli (macos 15.1; arm64)`, so the gateway can tell
-interactive (`cli`) from headless (`sdk-*`) use. It is sent after a bare or `--global`
+`ucode/0.2.1 claude/2.1.325 entrypoint/sdk-cli (macos 15.1; arm64)`. The value is whatever Claude
+reports as its entrypoint (for example `cli`, `sdk-cli`, `sdk-ts`, `claude-vscode`), not a binary
+interactive/headless flag. It is sent after a bare or `--global`
 `ug configure` and on published-config runs, not under `--user` or `UG_SKIP_OS_SETTINGS=1` on a
 machine never configured machine-wide. `--user` after an earlier machine-wide configure keeps that
 managed file, so the token is still sent. After upgrading ug, run `ug configure` again (on a managed
