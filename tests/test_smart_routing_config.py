@@ -321,12 +321,14 @@ def test_agent_presets_require_complete_valid_configuration(failure):
         config._validate_versions({"invalid_v0": agents})
 
 
-def test_router_policies_version_rejects_a_non_token_value():
+@pytest.mark.parametrize("value", ["router policies v1", "1", "0"])
+def test_router_policies_version_rejects_a_non_token_value(value):
+    # "0"/"1" are the flag-style clears' values, never a policy name.
     agents = {
         agent: dict(flags) for agent, flags in config._VERSIONS[config.SUBAGENT_ORCH_V0].items()
     }
     for agent in agents.values():
-        agent[ROUTER_POLICIES_VERSION_ENV_VAR] = "router policies v1"
+        agent[ROUTER_POLICIES_VERSION_ENV_VAR] = value
     with pytest.raises(ValueError, match="version token"):
         config._validate_versions({"invalid_v0": agents})
 
@@ -900,18 +902,16 @@ def test_apply_config_drops_and_restores_an_exported_policy_version():
 def test_apply_config_keeps_a_consumed_presets_policy_version(monkeypatch):
     # A preset consumed by an earlier apply_config owns the value; a later
     # no-selector call inside the same launch's version scope must not drop it.
+    # The real launch applies to os.environ, so the test does too.
     monkeypatch.setenv(
         SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1
     )
-    env = {
-        SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
-        ROUTER_POLICIES_VERSION_ENV_VAR: "shell-export",
-    }
-
-    with config.version_scope():
-        previous = config.apply_config(env, agent=AGENT_CLAUDE)
-        env.pop(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, None)
-        assert config.apply_config(env, agent=AGENT_CLAUDE) == {}
-
-    assert env[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
-    assert previous[ROUTER_POLICIES_VERSION_ENV_VAR] == "shell-export"
+    try:
+        with config.version_scope():
+            previous = config.apply_config(agent=AGENT_CLAUDE)
+            assert previous is not None
+            assert os.environ[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+            assert config.apply_config(agent=AGENT_CLAUDE) == {}
+            assert os.environ[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+    finally:
+        v2.restore_smart_routing_env(previous, os.environ)

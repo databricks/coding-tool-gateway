@@ -102,11 +102,7 @@ class _Session:
             and method in (TURN_START, TURN_STEER)
             and isinstance(params, dict)
         ):
-            # Every human turn or steering message updates the shared latest-
-            # instruction state for subagent hooks, which run in separate
-            # processes from this one. A turn without plaintext clears it so
-            # hooks never see a stale one; a steer without text leaves the
-            # original turn's words standing.
+            # Steers without text keep the original turn's words standing.
             instruction = _prompt_from_turn(params)
             if method == TURN_START or instruction is not None:
                 self.record_user_instruction(instruction)

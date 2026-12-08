@@ -78,16 +78,23 @@ def is_spawn_agent_tool(tool_name: Any) -> bool:
 # Hooks run on every spawn and transcripts grow unbounded, so only the tail is read.
 TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024
 _SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
-# Harness wrappers that arrive as user-type entries but carry no user intent.
-_HARNESS_PREFIXES = (
+# Human actions whose newest turn carries no model instruction: the backward
+# scan stops here instead of replaying an older message.
+_STOP_PREFIXES = (
     "<command-name>",
     "<command-message>",
-    "<local-command-stdout>",
-    "<local-command-stderr>",
     "<bash-input>",
     "<bash-stdout>",
     "<bash-stderr>",
+)
+# Harness-generated output that arrives as user-type entries or queued
+# commands; the human's own message before them is still their latest
+# instruction, so these only skip.
+_HARNESS_PREFIXES = (
+    "<local-command-stdout>",
+    "<local-command-stderr>",
     "<task-notification>",
+    "<agent-message",
     "[Request interrupted",
 )
 
@@ -180,11 +187,16 @@ def _user_message_text(line: str) -> str | None | _StopScan:
     if entry.get("type") == "attachment":
         # A message typed mid-turn is recorded as a queued_command attachment
         # rather than a user entry; its prompt is the human's newest words.
+        # Task notifications and agent hand-backs also queue as queued_command
+        # attachments (their prompts are wrapper text), so the same harness
+        # check as user entries filters them and the scan keeps going back.
         attachment = entry.get("attachment")
         if isinstance(attachment, dict) and attachment.get("type") == "queued_command":
             prompt = attachment.get("prompt")
-            if isinstance(prompt, str) and prompt.strip():
-                return prompt
+            if isinstance(prompt, str):
+                prompt = _SYSTEM_REMINDER_RE.sub("", prompt).strip()
+                if prompt and not any(prompt.startswith(prefix) for prefix in _HARNESS_PREFIXES):
+                    return prompt
         return None
     if entry.get("type") != "user":
         return None
@@ -203,9 +215,13 @@ def _user_message_text(line: str) -> str | None | _StopScan:
     else:
         return None
     text = _SYSTEM_REMINDER_RE.sub("", text).strip()
-    if not text or any(text.startswith(prefix) for prefix in _HARNESS_PREFIXES):
-        # This is the human's newest turn, but it is a slash command, shell
-        # transcript, or interrupt marker with no instruction to give.
+    if any(text.startswith(prefix) for prefix in _HARNESS_PREFIXES):
+        # Harness-generated output (task notifications, command output, interrupt
+        # markers): not a human turn, so the user's message before it stands.
+        return None
+    if not text or any(text.startswith(prefix) for prefix in _STOP_PREFIXES):
+        # The human's newest turn is a slash command or bash transcript with no
+        # model instruction to give; an older message is not replayed.
         return _STOP_SCAN
     return text
 

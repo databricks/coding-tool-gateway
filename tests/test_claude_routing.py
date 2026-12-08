@@ -458,9 +458,24 @@ def test_latest_user_instruction_stops_at_an_image_only_turn(transcript):
     assert transcript(lines) is None
 
 
-def test_latest_user_instruction_stops_at_a_local_command_stderr_turn(transcript):
-    lines = [_user("<local-command-stderr>boom</local-command-stderr>")]
-    assert transcript(lines) is None
+def test_latest_user_instruction_skips_task_notifications(transcript):
+    # A finished background agent's notification is harness-generated, so the
+    # user's message before it stays their latest instruction for any subagent
+    # spawned in response.
+    lines = [
+        _user("Use Claude Haiku for the search subagents."),
+        _user("<task-notification>background agent finished</task-notification>"),
+    ]
+    assert transcript(lines) == "Use Claude Haiku for the search subagents."
+
+
+def test_latest_user_instruction_skips_local_command_output(transcript):
+    lines = [
+        _user("the real prompt"),
+        _user("<local-command-stdout>model set</local-command-stdout>"),
+        _user("<local-command-stderr>boom</local-command-stderr>"),
+    ]
+    assert transcript(lines) == "the real prompt"
 
 
 def _queued(prompt, **flags):
@@ -483,6 +498,24 @@ def test_latest_user_instruction_skips_meta_queued_messages(transcript):
     lines = [
         _user("the real prompt"),
         _queued("a meta queued message", isMeta=True),
+    ]
+    assert transcript(lines) == "the real prompt"
+
+
+def test_latest_user_instruction_skips_queued_task_notifications(transcript):
+    # Finished background agents queue as queued_command attachments whose
+    # prompts are wrapper text; the user's real request before them stands.
+    lines = [
+        _user("Use Claude Haiku for the search subagents."),
+        _queued("<task-notification>background agent finished</task-notification>"),
+    ]
+    assert transcript(lines) == "Use Claude Haiku for the search subagents."
+
+
+def test_latest_user_instruction_skips_queued_agent_messages(transcript):
+    lines = [
+        _user("the real prompt"),
+        _queued('<agent-message from="a8f111b1">subagent report</agent-message>'),
     ]
     assert transcript(lines) == "the real prompt"
 
