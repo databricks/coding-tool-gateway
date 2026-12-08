@@ -379,20 +379,11 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
 ug's `User-Agent` is `ucode/<v> <agent>/<v> (<os> <os_ver>; <arch>[; mdm])`. ug's managed Claude
 Code recipe mod also adds Claude's own entrypoint before the platform comment, e.g.
 `ucode/0.2.1 claude/2.1.325 entrypoint/sdk-cli (macos 15.1; arm64)`, so the gateway can tell
-interactive (`cli`) from headless (`sdk-*`) use. It is sent whenever ug's managed mods are enabled:
-after a bare or `--global` `ug configure`, and on published-config runs. It is not sent when they
-aren't: under `--user` or `UG_SKIP_OS_SETTINGS=1` on a machine never configured machine-wide, on a
-platform without machine-wide Claude settings, or when the install failed. After a ug upgrade the
-installed recipe mod is still the old one until `ug configure` runs again (on a managed run, until an
-administrator reruns `ug configure --global`): it still writes the recipe but sends no token, and a
-smart-routed launch warns that it cannot verify the request recipe. `--user`
-after an earlier machine-wide configure leaves that managed file in place, so its mods still send
-the token. The token is the process entrypoint, Claude Code's own `CLAUDE_CODE_ENTRYPOINT` (`cli`,
-`sdk-cli`, `sdk-ts`, `mcp`, ...), which Claude settles at startup before any mod runs, so it is never
-persisted in the managed User-Agent: the mod inserts it before each request. Claude Desktop's
-per-request `CLAUDE_CODE_ENTRYPOINT_ON_REQUESTS` isn't reflected. Release prerequisite: the AI
-Gateway change that keeps the token out of the usage surfaces it records and reads it for the
-interaction mode (AIGTWY-5925) must be deployed before a ug release carries the token.
+interactive (`cli`) from headless (`sdk-*`) use. It is sent after a bare or `--global`
+`ug configure` and on published-config runs, not under `--user` or `UG_SKIP_OS_SETTINGS=1` on a
+machine never configured machine-wide. `--user` after an earlier machine-wide configure keeps that
+managed file, so the token is still sent. After upgrading ug, run `ug configure` again (on a managed
+run, an administrator reruns `ug configure --global`) to get the current mod.
 
 Available coding agents are `codex`, `claude`, `gemini`, `opencode`,
 `kilo`, `copilot`, `pi`, and `antigravity`. `cursor` can be included in `--agents` for MCP-only setup;

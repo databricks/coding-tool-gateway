@@ -103,7 +103,16 @@ test('a token inside a parenthesised comment is not stale', () => {
 test('an unknown, invalid or over-64-character entrypoint omits the token', () => {
   const ua = 'User-Agent: ucode/1 claude/2 (macos 15.1; arm64)';
   const stale = 'User-Agent: ucode/1 claude/2 entrypoint/cli (macos 15.1; arm64)';
-  for (const value of [undefined, '', 'a b', 'x/y', 'a'.repeat(65)]) {
+  for (const value of [
+    undefined,
+    '',
+    'a b',
+    'x/y',
+    'cli\nX-Injected: 1',
+    'cli\r\nX-Injected: 1',
+    'a:b',
+    'a'.repeat(65),
+  ]) {
     expect(withEntrypoint(ua, value)).toBeUndefined();
     expect(withEntrypoint(stale, value)).toBe(ua);
   }

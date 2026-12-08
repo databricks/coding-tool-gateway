@@ -122,6 +122,31 @@ def test_entrypoint_token_rides_on_the_managed_mods_in_each_configure_mode(
     assert not any("entrypoint/" in path.read_text() for path in written)
 
 
+def test_user_configure_after_machine_wide_keeps_the_mods_that_send_the_token(
+    tmp_path, monkeypatch
+):
+    managed_path, root, _writes = _managed_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(managed_files, "CLAUDE_HEADER_MOD_ROOTS", {OS.LINUX: root})
+    monkeypatch.setattr(claude, "claude_header_mod_root", managed_files.claude_header_mod_root)
+    state = {"workspace": WS, "codex_models": []}
+    managed_files.set_config_scope("global")
+    managed_files.set_machine_wide_only(False)
+    claude.write_tool_config(state, "databricks-claude-sonnet-4")
+    assert claude.recipe_mod_active()
+
+    managed_files.set_config_scope("user")
+    claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+    for path, text in claude.managed_mod_files(root).items():
+        assert path.read_text() == text
+    assert json.loads(managed_path.read_text())["enabledPlugins"] == {
+        "ug-headers@ucode-managed": True,
+        "ug-smart-router-recipe@ucode-managed": True,
+    }
+    assert claude.header_mod_active(require_current=True)
+    assert claude.recipe_mod_active()
+
+
 def test_each_mod_module_is_written_before_the_register_that_imports_it(tmp_path):
     """Privileged writes land one at a time in mapping order, so an interrupted upgrade must not
     leave a `register.ts` importing a `user-agent.ts` that isn't there yet."""

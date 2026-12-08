@@ -2497,7 +2497,12 @@ def _install_header_mod(root: Path | None, *, managed_file_exists: bool) -> bool
 
     The recipe mod also adds the User-Agent's `entrypoint/<value>` token, so it is missing wherever
     the mods aren't installed (`ug configure --user`, `UG_SKIP_OS_SETTINGS=1`) and an older installed copy
-    sends the old behavior until the next `ug configure` after an upgrade."""
+    sends the old behavior until the next `ug configure` after an upgrade: it still writes the
+    recipe but sends no token, and a smart-routed launch warns that it cannot verify the recipe.
+    The token is Claude's own `CLAUDE_CODE_ENTRYPOINT`, settled before any mod runs, so it is never
+    persisted in the managed User-Agent; the mod inserts it per request (Claude Desktop's
+    `CLAUDE_CODE_ENTRYPOINT_ON_REQUESTS` isn't reflected). The gateway must record the token only
+    as the interaction mode (AIGTWY-5925) before a ug release carries it, since it ships ungated."""
     if root is None or is_dry_run():
         return False
     if not managed_writes_allowed(repair_existing=managed_file_exists):
