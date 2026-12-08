@@ -366,10 +366,8 @@ def apply_config(
     version = target.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
     preset = _VERSIONS.get(version, {}).get(agent)
     if preset is None:
-        # preset-scoped: a shell export can't enable the policy on a legacy launch.
-        # apply_config runs on every launch; a version already consumed by an
-        # earlier call (visible through the launch's version scope) keeps its
-        # value, and the wholesale clears' "0" stays untouched.
+        # Only a preset may set the policy; drop a shell export unless this
+        # launch already consumed one (the wholesale clears' "0" stays).
         if selected_version() not in _VERSIONS:
             value = target.get(ROUTER_POLICIES_VERSION_ENV_VAR, "")
             if value not in ("", "0"):

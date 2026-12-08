@@ -427,18 +427,64 @@ def test_latest_user_instruction_skips_harness_wrapper_lines(transcript):
     assert transcript(lines) is None
 
 
-def test_latest_user_instruction_skips_bash_mode_command_output(transcript):
+def test_latest_user_instruction_stops_at_a_bash_mode_turn(transcript):
+    # The bash command is the newest human turn; an older instruction is not
+    # replayed for subagents spawned afterwards.
     lines = [
         _user("the real prompt"),
         _user("<bash-input>!ls</bash-input>"),
         _user("<bash-stdout>file.txt</bash-stdout>"),
     ]
-    assert transcript(lines) == "the real prompt"
+    assert transcript(lines) is None
 
 
-def test_latest_user_instruction_skips_local_command_stderr(transcript):
+def test_latest_user_instruction_stops_at_a_slash_command_turn(transcript):
+    # A slash command writes a wrapper-only user entry; the expanded isMeta
+    # prompt that follows is harness-generated, so neither yields an
+    # instruction and an older message is not replayed.
+    lines = [
+        _user("Use Claude Haiku for the lookup subagent."),
+        _user("<command-message>review-pr 1234</command-message>"),
+        _user("expanded prompt for the review", isMeta=True),
+    ]
+    assert transcript(lines) is None
+
+
+def test_latest_user_instruction_stops_at_an_image_only_turn(transcript):
+    lines = [
+        _user("the real prompt"),
+        _user([{"type": "image", "source": {"data": "..."}}]),
+    ]
+    assert transcript(lines) is None
+
+
+def test_latest_user_instruction_stops_at_a_local_command_stderr_turn(transcript):
     lines = [_user("<local-command-stderr>boom</local-command-stderr>")]
     assert transcript(lines) is None
+
+
+def _queued(prompt, **flags):
+    entry = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": prompt}}
+    entry.update(flags)
+    return json.dumps(entry)
+
+
+def test_latest_user_instruction_reads_a_queued_mid_turn_message(transcript):
+    # A message typed while a turn runs is recorded as a queued_command
+    # attachment, never a user entry; it is the human's newest words.
+    lines = [
+        _user("Use Claude Haiku for the search subagents."),
+        _queued("Actually use Claude Opus for the subagents."),
+    ]
+    assert transcript(lines) == "Actually use Claude Opus for the subagents."
+
+
+def test_latest_user_instruction_skips_meta_queued_messages(transcript):
+    lines = [
+        _user("the real prompt"),
+        _queued("a meta queued message", isMeta=True),
+    ]
+    assert transcript(lines) == "the real prompt"
 
 
 def test_latest_user_instruction_omits_when_the_file_is_missing():
