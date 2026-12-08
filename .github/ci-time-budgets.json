@@ -2034,55 +2034,55 @@
         "total_only": 0
       },
       "integration/copilot-seat/Full journeys · Copilot seat relay · Linux": {
-        "samples": 1,
-        "distinct_runs": 1,
+        "samples": 2,
+        "distinct_runs": 2,
         "source_set": "C1858",
-        "run_ids": [48063229949],
+        "run_ids": [48063229949, 48064178730],
         "p50": {
           "setup": 10.0,
           "run": 17.0,
           "total": 17.0
         },
         "p95": {
-          "setup": 10.0,
-          "run": 17.0,
-          "total": 17.0
+          "setup": 18.0,
+          "run": 23.0,
+          "total": 23.0
         },
         "p99": {
-          "setup": 10.0,
-          "run": 17.0,
-          "total": 17.0
+          "setup": 18.0,
+          "run": 23.0,
+          "total": 23.0
         },
         "observed_max": {
-          "setup": 10.0,
-          "run": 17.0,
-          "total": 17.0
+          "setup": 18.0,
+          "run": 23.0,
+          "total": 23.0
         },
         "limited_sample": true,
         "total_only": 0
       },
       "integration/copilot-seat/Full journeys · Copilot seat relay · Windows": {
-        "samples": 1,
-        "distinct_runs": 1,
+        "samples": 2,
+        "distinct_runs": 2,
         "source_set": "C1858",
-        "run_ids": [48063229949],
+        "run_ids": [48063229949, 48064178730],
         "p50": {
           "setup": 28.0,
-          "run": 23.0,
-          "total": 23.0
+          "run": 22.0,
+          "total": 22.0
         },
         "p95": {
-          "setup": 28.0,
+          "setup": 29.0,
           "run": 23.0,
           "total": 23.0
         },
         "p99": {
-          "setup": 28.0,
+          "setup": 29.0,
           "run": 23.0,
           "total": 23.0
         },
         "observed_max": {
-          "setup": 28.0,
+          "setup": 29.0,
           "run": 23.0,
           "total": 23.0
         },
