@@ -160,8 +160,13 @@ def test_cuj4_claude_usage_requires_numeric_costs_and_request_pane():
         "Usage by model\nclaude-sonnet-5 ($0.4700)\n"
     )
     routed_models = {"system.ai.claude-sonnet-5"}
+    docked_pane = (
+        "\n".join(f"❯ Earlier request about claude-sonnet-5 │{line}" for line in pane.splitlines())
+        + "\n❯ "
+    )
     for screen in (
         pane,
+        docked_pane,
         pane.replace("$0.53", "<$0.01").replace("53%", "0%"),
         pane.replace("$0.53", "$0.00").replace("53%", "0%"),
         pane.replace("Est. saved", "Est. extra cost"),
@@ -190,6 +195,7 @@ def test_cuj4_claude_usage_requires_numeric_costs_and_request_pane():
         pane.replace("Requests (completed responses; newest last)", ""),
         pane.replace("Open Claude's Usage screen", ""),
         pane.replace("1s claude-sonnet-5", "1s claude-sonnet-5-5"),
+        docked_pane.replace("1s claude-sonnet-5", "1s claude-sonnet-5-5"),
         "💰 Est. saved with smart routing $0.53 (53%)\n❯ \nAuto · smart router ON\n",
     ):
         assert not _claude_usage_report_is_visible(

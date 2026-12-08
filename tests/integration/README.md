@@ -3078,6 +3078,8 @@ picker journeys. After the child and parent complete, the Claude journey opens
 `/smart-router usage` and requires numeric actual/baseline costs, savings, request
 history and the native Usage button, then closes the pane. Request rows must name
 the routed models, and the report must show zero savings when routing keeps the main model.
+The check accepts a pane beside the conversation and reads its contents independently
+so transcript model names cannot satisfy the request-history checks.
 Codex still requires a footer estimate only when routing changed a model.
 Offline negative controls reject the old Claude
 banner, quoted panes at a prompt, missing routed models, false savings for unchanged

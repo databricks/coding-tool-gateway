@@ -103,6 +103,11 @@ def _codex_savings_matches_selection(screen, *, model_changed):
 
 def _claude_usage_report_is_visible(screen, *, model_changed, routed_models):
     """Require usage and request rows consistent with the observed routing decisions."""
+    docked = [line.partition("│")[2] for line in screen.splitlines() if "│" in line]
+    if any("Actual estimated cost:" in line for line in docked):
+        # Native Claude can place a full pane beside the conversation and prompt.
+        # Only the pane may supply the report's costs and routed model names.
+        screen = "\n".join(docked)
     if re.search(r"(?m)^\s*❯", screen):
         return False
     patterns = (
