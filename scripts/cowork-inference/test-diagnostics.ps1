@@ -77,7 +77,9 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
             $expectedCommit = & $git -C $PSScriptRoot rev-parse HEAD
             if ($LASTEXITCODE -ne 0 -or $identity.commit -cne $expectedCommit -or
                 $identity.eventCommit -cne 'different-event-revision' -or $identity.commit -ceq $identity.eventCommit) {
-                throw 'Folder evidence must identify the real checkout independently of the event revision'
+                $recorded = if ($identity.commit -match '^[0-9a-f]{40}$') { $identity.commit } else { 'unavailable' }
+                $expected = if ($expectedCommit -match '^[0-9a-f]{40}$') { $expectedCommit } else { 'unavailable' }
+                throw "Checkout identity mismatch: recorded=$recorded; expected=$expected; eventMatches=$($identity.eventCommit -ceq 'different-event-revision')"
             }
         } finally { Remove-Item -LiteralPath $identityPath -Force }
     } finally {
