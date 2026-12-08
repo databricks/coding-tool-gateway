@@ -19,6 +19,8 @@ from ucode.constants import (
 )
 from ucode.smart_routing.config import routing_toggle_values
 from ucode.smart_routing.session_env import (
+    CODEX_RELAY_ENV_VAR,
+    CODEX_RELAY_ROUTING_ERROR,
     session_env_path,
     session_routing_enabled,
     set_session_environment,
@@ -46,6 +48,9 @@ def toggle_session_routing(
         controls = session_env_path()
     except RuntimeError:
         return None
+    if enabled and agent == AGENT_CODEX and os.environ.get(CODEX_RELAY_ENV_VAR) == "1":
+        print_err(CODEX_RELAY_ROUTING_ERROR)
+        return 2
     state = "on" if enabled else "off"
     try:
         unchanged = session_routing_enabled(controls) == enabled
