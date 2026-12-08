@@ -20,6 +20,48 @@ if ($readyIndex -lt 0 -or $approvalIndex -le $readyIndex) {
     throw 'Tool permission must follow the VM readiness wait'
 }
 . "$PSScriptRoot/diagnostics.ps1"
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    Add-Type -AssemblyName System.Windows.Forms, UIAutomationClient, UIAutomationTypes
+    $activationPath = [IO.Path]::GetTempFileName()
+    $form = [Windows.Forms.Form]::new()
+    $button = [Windows.Forms.Button]::new()
+    $button.Text = 'private-prompt-not-for-artifacts'
+    $form.Controls.Add($button)
+    try {
+        $form.Show()
+        [Windows.Forms.Application]::DoEvents()
+        $control = [Windows.Automation.AutomationElement]::FromHandle($button.Handle)
+        try {
+            Save-CoworkFolderActivation -OutputPath $activationPath -Phase button-before -Control $control
+            throw [InvalidOperationException]::new('controlled native test failure')
+        } catch [InvalidOperationException] {
+            if ($_.Exception.Message -ne 'controlled native test failure') { throw }
+        } finally {
+            Save-CoworkFolderActivation -OutputPath $activationPath -Phase button-after -Control $control
+        }
+        $records = @(Get-Content -LiteralPath $activationPath | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
+        if ($records.Count -ne 2 -or $records[0].phase -ne 'button-before' -or $records[1].phase -ne 'button-after' -or
+            $records[0].controlProcess -ne $PID -or $records[0].controlType -ne 'ControlType.Button' -or
+            $records[0].patterns -notcontains 'InvokePatternIdentifiers.Pattern' -or -not $records[0].at) {
+            throw 'Native folder activation metadata must survive a controlled failure'
+        }
+        $allowed = @('at', 'phase', 'runId', 'runAttempt', 'job', 'commit', 'foregroundHandle', 'foregroundProcess',
+            'controlProcess', 'controlType', 'enabled', 'offscreen', 'focused', 'patterns', 'controlReadError')
+        if (@($records | ForEach-Object { $_.PSObject.Properties.Name } | Where-Object { $_ -notin $allowed }).Count -or
+            (Get-Content -LiteralPath $activationPath -Raw).Contains($button.Text)) {
+            throw 'Folder activation evidence must contain only bounded metadata, never control text'
+        }
+        Save-CoworkFolderActivation -OutputPath $activationPath -Phase choice-before -Control $null
+        $partial = Get-Content -LiteralPath $activationPath -Tail 1 | ConvertFrom-Json
+        if (-not $partial.controlReadError -or $null -eq $partial.foregroundHandle) {
+            throw 'Unavailable controls must retain foreground observations and an explicit read error'
+        }
+        Save-CoworkFolderActivation -OutputPath (Join-Path $activationPath 'missing.jsonl') -Phase button-before -Control $control
+    } finally {
+        $form.Dispose()
+        Remove-Item -LiteralPath $activationPath -Force
+    }
+}
 $savedBearer = $env:DATABRICKS_BEARER
 $savedOAuthToken = $env:CLAUDE_CODE_OAUTH_TOKEN
 $savedClientSecret = $env:DATABRICKS_CLIENT_SECRET

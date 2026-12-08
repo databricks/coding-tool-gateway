@@ -124,6 +124,50 @@ function Convert-CoworkUiControl {
     return $row
 }
 
+function Save-CoworkFolderActivation {
+    param([string]$OutputPath, [ValidateSet('button-before', 'button-after', 'choice-before', 'choice-after')][string]$Phase, $Control)
+    try {
+        if (-not ('CoworkForegroundWindow' -as [type])) {
+            Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class CoworkForegroundWindow {
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+}
+'@
+        }
+        $row = [ordered]@{
+            at = [DateTime]::UtcNow.ToString('o')
+            phase = $Phase
+            runId = $env:GITHUB_RUN_ID
+            runAttempt = $env:GITHUB_RUN_ATTEMPT
+            job = $env:GITHUB_JOB
+            commit = $env:GITHUB_SHA
+        }
+        $foreground = [CoworkForegroundWindow]::GetForegroundWindow()
+        $foregroundProcess = [uint32]0
+        [void][CoworkForegroundWindow]::GetWindowThreadProcessId($foreground, [ref]$foregroundProcess)
+        $row.foregroundHandle = $foreground.ToInt64()
+        $row.foregroundProcess = $foregroundProcess
+        try {
+            $current = $Control.Current
+            $row.controlProcess = $current.ProcessId
+            $row.controlType = $current.ControlType.ProgrammaticName
+            $row.enabled = $current.IsEnabled
+            $row.offscreen = $current.IsOffscreen
+            $row.focused = $current.HasKeyboardFocus
+            $row.patterns = @($Control.GetSupportedPatterns() | ForEach-Object ProgrammaticName)
+        } catch { $row.controlReadError = $_.Exception.GetType().FullName }
+        $row | ConvertTo-Json -Compress -Depth 3 | Add-Content -LiteralPath $OutputPath -Encoding utf8
+    } catch {
+        # Capture must not replace the original native UI failure.
+        Write-Warning "Folder activation capture failed: $($_.Exception.GetType().FullName)"
+    }
+}
+
 function Set-CoworkFolderInput {
     param([scriptblock]$ReadEdit, [scriptblock]$WriteAndRead, [string]$Folder, [DateTime]$Deadline)
     do {

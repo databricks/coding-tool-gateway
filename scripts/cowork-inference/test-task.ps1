@@ -158,7 +158,10 @@ function Save-UI {
 function Select-Folder {
     $folderButton = Wait-Control -Names @('Project or folder', 'Work in a folder', 'Choose a folder', 'Select a folder', 'Add folder') -ControlType 'ControlType.Button'
     $folderButtonName = $folderButton.Current.Name
-    Invoke-Control $folderButton
+    $activationPath = Join-Path $evidence 'folder-activation.jsonl'
+    Save-CoworkFolderActivation -OutputPath $activationPath -Phase button-before -Control $folderButton
+    try { Invoke-Control $folderButton }
+    finally { Save-CoworkFolderActivation -OutputPath $activationPath -Phase button-after -Control $folderButton }
     Start-Sleep -Seconds 1
     Save-UI 'folder-menu'
     $choices = $script:window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
@@ -168,7 +171,11 @@ function Select-Folder {
         $_.Current.Name -match '(?i)(choose|select|add|open|work in).{0,30}folder' -and
         $_.Current.ControlType.ProgrammaticName -in @('ControlType.MenuItem', 'ControlType.Button', 'ControlType.ListItem')
     } | Select-Object -First 1
-    if ($folderChoice) { Invoke-Control $folderChoice }
+    if ($folderChoice) {
+        Save-CoworkFolderActivation -OutputPath $activationPath -Phase choice-before -Control $folderChoice
+        try { Invoke-Control $folderChoice }
+        finally { Save-CoworkFolderActivation -OutputPath $activationPath -Phase choice-after -Control $folderChoice }
+    }
     $desktop = [Windows.Automation.AutomationElement]::RootElement
     Start-Sleep -Seconds 1
     Save-UI 'folder-dialog' -Root $desktop
