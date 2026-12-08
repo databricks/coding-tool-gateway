@@ -658,11 +658,6 @@
       }
     },
     "cowork-inference-macos": {
-      "Cowork desktop tasks · macOS · Anthropic MPS": {
-        "setup": 785,
-        "run": 950,
-        "total": 1735
-      },
       "Cowork desktop tasks · macOS · Anthropic relay MPS": {
         "setup": 785,
         "run": 995,
