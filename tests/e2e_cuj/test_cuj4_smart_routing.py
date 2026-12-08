@@ -157,6 +157,7 @@ def smart_router_preset(cuj, version):
     previous = session.env.get("SMART_ROUTER_CONFIG_VERSION")
     session.env["SMART_ROUTER_CONFIG_VERSION"] = version
     try:
+        session.forget_claude_auto_main_model()
         configs = _assert_published_config_matches_expectations(workspace.config())
         recorder.configure_session(session, ["configure", "--disable-databricks-ai-tools"])
         yield session, workspace, recorder, configs
@@ -580,6 +581,8 @@ class TestCujAutoModelPicker(BaseCujTest):
                 check_main_model_turn(tui)
                 tui.exit_normally()
             assert MANAGED_PATHS[0].read_bytes() == managed_before
+            # Proves the reset the next preset (or a rerun) relies on finds Claude's saved choice.
+            assert session.forget_claude_auto_main_model() == 1
 
 
 class TestCujSmartRouting(BaseCujTest):
