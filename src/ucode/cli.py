@@ -5196,6 +5196,9 @@ def _launch_tool(
         provider_models = None
         picker_catalog = None
         catalog_profile = state_cli_profile(state)
+        claude_startup_token = (
+            claude_agent.startup_token_provider(state) if tool == AGENT_CLAUDE else None
+        )
         relayed = False
         coding_agent_config_defaults = (
             managed_claude_family_models(managed) or {}
@@ -5255,7 +5258,12 @@ def _launch_tool(
         if tool == AGENT_CLAUDE and not provider and not parent_schema:
             # A static model list (no provider) can still name a model service that routes to a
             # subscription relay; that launch must swap credentials like a relayed provider.
-            relayed = claude_agent.static_models_need_subscription_relay(state)
+            sdk_oauth = isinstance(
+                state.get("custom_oauth"), dict
+            ) and not custom_oauth_cli_enabled(state.get("custom_oauth"))
+            relayed = claude_agent.static_models_need_subscription_relay(
+                state, startup_token=None if sdk_oauth else claude_startup_token
+            )
         # Managed defaults choose models without limiting the selected source's catalog.
         should_fetch_claude_picker_catalog = (
             tool == "claude"
@@ -5535,7 +5543,11 @@ def _launch_tool(
             launch_model=managed_model if tool == "copilot" else session_model,
         )
         if tool == AGENT_CLAUDE:
-            launch_options = replace(launch_options, claude_gateway_catalog=launch_catalog)
+            launch_options = replace(
+                launch_options,
+                claude_gateway_catalog=launch_catalog,
+                claude_startup_token=claude_startup_token,
+            )
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
             launch_agent(tool, state, ctx.args, options=launch_options)

@@ -2653,7 +2653,7 @@ class TestManagedClaudeModelDiscovery:
         managed = {"enabled_agents": {"claude": {"model_config": {"model_services": services}}}}
         seen: list[list] = []
 
-        def need_relay(state):
+        def need_relay(state, **_kwargs):
             seen.append(state.get("claude_static_models"))
             return needs_relay
 

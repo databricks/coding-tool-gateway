@@ -3908,7 +3908,7 @@ class TestClaudeLaunch:
     @pytest.mark.parametrize("relayed", [False, True])
     def test_off_session_prepares_routing_controls(self, monkeypatch, relayed):
         calls = []
-        monkeypatch.setattr(claude, "_relayed_proxy", lambda _state: nullcontext())
+        monkeypatch.setattr(claude, "_relayed_proxy", lambda _state, **_kw: nullcontext())
         monkeypatch.setattr(
             claude.smart_routing_v2,
             "launch_claude",
@@ -3928,12 +3928,12 @@ class TestClaudeLaunch:
         assert "ENABLE_SMART_ROUTING_SUBAGENT_ONLY" not in os.environ
 
     def test_off_relay_launch_falls_back_when_catalog_auth_fails(self, monkeypatch, capsys):
-        monkeypatch.setattr(claude, "_relayed_proxy", lambda _state: nullcontext())
+        monkeypatch.setattr(claude, "_relayed_proxy", lambda _state, **_kw: nullcontext())
         monkeypatch.setattr(claude, "_refresh_gateway_models_cache", lambda *_a, **_kw: None)
         monkeypatch.setattr(claude.smart_routing_v2, "_model_picker_catalog", lambda **_kw: None)
         monkeypatch.setattr(
-            claude.smart_routing_v2,
-            "launch_token",
+            claude,
+            "get_databricks_token",
             Mock(side_effect=RuntimeError("token unavailable")),
         )
         launch = Mock()
@@ -3953,7 +3953,7 @@ class TestClaudeLaunch:
         monkeypatch.setattr(claude, "_refresh_gateway_models_cache", lambda *_a, **_kw: None)
         monkeypatch.setattr(claude.smart_routing_v2, "_model_picker_catalog", lambda **_kw: None)
         monkeypatch.setattr(
-            claude.smart_routing_v2,
+            claude,
             "launch_token",
             Mock(side_effect=RuntimeError("token unavailable")),
         )
@@ -3972,7 +3972,7 @@ class TestClaudeLaunch:
         calls: list[tuple[dict, str, list[str]]] = []
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
         monkeypatch.delenv("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", raising=False)
-        monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
+        monkeypatch.setattr(claude, "_relayed_proxy", lambda state, **_kw: nullcontext())
         monkeypatch.setattr(
             claude,
             "_launch_relayed",
@@ -4607,6 +4607,7 @@ class TestClaudeLaunch:
             model_name=claude._maybe_add_1m_suffix,
             relayed=False,
             discovery_catalog=ANY,
+            startup_token=ANY,
         )
         compose = launch_v2.call_args.kwargs["compose_settings"]
         assert compose.func is claude._compose_v2_settings
@@ -4716,7 +4717,7 @@ class TestGatewayModelsCache:
         monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
         state = {"workspace": WS, "claude_relayed": relayed}
         if relayed:
-            monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
+            monkeypatch.setattr(claude, "_relayed_proxy", lambda state, **_kw: nullcontext())
             monkeypatch.setattr(
                 claude,
                 "_launch_relayed",
@@ -6240,7 +6241,7 @@ class TestEnsureHooksModulesGate:
         )
         monkeypatch.setattr(claude, "CLAUDE_CODE_CONFIG_PATH", path)
         monkeypatch.setattr(claude, "_launch_relayed", lambda *args: None)
-        monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
+        monkeypatch.setattr(claude, "_relayed_proxy", lambda state, **_kw: nullcontext())
 
         claude.launch({"workspace": WS, "claude_relayed": True}, [], options=LaunchOptions())
 
@@ -6641,7 +6642,7 @@ def test_gateway_refresh_does_not_forward_client_identity(monkeypatch, tmp_path)
 
 def test_relayed_routing_ignores_user_picker_for_refresh(monkeypatch):
     monkeypatch.delenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, raising=False)
-    monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
+    monkeypatch.setattr(claude, "_relayed_proxy", lambda state, **_kw: nullcontext())
     monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
     monkeypatch.setattr(
         v2, "_model_picker_catalog", lambda *, include_user=True: object() if include_user else None

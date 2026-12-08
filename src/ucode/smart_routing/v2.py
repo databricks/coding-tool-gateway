@@ -1049,6 +1049,7 @@ def launch_claude(
     relayed: bool = False,
     discovery_catalog: AnthropicModelCatalog | None = None,
     initial_routing: bool = True,
+    startup_token: Callable[[], str] | None = None,
 ) -> NoReturn:
     """Launch Claude with session-scoped smart-routing controls."""
     from ucode.agents.args import has_explicit_model_arg
@@ -1072,7 +1073,7 @@ def launch_claude(
         or savings_enabled()
     )
     try:
-        token = launch_token(state, workspace) if needs_token else ""
+        token = (startup_token or (lambda: launch_token(state, workspace)))() if needs_token else ""
     except RuntimeError as exc:
         if not initial_routing and (relayed or custom_oauth_cli_enabled(state.get("custom_oauth"))):
             raise ClaudeRoutingSetupError(f"Could not prepare Smart Router session: {exc}") from exc
