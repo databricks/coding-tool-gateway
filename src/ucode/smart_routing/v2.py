@@ -1119,8 +1119,9 @@ def launch_claude(
     default_model: str | None = None,
     relayed: bool = False,
     discovery_catalog: AnthropicModelCatalog | None = None,
+    initial_routing: bool = True,
 ) -> NoReturn:
-    """Launch Claude in the first-prompt routing PTY wrapper."""
+    """Launch Claude with session-scoped smart-routing controls."""
     from ucode.agents.args import has_explicit_model_arg
     from ucode.agents.claude import GATEWAY_MODEL_DISCOVERY_ENV_VAR, relayed_launch_args
     from ucode.agents.claude_auto import AUTO_CUSTOM_MODEL_ENV_KEYS, AUTO_MODEL, picker_config
@@ -1133,10 +1134,22 @@ def launch_claude(
         raise RuntimeError(
             "Smart routing needs a configured workspace; run `ucode configure claude` first."
         )
-    token = launch_token(state, workspace)
-    os.environ[OAUTH_TOKEN_ENV_VAR] = token
-    # if modelPicker is defined, then skip model discovery.
+    # Off sessions with a catalog and native relay/CLI auth need no extra token at launch.
     picker_catalog = _model_picker_catalog(include_user=not relayed)
+    needs_token = (
+        initial_routing
+        or (picker_catalog is None and discovery_catalog is None)
+        or (not relayed and not custom_oauth_cli_enabled(state.get("custom_oauth")))
+        or savings_enabled()
+    )
+    try:
+        token = launch_token(state, workspace) if needs_token else ""
+    except RuntimeError as exc:
+        if not initial_routing and (relayed or custom_oauth_cli_enabled(state.get("custom_oauth"))):
+            raise ClaudeRoutingSetupError(f"Could not prepare Smart Router session: {exc}") from exc
+        raise
+    if needs_token:
+        os.environ[OAUTH_TOKEN_ENV_VAR] = token
     if picker_catalog is None:
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
@@ -1151,13 +1164,16 @@ def launch_claude(
         )
     model_ids = catalog.model_ids
 
-    route_first_prompt = first_prompt_routing_enabled(agent=AGENT_CLAUDE)
+    route_first_prompt = initial_routing and first_prompt_routing_enabled(agent=AGENT_CLAUDE)
     settings, remaining = compose_settings(tool_args)
     source_args = relayed_launch_args(remaining, settings=settings) if relayed else []
     # Auto's native model selection collects Isaac feedback before disabling routing.
     # Explicit first-prompt presets retain their own launch behavior.
     auto_picker = (
-        auto_mode_enabled() and not route_first_prompt and not claude_print_mode(remaining)
+        initial_routing
+        and auto_mode_enabled()
+        and not route_first_prompt
+        and not claude_print_mode(remaining)
     )
     from ucode.agents.claude import _managed_settings_path
     from ucode.agents.claude_auto import (
@@ -1337,11 +1353,11 @@ def launch_claude(
             if route_first_prompt:
                 env[FIRST_PROMPT_SOCKET_ENV] = str(socket_path)
             session_path = _prepare_smart_router_session("claude", directory=launch_dir)
-            if auto_picker:
+            if auto_picker or not initial_routing:
                 # Initialization is not a user-requested disable. Start OFF until
                 # the native session resolves its model (including resume).
                 write_json_file(session_path, routing_toggle_values(False, agent=AGENT_CLAUDE))
-            if route_validation.is_route_validation_enabled(os.environ):
+            if initial_routing and route_validation.is_route_validation_enabled(os.environ):
                 route_validation.start(
                     workspace,
                     token,
@@ -1371,6 +1387,11 @@ def launch_claude(
                     baseline_session_start=route_first_prompt,
                 ),
             }
+            if not initial_routing:
+                # The mod options still carry the launch preset, so `on` restores it, but the
+                # process environment and controls both start with routing off.
+                mod_options["startupValidation"] = ""
+                env.update(routing_toggle_values(False, agent=AGENT_CLAUDE))
             # The managed recipe mod, which alone writes the extra body, reads its recipe here:
             # pluginConfigs are the user tier's options and need not reach a policy-tier mod.
             env[routing.ROUTER_NAME_ENV_VAR] = (
@@ -1449,8 +1470,14 @@ def launch_claude(
                 )
             else:
                 metrics.agent_handoff()
+                child_env = None
+                if not needs_token:
+                    child_env = dict(os.environ)
+                    child_env.pop(OAUTH_TOKEN_ENV_VAR, None)
                 proc = subprocess_cross_os.popen(
-                    argv, stdin=subprocess.PIPE if stdin_prompt is not None else None
+                    argv,
+                    stdin=subprocess.PIPE if stdin_prompt is not None else None,
+                    **({"env": child_env} if child_env is not None else {}),
                 )
                 if stdin_prompt is not None and proc.stdin is not None:
                     # ug consumed stdin to route the prompt, so hand Claude the same bytes.

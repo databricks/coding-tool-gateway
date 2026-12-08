@@ -14,6 +14,8 @@ class LaunchOptions:
     """Invocation-scoped options shared by agent launchers."""
 
     launch_smart_routing: bool = False
+    # An interactive session gets Smart Router controls even when routing starts off.
+    prepare_session_routing: bool = False
     user_pinned_model: str | None = None
     launch_model: str | None = None
     claude_gateway_catalog: AnthropicModelCatalog | None = field(
