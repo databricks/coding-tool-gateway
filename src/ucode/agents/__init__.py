@@ -850,7 +850,9 @@ def configure_single_tool(
     if with_vscode and tool == AGENT_COPILOT:
         configure_vscode(state, provider=provider, parent_schema=parent_schema)
         configure_copilot_app(state, provider=provider, parent_schema=parent_schema)
-    if tool == "antigravity":
+    # Only an explicit configure: a first `ug antigravity` launch auto-configures the CLI and must
+    # not install a background service or rewrite the app's settings.
+    if with_vscode and tool == "antigravity":
         configure_antigravity_app(state)
     available_tools = list(set((state.get("available_tools") or []) + [tool]))
     state["available_tools"] = available_tools

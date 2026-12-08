@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
 import threading
 from unittest.mock import patch
@@ -225,6 +226,55 @@ class TestRelayServing:
         assert mapped.header(MODEL_PROVIDER_SERVICE_HEADER) == "main.default.mps"
 
 
+class TestTokenMinting:
+    def test_uses_the_latest_profile_and_the_recorded_shell_settings(
+        self, monkeypatch, make_gateway
+    ):
+        seen: list[tuple[str | None, str | None]] = []
+
+        def mint(state, host, force_refresh=False):
+            seen.append((state.get("profile"), os.environ.get("DATABRICKS_CONFIG_FILE")))
+            return TOKEN
+
+        monkeypatch.setattr(custom_oauth, "launch_token", mint)
+        monkeypatch.delenv("DATABRICKS_CONFIG_FILE", raising=False)
+        gateway = make_gateway()
+        started = _state(profile="old")
+        antigravity_app.configure(started)
+        # A later `ug configure` switched the profile and recorded the shell's config file.
+        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", "/home/u/custom.cfg")
+        antigravity_app.configure(started)
+        monkeypatch.delenv("DATABRICKS_CONFIG_FILE")
+        relay = antigravity_app.read_relay_config()
+        monkeypatch.setattr(
+            "ucode.state.load_full_state",
+            lambda: {"workspaces": {gateway.base_url: _state(profile="new")}},
+        )
+        server, cache, client = antigravity_app.start_relay(
+            started, gateway.base_url, relay["port"]
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            key = json.loads(antigravity_app.settings_path().read_text())["gateway"]["apiKey"]
+            httpx.post(
+                f"http://127.0.0.1:{relay['port']}/ai-gateway/gemini/v1beta/models/"
+                "gemini-3.8-flash:generateContent",
+                headers=_auth(key),
+                content=b"{}",
+                timeout=10,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            cache.stop()
+            client.close()
+            thread.join(timeout=2)
+
+        assert seen
+        assert set(seen) == {("new", "/home/u/custom.cfg")}
+
+
 @pytest.fixture
 def installed_app(monkeypatch, tmp_path):
     app_dir = tmp_path / "Applications" / "Antigravity.app"
@@ -236,7 +286,7 @@ def installed_app(monkeypatch, tmp_path):
 class TestConfigureStatusRevertFlow:
     """`ug configure`, `ug status` and `ug revert` through the CLI with a fake installed app."""
 
-    def _configure(self, monkeypatch, state):
+    def _configure(self, monkeypatch, state, *scope):
         monkeypatch.setattr(cli_mod, "configure_shared_state", lambda *a, **k: dict(state))
         monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda *a: True)
         monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: True)
@@ -247,7 +297,7 @@ class TestConfigureStatusRevertFlow:
         monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda *a, **k: (None, None))
         return runner.invoke(
             app,
-            ["configure", "--agents", "antigravity", "--workspace", state["workspace"]],
+            ["configure", "--agents", "antigravity", "--workspace", state["workspace"], *scope],
         )
 
     @staticmethod
@@ -289,6 +339,19 @@ class TestConfigureStatusRevertFlow:
         assert not settings_path.exists()
         assert not antigravity_app.RELAY_CONFIG_PATH.exists()
         assert not login_service.unit_path(antigravity_app.SERVICE).exists()
+
+    @pytest.mark.parametrize(
+        ("scope", "writes_app"), [((), True), (("--user",), True), (("--global",), False)]
+    )
+    def test_the_app_follows_the_configure_scope(
+        self, monkeypatch, installed_app, scope, writes_app
+    ):
+        result = self._configure(monkeypatch, _state(), *scope)
+
+        # `--global` is machine-wide only; the app's settings are per user.
+        assert (result.exit_code == 0) or not writes_app, result.output
+        assert antigravity_app.settings_path().exists() is writes_app
+        assert login_service.unit_path(antigravity_app.SERVICE).exists() is writes_app
 
     def test_configure_without_the_app_installed_changes_nothing(self, monkeypatch):
         result = self._configure(monkeypatch, _state())

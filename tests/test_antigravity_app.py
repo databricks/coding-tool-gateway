@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import plistlib
+import socket
 
 import pytest
 
@@ -128,6 +129,10 @@ class TestRevert:
 
         assert _settings() == {"theme": "dark"}
         assert not antigravity_app.RELAY_CONFIG_PATH.exists()
+        assert not login_service.unit_path(antigravity_app.SERVICE).exists()
+        assert ["systemctl", "--user", "disable", "--now", "ug-antigravity-app.service"] in (
+            service_calls
+        )
 
     def test_deletes_a_settings_file_that_held_only_ug_entries(self, service_calls):
         antigravity_app.configure(_state())
@@ -149,6 +154,128 @@ class TestRevert:
         assert antigravity_app.revert() == "unchanged"
 
 
+class TestRevertFailures:
+    def test_a_service_that_cannot_be_stopped_keeps_the_unit_and_record_for_a_retry(
+        self, monkeypatch, service_calls
+    ):
+        antigravity_app.configure(_state())
+
+        def failing(argv, *, check=True):
+            if "disable" in argv:
+                raise RuntimeError("systemctl failed")
+            return True
+
+        monkeypatch.setattr(login_service, "_run", failing)
+        with pytest.raises(RuntimeError, match="systemctl failed"):
+            antigravity_app.revert()
+
+        assert login_service.unit_path(antigravity_app.SERVICE).exists()
+        assert antigravity_app.RELAY_CONFIG_PATH.exists()
+        assert "gateway" in _settings()
+        monkeypatch.setattr(login_service, "_run", lambda argv, *, check=True: True)
+        assert antigravity_app.revert() == "removed"
+
+    def test_unreadable_settings_keep_the_record_so_revert_can_be_retried(self, service_calls):
+        antigravity_app.configure(_state())
+        path = antigravity_app.settings_path()
+        good = path.read_text()
+        path.write_text("{ broken")
+
+        with pytest.raises(RuntimeError, match="not valid JSON"):
+            antigravity_app.revert()
+
+        assert antigravity_app.RELAY_CONFIG_PATH.exists()
+        path.write_text(good)
+        assert antigravity_app.revert() == "removed"
+        assert not path.exists()
+
+    def test_a_models_block_the_user_edited_survives_revert(self, service_calls):
+        antigravity_app.configure(_state())
+        settings = _settings()
+        settings["models"]["list"].append({"modelId": "mine"})
+        antigravity_app.settings_path().write_text(json.dumps(settings))
+
+        antigravity_app.revert()
+
+        assert _settings() == {"models": settings["models"]}
+
+
+class TestConfigureFailures:
+    def test_a_failed_service_setup_restores_the_previous_relay_record(
+        self, monkeypatch, service_calls
+    ):
+        antigravity_app.configure(_state())
+        before = antigravity_app.read_relay_config()
+        monkeypatch.setattr(login_service, "ensure", _raise_runtime)
+
+        with pytest.raises(RuntimeError, match="no service manager"):
+            antigravity_app.configure(_state(workspace="https://other.databricks.com", profile="q"))
+
+        assert antigravity_app.read_relay_config() == before
+
+    def test_a_failed_first_setup_leaves_no_relay_record(self, monkeypatch, service_calls):
+        monkeypatch.setattr(login_service, "ensure", _raise_runtime)
+
+        with pytest.raises(RuntimeError):
+            antigravity_app.configure(_state())
+
+        assert not antigravity_app.RELAY_CONFIG_PATH.exists()
+        assert not antigravity_app.settings_path().exists()
+
+    def test_a_models_block_the_user_edited_is_not_overwritten_by_reconfigure(self, service_calls):
+        antigravity_app.configure(_state())
+        settings = _settings()
+        settings["models"]["list"].append({"modelId": "mine"})
+        antigravity_app.settings_path().write_text(json.dumps(settings))
+
+        antigravity_app.configure(_state())
+
+        assert _settings()["models"] == settings["models"]
+
+    def test_a_saved_port_another_process_took_is_replaced(self, service_calls):
+        antigravity_app.configure(_state())
+        saved = antigravity_app.read_relay_config()["port"]
+        # Without ug's service installed, a bound port belongs to someone else.
+        login_service.unit_path(antigravity_app.SERVICE).unlink()
+        with socket.socket() as squatter:
+            squatter.bind(("127.0.0.1", saved))
+            squatter.listen()
+            antigravity_app.configure(_state())
+
+        relay = antigravity_app.read_relay_config()
+        assert relay["port"] != saved
+        assert str(relay["port"]) in _settings()["gateway"]["url"]
+
+    def test_the_relay_record_carries_the_shell_settings_the_relay_needs(
+        self, monkeypatch, service_calls
+    ):
+        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", "/home/u/custom.cfg")
+
+        antigravity_app.configure(_state())
+
+        assert antigravity_app.read_relay_config()["env"]["DATABRICKS_CONFIG_FILE"] == (
+            "/home/u/custom.cfg"
+        )
+
+    def test_the_relay_service_argv_carries_the_workspace_id_on_a_shared_host(
+        self, monkeypatch, service_calls
+    ):
+        from ucode import workspace as workspace_mod
+
+        workspace_mod.activate("https://acme.cloud.databricks.com", "111")
+        try:
+            argv = antigravity_app.relay_argv("https://acme.cloud.databricks.com", 9)
+        finally:
+            workspace_mod.activate(None, None)
+
+        assert argv[argv.index("--workspace-id") + 1] == "111"
+        assert argv[argv.index("--port") + 1] == "9"
+
+
+def _raise_runtime(*_args, **_kwargs):
+    raise RuntimeError("no service manager")
+
+
 class TestStatus:
     def test_reports_only_a_configured_relay(self, service_calls):
         assert antigravity_app.status(_state()) is None
@@ -156,6 +283,13 @@ class TestStatus:
         antigravity_app.configure(_state())
 
         assert "127.0.0.1" in (antigravity_app.status(_state()) or "")
+
+    def test_another_workspaces_status_does_not_claim_the_relay(self, service_calls):
+        antigravity_app.configure(_state())
+
+        row = antigravity_app.status(_state(workspace="https://other.databricks.com"))
+
+        assert row == f"AI Gateway relay serves {WS}"
 
 
 class TestLoginService:
@@ -216,14 +350,62 @@ class TestConfigureIfInstalled:
         assert "gateway" in _settings()
 
     def test_a_failure_only_warns(self, monkeypatch, service_calls, tmp_path):
+        from ucode.ui import console
+
         monkeypatch.setattr(antigravity_app, "app_location", lambda: tmp_path)
         path = antigravity_app.settings_path()
         path.parent.mkdir(parents=True)
         path.write_text("[]")
 
-        antigravity_app.configure_if_installed(_state())
+        with console.capture() as captured:
+            antigravity_app.configure_if_installed(_state())
 
         assert path.read_text() == "[]"
+        assert "Skipped the Antigravity app" in " ".join(captured.get().split())
+
+    def test_a_service_value_that_cannot_be_quoted_only_warns(
+        self, monkeypatch, service_calls, tmp_path
+    ):
+        monkeypatch.setattr(antigravity_app, "app_location", lambda: tmp_path)
+        monkeypatch.setattr(
+            login_service, "ensure", lambda *a: (_ for _ in ()).throw(ValueError("newline"))
+        )
+
+        antigravity_app.configure_if_installed(_state())
+
+        assert not antigravity_app.settings_path().exists()
+
+    def test_an_app_older_than_enterprise_gateway_is_skipped_on_macos(
+        self, monkeypatch, service_calls, tmp_path
+    ):
+        import plistlib
+
+        (tmp_path / "Contents").mkdir()
+        (tmp_path / "Contents" / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleShortVersionString": "2.14.9"})
+        )
+        monkeypatch.setattr(antigravity_app, "app_location", lambda: tmp_path)
+        monkeypatch.setattr(antigravity_app, "current_os", lambda: OS.MACOS)
+
+        antigravity_app.configure_if_installed(_state())
+
+        assert not antigravity_app.settings_path().exists()
+        assert service_calls == []
+
+    def test_a_current_macos_app_is_configured(self, monkeypatch, service_calls, tmp_path):
+        import plistlib
+
+        (tmp_path / "Contents").mkdir()
+        (tmp_path / "Contents" / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleShortVersionString": "2.15.0"})
+        )
+        monkeypatch.setattr(antigravity_app, "app_location", lambda: tmp_path)
+        monkeypatch.setattr(antigravity_app, "current_os", lambda: OS.MACOS)
+        monkeypatch.setattr(login_service, "current_os", lambda: OS.LINUX)
+
+        antigravity_app.configure_if_installed(_state())
+
+        assert "gateway" in _settings()
 
     def test_configure_runs_after_the_antigravity_cli_is_configured(
         self, monkeypatch, service_calls, tmp_path
@@ -238,6 +420,22 @@ class TestConfigureIfInstalled:
         agents.configure_selected_tools(_state(), ["antigravity"])
 
         assert "gateway" in _settings()
+
+    @pytest.mark.parametrize(("with_vscode", "configured"), [(False, False), (True, True)])
+    def test_only_an_explicit_configure_sets_up_the_app(
+        self, monkeypatch, service_calls, tmp_path, with_vscode, configured
+    ):
+        from ucode import agents
+
+        monkeypatch.setattr(antigravity_app, "app_location", lambda: tmp_path)
+        monkeypatch.setattr(agents, "check_gateway_endpoint", lambda *a: True)
+        monkeypatch.setattr(agents, "_configure_one", lambda tool, state, *a, **k: state)
+        monkeypatch.setattr(agents, "save_state", lambda state: None)
+
+        agents.configure_single_tool("antigravity", _state(), with_vscode=with_vscode)
+
+        # A first `ug antigravity` launch auto-configures without `with_vscode`.
+        assert antigravity_app.settings_path().exists() is configured
 
 
 def test_antigravity_is_not_a_machine_wide_agent():

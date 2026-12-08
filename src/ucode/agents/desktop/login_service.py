@@ -70,7 +70,7 @@ def _systemctl(args: list[str]) -> None:
     _run(["systemctl", "--user", *args])
 
 
-def _service_env() -> dict[str, str]:
+def service_env() -> dict[str, str]:
     """The configuring shell's settings that the relay's token provider needs after login."""
     env = {}
     for name in (
@@ -99,7 +99,7 @@ def _launch_agent(spec: ServiceSpec, path: Path, argv: list[str]) -> None:
         {
             "Label": spec.label,
             "ProgramArguments": argv,
-            "EnvironmentVariables": _service_env(),
+            "EnvironmentVariables": service_env(),
             "RunAtLoad": True,
             # Restart only after a failure, like the systemd unit's Restart=on-failure.
             "KeepAlive": {"SuccessfulExit": False},
@@ -186,7 +186,7 @@ def ensure(spec: ServiceSpec, subcommand: list[str]) -> None:
         "Restart=on-failure",
         "RestartSec=1s",
     ]
-    for name, value in _service_env().items():
+    for name, value in service_env().items():
         lines.append(f"Environment={_systemd_quote(f'{name}={value}')}")
     lines.extend(["", "[Install]", "WantedBy=default.target", ""])
     text = "\n".join(lines)
@@ -201,7 +201,10 @@ def ensure(spec: ServiceSpec, subcommand: list[str]) -> None:
 
 
 def remove(spec: ServiceSpec) -> bool:
-    """Stop and delete the service. Returns whether a ug-owned service existed."""
+    """Stop and delete the service. Returns whether a ug-owned service existed.
+
+    A Windows task or systemd unit that can't be stopped raises before the unit file is deleted,
+    so the next revert still finds it."""
     path = unit_path(spec)
     if path.is_symlink() or not owned(spec):
         return False
@@ -211,9 +214,9 @@ def remove(spec: ServiceSpec) -> bool:
     elif system == OS.WINDOWS:
         task = ["/TN", spec.label]
         _run(["schtasks", "/End", *task], check=False)
-        _run(["schtasks", "/Delete", *task, "/F"], check=False)
+        _run(["schtasks", "/Delete", *task, "/F"])
     else:
-        _run(["systemctl", "--user", "disable", "--now", spec.systemd_name], check=False)
+        _run(["systemctl", "--user", "disable", "--now", spec.systemd_name])
     path.unlink(missing_ok=True)
     if system == OS.LINUX:
         _run(["systemctl", "--user", "daemon-reload"], check=False)
