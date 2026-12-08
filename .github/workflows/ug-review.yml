@@ -123,27 +123,38 @@ jobs:
             core.setOutput('head', pr.head.sha);
 
       # Deterministic human-review gate input: recommendation.py refuses to
-      # auto-approve a pull request that adds, removes, or renames a user-visible
-      # `ug` command. The compare API caps the file list; a listed command-surface
-      # file without a patch is treated as a change.
+      # auto-approve a pull request that changes a user-visible `ug` command
+      # registration. RUNNER_TEMP keeps the file out of the runner-host-shared
+      # /tmp, and the truncation flag plus a withheld patch make the gate fail
+      # closed. A collection failure is non-fatal: recommendation.py fails
+      # closed on the missing file.
       - name: Collect the pull request changed files
         if: steps.pr.outputs.head != ''
+        continue-on-error: true
         env:
-          PR_BASE: ${{ steps.pr.outputs.base }}
-          PR_HEAD: ${{ steps.pr.outputs.head }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
         with:
           script: |
             const fs = require('fs');
-            const { data } = await github.rest.repos.compareCommitsWithBasehead({
+            const files = await github.paginate(github.rest.pulls.listFiles, {
               ...context.repo,
-              basehead: `${process.env.PR_BASE}...${process.env.PR_HEAD}`,
+              pull_number: Number(process.env.PR_NUMBER),
+              per_page: 100,
             });
-            const files = (data.files || []).map((file) => ({
-              filename: file.filename,
-              patch: file.patch ?? null,
-            }));
-            fs.writeFileSync('/tmp/ug-pr-files.json', JSON.stringify(files));
+            // The API serves at most 3000 files; past that the gate must fail closed.
+            const truncated = files.length >= 3000;
+            fs.writeFileSync(
+              `${process.env.RUNNER_TEMP}/ug-pr-files.json`,
+              JSON.stringify({
+                truncated,
+                files: files.map((file) => ({
+                  filename: file.filename,
+                  previous_filename: file.previous_filename ?? null,
+                  patch: file.patch ?? null,
+                })),
+              }),
+            );
 
       # Comment runs check out the default branch; label and ready-for-review runs check out the
       # in-repo merge ref.
@@ -252,7 +263,7 @@ jobs:
         env:
           GATEWAY_TOKEN: ${{ steps.gateway-auth.outputs.token }}
           RECOMMENDATION_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
-          PR_FILES_PATH: /tmp/ug-pr-files.json
+          PR_FILES_PATH: ${{ runner.temp }}/ug-pr-files.json
         run: python3 "$RUNNER_TEMP/ug-recommendation.py"
 
       - name: Publish the review recommendation

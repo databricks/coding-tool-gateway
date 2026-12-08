@@ -30,17 +30,21 @@ the review job reaches it only after the completeness check passed.
 
 Before the model call, a deterministic gate blocks auto-approval of changes to
 the user-visible `ug` command surface. The workflow collects the pull request's
-changed files and patches from the compare API into `/tmp/ug-pr-files.json`;
-`recommendation.py` returns "No recommendation" with a needs-human-review note
-when the diff adds, removes, or renames a user-visible command registration in
-`src/ucode/cli.py` (`@app.command(...)`, `@<group>_app.command/callback(...)`,
-`app.add_typer(...)`). Hidden commands are exempt, and a listed cli.py whose
-patch GitHub withheld (large or binary diff), or an unreadable changed-file
-list, fails closed the same way. The compare API caps the file list, so a PR
-with more changed files than the cap could miss the gate; such PRs are rare
-here. Flag or help changes to an existing command are not caught
-deterministically — the rubric tells the reviewer to report them, and the
-recommendation prompt rejects on them as major findings.
+changed files (filename, previous filename, and patch) with the paginated
+list-files API into a file under `$RUNNER_TEMP`; `recommendation.py` returns
+"No recommendation" with a needs-human-review note when the diff changes any
+line inside a command registration call in `src/ucode/cli.py`
+(`@app.command(...)`, `@<name>_app.command/callback(...)`,
+`app.add_typer(...)`). The scan follows the registration call's parentheses
+across hunk lines, so a renamed command or a `hidden=True` flag added or
+removed inside a multi-line decorator is caught even when the opener line is
+unchanged context. A registration the diff adds or removes whole is exempt
+only when hidden. A listed cli.py whose patch GitHub withheld (large or binary
+diff), a truncated file list (the API serves at most 3000 files), or an
+unreadable list fails closed; a collection failure is non-fatal and the gate
+then fails closed on the missing file. Flag or help changes to an existing
+command are not caught deterministically — the rubric tells the reviewer to
+report them, and the recommendation prompt rejects on them as major findings.
 
 The job retains the existing protected runner, workspace, service principal, and
 `UG_CLI_REVIEW_BOT_SP_CLIENT_SECRET`. `auth.py` uses the same OAuth

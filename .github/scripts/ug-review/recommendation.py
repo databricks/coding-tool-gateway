@@ -11,11 +11,13 @@ the posted note says why and any stale ``ready-to-approve`` label is removed.
 The recommendation is advisory; the workflow keeps the label in sync with it.
 
 A deterministic gate runs before the model call: when the pull request's
-changed files (written by the workflow from the compare API) add, remove, or
-rename a user-visible ``ug`` command registration in ``src/ucode/cli.py``, the
-recommendation is ``none`` with a needs-human-review note. A changed file whose
-patch GitHub withheld, or an unreadable changed-file list, fails closed the
-same way, so the command surface is never auto-approved.
+changed files (written by the workflow from the list-files API) change a
+user-visible ``ug`` command registration in ``src/ucode/cli.py`` — adding,
+removing, or renaming a command, or any argument of its registration call —
+the recommendation is ``none`` with a needs-human-review note. A changed file
+whose patch GitHub withheld, a truncated changed-file list, or an unreadable
+list fails closed the same way, so the command surface is never
+auto-approved.
 """
 
 from __future__ import annotations
@@ -39,14 +41,15 @@ MAX_REASONS = 8
 
 # Every `ug` command and command group is registered in the Typer app in cli.py
 # (pyproject.toml maps `ug` to ucode.entrypoint, which dispatches there), so its
-# diff is the authoritative user-visible command surface.
+# diff is the authoritative user-visible command surface. `\w+_app` covers every
+# Typer sub-application, present and future.
 CLI_SURFACE_FILES = ("src/ucode/cli.py",)
 COMMAND_REGISTRATION_RE = re.compile(
-    r"^\s*@(?:app|configure_app|mcp_app|skill_app|agents_app)\.(?:command|callback)\(|"
-    r"^\s*(?:app|configure_app|mcp_app|skill_app|agents_app)\.(?:command|callback|add_typer)\("
+    r"^\s*@(?:app|\w+_app)\.(?:command|callback)\(|"
+    r"^\s*(?:app|\w+_app)\.(?:command|callback|add_typer)\("
 )
 HIDDEN_RE = re.compile(r"\bhidden\s*=\s*True\b")
-DECORATOR_WINDOW_LINES = 10
+MAX_REGISTRATION_BLOCK_LINES = 25
 HUMAN_REVIEW_NOTE = (
     "this pull request changes the user-visible `ug` command surface (a user-facing "
     "command or command group was added, removed, or renamed in src/ucode/cli.py), "
@@ -111,45 +114,81 @@ SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 4}
 def changed_files() -> list[Any]:
     """Read the pull request's changed-file entries the workflow wrote, failing closed."""
     path = Path(os.environ.get("PR_FILES_PATH", PR_FILES_PATH))
-    raw = path.read_text(encoding="utf-8").strip()
-    files = json.loads(raw) if raw else []
+    payload = json.loads(path.read_text(encoding="utf-8") or "{}")
+    if not isinstance(payload, dict):
+        raise RecommendationError("changed-file list is not a JSON object")
+    if payload.get("truncated"):
+        raise RecommendationError("changed-file list is truncated, so the gate fails closed")
+    files = payload.get("files")
     if not isinstance(files, list):
-        raise RecommendationError("changed-file list is not a JSON array")
+        raise RecommendationError("changed-file list has no files array")
     return files
 
 
 def cli_surface_changes(files: list[Any]) -> bool:
-    """Return True when the diff adds, removes, or renames a user-visible command.
+    """Return True when the diff changes a user-visible command registration.
 
-    Registration lines in the Typer app (``@app.command(...)``,
-    ``@<group>_app.command/callback(...)`` and ``app.add_typer(...)``) are the
-    command surface; hidden commands are not user-facing and stay exempt. A
-    changed command-surface file whose patch GitHub withheld (large or binary
-    diff) also counts as a change so the gate fails closed.
+    Registration calls in the Typer app (``@app.command(...)``,
+    ``@<name>_app.command/callback(...)`` and ``<app>.add_typer(...)``) are the
+    command surface. The scan follows a registration call's parentheses across
+    hunk lines, so a change to any argument — a renamed command, or a
+    ``hidden=True`` flag added or removed — counts even when the opener line is
+    unchanged context. A registration the diff added or removed whole is exempt
+    only when it is hidden; hidden commands are not user-facing. A changed
+    command-surface file whose patch GitHub withheld (large or binary diff)
+    also counts as a change so the gate fails closed.
     """
     for entry in files:
-        if not isinstance(entry, dict) or entry.get("filename") not in CLI_SURFACE_FILES:
+        if not isinstance(entry, dict):
+            continue
+        if (
+            entry.get("filename") not in CLI_SURFACE_FILES
+            and entry.get("previous_filename") not in CLI_SURFACE_FILES
+        ):
             continue
         patch = entry.get("patch")
         if not isinstance(patch, str) or not patch.strip():
             return True
-        lines = patch.splitlines()
-        for index, line in enumerate(lines):
-            sign = line[:1]
-            if sign not in ("+", "-") or line.startswith(("+++", "---")):
-                continue
-            body = line[1:]
+        if _registration_diff_touched(patch):
+            return True
+    return False
+
+
+def _registration_diff_touched(patch: str) -> bool:
+    """Scan one file patch for changed lines inside a command registration call."""
+    inside = False
+    depth = 0
+    signs: set[str] = set()
+    texts: list[str] = []
+    for line in patch.splitlines():
+        if line.startswith("@@"):
+            inside, depth, signs, texts = False, 0, set(), []
+            continue
+        if line.startswith(("+++ ", "--- ", "\\")):
+            continue
+        sign = line[:1] if line[:1] in "+-" else " "
+        body = line[1:]
+        if inside:
+            signs.add(sign)
+            texts.append(body)
+            depth += body.count("(") - body.count(")")
+        else:
             if not COMMAND_REGISTRATION_RE.match(body):
                 continue
-            window = [body]
-            for follow in lines[index + 1 : index + 1 + DECORATOR_WINDOW_LINES]:
-                if follow[:1] != sign:
-                    break
-                window.append(follow[1:])
-                if ")" in follow[1:]:
-                    break
-            if not any(HIDDEN_RE.search(part) for part in window):
-                return True
+            inside = True
+            signs = {sign}
+            texts = [body]
+            depth = body.count("(") - body.count(")")
+        if depth > 0 and len(texts) < MAX_REGISTRATION_BLOCK_LINES:
+            continue
+        inside, depth = False, 0
+        # Only a registration the diff added or removed whole is exempt when
+        # hidden; a mixed block touches an existing registration either way.
+        changed = bool(signs - {" "})
+        whole = signs.issubset({"+", "-"})
+        if changed and not (whole and HIDDEN_RE.search("\n".join(texts))):
+            return True
+        signs, texts = set(), []
     return False
 
 
