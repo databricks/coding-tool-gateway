@@ -103,6 +103,7 @@ from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
+    session_env_path,
     start_session,
     validation_result_path,
 )
@@ -443,6 +444,12 @@ def _claude_mod_launch_options(
             if orchestrator.enabled(source, agent=AGENT_CLAUDE)
             else ""
         ),
+        # The native mod cannot read the transcript, so it reads this record the hooks keep.
+        "installedSkillRecord": (
+            str(orchestrator.installed_skill_record_path(session_env_path(source)))
+            if source.get(SESSION_ENV_VAR, "").strip()
+            else ""
+        ),
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
@@ -659,6 +666,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": "",
                     "title": "Orchestrator delegation instructions",
                     "description": "Agent tool guidance for an eligible orchestration launch",
+                },
+                "installedSkillRecord": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Installed skill record",
+                    "description": "Sidecar path where the routing hooks record an installed skill",
                 },
                 "isaacExecutable": {
                     "type": "string",
@@ -881,6 +894,40 @@ def validate_claude_model_list(
         router_name=routing.configured_router_name(),
         provider=provider,
     )
+
+
+def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
+    """The refusal for a spawn of a UG routed agent that an installed skill directs, or None.
+
+    The native mod takes a refusal as its deny field; the PreToolUse hook as its decision.
+    """
+    if not _denied_by_installed_skill(payload):
+        return None
+    if not hook_output:
+        return {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL,
+        }
+    }
+
+
+def _denied_by_installed_skill(payload: dict) -> bool:
+    """Whether a spawn names a UG routed agent while an installed skill directs the session."""
+    if not claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
+        return False
+    # With the orchestrator on, each spawn refreshes the record, so the native description
+    # follows a skill invoked earlier; only the UG-role check below decides the refusal.
+    # Only an orchestrated session has its delegation superseded; routing alone keeps its spawns.
+    installed = orchestrator.enabled(agent=AGENT_CLAUDE) and orchestrator.installed_skill_active(
+        payload
+    )
+    tool_input = payload.get("tool_input")
+    subagent = tool_input.get("subagent_type") if isinstance(tool_input, dict) else None
+    routed = isinstance(subagent, str) and subagent.startswith(f"{CLAUDE_ROUTING_PLUGIN_NAME}:")
+    return installed and routed
 
 
 def route_claude_subagent(
