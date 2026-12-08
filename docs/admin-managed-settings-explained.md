@@ -69,7 +69,7 @@ agent configuration has two Codex fields.
 
 Unity Gateway locks the gateway provider in `requirements.toml`. A locked provider entry replaces
 anything a launch passes with `-c`, so the per-launch routing headers travel in environment
-variables that the provider names in `env_http_headers`. The lock first appears in Codex 0.156.0.
+variables that the provider names in `env_http_headers`. The lock first appears in Codex 0.156.0, and `ug` requires Codex 0.172.0 or newer.
 
 `/etc/codex/managed_config.toml` would also work, but Codex calls it legacy, and its values outrank
 the settings that `ug codex` passes per launch. So the run writes it only for a static model list:

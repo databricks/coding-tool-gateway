@@ -125,7 +125,7 @@ model succeeds at `/ai-gateway/codex/v1/responses`, but Copilot's configured
 
 Use a clean disposable POSIX runner and the normal CUJ service-principal
 variables. Install the checkout's `ug`, Databricks CLI `1.17.0`, Claude Code
-`2.1.290`, Codex `0.156.0`, and Copilot CLI `1.0.91` on PATH. CI installs the
+`2.1.290`, Codex `0.172.0`, and Copilot CLI `1.0.91` on PATH. CI installs the
 pinned Copilot CLI only for this automatically discovered shard.
 
 ```bash
@@ -322,4 +322,4 @@ must return its value. Recorded requests require the saved provider header on ro
 inference, successful paired responses, and a selected offered model applied to the child.
 These fixtures have small catalogs. The allow-all Bedrock startup and oversized-catalog cases
 remain separate staging validation and are not established by these CUJs.
-CI pins Codex 0.165.0 for CUJ7, matching CUJ4's routing-capable version.
+CI pins Codex 0.172.0 for CUJ7, matching CUJ4.

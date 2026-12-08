@@ -4898,6 +4898,13 @@ def _launch_tool(
             gate_managed, _ = early_managed
         if not _launches_self_managed(gate_managed, existing, tool):
             _reject_disabled_agent(gate_managed, tool)
+        if tool == AGENT_CODEX and is_codex_app_server_launch(ctx.args):
+            # The upgrade prompt would read the client's protocol stream from stdin and hang it.
+            if version_error := codex_agent.minimum_version_error():
+                raise RuntimeError(
+                    f"{version_error} The app-server can't offer an upgrade. Upgrade Codex, "
+                    "then start it again."
+                )
         ensure_bootstrap_dependencies(
             tool,
             skip_cli_version_check=skip_preflight,

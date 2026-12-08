@@ -160,9 +160,11 @@ _LAUNCH_ROUTING_HEADER_ENV_VARS = {
     AI_GATEWAY_REQUEST_TAGS_HEADER: "UG_CODEX_REQUEST_TAGS",
 }
 # Codex 0.156.0 first enforces requirements.toml's provider lock, which a managed run writes;
-# older releases ignore it and would leave developers free to bypass the gateway.
-MINIMUM_CODEX_VERSION = (0, 156, 0)
-MINIMUM_CODEX_VERSION_TEXT = "0.156.0"
+# older releases ignore it and would leave developers free to bypass the gateway. Codex 0.172.0 is
+# the first release where Codex itself refreshes trace export headers through a managed
+# `[otel] headers_helper` in requirements.toml; earlier releases reject that key there.
+MINIMUM_CODEX_VERSION = (0, 172, 0)
+MINIMUM_CODEX_VERSION_TEXT = "0.172.0"
 MINIMUM_SMART_ROUTING_CODEX_VERSION = (0, 171, 0)
 MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT = "0.171.0"
 # Codex 0.134.0 introduced per-profile config files; older releases use the legacy layout.

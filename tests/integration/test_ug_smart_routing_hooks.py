@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -957,11 +958,10 @@ def test_smart_router_managed_default_matches_codex_version_at_launch(
 ):
     """Scenario: launch the installed Codex with managed smart routing and no explicit opt-in.
 
-    Expected: a native child and parent complete the tagged calculation. Before Codex 0.171.0,
-    declining the offered upgrade warns and continues in the same launch, permitting native
-    child work without routing skills or a routing decision. Supported versions
-    install both skills and complete the child with a correlated decision and orchestration
-    notice. Neither version routes the first prompt.
+    Expected: below ug's Codex floor, declining the required upgrade blocks the launch with the
+    requirement restated and leaves the installed version unchanged. Otherwise a native child and
+    parent complete the tagged calculation, both skills are installed, and the child completes
+    with a correlated decision and orchestration notice. The first prompt is not routed.
     """
     session = version_aware_codex_session
     version_output = session.run("--version", binary=session.which("codex")).stdout
@@ -970,7 +970,26 @@ def test_smart_router_managed_default_matches_codex_version_at_launch(
     installed_version = tuple(int(part) for part in version_match.groups())
     if os.environ.get("UG_INTEGRATION_OLD_CODEX_BIN_DIR"):
         assert installed_version == (0, 156, 0), version_output
-    routing_supported = installed_version >= (0, 171, 0)
+    if installed_version < (0, 172, 0):
+        # Below ug's own floor the base version gate runs first and blocks the launch, so there is
+        # no unrouted continuation to observe.
+        with AgentTerminal(
+            session, "codex", [str(session.binary), "codex"], "managed-default-below-floor"
+        ) as tui:
+            tui.wait_for(
+                lambda screen: "Upgrade Codex if available?" in screen, "the required upgrade offer"
+            )
+            tui.send("n\r", "decline the required upgrade")
+            deadline = time.monotonic() + 60
+            while not tui.ended and time.monotonic() < deadline:
+                tui.read()
+            assert tui.ended, tui.visible
+            tui.child.close(force=False)
+            transcript = "".join(tui.output)
+        assert "ug requires Codex 0.172.0 or newer" in " ".join(ANSI.sub("", transcript).split())
+        assert tui.child.exitstatus != 0
+        assert session.run("--version", binary=session.which("codex")).stdout == version_output
+        return
     _select_smart_router_version(session, "codex", workspace, tmp_path, MANAGED_DEFAULT)
     session.run(
         "configure",
@@ -980,49 +999,34 @@ def test_smart_router_managed_default_matches_codex_version_at_launch(
         "--skip-upgrade",
         "--disable-databricks-ai-tools",
     )
-    if routing_supported:
-        # TODO: remove once the latest recipe supports codex
-        session.env["SMART_ROUTER_NAME"] = "m2-r315-quality-20260929"
+    # TODO: remove once the latest recipe supports codex
+    session.env["SMART_ROUTER_NAME"] = "m2-r315-quality-20260929"
     with AgentTerminal(
         session,
         "codex",
         [str(session.binary), "codex"],
         "smart-router-managed-default",
     ) as tui:
-        if not routing_supported:
-            tui.wait_for(
-                lambda screen: "Upgrade Codex if available?" in screen,
-                "the offered managed-routing upgrade",
-            )
-            tui.send("n\r", "decline the offered upgrade and continue without routing")
         tui.boot()
         installed_skills = _installed_skills(session, "codex")
-        assert ("smart-router" in installed_skills) is routing_supported, installed_skills
-        assert ("smart-router-orchestrator" in installed_skills) is routing_supported, (
-            installed_skills
-        )
+        assert "smart-router" in installed_skills, installed_skills
+        assert "smart-router-orchestrator" in installed_skills, installed_skills
         _run_calculation(
             tui,
             session,
             "codex",
             "1+1",
             "2",
-            routed=routing_supported,
+            routed=True,
             subagent_display=_subagent_display_shown(MANAGED_DEFAULT),
         )
         tui.exit_normally()
         transcript = "".join(tui.output)
     assert SMART_ROUTING_BANNER not in transcript, transcript
     launch_text = " ".join(ANSI.sub("", transcript).split())
-    assert ("Upgrade Codex if available?" in launch_text) is not routing_supported, transcript
-    if routing_supported:
-        assert "Running without smart routing." not in launch_text, transcript
-        assert "[ROUTE]" not in session.routing_log("codex")
-    else:
-        assert "Codex smart routing requires Codex 0.171.0 or newer" in launch_text, transcript
-        assert "Running without smart routing." in launch_text, transcript
-        assert session.run("--version", binary=session.which("codex")).stdout == version_output
-        session.assert_not_routed()
+    assert "Upgrade Codex if available?" not in launch_text, transcript
+    assert "Running without smart routing." not in launch_text, transcript
+    assert "[ROUTE]" not in session.routing_log("codex")
 
 
 @pytest.mark.live

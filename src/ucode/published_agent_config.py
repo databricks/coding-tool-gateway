@@ -895,8 +895,9 @@ def _codex_version_warning() -> str | None:
     if parsed is None or parsed >= codex_agent.MINIMUM_CODEX_VERSION:
         return None
     return (
-        f"Codex {version} is installed, but the provider lock in requirements.toml needs Codex "
-        f"{codex_agent.MINIMUM_CODEX_VERSION_TEXT} or newer. Update Codex on this machine."
+        f"Codex {version} is installed, but ug's requirements.toml (provider lock and trace "
+        f"headers) needs Codex {codex_agent.MINIMUM_CODEX_VERSION_TEXT} or newer. "
+        "Update Codex on this machine."
     )
 
 
