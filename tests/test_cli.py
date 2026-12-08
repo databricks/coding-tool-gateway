@@ -6803,20 +6803,24 @@ class TestConfigureAgentsSelection:
         self._assert_managed_config_selection(monkeypatch, [], ["claude", "codex", "copilot"], None)
 
     @pytest.mark.parametrize(
-        ("agent_args", "expected", "unavailable"),
+        ("agent_args", "expected", "unavailable", "failing_tool"),
         [
-            (["--agents", "codex,claude"], ["codex", "claude"], None),
-            (["--agents", "claude,pi"], ["claude"], "Pi"),
-            (["--agents", "pi"], [], "Pi"),
+            (["--agents", "codex,claude"], ["codex", "claude"], None, "codex"),
+            (["--agents", "claude,pi"], ["claude"], "Pi", None),
+            (["--agents", "pi"], [], "Pi", None),
         ],
         ids=["subset", "disabled", "no-overlap"],
     )
     def test_managed_config_respects_agent_selection(
-        self, monkeypatch, agent_args, expected, unavailable
+        self, monkeypatch, agent_args, expected, unavailable, failing_tool
     ):
-        self._assert_managed_config_selection(monkeypatch, agent_args, expected, unavailable)
+        self._assert_managed_config_selection(
+            monkeypatch, agent_args, expected, unavailable, failing_tool=failing_tool
+        )
 
-    def _assert_managed_config_selection(self, monkeypatch, agent_args, expected, unavailable):
+    def _assert_managed_config_selection(
+        self, monkeypatch, agent_args, expected, unavailable, failing_tool=None
+    ):
         state = {**MINIMAL_STATE, "available_tools": []}
         enabled = {"claude": {}, "codex": {}, "copilot": {}}
         managed = {
@@ -6844,7 +6848,7 @@ class TestConfigureAgentsSelection:
             side_effect=lambda s, tools, **_k: {
                 **s,
                 "available_tools": [*(s.get("available_tools") or []), *tools],
-                "last_configured_tools": tools,
+                "last_configured_tools": [tool for tool in tools if tool != failing_tool],
             }
         )
         monkeypatch.setattr(cli_mod, "configure_selected_tools", configure)
@@ -6882,7 +6886,14 @@ class TestConfigureAgentsSelection:
             assert cli_mod._agent_label(name) in output
         for name in set(enabled) - set(expected):
             assert cli_mod._agent_label(name) not in output
-        assert "Failed to configure:" not in output
+        if failing_tool:
+            configured_labels = ", ".join(
+                cli_mod._agent_label(name) for name in expected if name != failing_tool
+            )
+            assert f"Coding Agents: {configured_labels}" in output
+            assert f"Failed to configure: {cli_mod._agent_label(failing_tool)}" in output
+        else:
+            assert "Failed to configure:" not in output
 
     def test_managed_selection_keeps_other_agents_existing_mcp(self, monkeypatch, tmp_path):
         from ucode import mcp
