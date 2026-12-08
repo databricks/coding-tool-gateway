@@ -644,7 +644,7 @@ export function register(on: On, options: PluginOptions): void {
         await syncAutoRouting($, options, auto, routingSync);
       }
       if (launchedEnabled) {
-        const current = await readEnvironment($);
+        const current = await readSessionEnvironment($);
         await setRouting($, options, isRoutingEnabled(current), false);
       }
     } finally {

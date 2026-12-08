@@ -3905,6 +3905,28 @@ class TestClaudeLaunch:
             ),
         )
 
+    @pytest.mark.parametrize("relayed", [False, True])
+    def test_off_session_prepares_routing_controls(self, monkeypatch, relayed):
+        calls = []
+        monkeypatch.setattr(claude, "_relayed_proxy", lambda _state: nullcontext())
+        monkeypatch.setattr(
+            claude.smart_routing_v2,
+            "launch_claude",
+            lambda *_args, **kwargs: calls.append(
+                (kwargs, os.environ.get("ENABLE_SMART_ROUTING_SUBAGENT_ONLY"))
+            ),
+        )
+        monkeypatch.delenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", raising=False)
+        state = {"workspace": WS, "claude_relayed": relayed}
+
+        claude.launch(state, [], options=LaunchOptions(prepare_session_routing=True))
+
+        assert len(calls) == 1
+        assert calls[0][0]["initial_routing"] is False
+        assert calls[0][0]["relayed"] is relayed
+        assert calls[0][1] == "1"
+        assert "ENABLE_SMART_ROUTING_SUBAGENT_ONLY" not in os.environ
+
     def test_gateway_discovery_enabled_for_relayed_provider(self, monkeypatch):
         calls: list[tuple[dict, str, list[str]]] = []
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")

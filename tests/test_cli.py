@@ -1149,6 +1149,29 @@ class TestSubcommandRouting:
 
         assert options.launch_smart_routing is expected
 
+    @pytest.mark.parametrize(
+        ("args", "explicit_prompt", "expected"),
+        [
+            ([], False, True),
+            (["--debug"], False, True),
+            (["fix the parser"], True, True),
+            (["--print", "hi"], False, False),
+            (["--version"], False, False),
+            (["update"], False, False),
+        ],
+    )
+    def test_claude_launch_prepares_session_controls(self, args, explicit_prompt, expected):
+        options = cli_mod._launch_options(
+            "claude",
+            args,
+            smart_routing_enabled=False,
+            explicit_prompt=explicit_prompt,
+            user_pinned_model=None,
+            provider=None,
+        )
+        assert options.prepare_session_routing is expected
+        assert options.launch_smart_routing is False
+
     def test_managed_claude_smart_routing_remains_enabled_on_windows(self, monkeypatch):
         monkeypatch.setattr(cli_mod.os, "name", "nt")
         managed = {
@@ -3114,16 +3137,25 @@ class TestClaudeModelFlag:
         settings_path.write_text(json.dumps(original_settings))
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", settings_path)
         monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
-        monkeypatch.setattr(claude, "get_databricks_token", lambda *_: "token")
-        native_calls: list[list[str]] = []
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_a, **_kw: "token")
+        monkeypatch.setattr(cli_mod.smart_routing_v2, "launch_token", lambda *_a, **_kw: "token")
+        monkeypatch.setattr(
+            cli_mod.smart_routing_v2,
+            "_model_picker_catalog",
+            lambda **_kw: cli_mod.AnthropicModelCatalog(
+                model_ids=[model], model_id_to_display_name={model: model}
+            ),
+        )
+        for key in ("OAUTH_TOKEN", "UCODE_SESSION_ENV_FILE", "UCODE_SMART_ROUTER_PYTHON"):
+            monkeypatch.delenv(key, raising=False)
+        native_calls: list[tuple[list[str], dict]] = []
 
-        def capture_launch(argv: list[str]) -> None:
-            captured = list(argv)
-            if "ug-claude-settings-" in captured[2]:
-                captured[2] = Path(captured[2]).read_text(encoding="utf-8")
-            native_calls.append(captured)
+        def capture_launch(argv: list[str], **_kwargs):
+            settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+            native_calls.append((list(argv), settings))
+            return MagicMock(wait=MagicMock(return_value=0))
 
-        monkeypatch.setattr(claude, "exec_or_spawn", capture_launch)
+        monkeypatch.setattr(cli_mod.smart_routing_v2.subprocess_cross_os, "popen", capture_launch)
 
         with _launch_policy_patches(None) as calls:
             calls["launch"].side_effect = lambda tool, state, args, *, options: claude.launch(
@@ -3138,9 +3170,9 @@ class TestClaudeModelFlag:
         assert "claude_static_models" not in calls["launch"].call_args.args[1]
         assert calls["configure"].call_args.kwargs["custom_model"] is None
         assert len(native_calls) == 1
-        assert native_calls[0][3:] == ["--model", expected_model]
-        settings = json.loads(native_calls[0][2])
-        assert settings["env"]["ANTHROPIC_MODEL"] == expected_model
+        argv, settings = native_calls[0]
+        index = argv.index("--model")
+        assert argv[index + 1] == expected_model
         for key, value in original_settings["env"].items():
             assert settings["env"][key] == value
         assert json.loads(settings_path.read_text()) == original_settings

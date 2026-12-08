@@ -988,6 +988,51 @@ class TestSmartRoutingEnvVars:
 
 
 class TestV2Launch:
+    def test_off_at_start_keeps_session_controls_and_toggle_validation(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
+        monkeypatch.setattr(v2, "launch_token", lambda *_a, **_kw: "token")
+        monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: None)
+        monkeypatch.setattr(
+            v2.route_validation,
+            "start",
+            lambda *_a, **_kw: pytest.fail("off launch must not validate at startup"),
+        )
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+        for key in ("OAUTH_TOKEN", v2.SESSION_ENV_VAR, v2.SESSION_PYTHON_ENV_VAR):
+            monkeypatch.delenv(key, raising=False)
+        observed = []
+
+        def launch(argv, **_kwargs):
+            settings = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+            controls = Path(settings["env"][v2.SESSION_ENV_VAR])
+            assert json.loads(controls.read_text()) == dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")
+            options = settings["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"]
+            assert options["startupValidation"] == ""
+            assert options["validateCommand"]
+            observed.append(options)
+            return Mock(wait=lambda: 0)
+
+        monkeypatch.setattr(v2.subprocess_cross_os, "popen", launch)
+        catalog = AnthropicModelCatalog(
+            model_ids=["system.ai.claude-sonnet-5"],
+            model_id_to_display_name={"system.ai.claude-sonnet-5": "Sonnet"},
+        )
+        with pytest.raises(SystemExit) as exc:
+            v2.launch_claude(
+                {"workspace": "https://example.com"},
+                [],
+                binary="claude",
+                user_settings_path=tmp_path / "user.json",
+                launch_model=None,
+                compose_settings=lambda args: ({}, args),
+                launch_model_args=lambda _args, _model: [],
+                model_name=str,
+                discovery_catalog=catalog,
+                initial_routing=False,
+            )
+        assert exc.value.code == 0
+        assert len(observed) == 1
+
     @pytest.fixture(autouse=True)
     def _isolate_gateway_cache_io(self, monkeypatch):
         # Native cache I/O is covered by TestGatewayModelsCache; these tests own routing.

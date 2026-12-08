@@ -1048,8 +1048,9 @@ def launch_claude(
     default_model: str | None = None,
     relayed: bool = False,
     discovery_catalog: AnthropicModelCatalog | None = None,
+    initial_routing: bool = True,
 ) -> NoReturn:
-    """Launch Claude in the first-prompt routing PTY wrapper."""
+    """Launch Claude with session-scoped smart-routing controls."""
     from ucode.agents.args import has_explicit_model_arg
     from ucode.agents.claude import GATEWAY_MODEL_DISCOVERY_ENV_VAR, relayed_launch_args
     from ucode.agents.claude_auto import AUTO_CUSTOM_MODEL_ENV_KEYS, AUTO_MODEL, picker_config
@@ -1080,13 +1081,16 @@ def launch_claude(
         )
     model_ids = catalog.model_ids
 
-    route_first_prompt = first_prompt_routing_enabled(agent=AGENT_CLAUDE)
+    route_first_prompt = initial_routing and first_prompt_routing_enabled(agent=AGENT_CLAUDE)
     settings, remaining = compose_settings(tool_args)
     source_args = relayed_launch_args(remaining, settings=settings) if relayed else []
     # Auto's native model selection collects Isaac feedback before disabling routing.
     # Explicit first-prompt presets retain their own launch behavior.
     auto_picker = (
-        auto_mode_enabled() and not route_first_prompt and not claude_print_mode(remaining)
+        initial_routing
+        and auto_mode_enabled()
+        and not route_first_prompt
+        and not claude_print_mode(remaining)
     )
     from ucode.agents.claude import _managed_settings_path
     from ucode.agents.claude_auto import (
@@ -1263,11 +1267,10 @@ def launch_claude(
             if route_first_prompt:
                 env[FIRST_PROMPT_SOCKET_ENV] = str(socket_path)
             session_path = _prepare_smart_router_session("claude", directory=launch_dir)
-            if auto_picker:
-                # Initialization is not a user-requested disable. Start OFF until
-                # the native session resolves its model (including resume).
+            if auto_picker or not initial_routing:
+                # Initialization is not a user-requested disable.
                 write_json_file(session_path, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
-            if route_validation.is_route_validation_enabled(os.environ):
+            if initial_routing and route_validation.is_route_validation_enabled(os.environ):
                 route_validation.start(
                     workspace,
                     token,
@@ -1297,6 +1300,8 @@ def launch_claude(
                     baseline_session_start=route_first_prompt,
                 ),
             }
+            if not initial_routing:
+                mod_options["startupValidation"] = ""
             # The managed recipe mod, which alone writes the extra body, reads its recipe here:
             # pluginConfigs are the user tier's options and need not reach a policy-tier mod.
             env[routing.ROUTER_NAME_ENV_VAR] = (

@@ -4694,6 +4694,12 @@ def _launch_options(
 ) -> LaunchOptions:
     return LaunchOptions(
         launch_model=launch_model,
+        prepare_session_routing=(
+            tool == AGENT_CLAUDE
+            and _smart_routing_launch_shape(tool, tool_args, explicit_prompt)
+            and not smart_routing_v2.claude_print_mode(tool_args)
+            and not any(arg in {"-h", "--help", "-v", "--version"} for arg in tool_args)
+        ),
         # Pinned models for providers are resolved above through the provider-specific launch path.
         user_pinned_model=user_pinned_model if provider is None else None,
         launch_smart_routing=_routes_launch(
