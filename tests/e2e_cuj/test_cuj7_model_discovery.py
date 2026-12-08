@@ -229,9 +229,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         request_recorder.prepare_launch()
         checkpoint = request_recorder.checkpoint()
         evidence = SessionEvidence(session.home, CLAUDE)
-        with Terminal(
-            session, "case-07-restart-without-auto", [CLAUDE, "--disable-smart-routing"]
-        ) as tui:
+        with Terminal(session, "case-07-restart-without-auto", [CLAUDE]) as tui:
             tui.boot()
             task = claude_file_task(session)
             tui.submit(task.prompt)
@@ -283,14 +281,13 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         )
         assert session.workspace_state()["provider_services"][CLAUDE] == provider
         request_recorder.prepare_launch()
+        session.env["SMART_ROUTER_CONFIG_VERSION"] = "subagent_orch_v0_blind_subagent_model"
         task = FileTask(session)
         task.prompt = task.delegate_prompt + (
             " Use a fresh general-purpose Agent subagent; do not fork or resume."
         )
         checkpoint = request_recorder.checkpoint()
-        with Terminal(
-            session, "cuj7-claude-saved-provider-routing", [CLAUDE, "--enable-smart-routing"]
-        ) as tui:
+        with Terminal(session, "cuj7-claude-saved-provider-routing", [CLAUDE]) as tui:
             tui.boot(timeout=150)
             tui.submit(task.prompt)
             tui.wait_until(
@@ -324,11 +321,10 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         task = FileTask(session)
         task.prompt = task.delegate_prompt
         checkpoint = request_recorder.checkpoint()
+        session.env["SMART_ROUTER_CONFIG_VERSION"] = "subagent_orch_v0_blind_subagent_model"
         # TODO: remove once the latest recipe supports codex
         session.env["SMART_ROUTER_NAME"] = "m2-r315-quality-20260929"
-        with Terminal(
-            session, "cuj7-codex-saved-provider-routing", [CODEX, "--enable-smart-routing"]
-        ) as tui:
+        with Terminal(session, "cuj7-codex-saved-provider-routing", [CODEX]) as tui:
             tui.boot(timeout=150)
             tui.submit(task.prompt)
             tui.wait_until(

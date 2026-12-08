@@ -172,14 +172,54 @@ def test_claude_workspace_trust_requires_full_project_path(wrap):
 @pytest.mark.parametrize(
     ("command", "environment", "missing", "expected"),
     [
-        ("ug codex --disable-smart-routing", "local", None, True),
-        ("ug codex --enable-smart-routing", "local", None, None),
-        ("ug codex --disable-smart-routing", "remote", None, None),
-        ("ug codex --disable-smart-routing", "localhost", None, None),
-        ("ug codex --disable-smart-routing", "local", "prompt", False),
-        ("ug codex --disable-smart-routing", "local", "footer", False),
-        ("ug codex --disable-smart-routing", "local", "current-footer", False),
-        ("ug codex --disable-smart-routing", "local", "choice", None),
+        (
+            "$UCODE_SMART_ROUTER_PYTHON -m ucode.smart_routing.session_toggle codex off",
+            "local",
+            None,
+            True,
+        ),
+        (
+            "$UCODE_SMART_ROUTER_PYTHON -m ucode.smart_routing.session_toggle codex on",
+            "local",
+            None,
+            None,
+        ),
+        (
+            "$UCODE_SMART_ROUTER_PYTHON -m ucode.smart_routing.session_toggle codex off",
+            "remote",
+            None,
+            None,
+        ),
+        (
+            "$UCODE_SMART_ROUTER_PYTHON -m ucode.smart_routing.session_toggle codex off",
+            "localhost",
+            None,
+            None,
+        ),
+        (
+            "$UCODE_SMART_ROUTER_PYTHON -m ucode.smart_routing.session_toggle codex off",
+            "local",
+            "prompt",
+            False,
+        ),
+        (
+            "$UCODE_SMART_ROUTER_PYTHON -m ucode.smart_routing.session_toggle codex off",
+            "local",
+            "footer",
+            False,
+        ),
+        (
+            "$UCODE_SMART_ROUTER_PYTHON -m ucode.smart_routing.session_toggle codex off",
+            "local",
+            "current-footer",
+            False,
+        ),
+        (
+            "$UCODE_SMART_ROUTER_PYTHON -m ucode.smart_routing.session_toggle codex off",
+            "local",
+            "choice",
+            None,
+        ),
     ],
     ids=[
         "exact",
@@ -211,10 +251,15 @@ def test_codex_approval_requires_the_exact_local_command(
 
     if expected is None:
         with pytest.raises(AssertionError, match="unexpected command approval"):
-            codex_command_approval_pending(screen, "ug codex --disable-smart-routing")
+            codex_command_approval_pending(
+                screen, "$UCODE_SMART_ROUTER_PYTHON -m ucode.smart_routing.session_toggle codex off"
+            )
     else:
         assert (
-            codex_command_approval_pending(screen, "ug codex --disable-smart-routing") is expected
+            codex_command_approval_pending(
+                screen, "$UCODE_SMART_ROUTER_PYTHON -m ucode.smart_routing.session_toggle codex off"
+            )
+            is expected
         )
 
 
@@ -387,7 +432,7 @@ def test_codex_session_footer_accepts_0_174_input_dividers(footer, shown):
 def test_codex_windows_toggle_approval_accepts_only_the_known_guard(
     extra_command, missing_message, guard_style, write_output, selected, condition
 ):
-    command = '& "$env:UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing'
+    command = '& "$env:UCODE_SMART_ROUTER_PYTHON" -m ucode.smart_routing.session_toggle codex off'
     branch = "; exit 2 }; &" if guard_style == "exit" else " } else { &"
     suffix = "" if guard_style == "exit" else " }"
     guard = f"if ({condition}) {{ {write_output}{missing_message}{branch}"
@@ -421,7 +466,7 @@ def test_codex_windows_toggle_approval_accepts_only_the_known_guard(
     ids=["other-variable", "wrong-operator", "command-substitution"],
 )
 def test_codex_windows_toggle_approval_rejects_other_guard_conditions(condition):
-    command = '& "$env:UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing'
+    command = '& "$env:UCODE_SMART_ROUTER_PYTHON" -m ucode.smart_routing.session_toggle codex off'
     expected = (
         "if (-not $env:UCODE_SMART_ROUTER_PYTHON -or -not $env:UCODE_SESSION_ENV_FILE) "
         '{ Write-Output "ENV_UNSET" } else { ' + command + " }"
@@ -437,7 +482,7 @@ def test_codex_windows_toggle_approval_rejects_other_guard_conditions(condition)
 
 @pytest.mark.parametrize("extra_command", ["", " && touch unexpected", "; touch unexpected"])
 def test_codex_posix_toggle_approval_accepts_only_the_known_guard(extra_command):
-    command = '"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing'
+    command = '"$UCODE_SMART_ROUTER_PYTHON" -m ucode.smart_routing.session_toggle codex off'
     guarded = (
         'test -n "$UCODE_SMART_ROUTER_PYTHON" && test -n "$UCODE_SESSION_ENV_FILE" && ' + command
     )

@@ -179,10 +179,9 @@ Resolve and materialize valid selectors at the CLI boundary before argument pars
 Unknown selectors are a no-op: do not apply a preset, mutate the inherited environment, or raise
 an error. Existing legacy flags and explicit launch/session controls retain their behavior.
 Restore the inherited environment on every exit.
-`--disable-smart-routing` and session on/off controls still apply after version expansion.
-`--enable-smart-routing` and managed smart routing turn routing on only through
-`apply_enabled_version` in `config.py`: keep a known version, otherwise select
-`DEFAULT_ENABLED_VERSION` (an unknown selector is replaced for that launch). Neither may rewrite
+Session on/off controls apply after version expansion. Managed smart routing turns routing on
+through `apply_enabled_version` in `config.py`: keep a known version, otherwise select
+`DEFAULT_ENABLED_VERSION` (an unknown selector is replaced for that launch). Do not rewrite
 already-resolved version flags.
 
 Every new `smart_routing` or `smart_router` environment variable must be registered in
@@ -562,8 +561,8 @@ Fields live in `~/.codex/ucode.config.toml` and `/etc/codex/managed_config.toml`
 | `otel.trace_exporter` | Ignore | Create/replace | In `~/.codex/config.toml` when the config enables tracing, for Codex desktop; another exporter and other telemetry settings left alone |
 | `mcp_servers` | Ignore | Merge | Managed file; add/update the config's MCP server entries, other entries left alone. A same-name entry in `~/.codex/config.toml` of the other transport (stdio vs HTTP) is removed, since Codex would merge the two into an invalid entry |
 | Smart Router and Smart Router Orchestrator hooks | Merge | Merge | Launch-only `PreToolUse`, plus `UserPromptSubmit` and compact `SessionStart` with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`; Codex combines them with its native hook sources and applies project trust; `features.hooks` is enabled for a smart-routed launch |
-| Native v2 collaboration | Launch-only (-c), never written | Launch-only (-c), never written | `features.multi_agent_v2.non_code_mode_only=false` and matching `root_agent_usage_hint_text` / `subagent_usage_hint_text` override saved values for the session; only for smart routing on Codex 0.171.0 or newer. User config files, general developer instructions, and native delegation-mode controls are preserved |
-| Smart Router footer | Launch-only (-c), never written | Launch-only (-c), never written | On routed Codex 0.171.0 or newer, enable `features.tui_extensions_statusline`, select `tui.status_line_provider`, and add only `mcp_servers.ug-smart-router-statusline`. The app-server owns the session-local stdio provider; the terminal client receives the feature and selection overrides. Routed launches require stable 0.171.0 or newer through the existing upgrade gate. Saved footer settings and unrelated MCP servers are preserved. The footer relies on that launch gate; do not add a second version probe |
+| Native v2 collaboration | Launch-only (-c), never written | Launch-only (-c), never written | `features.multi_agent_v2.non_code_mode_only=false` and matching `root_agent_usage_hint_text` / `subagent_usage_hint_text` override saved values for the session; for interactive Codex sessions, including those that start with routing off. User config files, general developer instructions, and native delegation-mode controls are preserved |
+| Smart Router footer | Launch-only (-c), never written | Launch-only (-c), never written | On interactive Codex launches, enable `features.tui_extensions_statusline`, select `tui.status_line_provider`, and add only `mcp_servers.ug-smart-router-statusline`. The app-server owns the session-local stdio provider; the terminal client receives the feature and selection overrides. Codex launches require stable 0.171.0 or newer through the existing upgrade gate. Saved footer settings and unrelated MCP servers are preserved. The footer relies on that launch gate; do not add a second version probe |
 | Smart Router native metadata | Launch-only (-c), never written | Launch-only (-c), never written | `responses_api_metadata.smart_router_recipe_name` records the configured recipe. The app-server interposer updates `smart_router_state` per main turn; spawn hooks stamp child task names. Reserve the state key for the interposer; a static config value would override turn updates |
 
 </details>

@@ -84,9 +84,12 @@ def test_command_confirmation_requires_native_success(status, exit_code, expecte
 @pytest.mark.parametrize(
     ("command", "expected"),
     [
-        ('"$PYTHON" -m ucode.cli codex --disable-smart-routing', ["changed"]),
-        (["/bin/zsh", "-lc", '"$PYTHON" -m ucode.cli codex --disable-smart-routing'], ["changed"]),
-        ('"$PYTHON" -m ucode.cli codex --enable-smart-routing', []),
+        ('"$PYTHON" -m ucode.smart_routing.session_toggle codex off', ["changed"]),
+        (
+            ["/bin/zsh", "-lc", '"$PYTHON" -m ucode.smart_routing.session_toggle codex off'],
+            ["changed"],
+        ),
+        ('"$PYTHON" -m ucode.smart_routing.session_toggle codex on', []),
         ("echo changed", []),
         (None, []),
         (["python", {}], []),
@@ -110,7 +113,7 @@ def test_toggle_command_receipt_requires_the_requested_command(command, expected
     ]
     assert (
         completed_command_outputs(
-            records, command_contains="-m ucode.cli codex --disable-smart-routing"
+            records, command_contains="-m ucode.smart_routing.session_toggle codex off"
         )
         == expected
     )

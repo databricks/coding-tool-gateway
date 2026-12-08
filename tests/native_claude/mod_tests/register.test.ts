@@ -387,7 +387,7 @@ function feedbackSession(on: On, extra: Record<string, string> = {}, offExitCode
   const panes: string[] = [];
   on('process.run', ($, e) => {
     runs.push(e.argv);
-    const exitCode = e.argv.some(arg => arg.includes('session_toggle')) && e.argv.includes('off') ? offExitCode : 0;
+    const exitCode = e.argv.includes('off') ? offExitCode : 0;
     return { value: { exitCode, stdout: e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '', stderr: '' } };
   });
   on('ui.log', ($, e) => {
@@ -465,7 +465,7 @@ test('cancelling an omni off form keeps routing on without a reply', { options: 
   expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBeUndefined();
   const form = await $.ui.mount(FEEDBACK_PANE);
   await form.press({ key: 'cancel' });
-  expect(runs.some((argv) => argv.some(arg => arg.includes('session_toggle')) && argv.includes('off'))).toBe(false);
+  expect(runs.some((argv) => argv.includes('off'))).toBe(false);
   expect(logs).toEqual([]);
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   await form.unmount();
@@ -498,7 +498,7 @@ for (const skip of [undefined, '0', '1', 'true']) {
       expect(reply.text).toBeUndefined();
       expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
       expect(panes).toEqual(['smart-router-feedback']);
-      expect(runs.some(argv => argv.some(arg => arg.includes('session_toggle')) && argv.includes('off'))).toBe(false);
+      expect(runs.some(argv => argv.includes('off'))).toBe(false);
     }
   });
 }

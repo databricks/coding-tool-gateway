@@ -123,11 +123,7 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
     return { value };
   });
   on('process.run', async ($, e) => {
-    // The toggle module is `python -m ucode.smart_routing.session_toggle <agent> on|off ...`,
-    // so the module name needs a substring match, unlike the exact action word.
-    const runsSessionToggle = (action: string) =>
-      e.argv.some(arg => arg.includes('session_toggle')) && e.argv.includes(action);
-    if (runsSessionToggle('off')) {
+    if (e.argv.includes('off')) {
       native.offAttempts++;
       await native.beforeOff?.();
       if (native.offError) return {value:{exitCode:1, stderr:native.offError, stdout:''}};
@@ -144,7 +140,7 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
         ENABLE_SMART_ROUTING_V2:'0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY:'0', ENABLE_SMART_ROUTER_ORCHESTRATOR:'0',
       });
     }
-    if (runsSessionToggle('on')) files['/session/env.json'] = '{}';
+    if (e.argv.some(arg => arg.includes('session_toggle')) && e.argv.includes('on')) files['/session/env.json'] = '{}';
     if (e.argv[1] === 'feedback') feedbackCommands.push([...e.argv]);
     if (e.argv[1] === VALIDATE[1]) {
       validator.runs++;
