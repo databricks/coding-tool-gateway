@@ -1,0 +1,762 @@
+"""Decision-logic tests for factory/pr-babysitter/scan.py (pure functions only; no network)."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+SCAN_PATH = Path(__file__).resolve().parent.parent / "factory" / "pr-babysitter" / "scan.py"
+_spec = importlib.util.spec_from_file_location("pr_babysitter_scan", SCAN_PATH)
+scan = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = scan
+_spec.loader.exec_module(scan)
+
+NOW = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+HEAD = "a" * 40
+OLD_HEAD = "b" * 40
+ME = "rohita5l"
+
+
+def ago(minutes: float) -> datetime:
+    return NOW - timedelta(minutes=minutes)
+
+
+def ev(kind: str, minutes_ago: float, **attrs: str) -> dict:
+    return {"kind": kind, "at": ago(minutes_ago), **attrs}
+
+
+def acked() -> dict:
+    return ev("ack", 300)
+
+
+def make_pr(**overrides) -> dict:
+    """A PR that is fully merge-ready and already acknowledged; tests break one thing at a time."""
+    pr = {
+        "number": 7,
+        "url": "https://github.com/databricks/unity-gateway/pull/7",
+        "author": "alice",
+        "state": "OPEN",
+        "is_draft": False,
+        "base": "main",
+        "head_sha": HEAD,
+        "head_started_at": ago(120),
+        "author_association": "MEMBER",
+        "state_error": None,
+        "cross_repo": False,
+        "mergeable": "MERGEABLE",
+        "labels": {"babysit", "ready-to-approve"},
+        "approved": False,
+        "touches_cli_py": False,
+        "reset_at": None,
+        "threads": [],
+        "bot_reviews": [{"commit": HEAD, "at": ago(60)}],
+        "events": [acked()],
+        "checks": {"test": "success", "e2e": "success"},
+        "failed_runs": {},
+        "failed_conclusions": {},
+        "fork_integration": "success",
+    }
+    pr.update(overrides)
+    return pr
+
+
+def run(pr: dict, **kwargs) -> dict:
+    return scan.decide(pr, now=NOW, **kwargs)
+
+
+def dispatch(task: str, minutes_ago: float) -> dict:
+    return ev("dispatch", minutes_ago, task=task, sha=OLD_HEAD)
+
+
+def requested(cmd: str, minutes_ago: float, sha: str = HEAD) -> dict:
+    return ev("requested", minutes_ago, cmd=cmd, sha=sha)
+
+
+def bot_thread(resolved: bool = False, author: str = "github-actions") -> dict:
+    return {"id": "T1", "resolved": resolved, "author": author}
+
+
+class TestSkips:
+    def test_merge_ready_baseline(self):
+        assert run(make_pr())["action"] == "merge-ready"
+
+    @pytest.mark.parametrize(
+        ("overrides", "reason"),
+        [
+            ({"is_draft": True}, "draft"),
+            ({"state": "CLOSED"}, "not open"),
+            ({"state": "MERGED"}, "not open"),
+            ({"labels": {"ready-to-approve"}}, "not opted in"),
+            ({"labels": {"babysit", "babysit:needs-human"}}, "needs-human"),
+            ({"base": "release"}, "base is not main"),
+            ({"cross_repo": True}, "fork PR"),
+            ({"author_association": "CONTRIBUTOR"}, "not a MEMBER or OWNER"),
+            ({"author_association": "NONE"}, "not a MEMBER or OWNER"),
+            ({"state_error": "malformed state comment 5: boom"}, "malformed state comment"),
+        ],
+    )
+    def test_skipped(self, overrides, reason):
+        entry = run(make_pr(**overrides))
+        assert entry["action"] == "skip"
+        assert reason in entry["reason"]
+
+    def test_skipped_pr_never_gets_ack(self):
+        assert "post_ack" not in run(make_pr(is_draft=True, events=[]))
+
+
+class TestAck:
+    def test_ack_when_missing_combines_with_next_action(self):
+        entry = run(make_pr(events=[], mergeable="CONFLICTING"))
+        assert entry["post_ack"] is True
+        assert entry["action"] == "fix"
+
+    def test_ack_never_repeated(self):
+        assert run(make_pr())["post_ack"] is False
+
+    def test_ack_survives_a_counter_reset(self):
+        pr = make_pr(events=[ev("ack", 500)], reset_at=ago(100))
+        assert run(pr)["post_ack"] is False
+
+
+class TestConflict:
+    def test_conflict_fix(self):
+        entry = run(make_pr(mergeable="CONFLICTING"))
+        assert (entry["action"], entry["task"]) == ("fix", "conflict")
+
+    def test_conflict_cap_escalates(self):
+        pr = make_pr(
+            mergeable="CONFLICTING",
+            events=[acked(), dispatch("conflict", 200), dispatch("conflict", 100)],
+        )
+        assert run(pr)["action"] == "escalate"
+
+    def test_conflict_allowed_on_factory_approved_pr(self):
+        pr = make_pr(
+            mergeable="CONFLICTING", labels={"babysit", "ci-factory-approval"}, approved=True
+        )
+        assert run(pr)["action"] == "fix"
+
+    def test_fork_pr_is_never_touched(self):
+        pr = make_pr(mergeable="CONFLICTING", cross_repo=True)
+        assert run(pr)["action"] == "skip"
+
+
+class TestCapReset:
+    def test_attempts_before_needs_human_removal_do_not_count(self):
+        events = [acked(), dispatch("conflict", 200), dispatch("conflict", 150)]
+        pr = make_pr(mergeable="CONFLICTING", events=events, reset_at=ago(100))
+        assert run(pr)["action"] == "fix"
+
+    def test_attempts_after_removal_count(self):
+        events = [acked(), dispatch("conflict", 90), dispatch("conflict", 80)]
+        pr = make_pr(mergeable="CONFLICTING", events=events, reset_at=ago(100))
+        assert run(pr)["action"] == "escalate"
+
+    def test_old_requests_on_same_head_are_forgotten_after_reset(self):
+        events = [acked(), requested("ug-review", 30)]
+        pr = make_pr(bot_reviews=[], events=events, reset_at=ago(10))
+        assert run(pr)["action"] == "comment-ug-review"
+
+
+class TestReviewThreads:
+    def test_unresolved_bot_thread_fix(self):
+        entry = run(make_pr(threads=[bot_thread()]))
+        assert (entry["action"], entry["task"]) == ("fix", "review-fix")
+        assert entry["thread_ids"] == ["T1"]
+
+    def test_resolved_bot_thread_ignored(self):
+        assert run(make_pr(threads=[bot_thread(resolved=True)]))["action"] == "merge-ready"
+
+    def test_round_cap_escalates(self):
+        events = [acked()] + [dispatch("review-fix", 600 - i * 100) for i in range(3)]
+        entry = run(make_pr(threads=[bot_thread()], events=events))
+        assert entry["action"] == "escalate"
+        assert "cap" in entry["reason"]
+
+    def test_two_rounds_still_fix(self):
+        events = [acked()] + [dispatch("review-fix", 600 - i * 100) for i in range(2)]
+        assert run(make_pr(threads=[bot_thread()], events=events))["action"] == "fix"
+
+    def test_factory_approved_pr_is_not_pushed_to(self):
+        pr = make_pr(
+            threads=[bot_thread()], labels={"babysit", "ci-factory-approval"}, approved=True
+        )
+        assert run(pr)["action"] == "wait"
+
+    def test_label_without_approval_still_fixable(self):
+        pr = make_pr(threads=[bot_thread()], labels={"babysit", "ci-factory-approval"})
+        assert run(pr)["action"] == "fix"
+
+    def test_human_thread_blocks_ready_but_is_not_fixed(self):
+        entry = run(make_pr(threads=[bot_thread(author="bob")]))
+        assert entry["action"] == "wait-human-threads"
+
+
+class TestFailedChecks:
+    failed = {"checks": {"test": "failure", "e2e": "success"}, "failed_runs": {"test": 99}}
+
+    def test_non_infra_failure_gets_one_rerun_first(self):
+        entry = run(make_pr(**self.failed), failure_classes={"test": "other"})
+        assert entry["action"] == "rerun-failed"
+        assert entry["run_ids"] == [99]
+
+    def test_after_the_rerun_a_non_infra_failure_is_fixed(self):
+        pr = make_pr(**self.failed, events=[acked(), ev("rerun", 30, sha=HEAD)])
+        entry = run(pr, failure_classes={"test": "other"})
+        assert (entry["action"], entry["task"]) == ("fix", "ci-fix")
+
+    def test_unclassified_failure_is_non_infra(self):
+        pr = make_pr(**self.failed, events=[acked(), ev("rerun", 30, sha=HEAD)])
+        assert run(pr)["task"] == "ci-fix"
+
+    def test_infra_failure_gets_two_reruns_then_escalates(self):
+        classes = {"test": "infra"}
+        one = make_pr(**self.failed, events=[acked(), ev("rerun", 30, sha=HEAD)])
+        assert run(one, failure_classes=classes)["action"] == "rerun-failed"
+        two = make_pr(
+            **self.failed, events=[acked(), ev("rerun", 30, sha=HEAD), ev("rerun", 20, sha=HEAD)]
+        )
+        assert run(two, failure_classes=classes)["action"] == "escalate"
+
+    def test_reruns_on_older_head_do_not_count(self):
+        pr = make_pr(**self.failed, events=[acked(), ev("rerun", 30, sha=OLD_HEAD)])
+        assert run(pr, failure_classes={"test": "other"})["action"] == "rerun-failed"
+
+    def test_ci_fix_cap_escalates(self):
+        events = [
+            acked(),
+            ev("rerun", 30, sha=HEAD),
+            dispatch("ci-fix", 200),
+            dispatch("ci-fix", 100),
+        ]
+        assert run(make_pr(**self.failed, events=events))["action"] == "escalate"
+
+    def test_failing_on_main_escalates_instead_of_fixing(self):
+        entry = run(make_pr(**self.failed), main_failing={"test"})
+        assert entry["action"] == "escalate"
+        assert "pre-existing on main" in entry["reason"]
+
+    def test_mixed_failures_are_treated_as_non_infra(self):
+        pr = make_pr(
+            checks={"test": "failure", "e2e": "failure"},
+            failed_runs={"test": 1, "e2e": 2},
+            events=[acked(), ev("rerun", 30, sha=HEAD)],
+        )
+        entry = run(pr, failure_classes={"test": "infra", "e2e": "other"})
+        assert entry["task"] == "ci-fix"
+
+    def test_missing_run_id_escalates(self):
+        pr = make_pr(checks={"test": "failure", "e2e": "success"})
+        assert run(pr)["action"] == "escalate"
+
+    def test_approved_pr_not_pushed_for_real_failure(self):
+        pr = make_pr(
+            **self.failed,
+            labels={"babysit", "ci-factory-approval"},
+            approved=True,
+            events=[acked(), ev("rerun", 30, sha=HEAD)],
+        )
+        assert run(pr)["action"] == "wait"
+
+    def test_conflict_precedes_review_threads_precedes_failures(self):
+        pr = make_pr(mergeable="CONFLICTING", threads=[bot_thread()], **self.failed)
+        assert run(pr)["task"] == "conflict"
+        pr = make_pr(threads=[bot_thread()], **self.failed)
+        assert run(pr)["task"] == "review-fix"
+
+
+class TestMissingChecks:
+    def test_checks_never_started_escalate_after_30_minutes(self):
+        pr = make_pr(checks={"e2e": "success"}, head_started_at=ago(31))
+        assert run(pr)["action"] == "escalate"
+
+    def test_checks_not_yet_started_wait(self):
+        pr = make_pr(checks={}, head_started_at=ago(10))
+        assert run(pr)["action"] == "wait"
+
+    def test_unknown_push_time_records_a_sighting_instead_of_escalating(self):
+        entry = run(make_pr(checks={}, head_started_at=None))
+        assert (entry["action"], entry["record_seen"]) == ("wait", True)
+
+    def test_sighting_older_than_30_minutes_escalates(self):
+        events = [acked(), ev("seen", 40, sha=HEAD)]
+        pr = make_pr(checks={}, head_started_at=None, events=events)
+        assert run(pr)["action"] == "escalate"
+
+    def test_old_commit_date_is_irrelevant(self):
+        pr = make_pr(checks={}, head_started_at=ago(1))
+        assert run(pr)["action"] == "wait"
+
+
+class TestClassifyFailure:
+    @pytest.mark.parametrize(
+        "log",
+        [
+            "The runner has received a shutdown signal",
+            "The hosted runner: GitHub Actions 12 lost communication with the server",
+            "GitHub Actions had an internal error",
+            "Failed to download uv",
+            "Set up job failed",
+        ],
+    )
+    def test_runner_and_setup_failures_are_infra(self, log):
+        assert scan.classify_failure(log) == "infra"
+
+    def test_startup_failure_conclusion_is_infra(self):
+        assert scan.classify_failure("", "STARTUP_FAILURE") == "infra"
+
+    @pytest.mark.parametrize(
+        "log",
+        [
+            "FAILED tests/test_x.py::test_y - AssertionError",
+            "requests.exceptions.ReadTimeout: HTTPSConnectionPool",
+            "ERROR: HTTP 503 from registry",
+            "Connection refused",
+            "The operation was canceled.",
+            "",
+        ],
+    )
+    def test_everything_else_is_not_infra(self, log):
+        assert scan.classify_failure(log) == "other"
+
+
+class TestMainFailing:
+    def check(self, name, conclusion, status="COMPLETED", started="2026-12-08T10:00:00Z"):
+        return {"name": name, "status": status, "conclusion": conclusion, "startedAt": started}
+
+    def test_latest_completed_run_decides(self):
+        commits = [
+            {"checks": [self.check("test", None, "IN_PROGRESS")]},
+            {"checks": [self.check("test", "FAILURE"), self.check("e2e", "SUCCESS")]},
+            {"checks": [self.check("e2e", "FAILURE")]},
+        ]
+        assert scan.main_failing_from_history(commits) == {"test"}
+
+    def test_latest_attempt_wins_within_a_commit(self):
+        commits = [
+            {
+                "checks": [
+                    self.check("test", "FAILURE", started="2026-12-08T09:00:00Z"),
+                    self.check("test", "SUCCESS", started="2026-12-08T10:00:00Z"),
+                ]
+            }
+        ]
+        assert scan.main_failing_from_history(commits) == set()
+
+
+class TestUgReview:
+    def test_no_review_on_head_requests_it(self):
+        entry = run(make_pr(bot_reviews=[{"commit": OLD_HEAD, "at": ago(500)}], labels={"babysit"}))
+        assert entry["action"] == "comment-ug-review"
+
+    def test_recent_request_for_this_head_waits(self):
+        pr = make_pr(bot_reviews=[], events=[acked(), requested("ug-review", 10)])
+        assert run(pr)["action"] == "wait"
+
+    def test_request_for_another_head_does_not_count(self):
+        pr = make_pr(bot_reviews=[], events=[acked(), requested("ug-review", 5, OLD_HEAD)])
+        assert run(pr)["action"] == "comment-ug-review"
+
+    def test_old_unanswered_request_is_retried(self):
+        pr = make_pr(bot_reviews=[], events=[acked(), requested("ug-review", 100)])
+        assert run(pr)["action"] == "comment-ug-review"
+
+    def test_three_unanswered_requests_escalate(self):
+        reqs = [requested("ug-review", 200 - 50 * i) for i in range(3)]
+        assert run(make_pr(bot_reviews=[], events=[acked(), *reqs]))["action"] == "escalate"
+
+    def test_rerequest_on_reviewed_head_waits_for_the_new_review(self):
+        pr = make_pr(
+            events=[acked(), requested("ug-review", 5)],
+            bot_reviews=[{"commit": HEAD, "at": ago(30)}],
+        )
+        assert run(pr)["action"] == "wait"
+
+    def test_rerequest_answered_by_a_newer_review_proceeds(self):
+        pr = make_pr(
+            events=[acked(), requested("ug-review", 20)],
+            bot_reviews=[{"commit": HEAD, "at": ago(10)}],
+        )
+        assert run(pr)["action"] == "merge-ready"
+
+
+class TestReviewOutcome:
+    def test_review_without_label_escalates_after_lag(self):
+        entry = run(make_pr(labels={"babysit"}))
+        assert entry["action"] == "escalate"
+        assert "ready-to-approve" in entry["reason"]
+
+    def test_cli_py_is_called_out(self):
+        entry = run(make_pr(labels={"babysit"}, touches_cli_py=True))
+        assert "cli.py" in entry["reason"]
+
+    def test_fresh_review_waits_for_label(self):
+        pr = make_pr(labels={"babysit"}, bot_reviews=[{"commit": HEAD, "at": ago(2)}])
+        assert run(pr)["action"] == "wait"
+
+    def test_review_of_older_head_is_not_approval(self):
+        pr = make_pr(bot_reviews=[{"commit": OLD_HEAD, "at": ago(60)}])
+        assert run(pr)["action"] == "comment-ug-review"
+
+
+class TestForkIntegration:
+    def test_missing_status_requests_integration_test(self):
+        assert run(make_pr(fork_integration=None))["action"] == "comment-integration-test"
+
+    def test_fresh_head_settles_first(self):
+        pr = make_pr(fork_integration=None, head_started_at=ago(2))
+        assert run(pr)["action"] == "wait"
+
+    def test_recent_request_waits(self):
+        pr = make_pr(fork_integration=None, events=[acked(), requested("integration-test", 15)])
+        assert run(pr)["action"] == "wait"
+
+    def test_requests_for_another_head_do_not_count(self):
+        pr = make_pr(
+            fork_integration=None, events=[acked(), requested("integration-test", 5, OLD_HEAD)]
+        )
+        assert run(pr)["action"] == "comment-integration-test"
+
+    def test_stale_requests_escalate_at_cap(self):
+        reqs = [requested("integration-test", 200 - 60 * i) for i in range(2)]
+        assert run(make_pr(fork_integration=None, events=[acked(), *reqs]))["action"] == "escalate"
+
+    def test_pending_waits(self):
+        assert run(make_pr(fork_integration="pending"))["action"] == "wait"
+
+    def test_unknown_push_time_waits_and_records_a_sighting(self):
+        entry = run(make_pr(fork_integration=None, head_started_at=None))
+        assert (entry["action"], entry["record_seen"]) == ("wait", True)
+
+    def test_known_sighting_allows_the_request(self):
+        pr = make_pr(
+            fork_integration=None,
+            head_started_at=None,
+            events=[acked(), ev("seen", 20, sha=HEAD)],
+        )
+        assert run(pr)["action"] == "comment-integration-test"
+
+    def test_failure_retries_once_then_escalates(self):
+        first = [acked(), requested("integration-test", 90)]
+        assert (
+            run(make_pr(fork_integration="failure", events=first))["action"]
+            == "comment-integration-test"
+        )
+        second = [*first, requested("integration-test", 60)]
+        assert run(make_pr(fork_integration="failure", events=second))["action"] == "escalate"
+
+    def test_failure_after_repost_is_pending_for_45_minutes(self):
+        pr = make_pr(
+            fork_integration="failure", events=[acked(), requested("integration-test", 20)]
+        )
+        assert run(pr)["action"] == "wait"
+
+    def test_integration_requested_only_after_review_is_approved(self):
+        pr = make_pr(fork_integration=None, labels={"babysit"})
+        assert run(pr)["action"] == "escalate"
+
+
+class TestReadyAndWaiting:
+    def test_pending_required_check_waits(self):
+        assert run(make_pr(checks={"test": "pending", "e2e": "success"}))["action"] == "wait"
+
+    def test_unknown_mergeability_waits(self):
+        assert run(make_pr(mergeable="UNKNOWN"))["action"] == "wait"
+
+    def test_merge_ready_is_report_only(self):
+        entry = run(make_pr())
+        assert entry["action"] == "merge-ready"
+        assert set(entry) >= {"number", "url", "reason"}
+
+
+class TestStateComment:
+    def test_roundtrip(self):
+        events = [ev("ack", 10), ev("requested", 5, cmd="ug-review", sha=HEAD)]
+        body = scan.render_state(events)
+        state = scan.extract_state([{"id": 5, "author": ME, "body": body}], {ME})
+        assert state["id"] == 5
+        assert [(e["kind"], e["at"]) for e in state["events"]] == [
+            (e["kind"], e["at"]) for e in events
+        ]
+        assert state["events"][1]["sha"] == HEAD
+
+    def test_state_from_untrusted_author_is_ignored(self):
+        body = scan.render_state([ev("ack", 10)])
+        assert scan.extract_state([{"id": 1, "author": "mallory", "body": body}], {ME}) is None
+
+    def test_state_is_capped(self):
+        body = scan.render_state([ev("rerun", 1, sha=str(i)) for i in range(scan.MAX_EVENTS + 50)])
+        state = scan.extract_state([{"id": 1, "author": ME, "body": body}], {ME})
+        assert len(state["events"]) == scan.MAX_EVENTS
+
+
+class TestMalformedState:
+    @pytest.mark.parametrize(
+        "payload",
+        ['{"events":[{"kind":"ack"}]}', '{"events":[{"at":"2026-12-08T10:00:00Z"}]}', "{not json}"],
+    )
+    def test_malformed_state_raises_a_state_error(self, payload):
+        body = f"<!-- pr-babysitter:state {payload} -->"
+        with pytest.raises(scan.StateError):
+            scan.extract_state([{"id": 1, "author": ME, "body": body}], {ME})
+
+
+class TestCycleLock:
+    def test_recent_held_lock_blocks(self):
+        assert scan.lock_is_held(scan.render_lock("held", ago(10)), NOW, timedelta(minutes=30))
+
+    def test_stale_held_lock_does_not_block(self):
+        assert not scan.lock_is_held(scan.render_lock("held", ago(31)), NOW, timedelta(minutes=30))
+
+    def test_released_lock_does_not_block(self):
+        assert not scan.lock_is_held(scan.render_lock("free", ago(1)), NOW, timedelta(minutes=30))
+
+    def test_lock_token_roundtrip(self):
+        match = scan.LOCK_RE.search(scan.render_lock("held", NOW, "abc123"))
+        assert match.group(3) == "abc123"
+
+    def test_no_lock(self):
+        assert not scan.lock_is_held(None, NOW, timedelta(minutes=30))
+
+
+class TestAuthorWins:
+    def test_push_allowed_when_head_unchanged(self):
+        assert scan.fixer_may_push(HEAD, HEAD)
+
+    def test_push_refused_when_author_pushed_meanwhile(self):
+        assert not scan.fixer_may_push(HEAD, OLD_HEAD)
+
+    def test_push_refused_without_start_sha(self):
+        assert not scan.fixer_may_push("", "")
+
+
+class TestCli:
+    def test_scan_options_exist_only_on_the_subcommand(self):
+        parser = scan.build_parser()
+        assert parser.parse_args(["scan", "--apply"]).apply is True
+        with pytest.raises(SystemExit):
+            parser.parse_args(["--apply"])
+
+    def test_subcommand_is_required(self):
+        with pytest.raises(SystemExit):
+            scan.build_parser().parse_args([])
+
+
+class TestPlanHelpers:
+    def _plan(self, n):
+        return [
+            {"number": i, "action": "fix", "reason": "x", "url": "", "author": "a"}
+            for i in range(1, n + 1)
+        ]
+
+    def test_cycle_cap_defers_extra_fixes(self):
+        plan = scan.limit_fixes(self._plan(5))
+        assert [e["action"] for e in plan] == ["fix"] * 3 + ["wait"] * 2
+
+    def test_summarize(self):
+        counts = scan.summarize([{"action": "wait"}, {"action": "wait"}, {"action": "skip"}])
+        assert counts == {"wait": 2, "skip": 1}
+
+    def test_summary_lists_ready_and_escalated(self):
+        plan = [
+            {"number": 1, "action": "merge-ready", "reason": "ok", "url": "u1", "author": "a"},
+            {"number": 2, "action": "escalate", "reason": "stuck", "url": "u2", "author": "b"},
+        ]
+        text = scan.render_summary(plan, "2026-12-08")
+        assert "pr-babysitter:daily date=2026-12-08" in text
+        assert "u1" in text and "u2" in text and "stuck" in text
+
+
+class TestNormalize:
+    def _node(self, contexts, unlabeled=()):
+        return {
+            "number": 1,
+            "url": "u",
+            "title": "t",
+            "state": "OPEN",
+            "isDraft": False,
+            "baseRefName": "main",
+            "headRefOid": HEAD,
+            "mergeable": "MERGEABLE",
+            "authorAssociation": "MEMBER",
+            "isCrossRepository": False,
+            "author": {"login": "alice"},
+            "labels": {"nodes": [{"name": "babysit"}]},
+            "files": {"nodes": [{"path": "src/ucode/cli.py"}]},
+            "reviewThreads": {"nodes": []},
+            "reviews": {"nodes": []},
+            "comments": {"nodes": []},
+            "timelineItems": {
+                "nodes": [{"createdAt": at, "label": {"name": name}} for name, at in unlabeled]
+            },
+            "commits": {
+                "nodes": [
+                    {
+                        "commit": {
+                            "committedDate": "2026-12-08T10:00:00Z",
+                            "statusCheckRollup": {"contexts": {"nodes": contexts}},
+                        }
+                    }
+                ]
+            },
+        }
+
+    def _check(self, conclusion, started, name="test", url=""):
+        return {
+            "__typename": "CheckRun",
+            "name": name,
+            "status": "COMPLETED" if conclusion else "IN_PROGRESS",
+            "conclusion": conclusion,
+            "startedAt": started,
+            "detailsUrl": url,
+        }
+
+    def test_checks_and_fork_integration(self):
+        contexts = [
+            self._check("FAILURE", "2026-12-08T10:01:00Z", url="https://x/actions/runs/123/job/4"),
+            self._check(None, "2026-12-08T10:01:00Z", name="e2e"),
+            {"__typename": "StatusContext", "context": "Fork integration", "state": "SUCCESS"},
+        ]
+        pr = scan.normalize_pr(self._node(contexts))
+        assert pr["checks"] == {"test": "failure", "e2e": "pending"}
+        assert pr["failed_runs"] == {"test": 123}
+        assert pr["failed_conclusions"] == {"test": "FAILURE"}
+        assert pr["fork_integration"] == "success"
+        assert pr["touches_cli_py"] is True
+
+    def test_rerun_attempt_supersedes_older_failure(self):
+        contexts = [
+            self._check("SUCCESS", "2026-12-08T11:00:00Z"),
+            self._check("FAILURE", "2026-12-08T10:00:00Z", url="https://x/actions/runs/9/job/1"),
+        ]
+        pr = scan.normalize_pr(self._node(contexts))
+        assert pr["checks"]["test"] == "success"
+        assert pr["failed_runs"] == {}
+
+    def test_queued_rerun_supersedes_the_old_failed_attempt(self):
+        queued = self._check(None, None)
+        queued["status"] = "QUEUED"
+        failed = self._check(
+            "FAILURE", "2026-12-08T10:00:00Z", url="https://x/actions/runs/9/job/1"
+        )
+        for contexts in ([failed, queued], [queued, failed]):
+            pr = scan.normalize_pr(self._node(contexts))
+            assert pr["checks"]["test"] == "pending"
+            assert pr["failed_runs"] == {}
+
+    def test_head_start_is_the_earliest_check_start(self):
+        contexts = [
+            self._check("SUCCESS", "2026-12-08T11:00:00Z"),
+            self._check("SUCCESS", "2026-12-08T10:30:00Z", name="e2e"),
+        ]
+        pr = scan.normalize_pr(self._node(contexts))
+        assert pr["head_started_at"] == datetime(2026, 12, 8, 10, 30, tzinfo=UTC)
+        assert scan.normalize_pr(self._node([]))["head_started_at"] is None
+
+    def test_reset_is_latest_needs_human_removal(self):
+        unlabeled = [
+            ("babysit:needs-human", "2026-12-07T10:00:00Z"),
+            ("other", "2026-12-08T11:00:00Z"),
+            ("babysit:needs-human", "2026-12-08T09:00:00Z"),
+        ]
+        pr = scan.normalize_pr(self._node([], unlabeled))
+        assert pr["reset_at"] == datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
+
+
+class TestContextPagination:
+    def test_contexts_beyond_the_first_page_are_fetched(self, monkeypatch):
+        later = [{"__typename": "CheckRun", "name": "test"}]
+        calls = []
+
+        def fake_graphql(query, **variables):
+            calls.append(variables["cursor"])
+            contexts = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": later}
+            return {"repository": {"object": {"statusCheckRollup": {"contexts": contexts}}}}
+
+        monkeypatch.setattr(scan, "graphql", fake_graphql)
+        first = [{"__typename": "CheckRun", "name": "shard"}]
+        rollup = {
+            "contexts": {"pageInfo": {"hasNextPage": True, "endCursor": "c1"}, "nodes": first}
+        }
+        nodes = scan.complete_contexts("o/r", "abc", rollup)
+        assert [n["name"] for n in nodes] == ["shard", "test"]
+        assert calls == ["c1"]
+
+    def test_no_rollup_means_no_contexts(self):
+        assert scan.complete_contexts("o/r", "abc", None) == []
+
+
+class TestRequiredChecksNotStarted:
+    def test_no_review_or_integration_request_until_checks_started(self):
+        pr = make_pr(checks={}, bot_reviews=[], fork_integration=None, head_started_at=ago(10))
+        entry = run(pr)
+        assert entry["action"] == "wait"
+        assert "have not started" in entry["reason"]
+
+    def test_partially_started_checks_still_wait(self):
+        pr = make_pr(checks={"test": "pending"}, bot_reviews=[], head_started_at=ago(10))
+        assert run(pr)["action"] == "wait"
+
+    def test_review_is_requested_once_checks_have_started(self):
+        pr = make_pr(
+            checks={"test": "pending", "e2e": "pending"}, bot_reviews=[], labels={"babysit"}
+        )
+        assert run(pr)["action"] == "comment-ug-review"
+
+
+class TestPinnedIntegrationRequest:
+    def test_integration_test_is_posted_with_the_head_sha_and_recorded(self, monkeypatch):
+        posted, events = [], []
+        monkeypatch.setattr(scan, "comment", lambda repo, number, body: posted.append(body))
+        monkeypatch.setattr(
+            scan, "append_event", lambda repo, number, event, trusted: events.append(event)
+        )
+        entry = {
+            "number": 7,
+            "author": "alice",
+            "head_sha": HEAD,
+            "action": "comment-integration-test",
+            "reason": "x",
+        }
+        scan.apply_entry("o/r", entry, NOW, {ME})
+        assert posted == [f"/integration-test {HEAD}"]
+        assert (events[0]["cmd"], events[0]["sha"]) == ("integration-test", HEAD)
+
+
+class TestLockOwnership:
+    def _setup(self, monkeypatch, body):
+        writes = []
+        monkeypatch.setattr(scan, "summary_issue_number", lambda repo: 1)
+        monkeypatch.setattr(
+            scan, "_lock_comment", lambda repo, number, trusted: {"id": 9, "body": body}
+        )
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: writes.append(args) or "")
+        return writes
+
+    def test_release_frees_the_lock_when_the_token_matches(self, monkeypatch):
+        writes = self._setup(monkeypatch, scan.render_lock("held", NOW, "mine"))
+        assert scan.release_lock("o/r", "mine", NOW, {ME}) is True
+        assert len(writes) == 1
+
+    def test_release_never_frees_another_cycles_lock(self, monkeypatch):
+        writes = self._setup(monkeypatch, scan.render_lock("held", NOW, "theirs"))
+        assert scan.release_lock("o/r", "mine", NOW, {ME}) is False
+        assert writes == []
+
+    def test_release_without_a_token_does_nothing(self, monkeypatch):
+        writes = self._setup(monkeypatch, scan.render_lock("held", NOW, "theirs"))
+        assert scan.release_lock("o/r", "", NOW, {ME}) is False
+        assert writes == []
+
+    def test_lock_owned_checks_the_current_token(self, monkeypatch):
+        self._setup(monkeypatch, scan.render_lock("held", NOW, "theirs"))
+        assert scan.lock_owned("o/r", "theirs", {ME})
+        assert not scan.lock_owned("o/r", "mine", {ME})
+        assert not scan.lock_owned("o/r", "", {ME})
+
+    def test_ttl_is_an_hour(self):
+        assert scan.DEFAULT_CAPS.lock_ttl == timedelta(minutes=60)
