@@ -1152,14 +1152,15 @@ class TestSubcommandRouting:
         )
 
     @pytest.mark.parametrize("command", ["resume", "fork"])
+    @pytest.mark.parametrize("prefix", [[], ["-c", "a=1"]])
     @pytest.mark.parametrize("enabled", [False, True])
     def test_codex_resume_and_fork_follow_managed_routing_default(
-        self, monkeypatch, command, enabled
+        self, monkeypatch, command, prefix, enabled
     ):
         monkeypatch.setattr(cli_mod.codex_agent, "agent_version", lambda *_a, **_kw: "0.171.0")
         managed = {"enabled_agents": {"codex": {"smart_routing_enabled": enabled}}}
         with _launch_policy_patches(managed) as calls:
-            result = runner.invoke(app, ["codex", command, "--last"])
+            result = runner.invoke(app, ["codex", *prefix, command, "--last"])
         assert result.exit_code == 0, result.output
         assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is enabled
 

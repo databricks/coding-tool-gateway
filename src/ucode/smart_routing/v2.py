@@ -1542,12 +1542,14 @@ def launch_codex(
         write_json_file(session_env_path, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
+    native_args = tool_args[: tool_args.index("--")] if "--" in tool_args else tool_args
+    resume_or_fork = any(arg in {"resume", "fork"} for arg in native_args)
     auto_picker = (
         initial_routing
         and selected_version() in CODEX_AUTO_VERSIONS
         and not app_server_launch
         and not has_explicit_model_arg(tool_args)
-        and tool_args[:1] not in (["resume"], ["fork"])
+        and not resume_or_fork
     )
     try:
         catalog_path = overlay.get("model_catalog_json") or custom_catalog_path()
@@ -1679,9 +1681,7 @@ def launch_codex(
                 )
             model_args = (
                 ["--model", start_model]
-                if start_model
-                and tool_args[:1] not in (["resume"], ["fork"])
-                and not has_explicit_model_arg(tool_args)
+                if start_model and not resume_or_fork and not has_explicit_model_arg(tool_args)
                 else []
             )
             tui = subprocess_cross_os.popen(

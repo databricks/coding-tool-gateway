@@ -210,11 +210,6 @@ def is_codex_interactive_launch(tool_args: list[str]) -> bool:
     """Whether arguments select an interactive Codex session."""
     from ucode.agents.args import has_explicit_model_arg
 
-    if tool_args[:1] in (["resume"], ["fork"]):
-        args = tool_args[1 : tool_args.index("--")] if "--" in tool_args else tool_args[1:]
-        return not any(
-            arg.partition("=")[0] in {"-h", "--help", "-V", "--version", "--remote"} for arg in args
-        )
     index = 0
     while index < len(tool_args):
         arg = tool_args[index]
@@ -223,7 +218,15 @@ def is_codex_interactive_launch(tool_args: list[str]) -> bool:
         if arg.partition("=")[0] in {"-h", "--help", "-V", "--version", "--remote"}:
             return False
         if not arg.startswith("-") or arg == "-":
-            return False
+            if arg not in {"resume", "fork"}:
+                return False
+            remaining = tool_args[index + 1 :]
+            if "--" in remaining:
+                remaining = remaining[: remaining.index("--")]
+            return not any(
+                value.partition("=")[0] in {"-h", "--help", "-V", "--version", "--remote"}
+                for value in remaining
+            )
         takes_model_value = has_explicit_model_arg([arg]) and "=" not in arg
         if arg in _CONFIG_OPTIONS or takes_model_value:
             if index + 1 == len(tool_args):

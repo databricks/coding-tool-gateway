@@ -312,7 +312,17 @@ class TestLaunchCodex:
                 assert path.read_text() == content
         assert codex._smart_routing_config_model({"codex_default_model": "admin"}) == "admin"
 
-    def test_off_at_start_can_be_enabled_in_the_same_session(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("tool_args", "start_model"),
+        [
+            ([], None),
+            (["resume", "--last"], "gpt-start"),
+            (["-c", "a=1", "fork", "--last"], "gpt-start"),
+        ],
+    )
+    def test_off_at_start_can_be_enabled_in_the_same_session(
+        self, monkeypatch, tool_args, start_model
+    ):
         from ucode.smart_routing import codex_feedback, session_env
 
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
@@ -359,9 +369,9 @@ class TestLaunchCodex:
         with pytest.raises(SystemExit) as exc:
             v2.launch_codex(
                 {"workspace": WS, "codex_models": ["gpt-6-luna"]},
-                [],
+                tool_args,
                 binary="codex",
-                start_model=None,
+                start_model=start_model,
                 render_overlay=codex.render_overlay,
                 initial_routing=False,
             )
@@ -372,7 +382,10 @@ class TestLaunchCodex:
 
     @pytest.mark.parametrize("relayed", [False, True], ids=["otel", "relay"])
     @pytest.mark.parametrize("failure", ["none", "launch", "thread", "cleanup"])
-    @pytest.mark.parametrize("tool_args", [[], ["resume", "--last"], ["fork", "--last"]])
+    @pytest.mark.parametrize(
+        "tool_args",
+        [[], ["resume", "--last"], ["fork", "--last"], ["-c", "a=1", "resume", "--last"]],
+    )
     def test_unrouted_session_owns_proxy_lifecycle(
         self, tmp_path, monkeypatch, relayed, failure, tool_args
     ):
