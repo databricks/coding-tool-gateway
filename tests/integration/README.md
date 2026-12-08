@@ -1734,7 +1734,7 @@ and preset cases as the former launch-only test. The separate off-before-first-c
 journey remains because it covers disabling before any child has been spawned.
 With orchestration enabled through legacy flags or a preset, both routed Codex children must show
 `[orchestrator on]` in their own subagent banner. The managed default is the shared
-`subagent_orch_v0_blind_subagent_model` preset, which hides the child's model row, so its Claude and Codex journeys assert the
+`subagent_orch_savings_v0_blind_subagent_model` preset, which hides the child's model row, so its Claude and Codex journeys assert the
 row is absent and rely on the audited decision and recorded gateway traffic. Codex's version-aware
 journey covers old-version fallback and
 supported-version routing; a separate routing-lane journey requires the supported behavior. Claude shows the selected
@@ -3074,8 +3074,10 @@ The selected-credential catalog component case controls its clock; the separate
 deadline case still verifies lookup suppression after the shared budget expires.
 
 CUJ4 runs the complete correlated parent/child file-task journey with
-`subagent_auto_savings_v0` for Claude and Codex, and uses that preset for both Auto
-picker journeys. After the child and parent complete, the Claude journey opens
+`subagent_auto_savings_v0` and `subagent_orch_savings_v0_blind_subagent_model` for Claude
+and Codex, and uses the Auto preset for both Auto picker journeys. Claude first opens
+an empty usage pane and verifies that the command makes no inference request.
+After the child and parent complete, the Claude journey opens
 `/smart-router usage` and requires numeric actual/baseline costs, savings, request
 history and the native Usage button, then closes the pane. Request rows must name
 the routed models, and the report must show zero savings when routing keeps the main model.

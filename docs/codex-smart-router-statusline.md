@@ -33,10 +33,10 @@ plain footer.
 ## Savings estimate
 
 `--enable-smart-routing` and managed routing default to
-`subagent_orch_v0_blind_subagent_model`, with Auto and savings off.
-Select `subagent_auto_savings_v0` explicitly to enable Auto and add `est. saved $… (…% vs main model)` to the footer in green, or
+`subagent_orch_savings_v0_blind_subagent_model`, with savings on and Auto off.
+Savings appear as `est. saved $… (…% vs main model)` in the footer in green, or
 `est. extra cost $… (…% vs main model)` in yellow.
-`subagent_orch_savings_v0_blind_subagent_model` also enables savings without Auto.
+Select `subagent_auto_savings_v0` explicitly to enable Auto with savings.
 Savings remain off in other Codex presets. Without a preset, set
 `ENABLE_SMART_ROUTING_SAVINGS=1` alongside the legacy routing flags.
 The row wraps at the terminal width and gives routing warnings priority.

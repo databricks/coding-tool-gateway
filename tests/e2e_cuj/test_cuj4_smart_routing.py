@@ -588,7 +588,7 @@ class TestCujSmartRouting(BaseCujTest):
     @pytest.mark.parametrize(
         "SMART_ROUTER_CONFIG_VERSION, agent",
         [(version, agent) for version in SMART_ROUTER_CONFIG_VERSIONS for agent in AGENTS]
-        + [(SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, CODEX)]
+        + [(SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, agent) for agent in AGENTS]
         + [(SUBAGENT_AUTO_SAVINGS_V0, agent) for agent in AGENTS],
     )
     def test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent(
@@ -608,8 +608,9 @@ class TestCujSmartRouting(BaseCujTest):
         notices or cards while the child runs or after it completes. For every Claude preset,
         /smart-router logs shows a nonempty session decision list, including when inline
         model details are hidden.
-        After the completed child and parent turns, Claude's Auto savings preset opens
-        /smart-router usage with numeric costs, savings and request history. Codex's Auto
+        Claude's savings presets open /smart-router usage before the first task with
+        an empty state and no inference. After the completed child and parent turns,
+        the pane shows numeric costs, savings and request history. Codex's Auto
         and blinded savings presets show a footer estimate when routing changed a model
         and omit it when every routed response used the main model. Savings may be zero
         or negative. The agent exits cleanly after closing its panes.
@@ -641,6 +642,37 @@ class TestCujSmartRouting(BaseCujTest):
             )
             with Terminal(session, f"{SMART_ROUTER_CONFIG_VERSION}-{agent}", launch) as tui:
                 tui.boot(timeout=150)
+                if agent == CLAUDE and flags.savings_enabled:
+                    usage_checkpoint = recorder.checkpoint()
+                    tui.submit("/smart-router usage")
+                    tui.wait_for(
+                        lambda screen: (
+                            "No completed requests yet." in " ".join(screen.split())
+                            and "Open Claude's Usage screen" in screen
+                        ),
+                        "Smart Router usage before the first task",
+                        stable_for=0.5,
+                    )
+                    assert "Actual estimated cost:" not in tui.visible
+                    assert "Baseline estimated cost:" not in tui.visible
+                    session.record(
+                        "claude-savings-startup-ui.json",
+                        {
+                            "preset": SMART_ROUTER_CONFIG_VERSION,
+                            "terminal": {"rows": tui.screen.lines, "columns": tui.screen.columns},
+                            "transcript": "".join(tui.output),
+                            "screen": tui.visible,
+                        },
+                    )
+                    tui.send("\x1b", "close empty Smart Router usage")
+                    tui.wait_for(
+                        lambda screen: "Open Claude's Usage screen" not in screen,
+                        "the prompt after closing empty Smart Router usage",
+                    )
+                    assert not any(
+                        request.path == INFERENCE_PATHS[CLAUDE]
+                        for request in recorder.requests_after(usage_checkpoint)
+                    ), "The local usage command must not make a model request"
                 tui.submit(task.prompt)
                 tui.task(evidence, task)
                 requests = recorder.requests_after(checkpoint)

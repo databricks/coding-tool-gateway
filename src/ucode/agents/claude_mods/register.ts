@@ -2082,7 +2082,7 @@ async function closeUsagePane($: EngineInterface): Promise<void> {
 
 type SavingsUi = ReturnType<EngineInterface['ui']['resolve']>;
 
-function renderUsageHeader(ui: SavingsUi, current: Estimate | null, context?: string, elapsed?: string) {
+function renderUsageHeader(ui: SavingsUi, current: Estimate | null, context?: string, elapsed?: string, empty = false) {
   const { Box, Text } = ui;
   const usage = current?.usage;
   return [
@@ -2100,7 +2100,9 @@ function renderUsageHeader(ui: SavingsUi, current: Estimate | null, context?: st
           `Smart Routing   Est. ${current.saved ? 'saved' : 'extra cost'} ${current.amount} (${current.percent})`,
         ] }),
       ] }),
-    ] : [Text({ dimColor: true, children: ['A usage estimate is not available yet.'] })]),
+    ] : [Text({ dimColor: true, children: [empty
+      ? 'No completed requests yet. Run a task to see costs and savings.'
+      : 'A usage estimate is not available yet.'] })]),
   ];
 }
 
@@ -2169,31 +2171,37 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') {
       return { text: 'Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.' };
     }
+    let attemptedPane = false;
     try {
       if (await ready($)) {
+        const session = sessionUsage;
         await expireEstimate($);
         const usage = currentSavingsEstimate()?.usage;
-        if (usage) {
+        // The report is useful before a priced response exists too. Its renderer
+        // keeps unavailable totals hidden and retains access to native usage.
+        if (session === sessionUsage && savingsSessionActive && savingsActive) {
+          attemptedPane = true;
           const pane = await $.ui.open({
             id: SAVINGS_PANE, title: 'Usage', focus: true, closeOnEscape: true, placement: 'full',
             // Bound the viewport; native scrolling retains long histories and wrapped rows.
             rows: Math.min(USAGE_PANE_MAX_ROWS,
-              USAGE_PANE_FIXED_ROWS + USAGE_PANE_MODEL_ROWS * usage.models.length
-                + 5 * (usage.requests?.length ?? 0) + 4),
+              USAGE_PANE_FIXED_ROWS + USAGE_PANE_MODEL_ROWS * (usage?.models.length ?? 0)
+                + 5 * (usage?.requests?.length ?? 0) + 4),
           });
           // Even an unplaced or superseded pane can reject its close. Keep tracking
           // it so a later OFF or session change can close it without exposing stale usage.
           usagePaneOpen = true;
-          if (pane.isPlaced && currentSavingsEstimate()?.usage === usage) {
+          $.ui.invalidate('ui.render');
+          if (pane.isPlaced && session === sessionUsage && savingsSessionActive && savingsActive) {
             return {};
           }
         }
       }
     } catch {
-      // A missing estimate or unavailable pane must not reach the routing controls.
+      // An unavailable pane must not reach the routing controls.
     }
     if (usagePaneOpen) await closeUsagePane($);
-    const reason = currentSavingsEstimate()?.usage
+    const reason = attemptedPane
       ? 'The Smart Routing usage panel could not be opened.'
       : 'A Smart Routing usage estimate is not available yet.';
     return { text: `${reason} Use /usage for Claude usage and limits.` };
@@ -2255,8 +2263,10 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     // A close can be denied or a toggle can finish during the native context read.
     if (!savingsSessionActive || !savingsActive) return Box({ children: [] });
     const columns = Number.isFinite(e.props.bodyColumns) ? e.props.bodyColumns : 80;
+    const empty = sessionUsage !== null && !sessionUsage.firstPromptSeen
+      && !sessionUsage.incompleteUsage && sessionUsage.entries.size === 0 && sessionUsage.pendingSteps === 0;
     return Box({ flexDirection: 'column', gap: 1, children: [
-      ...renderUsageHeader(ui, current, context, elapsed),
+      ...renderUsageHeader(ui, current, context, elapsed, empty),
       Box({ flexDirection: 'column', children: [
         Text({ dimColor: true, children: [
           "Press U for Claude's cost, API/wall durations, code changes and limits.",
