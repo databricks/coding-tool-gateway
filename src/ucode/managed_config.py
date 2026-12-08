@@ -731,10 +731,8 @@ def get_managed_config(workspace: str, token: str) -> FetchedManagedConfig:
     config, reason = _resolve_caller_overrides(workspace, token, include_opt_in=include_opt_in)
     if reason is None:
         return FetchedManagedConfig(None, None) if config is None else _gate_config(config)
-    configs, reason = (
-        fetch_managed_coding_agent_configs(workspace, token, include_opt_in=True)
-        if include_opt_in
-        else fetch_managed_coding_agent_configs(workspace, token)
+    configs, reason = fetch_managed_coding_agent_configs(
+        workspace, token, include_opt_in=include_opt_in
     )
     if reason is not None:
         if _is_feature_disabled(reason):
@@ -756,10 +754,8 @@ def _resolve_caller_overrides(
     workspace: str, token: str, *, include_opt_in: bool = False
 ) -> tuple[dict | None, str | None]:
     """The authenticated caller's own overrides; every failure falls back to the base listing."""
-    config, reason = (
-        resolve_managed_coding_agent_config(workspace, token, include_opt_in=True)
-        if include_opt_in
-        else resolve_managed_coding_agent_config(workspace, token)
+    config, reason = resolve_managed_coding_agent_config(
+        workspace, token, include_opt_in=include_opt_in
     )
     if reason is not None and not (
         _is_feature_disabled(reason) or _is_endpoint_unsupported(reason) or _is_no_config(reason)
@@ -783,14 +779,8 @@ def _resolve_explicit_target(
 ) -> FetchedManagedConfig:
     """Resolve overrides for an explicit target; any failure but "no config" raises, never falls back."""
     flag = "--principal" if principal else "--group"
-    config, reason = (
-        resolve_managed_coding_agent_config(
-            workspace, token, principal=principal, groups=groups, include_opt_in=True
-        )
-        if include_opt_in
-        else resolve_managed_coding_agent_config(
-            workspace, token, principal=principal, groups=groups
-        )
+    config, reason = resolve_managed_coding_agent_config(
+        workspace, token, principal=principal, groups=groups, include_opt_in=include_opt_in
     )
     if reason is None:
         return FetchedManagedConfig(None, None) if config is None else _gate_config(config)
@@ -1093,7 +1083,13 @@ def load_managed_state(workspace: str | None) -> dict | None:
     callers already treat as "no config".
     """
     raw = load_managed_configuration(workspace)
-    if raw is None:
+    if raw is None or workspace is None:
+        return None
+    if (
+        raw.get("opt_in_only") is True
+        and not force_agent_config_enabled()
+        and _managed_policy_source(workspace) == "user"
+    ):
         return None
     return normalize_managed_config(raw)
 
@@ -1572,13 +1568,6 @@ def _persisted_fallback(workspace: str, reason: str, *, refused: bool = False) -
     # An empty persisted config means the last successful read found none, so there is no admin
     # policy to fall back to — treat it the same as having no file at all.
     persisted = load_managed_state(workspace)
-    if (
-        persisted
-        and persisted.get("opt_in_only") is True
-        and not force_agent_config_enabled()
-        and _managed_policy_source(workspace) == "user"
-    ):
-        return None
     if not persisted:
         if is_unsupported_spec_reason(reason):
             print_warning(reason)

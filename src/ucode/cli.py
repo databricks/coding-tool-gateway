@@ -5572,6 +5572,7 @@ ForceAgentConfigOption = Annotated[
     bool,
     typer.Option(
         "--force-agent-config",
+        hidden=True,
         help="Pull and apply workspace coding agent configs marked opt-in only.",
     ),
 ]
@@ -6433,6 +6434,7 @@ def configure(
     force_agent_config: ForceAgentConfigOption = False,
 ) -> None:
     """Configure workspace URL and Unity Gateway."""
+    _enable_force_agent_config(ctx, force_agent_config)
     if ctx.invoked_subcommand is not None:
         return
     if verbose not in ("normal", "low"):
@@ -6457,7 +6459,6 @@ def configure(
                 "for another principal, never your own per-user settings."
             )
         raise typer.Exit(2)
-    _enable_force_agent_config(ctx, force_agent_config)
     request_managed_config_target(principal, groups)
     if global_scope and not user_scope:
         # Raises typer.Exit when the workspace publishes an agent configuration; otherwise the
