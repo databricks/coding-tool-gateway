@@ -9,7 +9,6 @@ import {
   skipStartupValidation,
   startStartupValidation,
   startStatusBandTurn,
-  statusBandTakesPriority,
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
@@ -35,6 +34,7 @@ import {
   AUTO_RETRY_HINT,
   LOGS_COMMAND_TIMEOUT_MS,
   ROUTING_LOGS_PANE,
+  age,
   applyRoutingLogsRead,
   logsReaderCommand,
   registerRoutingLogs,
@@ -178,7 +178,7 @@ async function applyAutoRouting(
     }
     const retried = change === 'picked' && selected && state.verdict !== 'supported';
     if (change === 'validated' || retried || model !== state.model || current !== enabled) {
-      showStatusBand(state.model !== undefined);
+      showStatusBand();
       if (selected && state.verdict === 'unsupported') warnUnsupportedModelList();
       if (selected && state.verdict === 'failed' && change === 'validated') warnValidationFailed();
       $.ui.invalidate('ui.render');
@@ -693,6 +693,7 @@ export function register(on: On, options: PluginOptions): void {
     sessionEpoch += 1;
     sessionUsage = null;
     setEstimate($, null);
+    if (usagePaneOpen) await closeUsagePane($);
     // Clear/resume must not block the next prompt. Process exit waits for accepted
     // usage to reach disk, but never for an optional price calculation.
     const saved = flush($);
@@ -705,7 +706,6 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on('prompt.submit', async ($, e, next) => {
-    savingsIntroSubmitted ||= savingsVisible();
     startStatusBandTurn();
     await savingsPromptSubmit($, e, auto);
     return next(e);
@@ -766,12 +766,14 @@ export function register(on: On, options: PluginOptions): void {
       if (pendingState) {
         pendingState.pendingSteps += 1;
         pendingState.dirty = true;
+        if (usagePaneOpen) $.ui.invalidate('ui.render');
         void publishSavingsStatusline($);
       }
       let completed = false;
       try {
         const result = yield* forward(request);
         completed = true;
+        const requestCompleted = trackSavings ? await savingsNow($) : undefined;
         try {
           const usage = (result as any)?.usage;
           const served = str(request.model) ?? str(usage?.model);
@@ -783,7 +785,12 @@ export function register(on: On, options: PluginOptions): void {
               if (active === undefined || !validTokenUsage(usage) || !served || !base) {
                 markUsageIncomplete($, state);
               } else {
-                accumulate(state, agent ?? 'main', base, served, beforeUserSwitch, routed, usage);
+                const entry = accumulate(state, agent ?? 'main', base, served, beforeUserSwitch, routed, usage);
+                state.requests.push({ entry, at: requestCompleted === undefined ? undefined : requestCompleted / 1000 });
+                if (state.requests.length > REQUEST_HISTORY_LIMIT) {
+                  state.requests.splice(0, state.requests.length - REQUEST_HISTORY_LIMIT);
+                  state.requestHistoryComplete = false;
+                }
                 state.dirty = true;
               }
             }
@@ -1402,7 +1409,7 @@ export function register(on: On, options: PluginOptions): void {
     }
     return {text: enabled ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY};
   });
-  registerStatusBand(on, auto, savingsVisible);
+  registerStatusBand(on, auto);
   registerSubagentRouting(on, options, auto?.models.map(row => row.autoModel));
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
@@ -1440,6 +1447,7 @@ export function register(on: On, options: PluginOptions): void {
 const USAGE_VERSION = 2;
 // Match the idle snapshot cleanup in smart_routing/savings.py.
 const USAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const REQUEST_HISTORY_LIMIT = 200;
 const PRICER_TIMEOUT_MS = 20_000;
 const USAGE_SAVE_TIMEOUT_MS = 5_000;
 const TOKEN_KEYS = [
@@ -1461,8 +1469,24 @@ type Entry = {
   routed?: boolean;
   usage: Totals;
 };
+type UsageRequest = { entry: Entry; at?: number };
+type PricedRequest = {
+  at: number | null; model: string; baseline_model: string;
+  actual: string; baseline: string; saved: string;
+};
+const PRICED_TOKEN_KEYS = ['input', 'output', 'cache_read', 'cache_write_5m', 'cache_write_1h'] as const;
+type UsageSummary = {
+  actual: string;
+  baseline: string;
+  models: { model: string; cost: string; tokens: Record<(typeof PRICED_TOKEN_KEYS)[number], number> }[];
+  requests?: PricedRequest[];
+  request_history_complete?: boolean;
+};
 // The pricer's segment: a saving, or a cost increase when routing chose pricier models.
-type Estimate = { saved: boolean; amount: string; percent: string; expiresAt: number; revision: number };
+type Estimate = {
+  saved: boolean; amount: string; percent: string; expiresAt: number; revision: number;
+  usage: UsageSummary | null;
+};
 
 const num = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) ? value : 0;
@@ -1470,19 +1494,21 @@ const num = (value: unknown): number =>
 const str = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
 
 // Set from the launch's plugin options by register.
-const SAVINGS_READER_TTL_MS = 5000;
+const SAVINGS_PANE = 'smart-routing-usage';
+// Space for header/footer sections and wrapped model rows; native scrolls overflow.
+const USAGE_PANE_FIXED_ROWS = 17;
+const USAGE_PANE_MODEL_ROWS = 3;
+const USAGE_PANE_MAX_ROWS = 40;
 let savingsPublicationTtlMs = 0;
 let pricer: string[] = [];
 let usageDirectory: string | null = null;
 let savingsStatuslineReceipt: string | null = null;
 let savingsActivation: string | null = null;
-let savingsIntroSubmitted = false;
-let savingsCompact = false;
 let statuslinePublishing: Promise<void> | undefined;
 let statuslineRequested = false;
-let statuslineAvailable = false;
 let savingsConfigured = false;
-let version: string | null = null;
+let usageArgs = '';
+let usagePaneOpen = false;
 let savingsSessionActive = true;
 let savingsActive = false;
 let savingsControlRevision = 0;
@@ -1491,13 +1517,14 @@ let savingsRefresh: { cancel: () => void } | undefined;
 function stopSavingsRefresh(): void {
   savingsRefresh?.cancel();
   savingsRefresh = undefined;
-  savingsCompact = false;
 }
 
 type SessionUsage = {
   sessionId: string;
   usagePath: string;
   entries: Map<string, Entry>;
+  requests: UsageRequest[];
+  requestHistoryComplete: boolean;
   routedAgents: Set<string>;
   // Captured before first-prompt routing; a preceding /model choice is honored.
   startModel: string | null;
@@ -1545,7 +1572,18 @@ function accumulate(
   beforeUserSwitch: boolean,
   routed: boolean | undefined,
   usage: any,
-): void {
+): Entry {
+  // The log and cumulative totals use the same normalized, accepted usage.
+  const counts = Object.fromEntries(TOKEN_KEYS.map(key => [key, num(usage[key])])) as Totals;
+  const split = usage.cache_creation;
+  if (usage.cache_creation_input_tokens === undefined) {
+    counts.cache_creation_input_tokens = CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(split?.[key]), 0);
+  }
+  if (split && typeof split === 'object') {
+    counts.cache_creation = {};
+    for (const key of CACHE_SPLIT_KEYS) if (key in split) counts.cache_creation[key] = num(split[key]);
+  }
+  const request = { agent, baseline, served, before_user_switch: beforeUserSwitch, routed, usage: counts };
   const key = JSON.stringify([agent, baseline, served, beforeUserSwitch, routed]);
   let entry = state.entries.get(key);
   if (!entry) {
@@ -1564,18 +1602,14 @@ function accumulate(
     };
     state.entries.set(key, entry);
   }
-  for (const k of TOKEN_KEYS) entry.usage[k] += num(usage[k]);
+  for (const k of TOKEN_KEYS) entry.usage[k] += counts[k];
   // The 5m/1h cache-write split is only summed where the API reported it.
-  const split = usage.cache_creation;
-  // Split-only responses still need a total in the persisted cumulative record.
-  if (usage.cache_creation_input_tokens === undefined) {
-    entry.usage.cache_creation_input_tokens += CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(split?.[key]), 0);
-  }
-  if (split && typeof split === 'object') {
+  if (counts.cache_creation) {
     const sums = entry.usage.cache_creation ?? {};
-    for (const k of CACHE_SPLIT_KEYS) if (k in split) sums[k] = (sums[k] ?? 0) + num(split[k]);
+    for (const k of CACHE_SPLIT_KEYS) if (k in counts.cache_creation) sums[k] = (sums[k] ?? 0) + num(counts.cache_creation[k]);
     entry.usage.cache_creation = sums;
   }
+  return request;
 }
 
 function validTokenUsage(usage: any): boolean {
@@ -1593,6 +1627,11 @@ function validTokenUsage(usage: any): boolean {
       || CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(split[key]), 0) <= usage.cache_creation_input_tokens);
 }
 
+function validEntry(item: any): boolean {
+  if (!str(item?.agent) || !str(item?.baseline) || !str(item?.served) || !validTokenUsage(item?.usage)) return false;
+  return !['routed', 'before_user_switch'].some(key => item[key] !== undefined && typeof item[key] !== 'boolean');
+}
+
 function validSavedUsage(saved: any): boolean {
   if (!saved || ![1, USAGE_VERSION].includes(saved.version) || !Array.isArray(saved.entries)) return false;
   if (saved.pending_steps !== undefined
@@ -1605,11 +1644,7 @@ function validSavedUsage(saved: any): boolean {
     saved[key] != null && str(saved[key]) === null)) return false;
   if (['first_prompt_seen', 'user_switched', 'incomplete_usage'].some(key =>
     saved[key] !== undefined && typeof saved[key] !== 'boolean')) return false;
-  return saved.entries.every((item: any) => {
-    const usage = item?.usage;
-    if (!str(item?.agent) || !str(item?.baseline) || !str(item?.served) || !validTokenUsage(usage)) return false;
-    return !['routed', 'before_user_switch'].some(key => item[key] !== undefined && typeof item[key] !== 'boolean');
-  });
+  return saved.entries.every(validEntry);
 }
 
 async function loadUsage($: any, state: SessionUsage): Promise<void> {
@@ -1632,6 +1667,13 @@ async function loadUsage($: any, state: SessionUsage): Promise<void> {
     if (state !== sessionUsage || !validSavedUsage(saved)) return;
     if (typeof saved.session_id === 'string' && saved.session_id !== state.sessionId) return;
     state.canPersist = true;
+    const requests = Array.isArray(saved.requests) ? saved.requests : [];
+    const kept = requests.filter((item: any) => validEntry(item?.entry)
+      && (item.at === undefined || (typeof item.at === 'number' && Number.isFinite(item.at) && item.at >= 0)));
+    state.requests = kept.slice(-REQUEST_HISTORY_LIMIT);
+    state.requestHistoryComplete = (saved.request_history_complete === true || saved.entries.length === 0)
+      && kept.length === requests.length && kept.length <= REQUEST_HISTORY_LIMIT
+      && (saved.entries.length === 0 || kept.length > 0);
     for (const agent of saved.routed_agents ?? []) state.routedAgents.add(agent);
     // Older snapshots cannot establish which session owns their recorded usage.
     if (saved.session_id !== state.sessionId && saved.entries.length) state.incompleteUsage = true;
@@ -1693,10 +1735,11 @@ async function readSavingsState($: EngineInterface, snapshot?: Environment): Pro
 function setSavingsActive($: EngineInterface, active: boolean): void {
   if (savingsActive !== active) {
     savingsActive = active;
-    savingsCompact = false;
     if (active) {
-      savingsIntroSubmitted = false;
       savingsActivation = crypto.randomUUID();
+    } else if (usagePaneOpen) {
+      // Do not leave routing UI open after a native or file-based OFF toggle.
+      void closeUsagePane($);
     }
     void publishSavingsStatusline($);
     $.ui.invalidate('ui.render');
@@ -1721,7 +1764,6 @@ async function ready($: any, snapshot?: Environment): Promise<boolean> {
     const sessionId = str(await $.session.id());
     if (!sessionId || sessionId === endedSessionId || !savingsSessionActive || epoch !== sessionEpoch) return false;
     if (sessionUsage?.sessionId !== sessionId) {
-      savingsIntroSubmitted = savingsCompact = false;
       savingsActivation = crypto.randomUUID();
       endedSessionId = null;
       if (sessionUsage) endedUsage.set(sessionUsage.sessionId, sessionUsage);
@@ -1730,12 +1772,12 @@ async function ready($: any, snapshot?: Environment): Promise<boolean> {
         // Reuse the owner while saves or requests are pending. An unfinished load
         // gets a fresh object so its old callback cannot populate the resumed state.
         sessionUsage = previous.canPersist ? previous
-          : { ...previous, entries: new Map(), routedAgents: new Set(), seeding: undefined };
+          : { ...previous, entries: new Map(), requests: [], requestHistoryComplete: true, routedAgents: new Set(), seeding: undefined };
         sessionUsage.dirty = true;
       } else {
         sessionUsage = {
           sessionId, usagePath: `${usageDirectory}/${encodeURIComponent(sessionId)}.json`,
-          entries: new Map(), routedAgents: new Set(), startModel: null, firstPromptSeen: false,
+          entries: new Map(), requests: [], requestHistoryComplete: true, routedAgents: new Set(), startModel: null, firstPromptSeen: false,
           lastMainModel: null, firstMainModel: null, userSwitched: false,
           incompleteUsage: false, pendingSteps: 0, turnCompleted: false,
           canPersist: false, dirty: false, writeRevision: 0,
@@ -1786,6 +1828,38 @@ async function savingsNow($: EngineInterface): Promise<number | undefined> {
   }
 }
 
+function usageSummaryOf(value: any): UsageSummary | null {
+  const dollars = (amount: unknown, signed = false): boolean => typeof amount === 'string' && amount.trim() !== ''
+    && Number.isFinite(Number(amount)) && (signed || Number(amount) >= 0);
+  if (!value || !dollars(value.actual) || !dollars(value.baseline)
+    || !Array.isArray(value.models) || !value.models.length
+    || !value.models.every((row: any) => row && str(row.model) && dollars(row.cost) && row.tokens
+      && PRICED_TOKEN_KEYS.every(key => Number.isSafeInteger(row.tokens[key]) && row.tokens[key] >= 0))) return null;
+  if (value.requests !== undefined && (!Array.isArray(value.requests)
+    || value.requests.length > REQUEST_HISTORY_LIMIT
+    || !value.requests.every((row: any) => row && str(row.model) && str(row.baseline_model)
+      && dollars(row.actual) && dollars(row.baseline) && dollars(row.saved, true)
+      && (row.at === null || (typeof row.at === 'number' && Number.isFinite(row.at) && row.at >= 0))))) return null;
+  return value;
+}
+
+function usageCost(amount: string): string {
+  const value = Number(amount);
+  return value > 0 && value < 0.0001 ? '<$0.0001' : `$${value.toFixed(4)}`;
+}
+
+function requestCost(amount: string): string {
+  const value = Number(amount);
+  const magnitude = Math.abs(value);
+  let dollars: string;
+  if (magnitude > 0 && magnitude < 0.000001) dollars = '<$0.000001';
+  else {
+    const precision = magnitude > 0 && magnitude < 0.01 ? 6 : 4;
+    dollars = `$${magnitude.toFixed(precision)}`;
+  }
+  return `${value < 0 ? '-' : ''}${dollars}`;
+}
+
 function estimateOf(output: any, startedAt: number | undefined, revision: number): Estimate | null {
   const value = output?.savings;
   const validForMs = num(output?.valid_for_ms);
@@ -1795,7 +1869,7 @@ function estimateOf(output: any, startedAt: number | undefined, revision: number
   const percent = str(value.percent);
   const expiresAt = startedAt + validForMs;
   return amount && percent && Number.isFinite(expiresAt)
-    ? { saved: value.saved, amount, percent, expiresAt, revision } : null;
+    ? { saved: value.saved, amount, percent, expiresAt, revision, usage: usageSummaryOf(output.usage) } : null;
 }
 
 async function expireEstimate($: EngineInterface): Promise<void> {
@@ -1823,6 +1897,8 @@ async function writeUsage($: any, state: SessionUsage): Promise<void> {
         pending_steps: state.pendingSteps,
         routed_agents: Array.from(state.routedAgents),
         entries: Array.from(state.entries.values()),
+        requests: state.requests,
+        request_history_complete: state.requestHistoryComplete,
       }),
     });
     if (run?.exitCode !== 0) throw new Error('Could not persist savings usage.');
@@ -1885,8 +1961,9 @@ function markUsageIncomplete($: EngineInterface, state: SessionUsage): void {
   if (state === sessionUsage) setEstimate($, null);
 }
 
-// Native status-line commands inherit this process's environment. A short lease
-// suppresses stale values after a denied update, hot reload, or interrupted hook.
+// Keep the session-bound feed for web consumers. compact:false also tells older
+// status-line helpers not to display an automatic savings amount in the terminal.
+// A short lease suppresses stale values after denied updates or interrupted hooks.
 function publishSavingsStatusline($: EngineInterface): Promise<void> {
   if (!savingsStatuslineReceipt) return Promise.resolve();
   statuslineRequested = true;
@@ -1901,20 +1978,15 @@ function publishSavingsStatusline($: EngineInterface): Promise<void> {
           && now !== undefined && now < estimate.expiresAt
           ? JSON.stringify({
             version: 1, session_id: state.sessionId, activation: savingsActivation, receipt: savingsStatuslineReceipt,
-            saved: estimate.saved, amount: estimate.amount, compact: savingsIntroSubmitted,
+            saved: estimate.saved, amount: estimate.amount, compact: false,
             // Keep the reader alive without showing old totals beside a current cost.
             pending: state.dirty || state.pendingSteps > 0 || estimate.revision !== state.writeRevision,
             expires_at: Math.min(estimate.expiresAt, now + savingsPublicationTtlMs),
           }) : undefined;
         const result = await $.env.set('UCODE_CLAUDE_SAVINGS', value);
         if (result?.deny) throw new Error('Savings status-line publication denied');
-        statuslineAvailable = value !== undefined;
       } catch {
-        statuslineAvailable = false;
-        if (savingsCompact) {
-          savingsCompact = false;
-          $.ui.invalidate('ui.render');
-        }
+        // The existing publication expires even when its replacement is denied.
       }
     }
   })().finally(() => {
@@ -1925,10 +1997,10 @@ function publishSavingsStatusline($: EngineInterface): Promise<void> {
 }
 
 function setEstimate($: EngineInterface, next: Estimate | null): void {
-  if (next === null) stopSavingsRefresh();
+  if (next === null && !usagePaneOpen) stopSavingsRefresh();
   if (JSON.stringify(next) !== JSON.stringify(estimate)) {
     estimate = next;
-    // Claude Code only redraws the band when its props change, not when module state does.
+    // Module state changes need an explicit redraw of an open usage pane.
     $.ui.invalidate('ui.render');
   }
   void publishSavingsStatusline($);
@@ -1965,27 +2037,6 @@ function flush($: EngineInterface): Promise<void> {
   return flushing;
 }
 
-// Styled like the status band: a bold label, the amount in a pill, a dim italic trailer.
-// Nothing until there is an estimate: the band and prompt hint already show routing state.
-function savingsRow({ Box, Text }: any): unknown {
-  if (!estimate) return null;
-  const color = estimate.saved ? 'green' : 'yellow';
-  const children: unknown[] = [
-    Text({
-      bold: true,
-      children: [estimate.saved ? '💰 Est. saved with smart routing' : 'Smart routing cost'],
-    }),
-    Text({ bold: true, color: 'black', backgroundColor: color, children: [` ${estimate.amount} `] }),
-    Text({ color, children: [`${estimate.saved ? '' : 'more '}(${estimate.percent})`] }),
-  ];
-  if (version) {
-    children.push(
-      Text({ dimColor: true, italic: true, children: [`— Unity Gateway Smart Router v${version}`] }),
-    );
-  }
-  return Box({ flexDirection: 'row', columnGap: 1, children });
-}
-
 async function recordSavingsModelSwitch($: EngineInterface, auto?: AutoPicker): Promise<void> {
   try {
     await ready($);
@@ -2009,31 +2060,100 @@ function savingsDisplayable(): boolean {
     && state !== null && state.canPersist && !state.incompleteUsage;
 }
 
-function savingsVisible(): boolean {
-  return savingsDisplayable() && !savingsCompact && !statusBandTakesPriority();
+function currentSavingsEstimate(): Estimate | null {
+  const state = sessionUsage;
+  return savingsDisplayable() && state && !state.dirty && state.pendingSteps === 0
+    && estimate?.revision === state.writeRevision ? estimate : null;
 }
 
-async function refreshSavingsCompact($: EngineInterface): Promise<void> {
-  const state = sessionUsage;
-  const activation = savingsActivation;
-  let compact = false;
-  if (savingsDisplayable() && statuslineAvailable && savingsIntroSubmitted && savingsStatuslineReceipt && state && activation) {
-    try {
-      const receipt = JSON.parse(await $.fs.read(savingsStatuslineReceipt));
-      const now = await savingsNow($);
-      // Allow the reader's two-second refresh plus scheduling slack, but never
-      // reuse an acknowledgement from an earlier activation of this session.
-      compact = savingsDisplayable() && statuslineAvailable && receipt?.session_id === state.sessionId
-        && receipt?.activation === activation && typeof receipt?.rendered_at === 'number'
-        && Number.isFinite(receipt.rendered_at) && now !== undefined
-        && receipt.rendered_at <= now && now - receipt.rendered_at < SAVINGS_READER_TTL_MS;
-    } catch {}
+async function closeUsagePane($: EngineInterface): Promise<void> {
+  try {
+    await $.ui.close({ id: SAVINGS_PANE });
+    usagePaneOpen = false;
+  } catch {
+    // A denied close leaves the pane open and still watching for routing OFF.
   }
-  if (state !== sessionUsage || activation !== savingsActivation) return;
-  if (compact !== savingsCompact) {
-    savingsCompact = compact;
-    $.ui.invalidate('ui.render');
-  }
+}
+
+type SavingsUi = ReturnType<EngineInterface['ui']['resolve']>;
+
+function renderUsageHeader(ui: SavingsUi, current: Estimate | null, context?: string, elapsed?: string) {
+  const { Box, Text } = ui;
+  const usage = current?.usage;
+  return [
+    ...(context || elapsed ? [Box({ flexDirection: 'column', children: [
+      ...(elapsed ? [Text({ children: [elapsed] })] : []),
+      ...(context ? [Text({ children: [context] })] : []),
+    ] })] : []),
+    ...(usage && current ? [
+      Box({ flexDirection: 'column', children: [
+        Text({ children: [`Actual estimated cost:   ${usageCost(usage.actual)}`] }),
+        Text({ children: [`Baseline estimated cost: ${usageCost(usage.baseline)}`] }),
+      ] }),
+      Box({ backgroundColor: current.saved ? '#163124' : '#3b3018', paddingX: 1, children: [
+        Text({ color: current.saved ? 'green' : 'yellow', children: [
+          `Smart Routing   Est. ${current.saved ? 'saved' : 'extra cost'} ${current.amount} (${current.percent})`,
+        ] }),
+      ] }),
+    ] : [Text({ dimColor: true, children: ['A usage estimate is not available yet.'] })]),
+  ];
+}
+
+function renderUsageRequests(ui: SavingsUi, usage: UsageSummary, columns: number, now?: number) {
+  const { Box, Text } = ui;
+  const requests = usage.requests ?? [];
+  const headers = ['When', 'Model', 'Baseline', 'Would cost', 'Actual', 'Saved'];
+  const rows = requests.map(row => [
+    row.at !== null && now !== undefined ? age(row.at, now) : 'Unknown',
+    row.model, row.baseline_model, requestCost(row.baseline), requestCost(row.actual), requestCost(row.saved),
+  ]);
+  const widths = headers.map((header, i) => Math.max(header.length, ...rows.map(row => row[i].length)));
+  const modelWidth = Math.floor((columns - widths[0] - widths[3] - widths[4] - widths[5] - 10) / 2);
+  widths[1] = widths[2] = modelWidth;
+  const requestRow = (cells: string[], index: number) => {
+    const heading = index < 0;
+    const saving = heading ? 0 : Number(requests[index].saved);
+    let color: 'green' | 'yellow' | undefined;
+    if (saving > 0) color = 'green';
+    else if (saving < 0) color = 'yellow';
+    if (modelWidth < 12 && !heading) return Box({ flexDirection: 'column', marginBottom: 1, children: [
+      Text({ children: [`${cells[0]}  ${cells[1]}`] }),
+      Text({ dimColor: true, children: [`Baseline: ${cells[2]}`] }),
+      Text({ children: [`Would cost: ${cells[3]}  Actual: ${cells[4]}`] }),
+      Text({ color, children: [`Saved: ${cells[5]}`] }),
+    ] });
+    return Box({ flexDirection: 'row', gap: 2, children: cells.map((cell, i) =>
+      Box({ width: widths[i], flexShrink: 0, children: [
+        Text({ bold: heading, dimColor: heading || i === 0 || i === 2,
+          color: i === 5 ? color : undefined, children: [cell] }),
+      ] })),
+    });
+  };
+  return Box({ flexDirection: 'column', children: [
+    Text({ bold: true, children: ['Requests (completed responses; newest last)'] }),
+    ...(rows.length ? [
+      ...(modelWidth >= 12 ? [requestRow(headers, -1)] : []),
+      ...rows.map((row, i) => requestRow(row, i)),
+    ] : [Text({ dimColor: true, children: ['Per-request history is unavailable for this snapshot.'] })]),
+    ...(usage.request_history_complete !== true ? [Text({ dimColor: true, children: [
+      'Older or unavailable requests are not shown; their retained totals are included above.',
+    ] })] : []),
+  ] });
+}
+
+function renderUsageModels(ui: SavingsUi, usage: UsageSummary) {
+  const { Box, Text } = ui;
+  return Box({ flexDirection: 'column', children: [
+    Text({ bold: true, children: ['Usage by model'] }),
+    ...usage.models.map(row => Box({ flexDirection: 'column', children: [
+      Text({ children: [`${row.model} (${usageCost(row.cost)})`] }),
+      Text({ dimColor: true, children: [
+        `  ${row.tokens.input.toLocaleString('en-US')} input, ${row.tokens.output.toLocaleString('en-US')} output, `
+        + `${row.tokens.cache_read.toLocaleString('en-US')} cache read, `
+        + `${(row.tokens.cache_write_5m + row.tokens.cache_write_1h).toLocaleString('en-US')} cache write`,
+      ] }),
+    ] })),
+  ] });
 }
 
 function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): void {
@@ -2047,7 +2167,100 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
   savingsStatuslineReceipt = str(raw.savings_statusline_receipt);
   savingsPublicationTtlMs = num(raw.savings_publication_ttl_ms);
   savingsConfigured = pricer.length > 0 && usageDirectory !== null;
-  version = str(raw.orchestrator_version);
+  // Native's Usage tab has no render site. Show gateway-priced usage in a native
+  // pane, with access to the complete Claude Usage screen.
+  on('command.run', { command: 'usage' }, async ($, e, next) => {
+    try {
+      if (await ready($)) {
+        await expireEstimate($);
+        const usage = currentSavingsEstimate()?.usage;
+        if (usage) {
+          usageArgs = e.args;
+          const pane = await $.ui.open({
+            id: SAVINGS_PANE, title: 'Usage', focus: true, closeOnEscape: true, placement: 'full',
+            // Bound the viewport; native scrolling retains long histories and wrapped rows.
+            rows: Math.min(USAGE_PANE_MAX_ROWS,
+              USAGE_PANE_FIXED_ROWS + USAGE_PANE_MODEL_ROWS * usage.models.length
+                + 5 * (usage.requests?.length ?? 0) + 4),
+          });
+          // Even an unplaced or superseded pane can reject its close. Keep tracking
+          // it so a later OFF or session change can close it without exposing stale usage.
+          usagePaneOpen = true;
+          if (pane.isPlaced && currentSavingsEstimate()?.usage === usage) {
+            return {};
+          }
+        }
+      }
+    } catch {
+      // An unavailable estimate or pane preserves the built-in command.
+    }
+    if (usagePaneOpen) await closeUsagePane($);
+    return next(e);
+  });
+
+  on('ui.close', { id: SAVINGS_PANE }, async ($, e, next) => {
+    const result = await next(e);
+    if (!result?.deny) usagePaneOpen = false;
+    return result;
+  });
+
+  on('ui.render', { component: 'Pane', requestId: SAVINGS_PANE }, async ($, e) => {
+    const session = sessionUsage;
+    let context: string | undefined;
+    let elapsed: string | undefined;
+    const now = await savingsNow($);
+    try {
+      // No breakdown: reuse native's cached figures without token-count requests.
+      const native = await $.session.usage();
+      const { tokens, window, percent } = native.context;
+      if (typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens >= 0
+        && Number.isSafeInteger(window) && window > 0) {
+        context = `Context: ${tokens.toLocaleString('en-US')} / ${window.toLocaleString('en-US')} tokens`;
+        if (typeof percent === 'number' && Number.isInteger(percent) && percent >= 0 && percent <= 100) {
+          context += ` (${percent}% used)`;
+        }
+      }
+      if (Number.isSafeInteger(native.startedAt) && native.startedAt >= 0
+        && now !== undefined && now >= native.startedAt) {
+        // Native preserves the first launch on resume and resets it on /clear.
+        // This includes time away, unlike active or API request duration.
+        const seconds = Math.floor((now - native.startedAt) / 1000);
+        const hours = Math.floor(seconds / 3600);
+        const minutes = Math.floor(seconds / 60) % 60;
+        elapsed = `Session elapsed: ${hours ? `${hours}h ` : ''}`
+          + `${hours || minutes ? `${minutes}m ` : ''}${seconds % 60}s (includes time away)`;
+      }
+    } catch {
+      // Native figures are optional; their absence does not invalidate metered savings.
+    }
+    // Recheck after the async native read so an old estimate cannot be shown.
+    await expireEstimate($);
+    if (session !== sessionUsage) context = elapsed = undefined;
+    const current = currentSavingsEstimate();
+    const usage = current?.usage;
+    const ui = $.ui.resolve(e);
+    const { Box, Text, Button } = ui;
+    // A close can be denied or a toggle can finish during the native context read.
+    if (!savingsSessionActive || !savingsActive) return Box({ children: [] });
+    const columns = Number.isFinite(e.props.bodyColumns) ? e.props.bodyColumns : 80;
+    return Box({ flexDirection: 'column', gap: 1, children: [
+      ...renderUsageHeader(ui, current, context, elapsed),
+      Box({ flexDirection: 'column', children: [
+        Text({ dimColor: true, children: [
+          "Press U for Claude's cost, API/wall durations, code changes and limits.",
+        ] }),
+        Button({
+          key: 'native-usage', label: "Open Claude's Usage screen", hotkey: 'u',
+          onPress: async () => {
+            await closeUsagePane($);
+            // Native API calls skip this plugin's own hooks, so this cannot reopen us.
+            await $.command.run({ command: 'usage', args: usageArgs });
+          },
+        }),
+      ] }),
+      ...(usage ? [renderUsageRequests(ui, usage, columns, now), renderUsageModels(ui, usage)] : []),
+    ] });
+  });
 
   // Native confirmations retain switches away and back between model requests.
   on('session.append', { door: 'command' }, async ($, e, next) => {
@@ -2075,31 +2288,28 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       return next(e);
     }
     await expireEstimate($);
-    // Only an existing estimate needs refreshes for expiry and file-based off/on toggles.
-    if (!savingsSessionActive || estimate === null) {
+    // Keep checking file-based OFF while the pane is open, even after prices expire.
+    if (!savingsSessionActive || (estimate === null && !usagePaneOpen)) {
       stopSavingsRefresh();
     } else if (!savingsRefresh) {
       try {
         savingsRefresh = $.clock.every(1000, async () => {
           await expireEstimate($);
-          if (!savingsSessionActive || estimate === null) {
+          if (!savingsSessionActive || (estimate === null && !usagePaneOpen)) {
             stopSavingsRefresh();
             return;
           }
           try {
             await refreshSavingsState($);
+            // Elapsed time changes each second. Native invalidates this plugin's
+            // render sites together; there is no pane-only selector. usage() is cached.
+            if (usagePaneOpen) $.ui.invalidate('ui.render');
             void publishSavingsStatusline($);
-            await refreshSavingsCompact($);
           } catch {}
         });
       } catch {}
     }
-    const theirs = await next(e);
-    if (!savingsVisible()) return theirs;
-    const ui = $.ui.resolve(e);
-    const row = savingsRow(ui);
-    if (row === null) return theirs;
-    return theirs ? ui.Box({ flexDirection: 'column', children: [theirs, row] }) : row;
+    return next(e);
   });
 }
 

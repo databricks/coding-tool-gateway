@@ -3028,12 +3028,17 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
-The live Claude cost-line UI is not covered by this suite. It requires a native
-recording with a compatible status-line command to establish live UI behavior.
-Post-turn main-thread side requests and changed background estimates are covered
-by the existing native component fixtures, without live inference.
-
-See the [component and native coverage](../README.md#smart-routing-savings).
+This live suite does not assert the on-demand Claude `/usage` pane. A separate native
+TUI recording must establish placement, keyboard navigation and routing-off behavior
+after real routed work. See the [component and native coverage](../README.md#smart-routing-savings),
+including denied closes followed by price expiry and routing off.
+Those component cases include actual and baseline cost totals, session end, routing toggles and unplaced panes.
+The request log's endpoint pricing, sub-cent amounts, history limit and resume/clear
+behavior have component coverage. Its current layout still needs the separate native
+recording with live model calls. Component checks identify every request row while
+bounding the pane height.
+Native component startup checks cover resolved aliases and empty initial request history;
+they do not make live model calls.
 Codex savings accounting and footer component coverage includes
 stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
 server-request IDs, invalid startup requests, exact response usage, hosted GPT base

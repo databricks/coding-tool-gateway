@@ -422,63 +422,58 @@ Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing f
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
 `--enable-smart-routing` and managed routing default to `subagent_orch_v0_blind_subagent_model`
 unless another known version is selected.
-Session off/on hides/restores the row and excludes disabled turns from its totals.
-Re-enabling starts a new introduction and requires a new reader acknowledgement
-before the explanation can collapse again.
+Savings amounts appear on demand. `/usage` opens a UG pane with actual and baseline
+estimated gateway costs and a request log. Each completed response shows its completion
+age, served model, baseline model, would-cost, actual cost and savings. Positive savings use green;
+negative savings use yellow. Sub-cent request costs keep six decimal places (amounts
+below one millionth of a dollar are labeled). The table wraps model names and uses
+labeled rows in narrow terminals. A green summary row shows savings;
+extra cost uses yellow. These figures cover completed work while Smart Routing
+and savings were enabled. A separate context row shows Claude's cached token count,
+window size and percentage used when available; it describes the current context,
+not cumulative usage. **Session elapsed** uses Claude's session start time, including
+time away before a resume; `/clear` resets it. It is not active time or API duration.
+The per-model cost and input, output and cache-token breakdown follows the request log.
+The log retains the latest 200 responses, oldest first. Older totals are preserved and
+the pane labels missing history, including sessions created before request recording.
+Requests that use their baseline model still appear with zero savings. Would-cost uses
+the same accepted tokens at the baseline model's cached endpoint rates, not an estimate
+of how many tokens that model would have generated. There is no separate `/smart-router usage` command.
+Press **U** or select **Open Claude's Usage screen**
+to see Claude's full Usage screen, including its API and wall durations, code-change
+counts, plan limits and own price estimates. Esc closes the pane. Claude exposes no
+render site inside that tab, so the UG pane is separate. When routing or savings are
+disabled, `/usage` opens the built-in screen without Smart Routing content. Turning
+routing off closes an open UG pane, including after its estimate has expired.
+Without a reliable estimate and matching usage breakdown, `/usage` also opens the
+built-in screen directly. A pane that cannot be placed also falls
+back to the built-in command. UG requests full-window placement; Claude chooses
+the supported layout and scrolls overflowing content. The request-log layout has
+been previewed on Claude 2.1.337 without model calls. Placement and keyboard
+navigation after live routed work remain unverified for the current request log.
 
-The first savings row above the prompt shows the estimated amount and percentage saved,
-or the extra cost, using cached endpoint rates. It replaces the ordinary routing status band.
-When a status-line command appends the savings helper's output, the next prompt
-collapses that explanation into the cost line: a green `savings: $0.05` segment
-with black text, or a yellow
-`extra cost: $0.05` segment. The compact segment omits the percentage. The full row
-remains available when the status-line command does not support savings or stops
-refreshing. Commands that do not invoke the helper keep the full row.
-A toggle confirmation or validation warning takes priority until the next turn ends;
-the prompt hint still shows routing state. An active orchestrator also shows its
-skill version. Rate refresh runs in the background; failure to start its optional
-worker preserves the launch and cached prices. Each launch has separate
-controls and workspace-scoped prices in its temporary directory, removed on normal exit.
-Late refresh and validation results cannot recreate that directory.
+There is no automatic savings banner or cost-line amount. Routing confirmations,
+validation warnings and the prompt's routing indicator retain their native places.
+Session off/on excludes disabled turns from the totals. Missing, incomplete, expired
+or not-yet-priced usage suppresses the amount, including while a request or accounting
+update is pending. The background pricer computes the breakdown and savings from
+the same saved usage and price-cache snapshot. Opening `/usage` makes no model,
+token-count or price-refresh request and never waits for a pricing calculation.
 
-Status-line commands can append the helper's output, passing Claude's native JSON input
-on stdin. Guard the invocation so the command also works in a plain `claude` launch:
+Rate refresh runs in the background; failure to start its optional worker preserves
+the launch and cached prices. Each launch has separate controls and workspace-scoped
+prices in its temporary directory, removed on normal exit. Late refresh and validation
+results cannot recreate that directory. Background model steps that finish after the
+parent turn refresh the estimate without another prompt.
 
-```sh
-if [ -n "${UCODE_SMART_ROUTER_PYTHON:-}" ]; then
-  "$UCODE_SMART_ROUTER_PYTHON" -P -m ucode.smart_routing.claude_statusline
-fi
-```
-
-In PowerShell:
-
-```powershell
-if ($env:UCODE_SMART_ROUTER_PYTHON) {
-  & $env:UCODE_SMART_ROUTER_PYTHON -P -m ucode.smart_routing.claude_statusline
-}
-```
-
-The helper emits only the colored segment or an empty string. Merge this timing
-fragment into the existing `statusLine` settings, preserving its `command` and `type`.
-`refreshInterval` is in seconds; `2` keeps the cost line current:
-
-```json
-{"statusLine": {"refreshInterval": 2}}
-```
-
-UG refreshes its publication every second; the helper
-rejects publications older than three seconds. If a reader acknowledgement is more
-than five seconds old, the full row returns. Longer status-line refresh intervals
-can therefore make the display alternate between the compact segment and full row.
-Until the next prompt, the helper returns nothing so only the introduction appears.
-The helper reuses the existing estimate without authentication or network requests.
-Missing or stale data, disabled routing, incomplete usage and failed saves suppress
-savings in both displays. While a request or accounting update is pending, the compact
-amount is hidden. The full banner, when in use,
-keeps the last completed estimate until fresh accounting replaces it or its rates expire.
-Background model steps that finish after the parent turn refresh the estimate without
-requiring another prompt, including steps that start after the parent has finished.
-The launcher never changes the user's configured status-line command.
+The session-bound `UCODE_CLAUDE_SAVINGS` publication remains available to web consumers,
+with the existing pending, expiry and activation fields. It always sets `compact:false`,
+so an installed `ucode.smart_routing.claude_statusline` helper emits nothing. That helper
+is retained for compatibility with older launchers. UG never rewrites the user's
+configured status-line command.
+If you added a `ucode.smart_routing.claude_statusline` invocation for savings,
+remove it from your status-line command. You can also remove `refreshInterval: 2`
+if you added that polling only for savings; keep it if other segments need it.
 
 Routed children use the main model selected when they run as their baseline.
 Auto aliases resolve to their real model, including the saved static-catalog variant;
@@ -499,7 +494,7 @@ resuming a different session restores that session's own totals. Legacy totals w
 identity, child routing attribution, or an unambiguous baseline are retained but hide
 the estimate. Missing or expired rates, incomplete usage (including requests still
 pending when the process exits), and failed usage writes also hide it without blocking model requests.
-Rates expire after 24 hours; a visible row disappears when any rate it uses expires.
-Totals are retained, and a later priced turn can restore the row. Turning routing off
+Rates expire after 24 hours; the amount disappears when any rate it uses expires.
+Totals are retained, and a later priced turn can restore the estimate. Turning routing off
 still saves earlier accepted usage. Launches with savings disabled write no usage
 and do not refresh rates.
