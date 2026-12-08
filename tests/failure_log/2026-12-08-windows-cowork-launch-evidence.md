@@ -1,6 +1,7 @@
 - date: 2026-12-08
 - test: Windows Cowork file task (Anthropic relay), CI run 48037709639
 - kind: pending investigation
+- PR: #2223
 
 The file task failed before submitting a prompt: Claude opened no window and no
 Claude process remained. The launcher discarded its process handle, so the
