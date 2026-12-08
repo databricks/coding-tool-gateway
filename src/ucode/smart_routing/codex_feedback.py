@@ -16,8 +16,9 @@ from uuid import UUID, uuid4
 from websockets.exceptions import ConnectionClosed
 
 from ucode.config_io import atomic_write_json
-from ucode.constants import AGENT_CODEX, SMART_ROUTING_ENV_KEYS
+from ucode.constants import AGENT_CODEX
 from ucode.smart_routing import feedback, route_validation, routing, session_log
+from ucode.smart_routing.config import routing_toggle_values
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     session_routing_enabled,
@@ -402,7 +403,7 @@ class CodexSmartRouter:
             if verdict is None:
                 verdict = self.check_model_list(thread_id)
             if verdict["routing_disabled"]:
-                set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env)
+                set_session_environment(routing_toggle_values(False, agent=AGENT_CODEX), env=env)
                 return {"message": "Smart Router is off for this session."}
         if enabled == requested:
             self._clear_validation()
@@ -446,7 +447,7 @@ class CodexSmartRouter:
                 }
         try:
             set_session_environment(
-                {} if requested else dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env
+                routing_toggle_values(requested, env=env, agent=AGENT_CODEX), env=env
             )
         except RuntimeError:
             if not result:
