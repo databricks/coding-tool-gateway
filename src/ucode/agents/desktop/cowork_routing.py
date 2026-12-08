@@ -17,6 +17,7 @@ from ucode import claude_answer_delivery, config_io, metrics
 from ucode.agents.desktop import claude_config
 from ucode.agents.desktop.claude import active_gateway_profile
 from ucode.constants import (
+    AGENT_CLAUDE,
     COWORK_HARNESS,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     MODEL_PROVIDER_SERVICE_HEADER,
@@ -32,6 +33,7 @@ from ucode.smart_routing import (
     routing,
     session_log,
 )
+from ucode.smart_routing.config import resolve_environment
 from ucode.state_file import read_state_file
 from ucode.workspace import state_workspace_key, workspace_id_args, workspace_key
 
@@ -89,6 +91,14 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
             and label.strip()
         },
         "router_name": routing.configured_router_name(),
+        # Cowork hooks run under Desktop, not a ug launch, so the policy layer is
+        # captured here at configure time like router_name instead of read from
+        # the live env. The raw env read would miss a SMART_ROUTER_CONFIG_VERSION
+        # preset the configure flow never expanded, so resolve it here; a preset
+        # change needs a reconfigure to reach Desktop, as with router_name.
+        "policy_version": routing.configured_policy_version(
+            resolve_environment(agent=AGENT_CLAUDE)
+        ),
         "headers": {
             name: value
             for name, value in headers.items()
@@ -379,6 +389,7 @@ def hook_output(payload: object, config: dict) -> dict:
 
     def select_child_route(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         nonlocal selection_error
+        policy_version = config.get("policy_version")
         decision, selection_error = routing.select_route(
             config["workspace"],
             token,
@@ -388,6 +399,11 @@ def hook_output(payload: object, config: dict) -> dict:
             provider=_provider(config),
             timeout=ROUTE_TIMEOUT_SECONDS,
             attribution_headers=attribution,
+            # Cowork hook payloads carry the same session transcript_path as Claude Code.
+            policy_version=policy_version,
+            latest_user_instruction=(
+                claude_routing.latest_user_instruction(payload) if policy_version else None
+            ),
         )
         return decision, selection_error
 
