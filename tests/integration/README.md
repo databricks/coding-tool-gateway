@@ -3061,6 +3061,8 @@ Component collector cleanup joins the worker before fixture-owned accounting clo
 `$smart-router usage` currently has component coverage, including the native tool
 request and response through the interposer, completed-turn pricing that excludes
 the requesting command, request-history limits and unchanged routing controls.
+The empty-session case needs no price cache, updates after completion, and remains
+unavailable when child work is pending or usage is incomplete.
 A component concurrency regression holds the report pending while on/off commands
 complete, including off feedback, and checks that the later report preserves the
 updated routing state. Component checks also preserve the footer after a report-only
@@ -3083,11 +3085,15 @@ history and the native Usage button, then closes the pane. Request rows must nam
 the routed models, and the report must show zero savings when routing keeps the main model.
 The check accepts a pane beside the conversation and reads its contents independently
 so transcript model names cannot satisfy the request-history checks.
-Codex still requires a footer estimate only when routing changed a model.
+Codex invokes `$smart-router usage` before and after the tasks, requiring new native
+tool results and a completed answer that reproduces the report. The first report
+has no dollar amounts; the second has costs, savings, requests and routed-model usage.
+The command itself is model-mediated and excludes its current turn. Codex still
+requires a footer estimate only when routing changed a model.
 Offline negative controls reject the old Claude
 banner, quoted panes at a prompt, missing routed models, false savings for unchanged
 models, incomplete reports and malformed amounts. The journey retains native ANSI
-output, screens and model evidence before exit. Live CI
+output, screens and model evidence per preset before exit. Live CI
 remains required; these assertions do not establish a billing-reconciliation result.
 
 ## CUJ2 request matching

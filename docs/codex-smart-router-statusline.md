@@ -46,6 +46,8 @@ extra cost, the latest 200 response costs, and token usage by model. The report
 uses the same accepted usage and cached endpoint prices as the footer. It covers
 completed turns and excludes the current command, which starts its own Codex
 turn. Other pending or incomplete work still makes the estimate unavailable.
+Before the first task, it explains that no requests have completed yet, without
+requiring cached prices or displaying dollar amounts.
 The command leaves routing settings unchanged. Older request rows can be omitted
 without reducing cumulative totals; the report labels missing history.
 

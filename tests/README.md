@@ -3010,7 +3010,9 @@ It reports completed turns while excluding only the requesting root turn, keeps
 the footer suppressed during that turn, and leaves routing controls unchanged.
 Tests cover exact cached pricing, per-response costs, bounded history with retained
 totals, extra cost, wrong-root rejection, and disabled, pending, incomplete,
-expired and cold-resumed accounting. The report path makes no model or price-refresh
+expired and cold-resumed accounting. A fresh report shows an empty state without
+prices, then numeric costs after completion; pending children or incomplete usage
+cannot produce that empty state. The report path makes no model or price-refresh
 calls. A concurrency regression checks that on/off commands, including the required
 off feedback, complete while a usage report is held pending, and that the report
 does not undo the changed routing state. Collector tests cover report-only failures
@@ -3030,11 +3032,15 @@ history and the native Usage button, then closes the pane. Request rows must nam
 the routed models, and the report must show zero savings when routing keeps the main model.
 The check accepts a pane beside the conversation and reads its contents independently
 so transcript model names cannot satisfy the request-history checks.
-Codex still requires a footer estimate only when routing changed a model.
+Codex invokes `$smart-router usage` before and after the tasks, requiring new native
+tool results and a completed answer that reproduces the report. The first report
+has no dollar amounts; the second has costs, savings, requests and routed-model usage.
+The command itself is model-mediated and excludes its current turn. Codex still
+requires a footer estimate only when routing changed a model.
 Offline negative controls reject the old Claude
 banner, quoted panes at a prompt, missing routed models, false savings for unchanged
 models, incomplete reports and malformed amounts. The journey retains native ANSI
-output, screens and model evidence before exit. Live CI
+output, screens and model evidence per preset before exit. Live CI
 remains required; these assertions do not establish a billing-reconciliation result.
 
 Config tests preserve model blinding and legacy defaults,

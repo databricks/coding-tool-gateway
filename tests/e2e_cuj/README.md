@@ -229,7 +229,12 @@ The parent/child journey runs both agents with `subagent_auto_savings_v0` and
 before the first task, requires an empty state with no model request, and retains
 its native ANSI capture. After the hidden-file tasks complete, it requires numeric
 actual and baseline costs, savings and request history in the same usage pane.
-Codex requires a footer estimate when routing changes a model; when every routed
+Codex invokes `$smart-router usage` before the first task and after the completed
+tasks, checking fresh successful tool results and the exact report in a completed
+answer. It shows an empty state first, then numeric costs, savings, requests and
+routed-model usage. This skill command makes model calls; its report excludes its
+own turn. Both agents retain separate native captures for each preset.
+Codex also requires a footer estimate when routing changes a model; when every routed
 child keeps the main model, its footer retains the ON indicator without an estimate.
 Claude's usage pane reports zero savings for that case. Changed models can save money, cost more, or
 cost the same; the journey accepts each outcome without fixing a dollar amount.
