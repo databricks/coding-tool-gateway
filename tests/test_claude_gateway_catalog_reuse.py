@@ -6,6 +6,7 @@ import json
 import threading
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -17,6 +18,7 @@ from ucode.constants import (
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
+from ucode.smart_routing import v2 as smart_routing_v2
 
 
 @pytest.fixture
@@ -84,6 +86,14 @@ def launch_setup(monkeypatch, tmp_path):
     monkeypatch.setattr(claude, "get_databricks_token", lambda *_a, **_k: "token")
     monkeypatch.setattr(cli, "get_databricks_token", lambda *_a, **_k: "token")
     monkeypatch.setattr(cli, "fetch_databricks_token_untimed", lambda *_a, **_k: "token")
+    # An interactive launch prepares session routing, so it launches through the routed
+    # launcher, which fetches its token and spawns Claude through its own entry points.
+    monkeypatch.setattr(smart_routing_v2, "launch_token", lambda *_a, **_k: "token")
+    monkeypatch.setattr(
+        smart_routing_v2.subprocess_cross_os,
+        "popen",
+        lambda _argv, **_k: SimpleNamespace(wait=lambda: 0),
+    )
     return tmp_path
 
 
@@ -269,8 +279,9 @@ def test_cli_launch_threads_catalog_to_claude(
         assert options.claude_gateway_catalog.raw_models == pages["first"]["data"][:3]
         assert options.claude_gateway_catalog.request_identity is not None
         assert "authorization" not in repr(options)
-        claude.launch(configured, args, options=options)
+        # The routed launcher replaces the process, so record the launch state first.
         launched_states.append(configured)
+        claude.launch(configured, args, options=options)
 
     monkeypatch.setattr(cli, "launch_agent", launch)
     result = CliRunner().invoke(cli.app, ["claude"])
