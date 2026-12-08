@@ -51,6 +51,13 @@ test('only the ucode User-Agent value changes: CRLF separators, other headers an
   expect(withEntrypoint('User-Agent:ucode/1 claude/2 entrypoint/cli\r\nx-a: 1', 'cli')).toBeUndefined();
 });
 
+test('a lone CR or Unicode line separator in a ucode User-Agent line neither throws nor loses the line', () => {
+  const headers = 'x-a: 1\nUser-Agent: ucode/1 claude/2 a\rb\u2028c (macos 15.1; arm64)\nx-b: 2';
+  expect(withEntrypoint(headers, 'cli')).toBe(
+    'x-a: 1\nUser-Agent: ucode/1 claude/2 a\rb\u2028c entrypoint/cli (macos 15.1; arm64)\nx-b: 2',
+  );
+});
+
 test('a failed User-Agent write never stops the recipe or the step', async ($, on) => {
   const env: Record<string, string | undefined> = {
     ...routed, CLAUDE_CODE_EXTRA_BODY: body, CLAUDE_CODE_ENTRYPOINT: 'cli',

@@ -29,9 +29,9 @@ export function withEntrypoint(headers: string | undefined, entrypoint: string |
     const line = parts[index];
     const colon = line.indexOf(':');
     if (colon <= 0 || line.slice(0, colon).trim().toLowerCase() !== 'user-agent') continue;
-    const [, before, value, after] = /^([ \t]*)(.*?)([ \t]*)$/.exec(line.slice(colon + 1))!;
+    const [, before, value, after] = /^([ \t]*)([\s\S]*?)([ \t]*)$/.exec(line.slice(colon + 1))!;
     if (!value.startsWith('ucode/')) continue;
-    const comment = /^(.*?)(?:[ \t]+(\([^()]*\)))?$/.exec(value)!;
+    const comment = /^([\s\S]*?)(?:[ \t]+(\([^()]*\)))?$/.exec(value)!;
     // A stale token is dropped only as a top-level product, never inside a parenthesised comment.
     const agents = (comment[1] ?? '').replace(ENTRYPOINT_TOKEN, (match, offset: number, whole: string) =>
       depthAt(whole, offset) === 0 ? '' : match);

@@ -195,12 +195,20 @@ def _bwrap_with_policy_or_skip(policy: Path) -> list[str]:
     """A bubblewrap prefix that shows only its command ``policy`` as ``/etc/claude-code``.
 
     ``/etc`` is rebuilt on a tmpfs from the host's entries, minus any ``claude-code``, since an
-    unprivileged sandbox can't create that mount point in the host's ``/etc``. Skips where
-    bubblewrap or unprivileged user namespaces are missing.
+    unprivileged sandbox can't create that mount point in the host's ``/etc``. Skips only where
+    bubblewrap or unprivileged user namespaces are missing; a failure to build the full sandbox
+    on a host that has them fails the test.
     """
     bwrap = shutil.which("bwrap") if sys.platform == "linux" else None
     if bwrap is None:
         pytest.skip("Needs Linux bubblewrap to give only Claude a managed policy")
+    bare = subprocess.run(
+        [bwrap, "--unshare-user", "--bind", "/", "/", "--", "/bin/true"],
+        capture_output=True,
+        timeout=30,
+    )
+    if bare.returncode != 0:
+        pytest.skip(f"Needs unprivileged user namespaces: {bare.stderr.decode().strip()}")
     etc = []
     for entry in sorted(os.scandir("/etc"), key=lambda entry: entry.name):
         if entry.name == "claude-code":
@@ -212,11 +220,12 @@ def _bwrap_with_policy_or_skip(policy: Path) -> list[str]:
     prefix = [
         *(bwrap, "--die-with-parent", "--unshare-user", "--unshare-pid"),
         *("--bind", "/", "/", "--dev", "/dev", "--tmpfs", "/etc", *etc),
-        *("--ro-bind", str(policy), "/etc/claude-code"),
+        *("--ro-bind", str(policy), "/etc/claude-code", "--remount-ro", "/etc"),
     ]
     probe = subprocess.run([*prefix, "--", "/bin/true"], capture_output=True, timeout=30)
-    if probe.returncode != 0:
-        pytest.skip(f"bubblewrap can't build the sandbox: {probe.stderr.decode().strip()}")
+    assert probe.returncode == 0, (
+        f"bubblewrap can't build the sandbox: {probe.stderr.decode().strip()}"
+    )
     return prefix
 
 
