@@ -46,6 +46,12 @@ ucode --help
 
 Future upgrades can use `ug upgrade` or `uv tool upgrade unity-gateway`.
 
+### Uninstall
+
+For a full uninstall (running `ug revert`, removing `ug`-owned directories and managed files, and
+uninstalling `ug`) on macOS or Windows—for both local and MDM deployments—see
+[scripts/uninstall/README.md](scripts/uninstall/README.md).
+
 ## Launch Agents
 
 Run the tool you want:

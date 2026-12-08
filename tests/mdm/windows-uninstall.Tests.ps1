@@ -1,5 +1,5 @@
 param(
-  [string]$UninstallScript = (Join-Path $PSScriptRoot '../../scripts/mdm/windows-uninstall.ps1')
+  [string]$UninstallScript = (Join-Path $PSScriptRoot '../../scripts/uninstall/windows-uninstall.ps1')
 )
 $ErrorActionPreference = 'Stop'
 $errors = $null

@@ -1,4 +1,4 @@
-"""Component tests for scripts/mdm/macos-uninstall.sh, never running as root."""
+"""Component tests for scripts/uninstall/macos-uninstall.sh, never running as root."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).parent.parent / "scripts/mdm/macos-uninstall.sh"
+SCRIPT = Path(__file__).parent.parent / "scripts/uninstall/macos-uninstall.sh"
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell component tests")
 
 
@@ -911,16 +911,15 @@ main
 
 
 def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
-    """Verify full macOS paths and Windows Desktop POLICY_NAMES stay aligned with src/ucode."""
+    """Verify TOOL_SPECS, MCP_CLIENTS, skill roots, managed paths, and Desktop POLICY_NAMES stay aligned."""
     repo_root = Path(__file__).parent.parent
     macos_src = SCRIPT.read_text()
-    win_src = (repo_root / "scripts/mdm/windows-uninstall.ps1").read_text()
+    win_src = (repo_root / "scripts/uninstall/windows-uninstall.ps1").read_text()
 
-    from ucode import managed_files
-    from ucode.agents import claude as claude_agent
+    from ucode import managed_files, mcp, skills
+    from ucode.agents import TOOL_SPECS
     from ucode.agents import codex as codex_agent
-    from ucode.agents import copilot as copilot_agent
-    from ucode.agents import gemini as gemini_agent
+    from ucode.agents import cursor as cursor_agent
     from ucode.agents.desktop import mdm_windows
 
     def _posix_path(p: Path) -> str:
@@ -929,6 +928,54 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
             if anchor in s:
                 return anchor + s.split(anchor, 1)[1]
         return s
+
+    # Every agent registered in TOOL_SPECS whose config_path lives outside ~/.ucode must appear
+    # in both uninstall scripts so adding a new agent harness cannot silently drift.
+    app_dir_name = ".ucode"
+    assert f"$HOME/{app_dir_name}" in macos_src
+    assert f"'{app_dir_name}'" in win_src
+    for tool, spec in TOOL_SPECS.items():
+        rel = spec["config_path"].relative_to(Path.home())
+        if rel.parts and rel.parts[0] == app_dir_name:
+            continue
+        posix_rel = rel.as_posix()
+        win_rel = posix_rel.replace("/", "\\")
+        assert posix_rel in macos_src, (
+            f"Agent {tool!r} writes ~/{posix_rel} outside ~/{app_dir_name}, "
+            "which is missing from scripts/uninstall/macos-uninstall.sh"
+        )
+        assert win_rel in win_src, (
+            f"Agent {tool!r} writes %USERPROFILE%\\{win_rel} outside %USERPROFILE%\\{app_dir_name}, "
+            "which is missing from scripts/uninstall/windows-uninstall.ps1"
+        )
+
+    # Every MCP-only client outside TOOL_SPECS must also be covered by both uninstall scripts.
+    mcp_only_paths = {
+        "cursor": cursor_agent.CURSOR_MCP_CONFIG_PATH.relative_to(Path.home()),
+    }
+    uncovered_mcp = set(mcp.MCP_CLIENTS) - set(TOOL_SPECS) - set(mcp_only_paths)
+    assert not uncovered_mcp, (
+        f"New MCP client(s) {sorted(uncovered_mcp)} are not covered by uninstall scripts; "
+        "add their config paths to scripts/uninstall/{macos-uninstall.sh,windows-uninstall.ps1}"
+    )
+    for client, rel in mcp_only_paths.items():
+        posix_rel = rel.as_posix()
+        win_rel = posix_rel.replace("/", "\\")
+        assert posix_rel in macos_src, (
+            f"MCP client {client!r} path {posix_rel!r} missing from macOS script"
+        )
+        assert win_rel in win_src, (
+            f"MCP client {client!r} path {win_rel!r} missing from Windows script"
+        )
+
+    # Every skill root installed by UG must be covered in both purge lists.
+    for skill_root in (*skills._SKILL_ROOTS.values(), *skills._LEGACY_SKILL_ROOTS):
+        assert skill_root in macos_src, (
+            f"Skill root {skill_root!r} missing from macOS uninstall script"
+        )
+        assert skill_root.replace("/", "\\") in win_src, (
+            f"Skill root {skill_root!r} missing from Windows uninstall script"
+        )
 
     assert _posix_path(managed_files.CLAUDE_DESKTOP_POLICY_PATH) in macos_src
     assert _posix_path(managed_files.CODEX_SYSTEM_CONFIG_PATH) in macos_src
@@ -939,7 +986,6 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
     assert codex_agent.CODEX_OTEL_SERVICE_LABEL in win_src
     assert codex_agent.MANAGED_MODEL_CATALOG_NAME in macos_src
 
-    # Verify Windows managed paths and shared user sidecar names stay aligned across both scripts.
     for win_path in (
         r"ClaudeCode\ucode-plugins",
         r"Claude\org-plugins\ug",
@@ -950,14 +996,6 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
         "ownership.json",
     ):
         assert win_path in win_src, win_path
-    for sidecar in (
-        claude_agent.CLAUDE_SETTINGS_PATH.name,
-        codex_agent.CODEX_CONFIG_PATH.name,
-        copilot_agent.COPILOT_ENV_PATH.name,
-        copilot_agent.LEGACY_MCP_CONFIG_PATH.name,
-        gemini_agent.GEMINI_ENV_PATH.name,
-    ):
-        assert sidecar in macos_src and sidecar in win_src, sidecar
 
     match = re.search(r"\$policyNames\s*=\s*@\((.*?)\)", win_src, re.DOTALL)
     assert match is not None
