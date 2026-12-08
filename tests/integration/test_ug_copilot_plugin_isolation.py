@@ -28,7 +28,7 @@ def _venv_python(binary: Path) -> Path:
 
 
 def _extension_dir(session) -> Path:
-    return session.home / ".ucode/copilot-app-plugin/plugins/unity-gateway/extensions"
+    return session.home / ".ucode/copilot-app-plugin/plugins/unity-gateway/extensions/databricks"
 
 
 def test_ug_copilot_session_ignores_the_app_plugin(live_session, workspace, installed_binary):
