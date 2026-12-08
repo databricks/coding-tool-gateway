@@ -97,14 +97,32 @@ test('a toggle moves the flags and never the protected body', { options: ROUTED 
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);
 });
 
-test('a launch without routing keeps the command inert', { options: { ...ROUTED, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' } }, async ($, on) => {
+test('an off-at-start session can enable routing', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  let controls = JSON.stringify({ ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', ENABLE_SMART_ROUTER_ORCHESTRATOR: '0' });
+  on('fs.read', () => ({ value: controls }));
+  on('process.run', ($, e) => {
+    if (e.argv.includes('session_toggle') && e.argv.includes('on')) controls = '{}';
+    return { value: { exitCode: 0, stdout: '', stderr: '' } };
+  });
+  on('session.start', () => ({ cwd: '/work' }));
+  await $.session.start(start);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect((await $.command.run({ command: 'smart-router', args: 'on' })).text).toBe('Smart Router is on');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+});
+
+test('a launch without routing still answers off and logs', { options: { ...ROUTED, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' } }, async ($, on) => {
   const { env } = setup(on, { launched: false });
   on('session.start', () => ({ cwd: '/work' }));
   await $.session.start(start);
 
   const reply = await $.command.run({ command: 'smart-router', args: 'off' });
-
-  expect(reply.text).toContain('was not enabled');
+  expect(reply.text).toBe('Smart Router is already off for this session.');
+  const logs = await $.command.run({ command: 'smart-router', args: 'logs' });
+  expect(logs.text).toBe('Smart Router logs are available while routing is on.');
   const explain = await $.command.run({ command: 'smart-router', args: 'explain on' });
   expect(explain.text).toBe('Usage: /smart-router on|off|logs');
   const invalidExplain = await $.command.run({ command: 'smart-router', args: 'explain invalid' });

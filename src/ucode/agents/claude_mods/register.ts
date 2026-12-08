@@ -672,7 +672,9 @@ export function register(on: On, options: PluginOptions): void {
         await syncAutoRouting($, options, auto, routingSync);
       }
       if (launchedEnabled) {
-        const current = await readEnvironment($);
+        // The session controls are the authority: an off-start session's process
+        // environment carries zeros while its controls may already say otherwise.
+        const current = await readSessionEnvironment($);
         await setRouting($, options, isRoutingEnabled(current), false);
       }
     } finally {
@@ -1372,7 +1374,12 @@ export function register(on: On, options: PluginOptions): void {
     const command = parseSmartRouterCommand(e.args);
     if (auto) return { text: 'Choose Auto in /model to enable Smart Routing, or choose a model to turn it off. Use /model auto to customize the main agent model.' };
     if (!command) return {text: 'Usage: /smart-router on|off|logs'};
-    if (!launchedEnabled) return {text: 'Smart Router was not enabled for this session.'};
+    // A session that started with routing off can still turn routing on.
+    if (!launchedEnabled && command.action !== 'on') {
+      return {text: command.action === 'logs'
+        ? 'Smart Router logs are available while routing is on.'
+        : 'Smart Router is already off for this session.'};
+    }
     if (command.action === 'off') {
       feedback.readRoutingEnabled = async () => isRoutingEnabled(await readEnvironment($));
       feedback.disableRouting = async (sessionControlArgs) => {

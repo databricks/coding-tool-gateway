@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 
 from ucode import cli
 from ucode.constants import SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
+from ucode.smart_routing import feedback, route_validation, session_env, session_log
 from ucode.smart_routing.codex_feedback import (
     TOOL_NAME,
     TOOL_SPEC,
