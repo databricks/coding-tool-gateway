@@ -2,6 +2,7 @@
 
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 import pytest
 from utils.constants import COPILOT_HEADLESS_FLAGS
@@ -32,6 +33,17 @@ def _recording_proxy() -> ThreadingHTTPServer:
     return server
 
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _host(request: str) -> str:
+    """The host a proxied request was for: `CONNECT host:port` or `GET http://host/...`."""
+    method, _, target = request.partition(" ")
+    if method == "CONNECT":
+        return target.rsplit(":", 1)[0].strip("[]")
+    return urlsplit(target).hostname or ""
+
+
 def _assert_token_not_in_ug_or_copilot_files(session, token: str) -> None:
     encoded = token.encode()
     for folder in (".ucode", ".copilot"):
@@ -47,9 +59,10 @@ def test_ug_copilot_seat_relay_headless_task(
     `ug copilot` with a plain HTTP proxy named in the environment and no loopback exception.
 
     Expected: Copilot, signed in to GitHub through GH_TOKEN, completes the file task through the
-    relay; the proxy receives nothing, because the launch environment exempts loopback from it;
-    neither the Databricks bearer nor the GitHub token lands in ug's or Copilot's files, and the session
-    registry is gone afterwards.
+    relay; nothing bound for ug's loopback relay reaches the proxy, because the launch environment
+    exempts loopback from it (Copilot's own calls to GitHub may use it, as behind any proxy);
+    neither the Databricks bearer nor the GitHub token lands in ug's or Copilot's files, and the
+    session registry is gone afterwards.
     """
     session = live_session
     proxy = _recording_proxy()
@@ -79,7 +92,8 @@ def test_ug_copilot_seat_relay_headless_task(
 
     task.assert_headless_answer("copilot", result)
     session.record("seat-relay-proxy-requests.json", list(_Recorder.requests))
-    assert _Recorder.requests == [], _Recorder.requests
+    proxied_loopback = [r for r in _Recorder.requests if _host(r) in _LOOPBACK_HOSTS]
+    assert proxied_loopback == [], _Recorder.requests
     assert_no_bearer_on_disk(session)
     _assert_token_not_in_ug_or_copilot_files(session, copilot_seat_github_token)
     assert_no_session_registry_left(session)

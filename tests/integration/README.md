@@ -3020,8 +3020,8 @@ lane. They need `main.ucode.ci_e2e_copilot_seat_relay_mps`, a Model Provider Ser
 Copilot seats and must exist on the e2e workspace (override it with `--copilot-seat-provider`), and
 a GitHub token for an account with a Copilot seat (`COPILOT_SEAT_GITHUB_TOKEN`, a repository secret
 that the runner passes to Copilot CLI as `GH_TOKEN`). `test_ug_copilot_seat_relay.py` completes a
-headless task through the relay with a plain HTTP proxy named in the environment and shows the proxy
-receives nothing, and that neither the Databricks bearer nor the GitHub token lands in ug's or
+headless task through the relay with a plain HTTP proxy named in the environment and shows nothing
+bound for ug's loopback relay reaches the proxy, and that neither the Databricks bearer nor the GitHub token lands in ug's or
 Copilot's files. `test_ug_copilot_vscode_seat_relay.py` configures a stand-in VS Code install and,
 on Linux, starts ug's runtime wrapper the way VS Code would, checking the bundled runtime's
 environment; the real `code.cmd` and `ug.exe` chain on Windows remains a manual check.

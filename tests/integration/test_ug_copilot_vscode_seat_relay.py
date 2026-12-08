@@ -44,6 +44,15 @@ def _runtime_path(app: Path) -> Path:
     )
 
 
+def _write_product(app: Path) -> None:
+    """Mark ``app`` as a desktop VS Code app folder, since configure skips any other `code`."""
+    app.mkdir(parents=True, exist_ok=True)
+    (app / "product.json").write_text(
+        json.dumps({"nameShort": "Code", "nameLong": "Visual Studio Code", "version": "1.147.0"}),
+        encoding="utf-8",
+    )
+
+
 def _install_fake_vscode(root: Path) -> tuple[Path, Path]:
     """A VS Code install with a stand-in `code` and a bundled runtime where ug looks for them.
     Returns the bin directory and the runtime."""
@@ -62,6 +71,7 @@ def _install_fake_vscode(root: Path) -> tuple[Path, Path]:
             f'@"{sys.executable}" "{code_script}" %*\r\n',
             encoding="utf-8",
         )
+        _write_product(root / WINDOWS_VERSION_FOLDER / "resources" / "app")
         runtime = _runtime_path(root / WINDOWS_VERSION_FOLDER / "resources" / "app")
         runtime.parent.mkdir(parents=True)
         runtime.write_bytes(b"")
@@ -71,6 +81,7 @@ def _install_fake_vscode(root: Path) -> tuple[Path, Path]:
         f"#!/bin/sh\nexec '{sys.executable}' '{code_script}' \"$@\"\n", encoding="utf-8"
     )
     code.chmod(0o755)
+    _write_product(root / "resources" / "app")
     runtime = _runtime_path(root / "resources" / "app")
     runtime.parent.mkdir(parents=True)
     runtime.write_text(
