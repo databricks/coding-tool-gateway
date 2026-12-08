@@ -225,7 +225,9 @@ Check the tables for the `ug` version that your fleet runs.
 | `model_catalog_json` | Reserved |  | No |  | Use `models.sources`. Unity Gateway names its model catalog in managed_config.toml. |
 | `models.new_thread` | Reserved |  | No |  | The default model comes from `default_models.default_model`. |
 | `config_server` | Reserved |  | No |  | It would let another server outrank Unity Gateway's requirements. |
-| `otel.trace_exporter` | Reserved while a feature is on | `tracing` | Yes |  | It would replace the exporter `ug codex` points at its tracing proxy. |
+| `otel.trace_exporter` | Reserved while a feature is on | `tracing` | Yes |  | It would replace the exporter Unity Gateway points at the gateway, through `ug codex`'s tracing proxy or `headers_helper` in requirements.toml. |
+| `otel.exporter` | Reserved while a feature is on | `tracing` | No |  | Codex would send it the Databricks credential that `otel.headers_helper` mints. |
+| `otel.metrics_exporter` | Reserved while a feature is on | `tracing` | No |  | Codex would send it the Databricks credential that `otel.headers_helper` mints. |
 | `otel.headers_helper` | Reserved while a feature is on | `tracing` | Yes |  | Codex applies this helper to every OTEL header, so your exporters would get Unity Gateway's headers. |
 | `allow_managed_hooks_only` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. |
 | `features.hooks` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. |

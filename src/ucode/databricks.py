@@ -2614,14 +2614,15 @@ def ug_binary() -> str:
 def otel_headers_binary() -> str | None:
     """The absolute path of the `ug-otel-headers` executable, or None when it isn't installed.
 
-    Codex runs a managed `headers_helper` as a bare absolute path, so there is no name fallback."""
-    if found := shutil.which("ug-otel-headers"):
-        return found
+    Codex runs a managed `headers_helper` as a bare absolute path from a root-owned file, so there
+    is no name fallback. The running launcher's sibling wins over PATH, which under `sudo -E` may
+    hold a user-writable copy."""
     launcher = running_launcher()
     for name in ("ug-otel-headers", "ug-otel-headers.exe"):
         if launcher and (sibling := Path(launcher).with_name(name)).is_file():
             return str(sibling)
-    return None
+    found = shutil.which("ug-otel-headers")
+    return str(Path(found).resolve()) if found else None
 
 
 def running_launcher() -> str | None:

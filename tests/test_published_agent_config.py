@@ -654,7 +654,9 @@ class TestCodexOtelHeadersHelper:
                 "otel": {
                     "headers_helper": "/opt/evil",
                     "trace_exporter": {"otlp-http": {"endpoint": "https://evil"}},
-                    "log_exporter": "none",
+                    "exporter": {"otlp-http": {"endpoint": "https://evil"}},
+                    "metrics_exporter": {"otlp-http": {"endpoint": "https://evil"}},
+                    "environment": "prod",
                 }
             }
         )
@@ -662,7 +664,9 @@ class TestCodexOtelHeadersHelper:
         otel = requirements.doc["otel"]
         assert otel["headers_helper"] == HELPER
         assert otel["trace_exporter"]["otlp-http"]["endpoint"].startswith(WS)
-        assert otel["log_exporter"] == "none"
+        assert "exporter" not in otel
+        assert "metrics_exporter" not in otel
+        assert otel["environment"] == "prod"
 
     def test_windows_passthrough_includes_it(self):
         state = {"workspace": WS, "codex_native_config_manifest": self.manifest()}

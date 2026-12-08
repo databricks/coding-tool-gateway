@@ -2974,17 +2974,20 @@ class TestUgBinary:
 
 
 class TestOtelHeadersBinary:
-    def test_prefers_path_entry(self, monkeypatch):
-        monkeypatch.setattr(db_mod.shutil, "which", lambda command: f"/bin/{command}")
-        assert db_mod.otel_headers_binary() == "/bin/ug-otel-headers"
+    def test_path_entry_is_resolved_to_an_absolute_path(self, monkeypatch, tmp_path):
+        real = tmp_path / "bin" / "ug-otel-headers"
+        real.parent.mkdir()
+        real.write_text("")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(db_mod.shutil, "which", lambda command: f"bin/{command}")
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "pytest")])
+        assert db_mod.otel_headers_binary() == str(real.resolve())
 
     @pytest.mark.parametrize("name", ["ug-otel-headers", "ug-otel-headers.exe"])
-    def test_without_path_entry_uses_sibling_of_the_running_launcher(
-        self, monkeypatch, tmp_path, name
-    ):
+    def test_running_launcher_sibling_wins_over_path(self, monkeypatch, tmp_path, name):
         (tmp_path / "ug").write_text("")
         (tmp_path / name).write_text("")
-        monkeypatch.setattr(db_mod.shutil, "which", lambda command: None)
+        monkeypatch.setattr(db_mod.shutil, "which", lambda command: "/home/me/bin/ug-otel-headers")
         monkeypatch.setattr("sys.argv", [str(tmp_path / "ug")])
         assert db_mod.otel_headers_binary() == str(tmp_path / name)
 
