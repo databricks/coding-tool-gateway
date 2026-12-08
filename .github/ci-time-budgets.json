@@ -657,6 +657,18 @@
         "total": 1220
       }
     },
+    "copilot-seat": {
+      "Full journeys · Copilot seat relay · Linux": {
+        "setup": 60,
+        "run": 150,
+        "total": 210
+      },
+      "Full journeys · Copilot seat relay · Windows": {
+        "setup": 120,
+        "run": 300,
+        "total": 420
+      }
+    },
     "cowork-inference-macos": {
       "Cowork desktop tasks · macOS · Anthropic MPS": {
         "setup": 785,
@@ -2019,6 +2031,62 @@
           "total": 707.0
         },
         "limited_sample": false,
+        "total_only": 0
+      },
+      "integration/copilot-seat/Full journeys · Copilot seat relay · Linux": {
+        "samples": 1,
+        "distinct_runs": 1,
+        "source_set": "C1858",
+        "run_ids": [48057186887],
+        "p50": {
+          "setup": 11.0,
+          "run": 23.0,
+          "total": 34.0
+        },
+        "p95": {
+          "setup": 11.0,
+          "run": 23.0,
+          "total": 34.0
+        },
+        "p99": {
+          "setup": 11.0,
+          "run": 23.0,
+          "total": 34.0
+        },
+        "observed_max": {
+          "setup": 11.0,
+          "run": 23.0,
+          "total": 34.0
+        },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "integration/copilot-seat/Full journeys · Copilot seat relay · Windows": {
+        "samples": 1,
+        "distinct_runs": 1,
+        "source_set": "C1858",
+        "run_ids": [48057186887],
+        "p50": {
+          "setup": 33.0,
+          "run": 51.0,
+          "total": 84.0
+        },
+        "p95": {
+          "setup": 33.0,
+          "run": 51.0,
+          "total": 84.0
+        },
+        "p99": {
+          "setup": 33.0,
+          "run": 51.0,
+          "total": 84.0
+        },
+        "observed_max": {
+          "setup": 33.0,
+          "run": 51.0,
+          "total": 84.0
+        },
+        "limited_sample": true,
         "total_only": 0
       },
       "integration/cowork-inference-macos/Cowork desktop tasks · macOS · Anthropic MPS": {
