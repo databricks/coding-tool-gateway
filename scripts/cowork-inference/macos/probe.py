@@ -39,7 +39,6 @@ DESKTOP_PROFILE = Path(
 )
 MODEL_LABEL_SUFFIXES = ("", " Extended", " Low", " Medium", " High", " Max")
 EXIT_BUSY_TIMEOUT_SECONDS = 90
-DESKTOP_SHUTDOWN_TIMEOUT_SECONDS = 60
 # A guest connection timeout can make Desktop reinstall the workspace and quit.
 VM_LOG = Path("Library/Logs/Claude-3p/cowork_vm_node.log")
 VM_RESTART_MARKER = "[VM:start] Auto-reinstalling workspace after startup failure"
@@ -639,7 +638,7 @@ def stop_probe(signum, _frame):
 def stop_app(app):
     app.terminate()
     try:
-        app.wait(timeout=DESKTOP_SHUTDOWN_TIMEOUT_SECONDS)
+        app.wait(timeout=10)
     except subprocess.TimeoutExpired:
         app.kill()
         app.wait(timeout=10)
@@ -683,6 +682,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
     routing_bootstrap = os.environ.get(ROUTING_BOOTSTRAP_ENV) == "true" and (
         (capability == "inference" and shared_app is None)
         or (capability == "file" and vm_state is not None)
+        or capability == "skill"
     )
     startup_gate_passed = False
     app = shared_app[0] if shared_app else None
@@ -801,7 +801,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                 )
             if routing_bootstrap:
                 if not report.get("responseAsserted"):
-                    raise RuntimeError("File task did not succeed before VM startup check")
+                    raise RuntimeError("Task did not succeed before VM startup check")
                 phase = "vm_startup"
                 wait_for_vm_startup(vm_log, vm_checkpoint, app, report, "startup-before-stop")
                 startup_gate_passed = True

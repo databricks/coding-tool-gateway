@@ -207,20 +207,24 @@ consolidated workflow; earlier separate routing-on/off runs do not validate this
 macOS results retain `taskPassed` when a later VM startup, session-control, or cleanup phase
 fails. `failurePhase` identifies the failed phase; each `vmStartupPhases` entry has its own
 `passed` verdict. `responseAsserted` and the process exit still require the complete journey.
-Desktop receives up to 60 seconds to exit after termination is requested;
-an unresponsive app is then killed and reaped within another 10 seconds. This bounds teardown
-without retrying a task or accepting failed VM startup. Parent-process exit alone does not
-prove descendant processes or the VM have drained.
+The Databricks routing lane also requires full current-launch VM startup after its intermediate
+skill task, before requesting shutdown. It reuses the baseline's ordered startup/shutdown
+checks, so native VM failure still fails the journey without replaying inference. Parent
+termination retains its original ten-second wait followed by bounded kill and reap.
 
 The manual `harness-latest.yml` dispatch input `cowork_experiment=true` selects only the
 isolated native lifecycle comparison, with no Slack notification. It runs three fresh-runner
 attempts per arm on `macos-15-intel`, sequentially, using the same pinned Desktop build.
-The baseline is frozen at `a6e09e6074ee0d8c28bba602fb5c69f848972355`; the candidate uses the
-dispatched revision. Existing verified CLI/runtime dependency caches must be present; missing
+The baseline is frozen at `a6e09e6074ee0d8c28bba602fb5c69f848972355`. Existing verified
+CLI/runtime dependency caches must be present; missing
 caches fail setup rather than downloading packages from a public registry. Every attempt
 retains failures and unexecuted phases, resource metadata, exact source revision, and VM
 startup timings in its artifact. Startup, routing, model-display and local-control assertions
 remain mandatory. These runs measure a lifecycle hypothesis, not a confirmed VM fix.
+The `cowork_experiment_mode=sequencing` option runs only three fresh-runner attempts of the
+skill-startup-gated candidate, with the original ten-second termination wait. Compare it with
+the frozen lifecycle baseline, reporting that the sequencing comparison is not interleaved.
+The lifecycle mode's graceful-shutdown arm stays frozen at `7d934541` for reproducibility.
 
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,

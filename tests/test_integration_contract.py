@@ -4508,12 +4508,16 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
             assert "macos-cowork-evidence/file/result.json" in step
         else:
             assert f"--capability {capability}\n" in step
+        if capability == "skill":
+            assert "id: cowork-skill" in step
+            assert "UG_COWORK_ROUTING_BOOTSTRAP:" in step
         assert "timeout-minutes: 19" in step
     for direction, capability in (("on", "routing-on"), ("off", "routing-off")):
         step = job.split(f"      - name: Assert Cowork global Smart Routing {direction}\n", 1)[
             1
         ].split("      - name: ", 1)[0]
         assert "steps.cowork-inference.outcome == 'success'" in step
+        assert "steps.cowork-skill.outcome == 'success'" in step
         assert f"contains(matrix.source.checks, '{capability}')" in step
         assert f"--capability {capability}\n" in step
         assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in step

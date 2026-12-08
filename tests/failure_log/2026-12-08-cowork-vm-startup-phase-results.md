@@ -10,8 +10,9 @@ successful task verdict. Preserve task success separately, identify the failed p
 retain strict startup and overall failures. Regression cases verify that failed startup
 cannot run session controls or become a successful journey.
 
-The lifecycle experiment compares the original ten-second teardown with a bounded
-sixty-second graceful app-termination wait. Both retain forced kill and reap for an unresponsive app.
-Waiting for the parent process does not prove VM or descendant-process shutdown.
-This is an unproven mitigation for repeated app lifetimes, not a claim to fix first-launch
-guest handshake failures. Native comparison results belong in the experiment artifacts.
+The first controlled lifecycle pair passed both arms, but both force-killed the skill app.
+Even the sixty-second wait did not let it exit. Logs show quit began before guest connection
+completed. The sequencing candidate restores the original ten-second parent wait and gates
+the intermediate skill task's VM startup before shutdown. Regression cases require startup
+before termination and preserve failed startup without replaying a task. Native comparison
+results belong in the experiment artifacts; cold-start reliability remains a separate lead.

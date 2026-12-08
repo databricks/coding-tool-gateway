@@ -773,6 +773,7 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" -c 'import json, pathlib; p = pathlib.Path("${{ runner.temp }}/macos-cowork-evidence/file/result.json"); assert p.exists() and json.loads(p.read_text()).get("responseAsserted") is True, "Cowork file check failed; see evidence"'
       - name: Assert Cowork skill execution
+        id: cowork-skill
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'skill') }}
         continue-on-error: ${{ steps.quarantine.outputs.skill == 'true' }}
         timeout-minutes: 19
@@ -780,6 +781,7 @@ jobs:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          UG_COWORK_ROUTING_BOOTSTRAP: ${{ contains(matrix.source.checks, 'routing-on') || contains(matrix.source.checks, 'routing-off') }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
@@ -787,7 +789,7 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability skill
       - name: Assert Cowork global Smart Routing on
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'routing-on') }}
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && steps.cowork-skill.outcome == 'success' && contains(matrix.source.checks, 'routing-on') }}
         continue-on-error: ${{ steps.quarantine.outputs.routing-on == 'true' }}
         timeout-minutes: 38
         env:
@@ -802,7 +804,7 @@ jobs:
           fi
           "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-on
       - name: Assert Cowork global Smart Routing off
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'routing-off') }}
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && steps.cowork-skill.outcome == 'success' && contains(matrix.source.checks, 'routing-off') }}
         continue-on-error: ${{ steps.quarantine.outputs.routing-off == 'true' }}
         timeout-minutes: 38
         env:

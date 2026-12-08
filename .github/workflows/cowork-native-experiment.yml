@@ -2,6 +2,10 @@ name: Cowork native lifecycle comparison
 
 on:
   workflow_call:
+    inputs:
+      sequencing_only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,14 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 1
-      matrix:
-        include:
-          - {arm: baseline, attempt: 1}
-          - {arm: graceful-shutdown, attempt: 1}
-          - {arm: baseline, attempt: 2}
-          - {arm: graceful-shutdown, attempt: 2}
-          - {arm: baseline, attempt: 3}
-          - {arm: graceful-shutdown, attempt: 3}
+      matrix: ${{ fromJSON(inputs.sequencing_only && '{"include":[{"arm":"skill-startup-gated","attempt":1},{"arm":"skill-startup-gated","attempt":2},{"arm":"skill-startup-gated","attempt":3}]}' || '{"include":[{"arm":"baseline","attempt":1},{"arm":"graceful-shutdown","attempt":1},{"arm":"baseline","attempt":2},{"arm":"graceful-shutdown","attempt":2},{"arm":"baseline","attempt":3},{"arm":"graceful-shutdown","attempt":3}]}') }}
     defaults:
       run:
         working-directory: harness
@@ -65,7 +62,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
-          ref: ${{ matrix.arm == 'baseline' && 'a6e09e6074ee0d8c28bba602fb5c69f848972355' || github.sha }}
+          ref: ${{ matrix.arm == 'baseline' && 'a6e09e6074ee0d8c28bba602fb5c69f848972355' || matrix.arm == 'graceful-shutdown' && '7d934541c42ad20d234b97909960bac69935447c' || github.sha }}
           path: harness
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -156,6 +153,7 @@ jobs:
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          UG_COWORK_ROUTING_BOOTSTRAP: ${{ matrix.arm == 'skill-startup-gated' }}
         run: bash ../scripts/cowork-inference/macos/experiment-phase.sh skill
       - name: Assert routing on and same-session off-on controls and logs
         timeout-minutes: 38

@@ -9,6 +9,11 @@ on:
         description: Run the isolated three-attempt Cowork lifecycle comparison
         type: boolean
         default: false
+      cowork_experiment_mode:
+        description: Lifecycle A/B or three skill-startup-gated candidate attempts
+        type: choice
+        options: [lifecycle, sequencing]
+        default: lifecycle
 
 permissions:
   contents: read
@@ -211,4 +216,6 @@ jobs:
   cowork-experiment:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.cowork_experiment }}
     uses: ./.github/workflows/cowork-native-experiment.yml
+    with:
+      sequencing_only: ${{ inputs.cowork_experiment_mode == 'sequencing' }}
     secrets: inherit
