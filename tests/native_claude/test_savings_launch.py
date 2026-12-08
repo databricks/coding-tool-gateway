@@ -20,7 +20,7 @@ from tests.endpoint_rates_transport import SYNTHETIC_BEARER, WORKSPACE, Endpoint
 from tests.native_claude.messages_api import messages_api
 from tests.native_claude.session import Session
 from tests.native_claude.test_mod import _recorded_usage
-from ucode.smart_routing import orchestrator, pricing, routing, savings
+from ucode.smart_routing import pricing, routing, savings
 from ucode.workspace import workspace_key
 
 MAIN_MODEL = "system.ai.claude-opus-4-8"
@@ -169,8 +169,6 @@ def _assert_launch_options(session):
         savings.usage_directory(session.root / ".ucode", workspace_key(WORKSPACE, WORKSPACE_ID))
     )
     assert Path(options["savings_usage_dir"]) != path.parent
-    assert options["orchestrator_version"]
-    assert options["orchestrator_version"] == orchestrator.skill_version(agent="claude")
     assert settings["env"]["ENABLE_SMART_ROUTING_SAVINGS"] == "1"
     assert settings["env"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1"
     return options

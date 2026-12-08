@@ -44,7 +44,6 @@ def _savings_options(root: Path, *, first_prompt: bool = False) -> dict:
             baseline_session_start=first_prompt,
         ),
         "savings_usage_dir": str(root / "savings-usage"),
-        "orchestrator_version": "1.2.0",
     }
 
 
@@ -237,19 +236,18 @@ def test_savings_mod_resolves_the_starting_alias(native_binary, tmp_path, alias,
     expected_models = (model, model + "[1m]") if alias.endswith("[1m]") else (model,)
     assert recorded["start_model"] in expected_models
     assert isinstance(recorded["session_id"], str) and recorded["session_id"]
-    assert recorded == {
-        "version": 2,
-        "session_id": recorded["session_id"],
-        "start_model": recorded["start_model"],
-        "main_model": None,
-        "first_main_model": None,
-        "first_prompt_seen": False,
-        "user_switched": False,
-        "incomplete_usage": False,
-        "pending_steps": 0,
-        "routed_agents": [],
-        "entries": [],
-    }
+    # Check fresh-session accounting without rejecting additive snapshot metadata.
+    assert recorded["version"] == 2
+    assert recorded["main_model"] is None
+    assert recorded["first_main_model"] is None
+    assert recorded["first_prompt_seen"] is False
+    assert recorded["user_switched"] is False
+    assert recorded["incomplete_usage"] is False
+    assert recorded["pending_steps"] == 0
+    assert recorded["routed_agents"] == []
+    assert recorded["entries"] == []
+    assert recorded["requests"] == []
+    assert recorded["request_history_complete"] is True
 
 
 @pytest.mark.parametrize("routed", [False, True])

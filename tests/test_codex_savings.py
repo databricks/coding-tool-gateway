@@ -272,6 +272,10 @@ def test_shared_pricer_compares_routed_child_with_main_and_deduplicates(events):
     display = events.display()
     assert display["thread_id"] == "root"
     assert display["savings"] == {"saved": True, "amount": "$9.90", "percent": "45%"}
+    document = json.loads(events.account._path("root").read_text())
+    summary = savings.usage_summary(document, price_cache=events.prices)
+    assert len(summary["usage"]["requests"]) == 2
+    assert sum(Decimal(row["saved"]) for row in summary["usage"]["requests"]) == Decimal("9.9")
 
 
 def test_unrouted_child_cost_is_identical_in_both_totals(events):
@@ -281,6 +285,129 @@ def test_unrouted_child_cost_is_identical_in_both_totals(events):
     events.spawn("routed", call="second")
     events.child_turn("routed")
     assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "82%"}
+
+
+def test_usage_report_prices_completed_turns_without_hiding_current_pending_work(events):
+    events.start()
+    events.response()
+    events.spawn()
+    events.child_turn()
+    events.complete()
+    events.start(turn="usage")
+    events.response(turn="usage", response="report-request")
+    assert events.display()["savings"] is None
+    before = events.account._path("root").read_bytes()
+    controls = events.controls.read_bytes()
+
+    report = events.account.usage_report("root", "usage")
+
+    assert "Actual estimated cost: $12.1000" in " ".join(report.split())
+    assert "Baseline estimated cost: $22.0000" in " ".join(report.split())
+    assert "Est. saved: $9.90 (45%)" in report
+    assert "current command excluded" in report
+    assert MAIN in report and CHEAP in report
+    assert "800,000 input" in report and "200,000 cache read" in report
+    assert events.account._path("root").read_bytes() == before
+    assert events.controls.read_bytes() == controls
+    assert events.account.usage_report("root", "other-turn") == codex_savings.USAGE_UNAVAILABLE
+    assert events.account.usage_report("child", "usage") == codex_savings.USAGE_UNAVAILABLE
+
+    events.complete(turn="usage")
+    assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+    events.start(turn="next-usage")
+    events.display()
+    assert "Actual estimated cost: $23.1000" in " ".join(
+        events.account.usage_report("root", "next-usage").split()
+    )
+
+
+@pytest.mark.parametrize(
+    "condition", ["off", "pending_child", "unobserved_child", "incomplete", "expired"]
+)
+def test_usage_report_suppresses_disabled_or_unreliable_accounting(events, condition):
+    events.spawn()
+    events.child_turn()
+    events.start(turn="usage")
+    if condition == "off":
+        events.controls.write_text(json.dumps({ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0"}))
+    elif condition == "pending_child":
+        events.start("child", "unfinished")
+    elif condition == "unobserved_child":
+        events.spawn("unobserved", call="unobserved")
+    elif condition == "incomplete":
+        events.emit("error", {"threadId": "root"})
+    else:
+        write_price_cache(events.prices, read_price_cache(events.prices), now=1)
+    events.display()
+    assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_request_history_retains_latest_completions_and_all_totals(events):
+    for index in range(202):
+        turn = f"turn-{index}"
+        events.start(turn=turn)
+        events.account.engine(
+            {
+                "method": "rawResponse/completed",
+                "params": {
+                    "threadId": "root",
+                    "turnId": turn,
+                    "responseId": turn,
+                    "usage": USAGE,
+                },
+            },
+            True,
+            at=201 - index,
+        )
+        events.complete(turn=turn)
+    events.display()
+    document = json.loads(events.account._path("root").read_text())
+    report = savings.usage_summary(document, price_cache=events.prices)
+    usage = report["usage"]
+    assert len(usage["requests"]) == 200
+    assert [row["at"] for row in usage["requests"]] == list(range(2, 202))
+    assert usage["request_history_complete"] is False
+    assert Decimal(usage["actual"]) == 202 * Decimal(11)
+    assert Decimal(usage["baseline"]) == Decimal(usage["actual"])
+    assert report["savings"] == {"saved": True, "amount": "$0.00", "percent": "0%"}
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_worker_services_usage_after_queued_native_events(events):
+    collector = codex_savings.Collector(events.controls, events.config, lambda _: None)
+    try:
+        collector.submit("tui", {"id": "worker-open", "method": "thread/start", "params": {}})
+        collector.submit(
+            "engine",
+            {
+                "id": "worker-open",
+                "result": {
+                    "model": MAIN,
+                    "thread": {"id": "worker"},
+                },
+            },
+        )
+        for method, params in (
+            ("turn/started", {"threadId": "worker", "turn": {"id": "task"}}),
+            (
+                "rawResponse/completed",
+                {"threadId": "worker", "turnId": "task", "responseId": "response", "usage": USAGE},
+            ),
+            (
+                "turn/completed",
+                {"threadId": "worker", "turn": {"id": "task", "status": "completed"}},
+            ),
+            ("turn/started", {"threadId": "worker", "turn": {"id": "usage"}}),
+        ):
+            collector.submit("engine", {"method": method, "params": params})
+        report = collector.usage_report("worker", "usage")
+        assert "Actual estimated cost: $11.0000" in " ".join(report.split())
+        assert "Est. saved: $0.00 (0%)" in report
+        assert collector.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+    finally:
+        stop_collector(collector)
+    assert collector.usage_report("worker", "usage") == codex_savings.USAGE_UNAVAILABLE
 
 
 def test_nested_child_receipt_uses_its_native_agent_identity(events):
@@ -306,6 +433,11 @@ def test_expensive_route_reports_extra_cost(tmp_path):
         events.spawn(model=MAIN)
         events.child_turn()
         assert events.display()["savings"] == {"saved": False, "amount": "$9.90", "percent": "900%"}
+        events.start(turn="usage")
+        events.account.publish()
+        report = events.account.usage_report("root", "usage")
+        assert "Est. extra cost: $9.90 (900%)" in report
+        assert "-$9.9000" in report
     finally:
         events.account.close()
 
@@ -412,7 +544,7 @@ def test_pending_and_interrupted_work_cannot_reappear_as_savings(events):
     assert events.display()["savings"] is None
 
 
-@pytest.mark.parametrize("state", ["pending", "incomplete"])
+@pytest.mark.parametrize("state", ["pending", "incomplete", "completed"])
 def test_failed_usage_save_stays_hidden_on_idle(events, monkeypatch, state):
     events.spawn()
     events.child_turn()
@@ -420,19 +552,33 @@ def test_failed_usage_save_stays_hidden_on_idle(events, monkeypatch, state):
     path = next(events.account.directory.glob("*.json"))
     before = path.read_bytes()
     events.start("child", "unsaved")
-    if state == "incomplete":
-        events.response("child", "unsaved", "unsaved", usage=None)
+    if state != "pending":
+        events.response(
+            "child", "unsaved", "unsaved", usage=None if state == "incomplete" else USAGE
+        )
         events.complete("child", "unsaved")
 
     def fail_write(*args, **kwargs):
         raise OSError("disk unavailable")
 
+    original_write = savings._write_usage
     monkeypatch.setattr(savings, "_write_usage", fail_write)
     with pytest.raises(OSError, match="disk unavailable"):
         events.account.publish()
     assert path.read_bytes() == before
     events.account.publish(save=False)
     assert json.loads(codex_savings.footer_path(events.controls).read_text())["savings"] is None
+    events.start(turn="usage")
+    assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+
+    monkeypatch.setattr(savings, "_write_usage", original_write)
+    events.account.publish(save=False)
+    report = events.account.usage_report("root", "usage")
+    if state == "completed":
+        assert "Actual estimated cost: $2.2000" in " ".join(report.split())
+        assert "Est. saved: $19.80 (90%)" in report
+    else:
+        assert report == codex_savings.USAGE_UNAVAILABLE
 
 
 def test_cold_resume_preserves_accounting_but_hides_an_unverifiable_estimate(events):
@@ -445,6 +591,7 @@ def test_cold_resume_preserves_accounting_but_hides_an_unverifiable_estimate(eve
     assert events.display()["savings"] is None
     assert json.loads(path.read_text())["entries"] == before
     events.start(turn="resumed", model=MAIN)
+    assert events.account.usage_report("root", "resumed") == codex_savings.USAGE_UNAVAILABLE
     # Cold resume cannot enable exact native response events on 0.171.0.
     events.emit(
         "thread/tokenUsage/updated",
@@ -840,6 +987,36 @@ def test_footer_write_failure_recovers_without_losing_valid_usage(events, monkey
                 == before
             )
         )
+    finally:
+        stop_collector(collector)
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_usage_report_failure_preserves_footer_and_later_reports(events, monkeypatch):
+    events.spawn()
+    events.child_turn()
+    before = events.display()["savings"]
+    assert before
+    monkeypatch.setattr(codex_savings, "Accounting", lambda *_: events.account)
+    original_report = events.account.usage_report
+
+    def failed_report(*_):
+        raise ValueError("report unavailable")
+
+    monkeypatch.setattr(events.account, "usage_report", failed_report)
+    collector = codex_savings.Collector(events.controls, events.config, lambda _: None)
+    try:
+        assert collector.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+        assert (
+            json.loads(codex_savings.footer_path(events.controls).read_text())["savings"] == before
+        )
+        monkeypatch.setattr(events.account, "usage_report", original_report)
+        collector.submit(
+            "engine",
+            {"method": "turn/started", "params": {"threadId": "root", "turn": {"id": "usage"}}},
+        )
+        report = collector.usage_report("root", "usage")
+        assert "Est. saved: $9.90 (90%)" in report
     finally:
         stop_collector(collector)
 

@@ -137,13 +137,12 @@ CLAUDE_ROUTED_AGENT_PREFIX = "ucode-route-"
 # Omnigent matches the "ug-smart-router" plugin name exactly; update Omnigent if it changes.
 CLAUDE_ROUTING_PLUGIN_NAME = "ug-smart-router"
 # Native plugin options for the savings mod, at the values Claude fills in for a launch that omits
-# them: no pricer (the estimate is off) and no orchestrator skill version to show.
+# them: no pricer (the estimate is off).
 CLAUDE_SAVINGS_OPTION_DEFAULTS: dict[str, str | int | list[str]] = {
     "savings_pricer": [],
     "savings_usage_dir": "",
     "savings_statusline_receipt": "",
     "savings_publication_ttl_ms": claude_statusline.PUBLICATION_TTL_MS,
-    "orchestrator_version": "",
 }
 CLAUDE_ROUTED_AGENT_PROMPT = (
     "Complete the delegated task exactly as requested. Follow the parent agent's instructions and "
@@ -466,7 +465,7 @@ def savings_enabled(env: Mapping[str, str] | None = None, *, agent: str = AGENT_
 def _claude_savings_launch_options(
     usage_dir: Path, *, price_cache: Path, baseline_session_start: bool
 ) -> dict[str, str | int | list[str]]:
-    """The pricer, durable session directory, and active orchestrator skill version."""
+    """The pricer and durable session directory for the opt-in usage report."""
     options = dict(CLAUDE_SAVINGS_OPTION_DEFAULTS)
     if not savings_enabled():
         return options
@@ -476,8 +475,6 @@ def _claude_savings_launch_options(
         baseline_session_start=baseline_session_start,
     )
     options["savings_usage_dir"] = str(usage_dir)
-    if orchestrator.feature_enabled(agent=AGENT_CLAUDE):
-        options["orchestrator_version"] = orchestrator.skill_version(agent=AGENT_CLAUDE) or ""
     return options
 
 
@@ -748,12 +745,6 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": CLAUDE_SAVINGS_OPTION_DEFAULTS["savings_publication_ttl_ms"],
                     "title": "Savings publication lifetime",
                     "description": "Maximum estimate age accepted by the status-line reader, in milliseconds",
-                },
-                "orchestrator_version": {
-                    "type": "string",
-                    "default": CLAUDE_SAVINGS_OPTION_DEFAULTS["orchestrator_version"],
-                    "title": "Orchestrator skill version",
-                    "description": "Smart Router Orchestrator skill version, when it is active",
                 },
             },
         },

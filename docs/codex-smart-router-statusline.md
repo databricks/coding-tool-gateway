@@ -41,6 +41,14 @@ Savings remain off in other Codex presets. Without a preset, set
 `ENABLE_SMART_ROUTING_SAVINGS=1` alongside the legacy routing flags.
 The row wraps at the terminal width and gives routing warnings priority.
 
+Use `$smart-router usage` to see actual and baseline estimated costs, savings or
+extra cost, the latest 200 response costs, and token usage by model. The report
+uses the same accepted usage and cached endpoint prices as the footer. It covers
+completed turns and excludes the current command, which starts its own Codex
+turn. Other pending or incomplete work still makes the estimate unavailable.
+The command leaves routing settings unchanged. Older request rows can be omitted
+without reducing cumulative totals; the report labels missing history.
+
 The adapter prices `rawResponse/completed` usage with the shared endpoint-price cache.
 It subtracts cached input from ordinary input and does not count reasoning output twice.
 Routed children use the main model at the start of their turn as the baseline; unrouted

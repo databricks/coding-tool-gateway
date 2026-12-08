@@ -101,24 +101,31 @@ def _codex_savings_matches_selection(screen, *, model_changed):
     )
 
 
-def _claude_savings_matches_selection(screen, *, model_changed):
-    """Inspect the savings band immediately above the current native prompt, or its cost line."""
-    prompts = list(re.finditer(r"(?m)^\s*❯[^\n]*\n", screen))
-    if not prompts:
+def _claude_usage_report_is_visible(screen, *, model_changed, routed_models):
+    """Require usage and request rows consistent with the observed routing decisions."""
+    docked = [line.partition("│")[2] for line in screen.splitlines() if "│" in line]
+    if any("Actual estimated cost:" in line for line in docked):
+        # Native Claude can place a full pane beside the conversation and prompt.
+        # Only the pane may supply the report's costs and routed model names.
+        screen = "\n".join(docked)
+    if re.search(r"(?m)^\s*❯", screen):
         return False
-    prompt = prompts[-1]
-    footer = screen[prompt.end() :]
-    if not re.search(r"(?m)(?:^|·)\s*smart router ON\s*$", footer):
-        return False
-    above = screen[: prompt.start()]
-    band = re.search(
-        r"(?m)^\s*(?:💰 Est\. saved with smart routing|Smart routing cost)\s+"
-        r"<?\$[\d,]+\.\d{2}\s+(?:more\s+)?\(\d+%\)[^\n]*\n"
-        r"(?:\s*[─━]+\s*\n)?\s*\Z",
-        above,
+    patterns = (
+        r"Actual estimated cost:\s+<?\$[\d,]+\.\d{4}\b",
+        r"Baseline estimated cost:\s+<?\$[\d,]+\.\d{4}\b",
+        r"Smart Routing\s+Est\.\s+(?:saved|extra cost)\s+<?\$[\d,]+\.\d{2}\s+\(\d+%\)",
+        r"Open Claude's Usage screen",
+        r"Requests\s+\(completed responses; newest last\)",
     )
-    compact = re.search(r"(?m)(?:^|·)\s*(?:savings|extra cost):\s+<?\$[\d,]+\.\d{2}\b", footer)
-    return bool(band or compact) == model_changed
+    if not all(re.search(pattern, screen) for pattern in patterns):
+        return False
+    if not model_changed and not re.search(
+        r"Smart Routing\s+Est\.\s+saved\s+\$0\.00\s+\(0%\)", screen
+    ):
+        return False
+    history = re.split(r"Requests\s+\(completed responses; newest last\)", screen, maxsplit=1)[1]
+    history = re.split(r"Usage\s+by\s+model", history, maxsplit=1)[0]
+    return all(model.removeprefix("system.ai.") in history.split() for model in routed_models)
 
 
 @dataclass(frozen=True)
@@ -601,11 +608,11 @@ class TestCujSmartRouting(BaseCujTest):
         notices or cards while the child runs or after it completes. For every Claude preset,
         /smart-router logs shows a nonempty session decision list, including when inline
         model details are hidden.
-        After the completed child and parent turns, both agents under the Auto savings
-        preset (and Codex under the blinded savings preset) show a numeric estimate when
-        routing changed a model and omit it when every routed response used the main model.
-        Savings may be zero or negative.
-        The agent exits cleanly after closing the logs pane.
+        After the completed child and parent turns, Claude's Auto savings preset opens
+        /smart-router usage with numeric costs, savings and request history. Codex's Auto
+        and blinded savings presets show a footer estimate when routing changed a model
+        and omit it when every routed response used the main model. Savings may be zero
+        or negative. The agent exits cleanly after closing its panes.
         """
         with smart_router_preset(cuj, SMART_ROUTER_CONFIG_VERSION) as (
             session,
@@ -847,27 +854,41 @@ class TestCujSmartRouting(BaseCujTest):
                         model != baseline
                         for model in {canonical_model(expected_model), *routed_models}
                     )
-                    tui.wait_for(
-                        lambda screen: (
-                            _claude_savings_matches_selection
-                            if agent == CLAUDE
-                            else _codex_savings_matches_selection
-                        )(screen, model_changed=model_changed),
-                        f"{agent} savings UI matching the actual routed model selection",
-                        stable_for=0.5,
-                    )
+                    if agent == CLAUDE:
+                        tui.submit("/smart-router usage")
+                        tui.wait_for(
+                            lambda screen: _claude_usage_report_is_visible(
+                                screen, model_changed=model_changed, routed_models=routed_models
+                            ),
+                            "Smart Router usage matching the routed models and unchanged cost",
+                            stable_for=0.5,
+                        )
+                    else:
+                        tui.wait_for(
+                            lambda screen: _codex_savings_matches_selection(
+                                screen, model_changed=model_changed
+                            ),
+                            "Codex savings footer matching the actual routed model selection",
+                            stable_for=0.5,
+                        )
                     # Retain the native ANSI output before /exit clears the footer.
                     session.record(
                         f"{agent}-savings-ui.json",
                         {
                             "baseline_model": baseline,
                             "routed_models": sorted(routed_models),
-                            "estimate_expected": model_changed,
+                            "estimate_expected": agent == CLAUDE or model_changed,
                             "terminal": {"rows": tui.screen.lines, "columns": tui.screen.columns},
                             "transcript": "".join(tui.output),
                             "screen": tui.visible,
                         },
                     )
+                    if agent == CLAUDE:
+                        tui.send("\x1b", "close Smart Router usage")
+                        tui.wait_for(
+                            lambda screen: "Open Claude's Usage screen" not in screen,
+                            "the prompt after closing Smart Router usage",
+                        )
                 tui.exit_normally()
 
     @pytest.mark.parametrize("SMART_ROUTER_CONFIG_VERSION", SMART_ROUTER_CONFIG_VERSIONS)

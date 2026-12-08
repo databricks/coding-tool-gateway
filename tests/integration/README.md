@@ -3029,12 +3029,21 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
-The live Claude cost-line UI is not covered by this suite. It requires a native
-recording with a compatible status-line command to establish live UI behavior.
-Post-turn main-thread side requests and changed background estimates are covered
-by the existing native component fixtures, without live inference.
-
-See the [component and native coverage](../README.md#smart-routing-savings).
+This live suite does not assert the on-demand Claude `/smart-router usage` pane. A separate native
+TUI recording must establish placement, keyboard navigation and routing-off behavior
+after real routed work. See the [component and native coverage](../README.md#smart-routing-savings),
+including denied closes followed by price expiry and routing off.
+Those component cases include actual and baseline cost totals, session end, routing toggles and unplaced panes.
+Denied and unplaced panes identify a panel-opening failure rather than missing usage.
+They also verify that a pending pane close cannot delay clear or resume.
+The request log's endpoint pricing, sub-cent amounts, history limit and resume/clear
+behavior have component coverage. Its current layout still needs the separate native
+recording with live model calls. Component checks identify every request row while
+bounding the pane height.
+Untimed rows cannot crowd out new responses; malformed zero-token history rows
+mark the history incomplete without changing valid session totals.
+Native component startup checks cover resolved aliases and empty initial request history;
+they do not make live model calls.
 Codex savings accounting and footer component coverage includes
 stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
 server-request IDs, invalid startup requests, exact response usage, hosted GPT base
@@ -3049,6 +3058,16 @@ and native color recording are required for live savings evidence; the ordinary
 routing journeys alone do not establish it. See the
 [footer guide](../../docs/codex-smart-router-statusline.md#savings-estimate).
 Component collector cleanup joins the worker before fixture-owned accounting closes.
+`$smart-router usage` currently has component coverage, including the native tool
+request and response through the interposer, completed-turn pricing that excludes
+the requesting command, request-history limits and unchanged routing controls.
+A component concurrency regression holds the report pending while on/off commands
+complete, including off feedback, and checks that the later report preserves the
+updated routing state. Component checks also preserve the footer after a report-only
+failure, recover reporting after a failed save, and restore the footer after the
+usage turn completes. This does not establish live command responsiveness.
+It still needs a native Codex skill invocation after a live routed task; the existing
+routing journeys do not establish this report's end-to-end behavior.
 Footer polling tolerates transient Windows read-sharing errors within the existing four-second
 deadline; persistent permissions and invalid JSON remain failures. Thread/value checks share one snapshot.
 The selected-credential catalog component case controls its clock; the separate
@@ -3056,15 +3075,18 @@ deadline case still verifies lookup suppression after the shared budget expires.
 
 CUJ4 runs the complete correlated parent/child file-task journey with
 `subagent_auto_savings_v0` for Claude and Codex, and uses that preset for both Auto
-picker journeys. After the child and parent complete, the delegation journey requires
-numeric dollars and percentages in Claude's native savings band (or dollars in its
-compact cost line) and Codex's footer when routing changed a model. If routing kept
-the main model, the native product hides the estimate and the journey requires absence.
-Router selection cannot guarantee a different model, so an unchanged-model run does
-not establish numeric savings display. Offline negative controls reject quoted prose,
-stale rows, malformed amounts and routing OFF. The journey retains native ANSI output,
-screens and model evidence before exit. Live CI remains required; these assertions do
-not establish a fixed-dollar or billing-reconciliation result.
+picker journeys. After the child and parent complete, the Claude journey opens
+`/smart-router usage` and requires numeric actual/baseline costs, savings, request
+history and the native Usage button, then closes the pane. Request rows must name
+the routed models, and the report must show zero savings when routing keeps the main model.
+The check accepts a pane beside the conversation and reads its contents independently
+so transcript model names cannot satisfy the request-history checks.
+Codex still requires a footer estimate only when routing changed a model.
+Offline negative controls reject the old Claude
+banner, quoted panes at a prompt, missing routed models, false savings for unchanged
+models, incomplete reports and malformed amounts. The journey retains native ANSI
+output, screens and model evidence before exit. Live CI
+remains required; these assertions do not establish a billing-reconciliation result.
 
 ## CUJ2 request matching
 

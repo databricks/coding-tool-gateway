@@ -553,6 +553,8 @@ async def _handle_tui(
             tasks.add(asyncio.create_task(read_tui()))
         try:
             savings = codex_savings.start(session_controls, log)
+            if smart_router is not None and savings is not None:
+                smart_router.usage_report = savings.usage_report
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 task.result()

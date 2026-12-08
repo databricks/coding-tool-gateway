@@ -191,8 +191,8 @@ async function openDecision($: EngineInterface, options: PluginOptions, id: stri
 }
 
 // Relative age avoids showing a wall-clock time in an unknown time zone.
-function age(at: number): string {
-  const s = Math.max(0, Math.floor(Date.now() / 1000 - at));
+export function age(at: number, now = Date.now()): string {
+  const s = Math.max(0, Math.floor(now / 1000 - at));
   if (s < 60) return 'just now';
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;

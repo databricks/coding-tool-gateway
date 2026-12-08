@@ -2927,26 +2927,56 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
-`test_claude_statusline.py` covers the green savings/yellow extra-cost segment,
-session and launch isolation, expiry, malformed data, OFF controls, and the native
-stdin/stdout command. Native mod fixtures cover the one-time introduction, reader
-acknowledgement renewal, fallback after reader loss, fresh receipts after same-session
-or cross-session resume, and suppression after failed saves or clear. During pending
-requests the compact amount is hidden while reader acknowledgements continue; the
-fallback banner retains the last completed estimate. Background steps starting before
-or after the parent finishes refresh the cost line without another prompt, including
-successive steps and main-thread side requests after the turn ends. The changed
-amount is checked after those background completions. OFF/ON requires a new
-introduction and reader acknowledgement even
-when the previous receipt has not expired. Recovery from a missing estimate shows the
-full banner until a fresh reader acknowledgement permits collapse. Redraws reuse the cached reader
-state without filesystem reads. Ordinary tool-loop steps save and price once at the turn
-boundary; background completions can trigger later saves until the next main turn.
-The publisher uses the reader's expiry limit passed through native plugin options.
-A native subprocess check verifies the returned amount and brackets the real Python
-reader's receipt timestamp with Claude's own clock, covering timestamp units and clock
-compatibility. Color assertions remain in `test_claude_statusline.py`. These are component
-checks with controlled responses; the live native cost-line UI is unverified here.
+Request-log tests check per-response endpoint prices against cumulative totals, including
+sub-cent GLM costs, cache TTL splits, unrouted children and negative savings. Native
+component tests cover completion ages, precise amounts, history retention through resume,
+the 200-row limit without reducing totals, out-of-order completion timestamps, and
+fresh history after clear. Missing older
+history is labeled rather than reconstructed from totals. These are component checks,
+not a live request-log demonstration.
+Native startup checks verify resolved model aliases and an empty, complete request
+history without rejecting additive snapshot metadata.
+A full request log retains each distinct response in a bounded, scrollable pane.
+Untimed rows cannot crowd out new responses; malformed zero-token history rows
+mark the history incomplete without changing valid session totals.
+
+Native savings component tests cover the on-demand `/smart-router usage` pane, its savings and
+extra-cost colors, actual and baseline gateway cost totals, per-model costs and token
+counts, and Claude's cached context figures without token-count requests. Session elapsed
+uses the native start time across resume and clear; missing, invalid or future start times
+are omitted. Missing, invalid or denied native context leaves savings available. The pane
+shows both cost totals only while the estimate is reliable. Its labeled U button opens
+Claude's built-in Usage screen even if closing the pane is denied. Direct `/usage`
+keeps its original arguments and response when savings are available.
+`test_smart_routing_savings.py` checks that grouped model costs sum to the same
+actual total used for savings, including an unrouted child's unchanged baseline.
+Disabled, unreadable, incomplete, expired and pending data produce an unavailable
+message that points to `/usage`; denied or unplaced panes identify a panel-opening failure.
+The new command leaves routing controls unchanged and works in Auto mode. Clear closes the pane and
+cannot show the previous session's total. Opening the command does not save or reprice
+usage; missing or malformed breakdowns cannot display a savings report. Native placement and
+keyboard navigation need separate TUI validation.
+Routing-off launches retain native Usage even when the savings flag is on. Native
+and file-based off toggles close an open pane, including after prices expire, and
+suppress its routing content even if closing is denied. Re-enabling routing restores
+the pane on the next `/smart-router usage` when its estimate remains valid.
+If closing is denied while opening native Usage, the pane keeps watching for routing
+off after its estimate expires, even with the prompt hidden.
+Denied-close cases cover native Usage navigation, unavailable and unplaced panes,
+session end and routing toggles with an expired estimate and hidden prompt.
+Clear and resume also complete while an optional pane close remains pending.
+Launch options are checked against the native declared defaults.
+
+Fixtures assert that savings amounts appear only in the requested Usage pane:
+accepted estimates and legacy reader acknowledgements cannot show an amount above
+the prompt, and routing confirmations and warnings remain visible. The shared web
+publication keeps its expiry, session/activation identity, pending state and completed
+background updates, with `compact:false` to suppress older terminal readers. Off/on,
+resume, failed saves and clear still isolate the accounting. Ordinary tool-loop steps
+save and price once at the turn boundary; background completions can trigger later
+saves until the next main turn. Existing `test_claude_statusline.py` tests retain
+compatibility coverage for older launchers. These component
+checks use controlled responses and do not establish a live UI pass.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
@@ -2972,17 +3002,36 @@ during rendering. These checks use controlled native events; they do not establi
 live Codex savings or Windows rendering coverage.
 Collector tests join their background worker before fixture teardown releases the shared locks.
 
+`$smart-router usage` has component coverage through the native `ug_smart_router`
+tool, including an Auto session with real model identities behind its display alias.
+It reports completed turns while excluding only the requesting root turn, keeps
+the footer suppressed during that turn, and leaves routing controls unchanged.
+Tests cover exact cached pricing, per-response costs, bounded history with retained
+totals, extra cost, wrong-root rejection, and disabled, pending, incomplete,
+expired and cold-resumed accounting. The report path makes no model or price-refresh
+calls. A concurrency regression checks that on/off commands, including the required
+off feedback, complete while a usage report is held pending, and that the report
+does not undo the changed routing state. Collector tests cover report-only failures
+without footer loss and successful reports after recovery. Failed saves suppress
+otherwise-valid completed usage until persistence recovers; the interposer case
+also completes the usage turn and checks that the footer returns. Root-only history
+and worker cases run once because they do not exercise collaboration protocols.
+A native Codex skill invocation with live model calls remains unverified.
+
 CUJ4 runs the complete correlated parent/child file-task journey with
 `subagent_auto_savings_v0` for Claude and Codex, and uses that preset for both Auto
-picker journeys. After the child and parent complete, the delegation journey requires
-numeric dollars and percentages in Claude's native savings band (or dollars in its
-compact cost line) and Codex's footer when routing changed a model. If routing kept
-the main model, the native product hides the estimate and the journey requires absence.
-Router selection cannot guarantee a different model, so an unchanged-model run does
-not establish numeric savings display. Offline negative controls reject quoted prose,
-stale rows, malformed amounts and routing OFF. The journey retains native ANSI output,
-screens and model evidence before exit. Live CI remains required; these assertions do
-not establish a fixed-dollar or billing-reconciliation result.
+picker journeys. After the child and parent complete, the Claude journey opens
+`/smart-router usage` and requires numeric actual/baseline costs, savings, request
+history and the native Usage button, then closes the pane. Request rows must name
+the routed models, and the report must show zero savings when routing keeps the main model.
+The check accepts a pane beside the conversation and reads its contents independently
+so transcript model names cannot satisfy the request-history checks.
+Codex still requires a footer estimate only when routing changed a model.
+Offline negative controls reject the old Claude
+banner, quoted panes at a prompt, missing routed models, false savings for unchanged
+models, incomplete reports and malformed amounts. The journey retains native ANSI
+output, screens and model evidence before exit. Live CI
+remains required; these assertions do not establish a billing-reconciliation result.
 
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
