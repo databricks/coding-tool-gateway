@@ -2184,11 +2184,10 @@ class TestCodexLaunch:
         pre_tool_override = next(arg for arg in argv if arg.startswith("hooks.PreToolUse="))
         assert "route-subagent" in pre_tool_override
 
-    @pytest.mark.parametrize("tool_args", [[], ["exec", "hi"]])
     @pytest.mark.parametrize("stale_profile", [False, True])
     @pytest.mark.parametrize("version", ["0.129.0", "0.133.0"])
-    def test_launches_legacy_config_after_configure(
-        self, tmp_path, monkeypatch, capsys, tool_args, stale_profile, version
+    def test_preserves_legacy_layout_during_configuration(
+        self, tmp_path, monkeypatch, stale_profile, version
     ):
         profile_path = tmp_path / "ucode.config.toml"
         legacy_path = tmp_path / "config.toml"
@@ -2198,28 +2197,15 @@ class TestCodexLaunch:
         monkeypatch.setattr(codex, "LEGACY_CODEX_BACKUP_PATH", tmp_path / "legacy-backup.toml")
         monkeypatch.setattr(codex, "agent_version", lambda binary: version)
         monkeypatch.setattr(codex, "save_state", lambda state: None)
-        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kw: "tok")
-        monkeypatch.delenv("OAUTH_TOKEN", raising=False)
-        launches: list[list[str]] = []
-        monkeypatch.setattr(codex, "exec_or_spawn", lambda argv: launches.append(argv))
         if stale_profile:
             profile_path.write_text('model_provider = "stale-provider"\n', encoding="utf-8")
 
-        state = codex.write_tool_config({"workspace": WS, "profile": "test-workspace"})
+        codex.write_tool_config({"workspace": WS, "profile": "test-workspace"})
 
         assert profile_path.exists() is stale_profile
         config = read_toml_safe(legacy_path)
         assert config["profiles"]["ucode"]["model_provider"] == "Databricks"
         assert config["model_providers"]["Databricks"]["base_url"] == (f"{WS}/ai-gateway/codex/v1")
-
-        codex.launch(state, tool_args, options=LaunchOptions())
-
-        assert launches == [["codex", "--profile", "ucode", *tool_args]]
-        assert launches[0][:3] == codex.validate_cmd("codex")[:3]
-        warning = " ".join(capsys.readouterr().err.split())
-        assert f"Codex {version} is outdated" in warning
-        assert "Upgrade Codex to 0.134.0 or newer" in warning
-        assert "codex --version" in warning
 
     def test_requires_populated_ucode_profile(self, tmp_path, monkeypatch):
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "missing.config.toml")

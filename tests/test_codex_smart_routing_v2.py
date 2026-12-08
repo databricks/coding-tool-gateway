@@ -387,7 +387,6 @@ class TestLaunchCodex:
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", profile)
         monkeypatch.setattr(codex, "clear_model_preferences", lambda _state: False)
         monkeypatch.setattr(codex, "get_provider_service", lambda *_args: None)
-        monkeypatch.setattr(codex, "_use_legacy_layout", lambda: False)
         monkeypatch.setattr(codex, "_launch_token", lambda *_args, **_kwargs: "token")
         monkeypatch.setattr(codex, "_smart_routing_config_model", lambda _state: None)
         monkeypatch.delenv("OAUTH_TOKEN", raising=False)

@@ -2607,21 +2607,6 @@ def launch(
         token = _launch_token(state, workspace)
         if not relayed:  # Codex authenticates with its ChatGPT login, not this token.
             os.environ["OAUTH_TOKEN"] = token
-    if _use_legacy_layout():
-        print_warning_err(
-            f"Codex {agent_version(binary)} is outdated. Upgrade Codex to "
-            f"{LEGACY_LAYOUT_CODEX_VERSION_TEXT} or newer, then run `codex --version` to verify "
-            "the active installation."
-        )
-        _run_codex(
-            state,
-            [binary, "--profile", CODEX_PROFILE_NAME],
-            tool_args,
-            otel_tracing=otel_tracing,
-            workspace=workspace,
-            relay=None,
-        )
-        return
     # Layer ucode's named profile as ordinary config overrides. Unlike
     # `--profile`, `--config` is accepted by runtime, utility, and server
     # commands, so every invocation keeps the same Databricks settings without
