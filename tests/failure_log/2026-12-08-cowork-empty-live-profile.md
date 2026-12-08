@@ -1,5 +1,5 @@
 - date: 2026-12-08
-- test: `tests/test_cowork_routing.py::test_empty_live_profile_preserves_disabled_context_and_off`
+- test: `tests/test_cowork_routing.py::test_empty_live_profile_disables_controls_before_each_main_hook`, `tests/test_cowork_routing.py::test_empty_live_profile_status_off_and_on`
 - kind: caught regression
 - PR: #2235
 

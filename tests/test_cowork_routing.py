@@ -322,7 +322,7 @@ def test_empty_live_profile_disables_controls_before_each_main_hook(
         assert output == {}
 
 
-def test_empty_live_profile_preserves_disabled_context_and_off(configured, tmp_path, monkeypatch):
+def test_empty_live_profile_status_off_and_on(configured, tmp_path, monkeypatch):
     config_path = tmp_path / "routing.json"
     config_path.write_text(json.dumps(configured))
     profile_path = desktop.claude_desktop_directory() / f"{desktop.PROFILE_ID}.json"
@@ -366,13 +366,6 @@ def test_empty_live_profile_preserves_disabled_context_and_off(configured, tmp_p
     assert status["enabled"] is False
     assert Path(status["controls_path"]) == controls
     assert json.loads(controls.read_text())[cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "0"
-    for event in (
-        {"hook_event_name": "UserPromptSubmit", "session_id": "session", "prompt": "Fix it"},
-        {"hook_event_name": "SessionStart", "session_id": "session", "source": "compact"},
-    ):
-        context = cowork_routing.run_hook(event, config_path, WORKSPACE)["hookSpecificOutput"]
-        assert context["additionalContext"] == orchestrator.DISABLED_CONTEXT
-
     off = cowork_routing.run_hook({**control, "action": "off"}, config_path, WORKSPACE)
     assert off["enabled"] is False
     assert "no models" in off["text"]
@@ -382,14 +375,6 @@ def test_empty_live_profile_preserves_disabled_context_and_off(configured, tmp_p
     assert requested["enabled"] is False
     assert "not runnable" in requested["text"]
     assert Path(requested["controls_path"]) == controls
-
-    startup = cowork_routing.run_hook(
-        {"hook_event_name": "SessionStart", "session_id": "session"},
-        config_path,
-        WORKSPACE,
-    )
-    assert "no models" in startup["systemMessage"]
-    assert cowork_routing.run_hook(spawn(), config_path, WORKSPACE) == {}
 
 
 @pytest.mark.parametrize("tool", ["Agent", "Task"])
