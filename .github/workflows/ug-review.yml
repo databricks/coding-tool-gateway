@@ -123,32 +123,35 @@ jobs:
             core.setOutput('head', pr.head.sha);
 
       # Deterministic human-review gate input: recommendation.py refuses to
-      # auto-approve a pull request that changes a user-visible `ug` command
-      # registration. RUNNER_TEMP keeps the file out of the runner-host-shared
-      # /tmp, and the truncation flag plus a withheld patch make the gate fail
-      # closed. A collection failure is non-fatal: recommendation.py fails
-      # closed on the missing file.
+      # auto-approve a pull request that touches the command-surface file. The
+      # diff is pinned to the resolved base and head so the gate always judges
+      # the reviewed commit, not the PR's current state. RUNNER_TEMP keeps the
+      # file out of the runner-host-shared /tmp; the truncation flag makes the
+      # gate fail closed past the compare API's file cap; a collection failure
+      # is non-fatal because recommendation.py fails closed on the missing
+      # file.
       - name: Collect the pull request changed files
         if: steps.pr.outputs.head != ''
         continue-on-error: true
         env:
-          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          PR_BASE: ${{ steps.pr.outputs.base }}
+          PR_HEAD: ${{ steps.pr.outputs.head }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
         with:
           script: |
             const fs = require('fs');
-            const files = await github.paginate(github.rest.pulls.listFiles, {
+            const { data } = await github.rest.repos.compareCommitsWithBasehead({
               ...context.repo,
-              pull_number: Number(process.env.PR_NUMBER),
-              per_page: 100,
+              basehead: `${process.env.PR_BASE}...${process.env.PR_HEAD}`,
             });
-            // The API serves at most 3000 files; past that the gate must fail closed.
-            const truncated = files.length >= 3000;
+            // The compare API caps the files array; past the cap the gate must
+            // fail closed.
+            const truncated = (data.files || []).length >= 300;
             fs.writeFileSync(
               `${process.env.RUNNER_TEMP}/ug-pr-files.json`,
               JSON.stringify({
                 truncated,
-                files: files.map((file) => ({
+                files: (data.files || []).map((file) => ({
                   filename: file.filename,
                   previous_filename: file.previous_filename ?? null,
                   patch: file.patch ?? null,

@@ -427,57 +427,36 @@ def test_workflow_posts_recommendation_and_syncs_ready_to_approve_label():
 
 
 @pytest.mark.parametrize(
-    ("patch", "expected"),
+    "patch",
     [
-        ('+@app.command("frobnicate")\n', True),
-        ('-@app.command("status", rich_help_panel="Manage")\n', True),
-        ('+@app.command("mcp-proxy", hidden=True)\n', False),
-        (' @app.command("status")\n', False),
-        ('+def status_cmd() -> None:\n+    """Show status."""\n', False),
-        ('+app.add_typer(\n+    extra_app,\n+    name="extra",\n+)\n', True),
-        ('+@app.command(\n+    "launch-x",\n+    rich_help_panel="Launch",\n+)\n', True),
-        ('+@app.command(\n+    "hook-y",\n+    hidden=True,\n+)\n', False),
-        ('-@app.command(\n-    "hook-y",\n-    hidden=True,\n-)\n', False),
-        ("+@skill_app.callback(invoke_without_command=True)\n", True),
-        ('+@new_tool_app.command("x")\n', True),
+        '+@app.command("frobnicate")\n',
         # A rename inside a multi-line decorator leaves the opener as context.
-        (
-            "@@ -5717,7 +5717,7 @@\n"
-            " @app.command(\n"
-            '-    "codex",\n'
-            '+    "codex2",\n'
-            "     cls=_PromptAwareCommand,\n"
-            " )\n"
-            " def codex_cmd(\n",
-            True,
-        ),
-        # Unhiding (or hiding) via a changed hidden flag line is also caught.
-        (
-            "@@ -3214,7 +3214,6 @@\n"
-            " @app.command(\n"
-            '     "mcp-proxy",\n'
-            "-    hidden=True,\n"
-            " )\n"
-            " def mcp_proxy_cmd(\n",
-            True,
-        ),
-        # The scan stops at the registration call's balanced parentheses, so a
-        # hidden typer.Option in the function body never masks a new command.
-        (
-            '+@app.command("foo")\n'
-            "+def foo_cmd(\n"
-            "+    workspace: Annotated[\n"
-            "+        str,\n"
-            '+        typer.Option("--workspace", hidden=True),\n'
-            "+    ] = None,\n"
-            "+) -> None:\n",
-            True,
-        ),
+        "@@ -5717,7 +5717,7 @@\n"
+        " @app.command(\n"
+        '-    "codex",\n'
+        '+    "codex2",\n'
+        "     cls=_PromptAwareCommand,\n"
+        " )\n",
+        # A hunk that starts inside the decorator never shows the opener.
+        "@@ -5719,7 +5719,8 @@\n"
+        '     "codex",\n'
+        "     cls=_PromptAwareCommand,\n"
+        "+    hidden=True,\n"
+        '     context_settings={"allow_extra_args": True},\n'
+        " )\n",
+        # A hunk that ends before the decorator's closing paren.
+        "@@ -5718,6 +5718,7 @@\n"
+        '     "codex",\n'
+        "     cls=_PromptAwareCommand,\n"
+        '-    rich_help_panel="Launch",\n',
+        # A change that only touches a function body still gates the file.
+        '+def status_cmd() -> None:\n+    """Show status."""\n',
+        "   \n",
     ],
 )
-def test_cli_surface_registration_changes_are_detected(patch, expected):
+def test_any_cli_py_change_trips_the_command_surface_gate(patch):
     files = [{"filename": "src/ucode/cli.py", "patch": patch}]
-    assert recommendation.cli_surface_changes(files) is expected
+    assert recommendation.cli_surface_changes(files) is True
 
 
 def test_cli_surface_gate_fails_closed_on_a_withheld_patch():
@@ -490,7 +469,7 @@ def test_cli_surface_gate_matches_a_renamed_surface_file():
         {
             "filename": "src/ucode/cli_impl.py",
             "previous_filename": "src/ucode/cli.py",
-            "patch": '+@app.command("x")\n',
+            "patch": "+import typer\n",
         }
     ]
     assert recommendation.cli_surface_changes(files) is True
@@ -560,9 +539,13 @@ def test_workflow_collects_changed_files_for_the_command_surface_gate():
     collect = workflow.split("      - name: Collect the pull request changed files\n", 1)[1].split(
         "\n      - name:", 1
     )[0]
-    assert "steps.pr.outputs.number" in collect
-    assert "github.paginate(github.rest.pulls.listFiles" in collect
+    # The diff must be the reviewed commit's, not the PR's current state.
+    assert "steps.pr.outputs.base" in collect
+    assert "steps.pr.outputs.head" in collect
+    assert "compareCommitsWithBasehead" in collect
+    assert "listFiles" not in collect
     assert "previous_filename" in collect
+    assert "truncated" in collect
     # A shared runner-host /tmp would let another PR's run overwrite the file.
     assert "RUNNER_TEMP}/ug-pr-files.json" in collect
     # A collection failure must not skip the review; the gate fails closed on

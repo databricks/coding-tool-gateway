@@ -30,21 +30,16 @@ the review job reaches it only after the completeness check passed.
 
 Before the model call, a deterministic gate blocks auto-approval of changes to
 the user-visible `ug` command surface. The workflow collects the pull request's
-changed files (filename, previous filename, and patch) with the paginated
-list-files API into a file under `$RUNNER_TEMP`; `recommendation.py` returns
-"No recommendation" with a needs-human-review note when the diff changes any
-line inside a command registration call in `src/ucode/cli.py`
-(`@app.command(...)`, `@<name>_app.command/callback(...)`,
-`app.add_typer(...)`). The scan follows the registration call's parentheses
-across hunk lines, so a renamed command or a `hidden=True` flag added or
-removed inside a multi-line decorator is caught even when the opener line is
-unchanged context. A registration the diff adds or removes whole is exempt
-only when hidden. A listed cli.py whose patch GitHub withheld (large or binary
-diff), a truncated file list (the API serves at most 3000 files), or an
-unreadable list fails closed; a collection failure is non-fatal and the gate
-then fails closed on the missing file. Flag or help changes to an existing
-command are not caught deterministically — the rubric tells the reviewer to
-report them, and the recommendation prompt rejects on them as major findings.
+changed files from the compare API pinned to the reviewed base and head into a
+file under `$RUNNER_TEMP`; `recommendation.py` returns "No recommendation"
+with a needs-human-review note when the diff touches `src/ucode/cli.py` at
+all — every command, group, flag, and help string is registered in that one
+file, and diff-content scanning cannot see past hunk context, so the file is
+gated whole rather than parsed. A truncated file list (the compare API caps
+the files array) or an unreadable list fails closed; a collection failure is
+non-fatal and the gate then fails closed on the missing file. The rubric and
+the recommendation prompt still treat changes to a command's visible flags or
+help as major findings on top of the file gate.
 
 The job retains the existing protected runner, workspace, service principal, and
 `UG_CLI_REVIEW_BOT_SP_CLIENT_SECRET`. `auth.py` uses the same OAuth

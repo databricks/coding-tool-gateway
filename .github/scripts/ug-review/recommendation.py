@@ -11,13 +11,11 @@ the posted note says why and any stale ``ready-to-approve`` label is removed.
 The recommendation is advisory; the workflow keeps the label in sync with it.
 
 A deterministic gate runs before the model call: when the pull request's
-changed files (written by the workflow from the list-files API) change a
-user-visible ``ug`` command registration in ``src/ucode/cli.py`` — adding,
-removing, or renaming a command, or any argument of its registration call —
-the recommendation is ``none`` with a needs-human-review note. A changed file
-whose patch GitHub withheld, a truncated changed-file list, or an unreadable
-list fails closed the same way, so the command surface is never
-auto-approved.
+changed files (written by the workflow from the compare API, pinned to the
+reviewed head) touch ``src/ucode/cli.py`` — the file that defines the
+user-visible ``ug`` command surface — the recommendation is ``none`` with a
+needs-human-review note. A truncated changed-file list or an unreadable list
+fails closed the same way, so the command surface is never auto-approved.
 """
 
 from __future__ import annotations
@@ -40,19 +38,13 @@ MAX_REASON_CHARS = 300
 MAX_REASONS = 8
 
 # Every `ug` command and command group is registered in the Typer app in cli.py
-# (pyproject.toml maps `ug` to ucode.entrypoint, which dispatches there), so its
-# diff is the authoritative user-visible command surface. `\w+_app` covers every
-# Typer sub-application, present and future.
+# (pyproject.toml maps `ug` to ucode.entrypoint, which dispatches there), so any
+# change to that file can change the user-visible command surface and is gated
+# whole rather than parsed out of diff hunks.
 CLI_SURFACE_FILES = ("src/ucode/cli.py",)
-COMMAND_REGISTRATION_RE = re.compile(
-    r"^\s*@(?:app|\w+_app)\.(?:command|callback)\(|"
-    r"^\s*(?:app|\w+_app)\.(?:command|callback|add_typer)\("
-)
-HIDDEN_RE = re.compile(r"\bhidden\s*=\s*True\b")
-MAX_REGISTRATION_BLOCK_LINES = 25
 HUMAN_REVIEW_NOTE = (
-    "this pull request changes the user-visible `ug` command surface (a user-facing "
-    "command or command group was added, removed, or renamed in src/ucode/cli.py), "
+    "this pull request changes src/ucode/cli.py, the file that defines the "
+    "user-visible `ug` command surface (commands, groups, flags, and help), "
     "which needs human review before it can be auto-approved"
 )
 
@@ -126,69 +118,24 @@ def changed_files() -> list[Any]:
 
 
 def cli_surface_changes(files: list[Any]) -> bool:
-    """Return True when the diff changes a user-visible command registration.
+    """Return True when the diff touches the ``ug`` command-surface file.
 
-    Registration calls in the Typer app (``@app.command(...)``,
-    ``@<name>_app.command/callback(...)`` and ``<app>.add_typer(...)``) are the
-    command surface. The scan follows a registration call's parentheses across
-    hunk lines, so a change to any argument — a renamed command, or a
-    ``hidden=True`` flag added or removed — counts even when the opener line is
-    unchanged context. A registration the diff added or removed whole is exempt
-    only when it is hidden; hidden commands are not user-facing. A changed
-    command-surface file whose patch GitHub withheld (large or binary diff)
-    also counts as a change so the gate fails closed.
+    The gate is deliberately file-level: every command registration and nearly
+    all of the CLI's user-visible surface lives in ``src/ucode/cli.py``, and
+    diff-content scanning cannot see past hunk context — a change to a later
+    argument of a multi-line decorator, or a hunk that starts or ends inside a
+    registration call, hides it from any patch regex. Any change to that file,
+    including a rename of it, therefore needs human review; a withheld patch
+    fails closed the same way.
     """
     for entry in files:
         if not isinstance(entry, dict):
             continue
         if (
-            entry.get("filename") not in CLI_SURFACE_FILES
-            and entry.get("previous_filename") not in CLI_SURFACE_FILES
+            entry.get("filename") in CLI_SURFACE_FILES
+            or entry.get("previous_filename") in CLI_SURFACE_FILES
         ):
-            continue
-        patch = entry.get("patch")
-        if not isinstance(patch, str) or not patch.strip():
             return True
-        if _registration_diff_touched(patch):
-            return True
-    return False
-
-
-def _registration_diff_touched(patch: str) -> bool:
-    """Scan one file patch for changed lines inside a command registration call."""
-    inside = False
-    depth = 0
-    signs: set[str] = set()
-    texts: list[str] = []
-    for line in patch.splitlines():
-        if line.startswith("@@"):
-            inside, depth, signs, texts = False, 0, set(), []
-            continue
-        if line.startswith(("+++ ", "--- ", "\\")):
-            continue
-        sign = line[:1] if line[:1] in "+-" else " "
-        body = line[1:]
-        if inside:
-            signs.add(sign)
-            texts.append(body)
-            depth += body.count("(") - body.count(")")
-        else:
-            if not COMMAND_REGISTRATION_RE.match(body):
-                continue
-            inside = True
-            signs = {sign}
-            texts = [body]
-            depth = body.count("(") - body.count(")")
-        if depth > 0 and len(texts) < MAX_REGISTRATION_BLOCK_LINES:
-            continue
-        inside, depth = False, 0
-        # Only a registration the diff added or removed whole is exempt when
-        # hidden; a mixed block touches an existing registration either way.
-        changed = bool(signs - {" "})
-        whole = signs.issubset({"+", "-"})
-        if changed and not (whole and HIDDEN_RE.search("\n".join(texts))):
-            return True
-        signs, texts = set(), []
     return False
 
 
