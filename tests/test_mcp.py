@@ -4204,7 +4204,9 @@ class TestResolveManagedMcpServers:
 
 class TestReconcileManagedMcpServers:
     @staticmethod
-    def _reconcile_for_selected(monkeypatch, workspace, working, register_agents):
+    def _reconcile_for_selected(
+        monkeypatch, workspace, working, register_agents, managed_file_agents=None
+    ):
         changes = []
         monkeypatch.setattr(mcp, "load_state", lambda: {"workspace": workspace, "profile": None})
         monkeypatch.setattr(mcp, "save_state", lambda state: None)
@@ -4218,7 +4220,7 @@ class TestReconcileManagedMcpServers:
         monkeypatch.setattr(mcp, "_managed_connection_login_requirements", lambda *args: {})
         monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
         monkeypatch.setattr(mcp, "machine_wide_only", lambda: False)
-        monkeypatch.setattr(mcp, "_MANAGED_FILE_AGENTS", {})
+        monkeypatch.setattr(mcp, "_MANAGED_FILE_AGENTS", managed_file_agents or {})
         monkeypatch.setattr(
             mcp,
             "apply_mcp_server_changes",
@@ -4259,6 +4261,33 @@ class TestReconcileManagedMcpServers:
         changes = self._reconcile_for_selected(monkeypatch, workspace, [destination], {"codex"})
 
         assert changes == [([source], [{**destination, "clients": ["codex"]}])]
+
+    def test_selected_registration_keeps_an_unselected_agents_managed_file_server(
+        self, monkeypatch
+    ):
+        workspace = "https://current.example.com"
+        both = ["claude", "codex"]
+        kept = {"name": "kept", "url": f"{workspace}/kept", "clients": both}
+        new = {"name": "new", "url": f"{workspace}/new", "clients": both}
+        codex_files: list[set[str]] = []
+        monkeypatch.setattr(mcp.codex, "managed_mcp_uses_managed_file", lambda: True)
+        monkeypatch.setattr(
+            mcp.codex,
+            "read_managed_mcp_urls",
+            lambda key=None: {"kept": kept["url"]} if key == workspace else {},
+        )
+        monkeypatch.setattr(
+            mcp.codex,
+            "reconcile_managed_mcp",
+            lambda state, entries: codex_files.append(set(entries)) or True,
+        )
+
+        changes = self._reconcile_for_selected(
+            monkeypatch, workspace, [kept, new], {"claude"}, {"codex": mcp.codex}
+        )
+
+        assert codex_files == [{"kept"}]
+        assert changes == [([], [{**kept, "clients": ["claude"]}, {**new, "clients": ["claude"]}])]
 
     def test_other_agent_launch_ignores_codex_machine_conflict(self, tmp_path, monkeypatch):
         from ucode import state as state_mod

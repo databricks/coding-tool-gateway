@@ -443,9 +443,10 @@ def reconcile_managed_skills(
     (additive, no overwrite prompt) and removes the managed skills the config no longer lists.
     Removals are driven by attribution (``scope="managed"`` in the skills manifest), so a developer's
     own skills are never touched, and are skipped when the desired set can't be determined, so a
-    transient listing failure never deletes one. Bundles land in both ``.claude/skills`` and
-    ``.agents/skills``, so Claude Code and Codex both pick them up. Returns ``(written, removed)``
-    bundle names. Raises ``RuntimeError`` on an auth or discovery failure; the caller stays best-effort.
+    transient listing failure never deletes one. Without ``selected_tools``, bundles land in both
+    ``.claude/skills`` and ``.agents/skills``, so Claude Code and Codex both pick them up. Returns
+    ``(written, removed)`` bundle names. Raises ``RuntimeError`` on an auth or discovery failure; the
+    caller stays best-effort.
     """
     selector = managed.get("skills")
     selector = selector if isinstance(selector, dict) else {}
@@ -477,10 +478,11 @@ def reconcile_managed_skills(
     for ref in refs:
         present = [root for root in roots if (root / ref.bundle_name).exists()]
         owned = claimed.get(ref.fqn, set())
-        if selected_roots is None or any(
-            str(root / ref.bundle_name) not in owned for root in present
-        ):
+        has_unrecorded_copy = any(str(root / ref.bundle_name) not in owned for root in present)
+        if selected_roots is None:
             targets = () if present else tuple(roots)
+        elif has_unrecorded_copy:
+            targets = ()
         else:
             targets = tuple(root for root in selected_roots if root not in present)
         if targets:
