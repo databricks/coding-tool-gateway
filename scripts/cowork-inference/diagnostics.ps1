@@ -155,6 +155,68 @@ function Convert-CoworkUiControl {
     return $row
 }
 
+function Initialize-CoworkFolderActivation {
+    $script:CoworkCheckoutCommit = $null
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        try {
+            $git = (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+            $checkoutCommit = & $git -C $PSScriptRoot rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $checkoutCommit -notmatch '^[0-9a-f]{40}$') { throw 'Checkout revision unavailable' }
+            $script:CoworkCheckoutCommit = $checkoutCommit
+        } catch { Write-Warning "Folder activation checkout identity unavailable: $($_.Exception.GetType().FullName)" }
+    }
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and -not ('CoworkForegroundWindow' -as [type])) {
+        try {
+            # Compile before UI interaction so first-capture latency cannot settle a race.
+            Add-Type -ErrorAction Stop @'
+using System;
+using System.Runtime.InteropServices;
+public static class CoworkForegroundWindow {
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+}
+'@
+        } catch { Write-Warning "Folder activation initialization failed: $($_.Exception.GetType().FullName)" }
+    }
+}
+
+function Save-CoworkFolderActivation {
+    param([string]$OutputPath, [ValidateSet('button-before', 'button-after', 'choice-before', 'choice-after')][string]$Phase, $Control)
+    try {
+        $row = [ordered]@{
+            at = [DateTime]::UtcNow.ToString('o')
+            phase = $Phase
+            runId = $env:GITHUB_RUN_ID
+            runAttempt = $env:GITHUB_RUN_ATTEMPT
+            job = $env:GITHUB_JOB
+            commit = $script:CoworkCheckoutCommit
+            eventCommit = $env:GITHUB_SHA
+        }
+        try {
+            $foreground = [CoworkForegroundWindow]::GetForegroundWindow()
+            $foregroundProcess = [uint32]0
+            [void][CoworkForegroundWindow]::GetWindowThreadProcessId($foreground, [ref]$foregroundProcess)
+            $row.foregroundHandle = $foreground.ToInt64()
+            $row.foregroundProcess = $foregroundProcess
+        } catch { $row.foregroundReadError = $_.Exception.GetType().FullName }
+        try {
+            $current = $Control.Current
+            $row.controlProcess = $current.ProcessId
+            $row.controlType = $current.ControlType.ProgrammaticName
+            $row.enabled = $current.IsEnabled
+            $row.offscreen = $current.IsOffscreen
+            $row.focused = $current.HasKeyboardFocus
+            $row.patterns = @($Control.GetSupportedPatterns() | ForEach-Object ProgrammaticName)
+        } catch { $row.controlReadError = $_.Exception.GetType().FullName }
+        $row | ConvertTo-Json -Compress -Depth 3 | Add-Content -LiteralPath $OutputPath -Encoding utf8 -ErrorAction Stop
+    } catch {
+        # Capture must not replace the original native UI failure.
+        Write-Warning "Folder activation capture failed: $($_.Exception.GetType().FullName)"
+    }
+}
+
 function Set-CoworkFolderInput {
     param([scriptblock]$ReadEdit, [scriptblock]$WriteAndRead, [string]$Folder, [DateTime]$Deadline)
     do {
