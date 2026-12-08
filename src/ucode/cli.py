@@ -262,7 +262,7 @@ from ucode.state import (
 )
 from ucode.string_utils import is_valid_catalog_schema, is_valid_catalog_schema_name
 from ucode.telemetry import ug_version
-from ucode.ug_headers import CODING_AGENT_HEADER, parse_header_line, without_header
+from ucode.ug_headers import CODING_AGENT_HEADER, parse_header_line, ug_headers, without_header
 from ucode.ui import (
     console,
     heading,
@@ -5632,6 +5632,7 @@ def default(
             os.environ[UG_HEADERS_ENV_VAR] = merged
         else:
             os.environ.pop(UG_HEADERS_ENV_VAR, None)
+    metrics.set_launcher(ug_headers())
     if ctx.invoked_subcommand != "revert":
         set_config_scope(load_config_scope())
     ctx.call_on_close(export_mdm_os())

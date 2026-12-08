@@ -10,7 +10,7 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from functools import wraps
@@ -109,6 +109,7 @@ STRING_LABELS = frozenset(
         "phase",
         "operation",
         "error_code",
+        "launcher",
     }
 )
 BOOL_LABELS = frozenset(
@@ -629,6 +630,25 @@ def timed(
 def mark_login() -> None:
     if _runtime is not None:
         _runtime.startup_labels["interactive_login"] = True
+
+
+@_best_effort
+def set_launcher(headers: Mapping[str, str]) -> None:
+    """Label startup by who launched ug: `omni`, `isaac` or `ug` (neither).
+
+    Omnigent re-invokes `isaac`, so the Isaac header alone can't tell the two apart.
+    """
+    surfaces = next(
+        (v for k, v in headers.items() if k.casefold() == "databricks-custom-client-surfaces"), ""
+    )
+    if "isaac" not in (surface.strip().casefold() for surface in surfaces.split(",")):
+        launcher = "ug"
+    elif os.environ.get("ISAAC_LAUNCH_MODE", "").strip().casefold() == "omni":
+        launcher = "omni"
+    else:
+        launcher = "isaac"
+    if _runtime is not None:
+        _runtime.startup_labels["launcher"] = launcher
 
 
 @_best_effort

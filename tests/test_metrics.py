@@ -849,3 +849,29 @@ def test_privileged_command_marks_possible_password_wait(
         ]
         is expected
     )
+
+
+@pytest.mark.parametrize(
+    ("args", "ug_headers", "launch_mode", "launcher"),
+    [
+        (["--header", "Databricks-Custom-Client-Surfaces: a,isaac"], None, " OMNI ", "omni"),
+        (["--header", "Databricks-Custom-Client-Surfaces: isaac"], None, None, "isaac"),
+        (["--header", "Databricks-Custom-Client-Surfaces: isaac"], None, "unknown", "isaac"),
+        ([], "databricks-custom-client-surfaces: a,Isaac", "omni", "omni"),
+        ([], None, "omni", "ug"),
+        (["--header", "Databricks-Custom-Client-Surfaces: vscode"], None, "omni", "ug"),
+    ],
+)
+def test_startup_labels_who_launched_ug(
+    metrics_recorder, monkeypatch, args, ug_headers, launch_mode, launcher
+):
+    from typer.testing import CliRunner
+
+    from ucode.cli import app
+
+    monkeypatch.setenv("UG_HEADERS", ug_headers or "")
+    monkeypatch.setenv("ISAAC_LAUNCH_MODE", launch_mode or "")
+    # `--help` still runs ug's own callback, which sets the label, without launching anything.
+    result = CliRunner().invoke(app, [*args, "status", "--help"])
+    assert result.exit_code == 0, result.output
+    assert metrics_recorder.startup_labels["launcher"] == launcher
