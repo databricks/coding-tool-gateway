@@ -161,6 +161,34 @@ def test_header_mod_validation_and_merge(native_binary, tmp_path):
             assert "CLAUDE_CODE_GATEWAY_HINT_HEADERS" not in writes
 
 
+def test_header_mod_sends_the_print_entrypoint_in_the_user_agent(native_binary, tmp_path):
+    """`claude -p` reports isInteractive=false, so ug's User-Agent ends with the sdk-cli entrypoint."""
+    if sys.platform != "linux" or shutil.which("bwrap") is None:
+        pytest.skip("Managed-mod proof needs Linux bubblewrap to isolate OS-managed settings")
+    version = os.environ["UCODE_TEST_CLAUDE_VERSION"]
+    ug_agent = f"ucode/1.2.3 claude/{version} (linux ubuntu-24.04; x86_64)"
+    # The empty managed policy mounted over /etc/claude-code keeps this machine's own policy, and
+    # its credentials, out of the run; the only request goes to the fixture server.
+    managed = _enable_header_mod({}, tmp_path / "managed-mod")
+    managed["env"] = {"ANTHROPIC_CUSTOM_HEADERS": f"User-Agent: {ug_agent}"}
+    replies = [
+        {
+            "content": [{"type": "text", "text": "ok"}],
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }
+    ]
+    headers: list[dict[str, str]] = []
+    with (
+        messages_api(replies, headers=headers) as (api, requests),
+        Session(
+            native_binary, tmp_path, {}, api=api, managed_settings=managed, tools=()
+        ) as session,
+    ):
+        assert session.send("Reply with ok.")["result"] == "ok"
+    assert requests and headers
+    assert headers[0]["user-agent"] == f"{ug_agent} claude-code/{version} (external, sdk-cli)"
+
+
 def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
     from ucode.agents.claude import CLAUDE_ROUTER_MOD_NAME
 

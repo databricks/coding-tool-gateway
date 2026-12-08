@@ -1,6 +1,6 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
-import { headerLines, preserveGptCacheBoundary, register } from '../hooks/register.ts';
+import { headerLines, preserveGptCacheBoundary, register, withEntrypoint } from '../hooks/register.ts';
 
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 
@@ -511,4 +511,52 @@ test('registered HTTP fetch hook enables gateway requests by default and preserv
     expect(result.forwarded[0]).toBe(request);
     expect(result.result).toBe(response);
   }
+});
+
+const UG_AGENT = 'ucode/1.2.3 claude/2.1.290 (linux ubuntu-24.04; x86_64)';
+
+test('an interactive session appends the cli entrypoint to the ug User-Agent', async ($, on) => {
+  const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: `X-Team: eng\nUser-Agent: ${UG_AGENT}` });
+
+  await $.session.start(start);
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(
+    `X-Team: eng\nUser-Agent: ${UG_AGENT} claude-code/2.1.290 (external, cli)`,
+  );
+});
+
+test('a non-interactive session appends the sdk-cli entrypoint', async ($, on) => {
+  const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: `User-Agent: ${UG_AGENT}` });
+
+  await $.session.start({ ...start, isInteractive: false });
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(
+    `User-Agent: ${UG_AGENT} claude-code/2.1.290 (external, sdk-cli)`,
+  );
+});
+
+test('an admin User-Agent is left untouched', async ($, on) => {
+  const admin = 'User-Agent: corp-agent/1 claude/2.1.290 (linux; x86_64)';
+  const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: admin });
+
+  await $.session.start({ ...start, isInteractive: false });
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(admin);
+});
+
+test('an unknown Claude version leaves the User-Agent untouched', () => {
+  expect(withEntrypoint('User-Agent: ucode/1.2.3 claude/unknown (linux; x86_64)', true)).toBeUndefined();
+  expect(withEntrypoint('User-Agent: ucode/1.2.3 (linux; x86_64)', false)).toBeUndefined();
+  expect(withEntrypoint('X-Team: eng', true)).toBeUndefined();
+});
+
+test('unknown interactivity never defaults to interactive', async ($, on) => {
+  const header = `User-Agent: ${UG_AGENT}`;
+  const env = setup(on, { ANTHROPIC_CUSTOM_HEADERS: header });
+
+  await $.session.start({ surface: 'terminal', cwd: '/work' } as never);
+
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(header);
+  expect(withEntrypoint(header, undefined)).toBeUndefined();
+  expect(withEntrypoint(`${header} claude-code/2.1.290 (external, cli)`, false)).toBeUndefined();
 });
