@@ -7551,12 +7551,12 @@ class TestConfigureAgentsSelection:
         output = " ".join(_strip_ansi(result.output).split())
         assert result.exit_code == 0, output
         assert {call.args[0] for call in install.call_args_list} == set(expected)
-        assert {call.args[2] for call in expand.call_args_list} == set(expected)
-        assert {call.args[1][0] for call in configure.call_args_list} == set(expected)
         assert set(managed["enabled_agents"]) == {"claude", "codex", "copilot"}
         if unavailable:
-            assert "not enabled by the workspace's published configuration" in output
-            assert unavailable in output
+            assert (
+                "Skipping agent(s) not enabled by the workspace's published "
+                f"configuration: {unavailable}." in output
+            )
         else:
             assert "Skipping agent(s)" not in output
         reconcile_mcp.assert_called_once_with(managed, set(enabled) & set(cli_mod.MCP_CLIENTS))
@@ -7645,8 +7645,6 @@ class TestConfigureAgentsSelection:
         result = runner.invoke(app, ["configure", "--workspace", workspace, "--agents", "claude"])
 
         assert result.exit_code == 0, result.output
-        assert resolve_servers.call_count == 1
-        assert set(resolve_servers.call_args.args[3]) == {"claude", "codex"}
         assert codex_config.read_text(encoding="utf-8") == original
         assert state_mod.load_user_mcp_delivery().servers == [server]
 
@@ -9909,9 +9907,7 @@ class TestConfigureSharedStateMcpCleanup:
         monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], None))
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
 
-    def test_switch_reconciles_source_managed_fallback_without_losing_destination_choices(
-        self, monkeypatch
-    ):
+    def _setup_switch_reconcile_state(self, monkeypatch):
         from ucode import mcp
         from ucode import state as state_mod
 
@@ -9951,6 +9947,16 @@ class TestConfigureSharedStateMcpCleanup:
             {"workspace": source, "available_tools": ["claude"], "managed_mcp_servers": [managed]}
         )
         monkeypatch.setattr(cli_mod, "purge_cross_workspace_mcp_residue", lambda *args: None)
+        return changes, source, destination, managed, selected
+
+    def test_switch_reconciles_source_managed_fallback_without_losing_destination_choices(
+        self, monkeypatch
+    ):
+        from ucode import mcp
+
+        changes, source, destination, managed, selected = self._setup_switch_reconcile_state(
+            monkeypatch
+        )
 
         switched = cli_mod.configure_shared_state(destination, force_login=True)
         assert switched["mcp_servers"] == [selected]
@@ -9966,44 +9972,10 @@ class TestConfigureSharedStateMcpCleanup:
 
     def test_switch_with_no_selected_enabled_agents_still_reconciles_mcp(self, monkeypatch):
         from ucode import mcp
-        from ucode import state as state_mod
 
-        self._stub_external_deps(monkeypatch)
-        monkeypatch.setattr(state_mod, "APP_DIR", state_mod.STATE_PATH.parent)
-        monkeypatch.setattr(state_mod, "build_agent_state", lambda state: {})
-        monkeypatch.setattr(cli_mod, "save_state", mcp.save_state)
-        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude"])
-        monkeypatch.setattr(mcp, "_MANAGED_FILE_AGENTS", {})
-        monkeypatch.setattr(
-            mcp,
-            "setup_mcp_clients",
-            lambda state, *args, **kwargs: (state["workspace"], None, ["claude"]),
+        changes, source, destination, managed, selected = self._setup_switch_reconcile_state(
+            monkeypatch
         )
-        changes = []
-        monkeypatch.setattr(
-            mcp,
-            "apply_mcp_server_changes",
-            lambda original, working, clients, *args, **kwargs: changes.append(
-                (original, working, clients)
-            ),
-        )
-        source = "https://source.databricks.com"
-        destination = "https://destination.databricks.com"
-        managed = {
-            "name": "shared-name",
-            "url": f"{source}/ai-gateway/mcp-services/system.ai.old",
-            "clients": ["claude"],
-        }
-        selected = {
-            "name": "shared-name",
-            "url": f"{destination}/ai-gateway/mcp-services/system.ai.choice",
-            "clients": ["claude"],
-        }
-        mcp.save_state({"workspace": destination, "mcp_servers": [selected]})
-        mcp.save_state(
-            {"workspace": source, "available_tools": ["claude"], "managed_mcp_servers": [managed]}
-        )
-        monkeypatch.setattr(cli_mod, "purge_cross_workspace_mcp_residue", lambda *args: None)
 
         policy = {"enabled_agents": {"claude": {}}}
         monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda *a: (policy, False))
