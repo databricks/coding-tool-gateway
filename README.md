@@ -645,7 +645,7 @@ also supports Claude. `subagent_auto_savings_v0` adds the savings estimate for b
 Claude and Codex; `subagent_auto_savings_v0_claude_only` enables it for Claude only.
 The version derives
 `ENABLE_SMART_ROUTER_AUTO_MODE` internally; setting that flag directly does not enable Auto.
-Managed smart routing and `--enable-smart-routing` select `subagent_orch_v0_blind_subagent_model` when no known version is set; Auto and savings are off.
+Managed smart routing and `--enable-smart-routing` select `subagent_orch_savings_v0_blind_subagent_model` when no known version is set; savings are on and Auto is off.
 
 With the Auto version and managed Claude smart routing, configure keeps
 `replaceBuiltInOptions=true` on the UG-owned static catalog and serves Auto from
@@ -742,8 +742,8 @@ The generated shell hooks expect Git Bash; PowerShell-only setups are not covere
 
 `--enable-smart-routing` and a workspace config with `smart_routing.enabled` turn routing on
 through `SMART_ROUTER_CONFIG_VERSION`: they keep a known version and otherwise select
-`subagent_orch_v0_blind_subagent_model`. That routes subagents, enables Smart Router Orchestrator
-for Claude and Codex, and hides subagent model details in the main TUI. Auto and savings estimates are off. Saved Model Provider Services
+`subagent_orch_savings_v0_blind_subagent_model`. That routes subagents, enables Smart Router Orchestrator
+and savings estimates for Claude and Codex, and hides subagent model details in the main TUI. Auto is off. Saved Model Provider Services
 work with both agents, including without a workspace-managed configuration. UG discovers the
 provider's own model catalog and sends its provider header to routing and inference requests.
 Routing requests offer at most 128 models; oversized catalogs prioritize current Claude family
@@ -968,7 +968,7 @@ Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_aut
 `subagent_orch_savings_v0_blind_subagent_model` versions also activate
 the bundled `smart-router-orchestrator` skill.
 `--enable-smart-routing` and workspace smart routing
-select `subagent_orch_v0_blind_subagent_model`, which installs both skills for Claude and Codex. An explicit
+select `subagent_orch_savings_v0_blind_subagent_model`, which installs both skills for Claude and Codex. An explicit
 Claude-only version still leaves Codex unrouted. For example:
 
 ```bash
