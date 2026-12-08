@@ -1112,7 +1112,7 @@ def test_copilot_seat_ci_is_its_own_non_blocking_lane(monkeypatch):
     assert "COPILOT_SEAT_GITHUB_TOKEN: ${{ secrets.COPILOT_SEAT_GITHUB_TOKEN }}" in seat
     assert not [name for name in jobs if name != "copilot-seat" and "COPILOT_SEAT" in jobs[name]]
     assert "continue-on-error: true" in seat
-    assert "steps: *live-steps" in seat
+    assert LIVE_STEPS_USE in seat
     seat_cases = _collect_integration_cases(_ci_marker_expression(seat, "copilot"))
     assert seat_cases == {
         "test_ug_copilot_seat_relay.py::test_ug_copilot_seat_relay_headless_task",
@@ -4244,6 +4244,7 @@ def test_integration_suite_holds_exactly_its_lanes():
         "antigravity",
         "opencode",
         "copilot",
+        "copilot-seat",
         "vscode",
         "managed",
         "managed-smart",
@@ -4271,7 +4272,7 @@ def test_integration_suite_holds_exactly_its_lanes():
             assert condition.group(1) == f"${{{{ {FORK_GUARD} }}}}" or (
                 f"({FORK_GUARD})" in condition.group(1)
             ), name
-    assert _cujs_needs() == expected - {"cujs"}
+    assert _cujs_needs() == expected - {"cujs", "copilot-seat"}
 
 
 def test_promoted_lanes_start_alongside_their_required_siblings():
