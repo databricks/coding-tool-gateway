@@ -9,7 +9,32 @@ import { isRoutingEnabled } from './routing-state.ts';
 // A `/smart-router` toggle lands in the environment during its command, and this mod re-reads
 // the flags on every turn step, so the next request carries it whatever the order of the mods.
 // Only the recipe field is managed: every other request field is preserved, and a session ug did
-// not route is left untouched.
+// not route is left untouched. This mod also carries Claude's entrypoint on published configurations,
+// which enable the recipe mod without the launch-header mod.
+
+// Preserve Claude's entrypoint for gateway interaction-mode parsing.
+export function withEntrypoint(headers: string | undefined, interactive: boolean | undefined, runningVersion?: string): string | undefined {
+  if (headers === undefined || typeof interactive !== 'boolean') return undefined;
+  const lines = headers.split(/\r?\n/);
+  const index = lines.findIndex((line) => /^user-agent\s*:/i.test(line));
+  if (index < 0) return undefined;
+  const value = lines[index].slice(lines[index].indexOf(':') + 1).trim();
+  const configuredVersion = /^ucode\/\S+ claude\/(\d[A-Za-z0-9._+-]*)(?=\s|$)/.exec(value)?.[1];
+  if (!configuredVersion || /(?:^|\s)claude-(?:cli|code)\//i.test(value)) return undefined;
+  const version = runningVersion && /^\d[A-Za-z0-9._+-]*$/.test(runningVersion) ? runningVersion : configuredVersion;
+  const token = `claude-code/${version} (external, ${interactive ? 'cli' : 'sdk-cli'})`;
+  const platform = /\s+\([^()]*;[^()]*\)$/.exec(value);
+  lines[index] = platform
+    ? `User-Agent: ${value.slice(0, platform.index)} ${token}${platform[0]}`
+    : `User-Agent: ${value} ${token}`;
+  return lines.join('\n');
+}
+
+async function applyEntrypoint($: EngineInterface, interactive: boolean | undefined, version: string | undefined): Promise<void> {
+  const headers = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
+  const tagged = withEntrypoint(headers, interactive, version);
+  if (tagged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged);
+}
 
 async function routingFlags($: EngineInterface): Promise<Record<string, unknown> | null> {
   // Claude's capability scanner requires literal environment-variable names.
@@ -85,6 +110,8 @@ export function register(on: On): void {
   const children = new Map<string, Record<string, unknown>>();
   let currentMainTurn: string | undefined;
   let coworkInitialized = false;
+  let interactive: boolean | undefined;
+  let runningVersion: string | undefined;
   on('env.set', {name: 'SMART_ROUTER_NAME'}, async ($, e, next) => {
     const result = await next(e);
     // Cowork can load its module after session.start and after the policy's first turn.step.
@@ -110,12 +137,20 @@ export function register(on: On): void {
   });
 
   on('session.start', async ($, e, next) => {
+    interactive = typeof e.isInteractive === 'boolean' ? e.isInteractive : undefined;
+    try {
+      runningVersion = (await $.session.version()).version;
+    } catch {
+      runningVersion = undefined;
+    }
+    await applyEntrypoint($, interactive, runningVersion);
     await apply($);
     return next(e);
   });
   // Claude rebuilds its client per request and a settings reload resets the variable, so add the
   // recipe again before each one.
   on('turn.step', async function* ($, e, next) {
+    await applyEntrypoint($, interactive, runningVersion);
     if (!e.agentId) currentMainTurn = e.turnId;
     if (await isCowork($)) {
       coworkInitialized = true;

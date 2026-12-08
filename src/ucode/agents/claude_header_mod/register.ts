@@ -3,8 +3,7 @@ import type { EngineInterface, On } from 'claude-code';
 // Adds the launch's `UG_HEADERS` lines (`ug --header`) to `ANTHROPIC_CUSTOM_HEADERS` for this
 // process only. ug installs it as the organization's mod, the one tier allowed to change a variable
 // managed settings set. A header whose name is already present is left alone, so neither ug's nor an
-// admin's header can be replaced from a launch. It also supplies language context for routed sessions
-// and tells the gateway whether the session is interactive (see `withEntrypoint`).
+// admin's header can be replaced from a launch. It also supplies language context for routed sessions.
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
@@ -33,31 +32,11 @@ export function headerLines(base: string | undefined, extra: string | undefined)
   return merged.length === lines.length ? undefined : merged.join('\n');
 }
 
-// ug's own `User-Agent` replaces Claude's, which is the only place `cli` vs `sdk-cli` (`claude -p`)
-// appears, and ug writes it at configure time, before it knows how a session is launched. Append the
-// entrypoint in Claude's own form, from the interactivity Claude reports at session start. The token
-// is `claude-code/`, not `claude-cli/`, so the gateway keeps the `ucode claude-code` surface. Only
-// ug's own header is touched: an admin's User-Agent, an unknown Claude version or an unknown
-// interactivity leaves it as is, and the session is never assumed to be interactive.
-export function withEntrypoint(headers: string | undefined, interactive: boolean | undefined): string | undefined {
-  if (headers === undefined || typeof interactive !== 'boolean') return undefined;
-  const lines = headers.split(/\r?\n/);
-  const index = lines.findIndex((line) => /^user-agent\s*:/i.test(line));
-  if (index < 0) return undefined;
-  const value = lines[index].slice(lines[index].indexOf(':') + 1).trim();
-  const version = /^ucode\/\S+ claude\/(\d\S*)/.exec(value)?.[1];
-  if (!version || /(?:^|\s)claude-(?:cli|code)\//i.test(value)) return undefined;
-  lines[index] = `User-Agent: ${value} claude-code/${version} (external, ${interactive ? 'cli' : 'sdk-cli'})`;
-  return lines.join('\n');
-}
-
-async function apply($: EngineInterface, interactive: boolean | undefined): Promise<void> {
+async function apply($: EngineInterface): Promise<void> {
   // Claude's capability scanner requires literal environment-variable names.
   const base = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
   const merged = headerLines(base, await $.env.get('UG_HEADERS'));
-  const tagged = withEntrypoint(merged ?? base, interactive);
-  const result = tagged ?? merged;
-  if (result !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', result);
+  if (merged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', merged);
 }
 
 async function routingEnabled($: EngineInterface): Promise<boolean> {
@@ -139,7 +118,6 @@ export function preserveGptCacheBoundary(path: string, body: string): string {
 export function register(on: On): void {
   let submittedLanguage: string | undefined;
   let routingActive: boolean | undefined;
-  let interactive: boolean | undefined;
   on('http.fetch', async ($, e, next) => {
     // Engine-origin HTTP events require Claude 2.1.321+, including direct configured launches.
     if (next.origin.plugin !== 'engine' || e.init?.method?.toUpperCase() !== 'POST' ||
@@ -165,8 +143,7 @@ export function register(on: On): void {
   on('session.start', async ($, e, next) => {
     submittedLanguage = undefined;
     routingActive = await routingEnabled($);
-    interactive = typeof e.isInteractive === 'boolean' ? e.isInteractive : undefined;
-    await apply($, interactive);
+    await apply($);
     return next(e);
   });
   on('session.end', { reason: ['clear', 'resume'] }, ($, e, next) => {
@@ -197,7 +174,7 @@ export function register(on: On): void {
     const enabled = await routingEnabled($);
     if (routingActive !== undefined && enabled !== routingActive) $.ui.invalidate('prompt.context');
     routingActive = enabled;
-    await apply($, interactive);
+    await apply($);
     return yield* next(e);
   });
 }
