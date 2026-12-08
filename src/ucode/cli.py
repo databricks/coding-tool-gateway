@@ -130,6 +130,7 @@ from ucode.managed_config import (
     ManagedConfigResult,
     ManagedPolicyInstallDenied,
     ManagedPolicySpecIncompatible,
+    export_force_agent_config,
     export_mdm_os,
     get_managed_config,
     get_model_recommendation,
@@ -141,7 +142,6 @@ from ucode.managed_config import (
     mdm_os_requested,
     normalize_managed_config,
     refresh_managed_config,
-    request_force_agent_config,
     request_managed_config_target,
     request_mdm_os,
     requested_managed_config_target,
@@ -5579,8 +5579,7 @@ ForceAgentConfigOption = Annotated[
 
 def _enable_force_agent_config(ctx: typer.Context, enabled: bool) -> None:
     if enabled:
-        request_force_agent_config(True)
-        ctx.call_on_close(request_force_agent_config)
+        ctx.call_on_close(export_force_agent_config())
 
 
 _PROMPT_SUFFIX_KEY = "ucode_explicit_prompt_suffix"
@@ -7097,8 +7096,7 @@ def status_cmd(
     force_agent_config: ForceAgentConfigOption = False,
 ) -> None:
     """Show current workspace, tool configs, and live model availability."""
-    if force_agent_config:
-        request_force_agent_config(True)
+    restore = export_force_agent_config() if force_agent_config else None
     try:
         status()
     except RuntimeError as exc:
@@ -7106,8 +7104,8 @@ def status_cmd(
         print_err(str(exc))
         raise typer.Exit(1) from None
     finally:
-        if force_agent_config:
-            request_force_agent_config()
+        if restore is not None:
+            restore()
 
 
 @app.command("revert", rich_help_panel="Manage")

@@ -13567,17 +13567,20 @@ class TestForceAgentConfigCli:
     def test_claude_flag_sets_and_resets_force_agent_config(self):
         import ucode.managed_config as mc_mod
 
-        seen: list[bool] = []
+        seen: list[tuple[bool, str | None]] = []
 
         def fake_launch(*args, **kwargs):
-            seen.append(mc_mod.force_agent_config_enabled())
+            seen.append(
+                (mc_mod.force_agent_config_enabled(), os.environ.get("UG_FORCE_AGENT_CONFIG"))
+            )
 
         with patch("ucode.cli._launch_tool", side_effect=fake_launch):
             result = runner.invoke(app, ["claude", "--force-agent-config"])
 
         assert result.exit_code == 0, result.output
-        assert seen == [True]
+        assert seen == [(True, "1")]
         assert mc_mod.force_agent_config_enabled() is False
+        assert "UG_FORCE_AGENT_CONFIG" not in os.environ
 
     def test_codex_flag_sets_and_resets_force_agent_config(self):
         import ucode.managed_config as mc_mod

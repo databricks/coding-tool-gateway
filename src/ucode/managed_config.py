@@ -662,6 +662,23 @@ def force_agent_config_enabled() -> bool:
     return _requested_force_agent_config or env_bool(UG_FORCE_AGENT_CONFIG_ENV_VAR)
 
 
+def export_force_agent_config() -> Callable[[], None]:
+    """Enable opt-in config reads for this run and child processes; returns a restore for exit."""
+    previous_flag = _requested_force_agent_config
+    previous_env = os.environ.get(UG_FORCE_AGENT_CONFIG_ENV_VAR)
+    request_force_agent_config(True)
+    os.environ[UG_FORCE_AGENT_CONFIG_ENV_VAR] = "1"
+
+    def restore() -> None:
+        request_force_agent_config(previous_flag)
+        if previous_env is None:
+            os.environ.pop(UG_FORCE_AGENT_CONFIG_ENV_VAR, None)
+        else:
+            os.environ[UG_FORCE_AGENT_CONFIG_ENV_VAR] = previous_env
+
+    return restore
+
+
 def strip_overrides(config: dict) -> dict:
     """The config without ``overrides``, which are admin-only and never persisted for others."""
     if "overrides" not in config:
@@ -1555,6 +1572,13 @@ def _persisted_fallback(workspace: str, reason: str, *, refused: bool = False) -
     # An empty persisted config means the last successful read found none, so there is no admin
     # policy to fall back to — treat it the same as having no file at all.
     persisted = load_managed_state(workspace)
+    if (
+        persisted
+        and persisted.get("opt_in_only") is True
+        and not force_agent_config_enabled()
+        and _managed_policy_source(workspace) == "user"
+    ):
+        return None
     if not persisted:
         if is_unsupported_spec_reason(reason):
             print_warning(reason)

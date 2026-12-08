@@ -2675,3 +2675,17 @@ class TestForceAgentConfig:
         monkeypatch.delenv("UG_FORCE_AGENT_CONFIG")
         assert refresh_managed_config(_state()) == (None, False)
         assert fetch_count["n"] == 3
+
+    def test_user_cache_outage_does_not_resurrect_opt_in_config_when_unset(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", lambda ws, prof: "tok")
+        opt_in_raw = {**RAW_MANIFEST, "opt_in_only": True}
+
+        monkeypatch.setenv("UG_FORCE_AGENT_CONFIG", "1")
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, tok: (opt_in_raw, None))
+        assert refresh_managed_config(_state()) == (normalize_managed_config(opt_in_raw), False)
+
+        # Rollback with an outage must not fall back to the user-cached opt_in_only config.
+        monkeypatch.delenv("UG_FORCE_AGENT_CONFIG")
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, tok: (None, "HTTP 503"))
+        assert refresh_managed_config(_state()) == (None, False)
