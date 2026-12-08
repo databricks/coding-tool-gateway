@@ -508,13 +508,13 @@ def test_savings_baseline_survives_routed_replay_and_later_model_change(
         session.send("/model sonnet")
         assert session.send("Reply with done.")["result"] == "done"
         first = _recorded_usage(Path(options["savings_usage_dir"]), 1, output_tokens=5)
-        steps = [("disable" if accounting_off else None, "haiku", "second done")]
+        steps = [("off" if accounting_off else None, "haiku", "second done")]
         if accounting_off:
-            steps.append(("enable", "sonnet", "third done"))
+            steps.append(("on", "sonnet", "third done"))
         for action, model, answer in steps:
             if action:
                 toggle = subprocess.run(
-                    [sys.executable, "-m", "ucode.cli", "claude", f"--{action}-smart-routing"],
+                    [sys.executable, "-m", "ucode.cli", "smart-router-session", "claude", action],
                     env=env,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
@@ -571,9 +571,9 @@ def test_savings_tracking_obeys_cli_session_controls(native_binary, tmp_path):
         ):
             assert session.send("Reply with done.")["result"] == "done"
             _recorded_usage(Path(options["savings_usage_dir"]), 1, output_tokens=5)
-            for action in ("disable", "enable"):
+            for action in ("off", "on"):
                 result = subprocess.run(
-                    [sys.executable, "-m", "ucode.cli", "claude", f"--{action}-smart-routing"],
+                    [sys.executable, "-m", "ucode.cli", "smart-router-session", "claude", action],
                     env=env,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
@@ -582,7 +582,7 @@ def test_savings_tracking_obeys_cli_session_controls(native_binary, tmp_path):
                 )
                 assert result.returncode == 0, result.stderr
                 saved_controls = json.loads(controls.read_text())
-                if action == "disable":
+                if action == "off":
                     assert saved_controls["ENABLE_SMART_ROUTING_SAVINGS"] == "0"
                 else:
                     assert saved_controls == {}
