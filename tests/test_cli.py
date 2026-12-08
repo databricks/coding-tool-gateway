@@ -1499,6 +1499,31 @@ class TestSubcommandRouting:
         assert observed == [routed]
         assert any("one-time hook review" in note for note in notes) is routed
 
+    @pytest.mark.parametrize("tool", ["claude", "codex"])
+    @pytest.mark.parametrize(
+        ("managed_routing", "routed"),
+        [(True, True), (False, False), (None, False)],
+        ids=["managed-on", "managed-off", "no-managed-config"],
+    )
+    def test_initial_routing_state_follows_managed_smart_routing(
+        self, monkeypatch, tool, managed_routing, routed
+    ):
+        monkeypatch.setattr(
+            cli_mod.codex_agent, "agent_version", lambda *_args, **_kwargs: "0.171.0"
+        )
+        managed = None
+        if managed_routing is not None:
+            managed = {"enabled_agents": {tool: {"smart_routing_enabled": managed_routing is True}}}
+        observed = []
+        with _launch_policy_patches(managed) as calls:
+            calls["launch"].side_effect = lambda *_args, options, **_kwargs: observed.append(
+                options.launch_smart_routing
+            )
+            result = runner.invoke(app, [tool])
+
+        assert result.exit_code == 0, result.output
+        assert observed == [routed]
+
     @pytest.mark.parametrize(
         "tool,model",
         [("claude", "claude-opus-5-5"), ("codex", "gpt-6.2-astra")],
