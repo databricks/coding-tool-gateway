@@ -916,7 +916,7 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
     macos_src = SCRIPT.read_text()
     win_src = (repo_root / "scripts/uninstall/windows-uninstall.ps1").read_text()
 
-    from ucode import managed_files, mcp, skills
+    from ucode import config_io, managed_files, mcp, skills
     from ucode.agents import TOOL_SPECS
     from ucode.agents import codex as codex_agent
     from ucode.agents import cursor as cursor_agent
@@ -929,29 +929,34 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
                 return anchor + s.split(anchor, 1)[1]
         return s
 
+    def _rel_home(p: Path) -> Path:
+        for base in (config_io.APP_DIR.parent, Path.home()):
+            if p.is_relative_to(base):
+                return p.relative_to(base)
+        raise AssertionError(f"Could not make {p} relative to home")
+
     # Every agent registered in TOOL_SPECS whose config_path lives outside ~/.ucode must appear
     # in both uninstall scripts so adding a new agent harness cannot silently drift.
-    app_dir_name = ".ucode"
-    assert f"$HOME/{app_dir_name}" in macos_src
-    assert f"'{app_dir_name}'" in win_src
+    assert "$HOME/.ucode" in macos_src
+    assert "'.ucode'" in win_src
     for tool, spec in TOOL_SPECS.items():
-        rel = spec["config_path"].relative_to(Path.home())
-        if rel.parts and rel.parts[0] == app_dir_name:
+        rel = _rel_home(spec["config_path"])
+        if rel.parts and rel.parts[0] in (".ucode", config_io.APP_DIR.name):
             continue
         posix_rel = rel.as_posix()
         win_rel = posix_rel.replace("/", "\\")
         assert posix_rel in macos_src, (
-            f"Agent {tool!r} writes ~/{posix_rel} outside ~/{app_dir_name}, "
+            f"Agent {tool!r} writes ~/{posix_rel} outside ~/.ucode, "
             "which is missing from scripts/uninstall/macos-uninstall.sh"
         )
         assert win_rel in win_src, (
-            f"Agent {tool!r} writes %USERPROFILE%\\{win_rel} outside %USERPROFILE%\\{app_dir_name}, "
+            f"Agent {tool!r} writes %USERPROFILE%\\{win_rel} outside %USERPROFILE%\\.ucode, "
             "which is missing from scripts/uninstall/windows-uninstall.ps1"
         )
 
     # Every MCP-only client outside TOOL_SPECS must also be covered by both uninstall scripts.
     mcp_only_paths = {
-        "cursor": cursor_agent.CURSOR_MCP_CONFIG_PATH.relative_to(Path.home()),
+        "cursor": _rel_home(cursor_agent.CURSOR_MCP_CONFIG_PATH),
     }
     uncovered_mcp = set(mcp.MCP_CLIENTS) - set(TOOL_SPECS) - set(mcp_only_paths)
     assert not uncovered_mcp, (
