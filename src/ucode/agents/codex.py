@@ -6,7 +6,6 @@ import copy
 import hashlib
 import json
 import os
-import plistlib
 import re
 import shutil
 import signal
@@ -19,7 +18,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired, list2cmdline
-from xml.sax.saxutils import escape
 
 import tomlkit
 from tomlkit.exceptions import ParseError
@@ -967,6 +965,8 @@ def _otel_service_env() -> dict[str, str]:
 
 
 def _ensure_launch_agent(path: Path, argv: list[str]) -> None:
+    import plistlib
+
     plist = plistlib.dumps(
         {
             "Label": CODEX_OTEL_SERVICE_LABEL,
@@ -993,6 +993,8 @@ def _ensure_launch_agent(path: Path, argv: list[str]) -> None:
 
 
 def _ensure_scheduled_task(path: Path, argv: list[str]) -> None:
+    from xml.sax.saxutils import escape
+
     # A non-admin may only register a logon trigger for their own account.
     user = "\\".join(filter(None, (os.environ.get("USERDOMAIN"), os.environ.get("USERNAME"))))
     text = f"""<?xml version="1.0" encoding="UTF-16"?>

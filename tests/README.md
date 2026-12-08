@@ -1156,7 +1156,8 @@ The help formatter supports Typer's pre-0.29 and 0.29+ type-display APIs.
 Fresh-install checks in `integration/test_installation.py` require both console scripts
 to render help and report their version with the resolved dependencies.
 `test_startup_imports.py` guards the bare `--version` / `-V` fast path and deferred
-command-specific imports in fresh interpreters. Component tests cover metadata lookup,
+command-specific imports and Linux deferral of platform helpers in fresh interpreters.
+Component tests cover metadata lookup,
 version suffixes, fallback, and unchanged dispatch for other arguments; they do not
 claim a live agent launch or end-to-end startup timing. An isolated interpreter
 without site packages also proves that intact metadata can produce version output

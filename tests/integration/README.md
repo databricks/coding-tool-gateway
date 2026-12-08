@@ -5,6 +5,8 @@ loaded from the workflow revision. The integration container installs the CLI in
 because host tools do not enter containers.
 
 Component-only startup wait assertions are in [test_metrics.py](../test_metrics.py) and [test_interactive_picker.py](../test_interactive_picker.py).
+`../test_startup_imports.py` checks that Linux CLI imports defer platform helpers;
+this component check does not establish live launch timing.
 
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 

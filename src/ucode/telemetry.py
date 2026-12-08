@@ -18,7 +18,6 @@ never block a launch.
 
 from __future__ import annotations
 
-import ctypes
 import os
 import platform
 import re
@@ -129,6 +128,8 @@ def _os_version(os_name: str) -> str:
 
 
 def _macos_translated() -> bool:
+    import ctypes
+
     libc = ctypes.CDLL("libc.dylib")
     libc.sysctlbyname.argtypes = [
         ctypes.c_char_p,
@@ -149,6 +150,7 @@ def _macos_translated() -> bool:
 def _windows_native_arch() -> str | None:
     if sys.platform != "win32":
         return None
+    import ctypes
     from ctypes import wintypes
 
     kernel32 = ctypes.WinDLL("kernel32")

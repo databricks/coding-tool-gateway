@@ -109,6 +109,15 @@ def test_cli_import_defers_subcommand_specific_modules() -> None:
     assert loaded == []
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Guards Linux agent launch imports")
+def test_cli_import_defers_platform_specific_helpers() -> None:
+    _, loaded = _modules_loaded_after(
+        "import ucode.cli", ("ctypes", "plistlib", "xml.sax.saxutils")
+    )
+
+    assert loaded == []
+
+
 @pytest.mark.parametrize("reported_version", ["1.2.3", "1.2.3.post4", "1.2.3+abc123"])
 def test_metadata_reader_preserves_version_suffixes(
     tmp_path, monkeypatch, reported_version
