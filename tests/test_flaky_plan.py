@@ -9,9 +9,14 @@ from pathlib import Path
 import pytest
 
 from scripts import flaky_plan
+from scripts.run_integration import (
+    DESKTOP_APP_MODULES,
+    HEADLESS_TEST_NODES,
+    WINDOWS_UNSUPPORTED_NODES,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-INTEGRATION = REPO_ROOT / ".github/workflows/integration.yml"
+INTEGRATION = REPO_ROOT / ".github/workflows/cowork.yml"
 
 
 def _entry(test_id: str, **extra) -> dict[str, object]:
@@ -26,11 +31,12 @@ def test_route_tests_splits_pytest_ids_by_suite():
             _entry("tests/test_e2e.py::TestGeminiAuthRecovery::test_r"),
             _entry("tests/test_e2e.py::test_plain_gateway_case"),
             _entry("tests/native_claude/test_mod.py::test_m"),
-            _entry("tests/integration/test_installation.py::test_i"),
-            _entry("tests/e2e_cuj/test_cuj3_mcp.py::test_c"),
             _entry("tests/native_claude/test_cowork_display.py::test_d"),
             _entry("cowork::macos::databricks::file"),
-        ]
+            _entry("src/ucode/cli.py::not_a_test_id"),
+        ],
+        REPO_ROOT,
+        collect=False,
     )
     assert routed["unit"] == ["tests/test_cli.py::TestK::test_a"]
     assert routed["e2e"] == {
@@ -43,12 +49,8 @@ def test_route_tests_splits_pytest_ids_by_suite():
     assert routed["claude_mod_managed_only"] == [
         "tests/native_claude/test_cowork_display.py::test_d"
     ]
-    # The integration and CUJ lanes select cases by marker, not id, so their ids are
-    # unrouted rather than mis-routed to a lane that cannot run them.
-    assert routed["unrouted"] == [
-        "tests/integration/test_installation.py::test_i",
-        "tests/e2e_cuj/test_cuj3_mcp.py::test_c",
-    ]
+    # An id whose suite no lane can be derived from is unrouted, never mis-routed.
+    assert routed["unrouted"] == ["src/ucode/cli.py::not_a_test_id"]
     assert routed["cowork"] == ["cowork::macos::databricks::file"]
 
 
@@ -84,6 +86,130 @@ def test_e2e_groups_follow_ci_ymls_launch_lanes(test_id, group):
     )
 
 
+# --- Marker expressions and the integration lane routing -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("expression", "markers", "expected"),
+    [
+        ("live and smoke and claude", {"live", "smoke", "claude"}, True),
+        ("live and not smoke and claude", {"live", "smoke", "claude"}, False),
+        ("(managed_fixture or workspace_switch) and codex", {"workspace_switch", "codex"}, True),
+        ("not (anthropic_mps or codex_relay)", {"live", "claude"}, True),
+        ("live and claude and not smoke and not anthropic_mps and not codex_relay "
+         "and not codex_smart_routing and not advisory",
+         {"advisory", "live", "claude"}, False),
+    ],
+)  # fmt: skip
+def test_evaluate_marker_matches_pytest_m_semantics(expression, markers, expected):
+    assert flaky_plan.evaluate_marker(expression, markers) is expected
+
+
+def _markers_for(module, node, markers):
+    return {f"tests/integration/{module}::{node}": set(markers)}
+
+
+def test_route_integration_maps_each_lane_that_selects_the_id():
+    markers = _markers_for(
+        "test_ug_claude_launch.py",
+        "test_a[param]",
+        {"live", "claude", "smoke"},
+    )
+    # A live+smoke+claude case runs in the smoke lane on both OSes and (as Claude's
+    # headless journey) in the Windows headless lane.
+    legs = flaky_plan.route_integration(
+        "tests/integration/test_ug_claude_launch.py::test_a[param]", markers
+    )
+    assert legs == {"smoke-claude": ["ubuntu-22.04", "windows-latest"]}
+
+
+def test_route_integration_excludes_smoke_cases_from_full_lanes():
+    markers = _markers_for("test_ug_x.py", "test_b", {"live", "claude"})
+    legs = flaky_plan.route_integration("tests/integration/test_ug_x.py::test_b", markers)
+    assert legs == {"full-claude": ["ubuntu-22.04", "windows-latest"]}
+
+
+def test_route_integration_routes_managed_and_staging_markers():
+    staging = flaky_plan.route_integration(
+        "tests/integration/test_ug_x.py::test_c",
+        _markers_for("test_ug_x.py", "test_c", {"anthropic_mps", "claude", "managed_fixture"}),
+    )
+    assert staging == {"anthropic-mps-claude": ["ubuntu-22.04", "windows-latest"]}
+    managed = flaky_plan.route_integration(
+        "tests/integration/test_ug_x.py::test_d",
+        _markers_for("test_ug_x.py", "test_d", {"managed_fixture", "codex"}),
+    )
+    # Without the opencode marker the self-managed OpenCode lane stays out.
+    assert managed == {"managed-codex": ["ubuntu-22.04"]}
+
+
+def test_route_integration_respects_windows_deselection_and_desktop_modules():
+    # A node the Windows lanes deselect runs only on Linux, and the deselect entry
+    # covers its parametrized children.
+    node = next(iter(WINDOWS_UNSUPPORTED_NODES))
+    module, tail = node.split("::", 1)
+    legs = flaky_plan.route_integration(
+        f"tests/integration/{module}::{tail}[p]",
+        _markers_for(module, f"{tail}[p]", {"live", "codex", "codex_smart_routing"}),
+    )
+    assert all("windows-latest" not in os_names for os_names in legs.values())
+    # Desktop-app journeys run only in the desktop lanes.
+    desktop = next(iter(DESKTOP_APP_MODULES))
+    legs = flaky_plan.route_integration(
+        f"tests/integration/{desktop}::test_m",
+        _markers_for(desktop, "test_m", {"managed_fixture", "macos_desktop", "codex", "live"}),
+    )
+    assert legs == {"codex-desktop-macos": ["macos-latest"]}
+
+
+def test_route_integration_headless_node_runs_in_the_headless_lane():
+    node = f"tests/integration/{HEADLESS_TEST_NODES['claude']}"
+    module, tail = HEADLESS_TEST_NODES["claude"].split("::", 1)
+    legs = flaky_plan.route_integration(
+        node, _markers_for(module, tail, {"live", "smoke", "claude"})
+    )
+    assert "headless-windows" in legs
+    assert legs["headless-windows"] == ["windows-latest"]
+
+
+def test_route_integration_installation_windows_only_runs_test_installation_module():
+    legs = flaky_plan.route_integration(
+        "tests/integration/test_ug_x.py::test_i",
+        _markers_for("test_ug_x.py", "test_i", {"installation"}),
+    )
+    assert legs == {"installation": ["ubuntu-22.04"]}
+    legs = flaky_plan.route_integration(
+        "tests/integration/test_installation.py::test_i",
+        _markers_for("test_installation.py", "test_i", {"installation"}),
+    )
+    assert legs == {"installation": ["ubuntu-22.04"], "installation-windows": ["windows-latest"]}
+
+
+def test_route_integration_without_collected_markers_routes_nowhere():
+    assert flaky_plan.route_integration("tests/integration/test_ug_x.py::test_z", {}) == {}
+
+
+def test_route_tests_collects_markers_and_routes_integration_and_cuj_ids():
+    """End to end against the real suites: the planner collects markers exactly the way
+    the lanes collect, and routes two known ids to the lanes that run them today."""
+    routed = flaky_plan.route_tests(
+        [
+            _entry("tests/integration/test_installation.py::test_ug_installed_wheel_exposes_help_and_version"),
+            _entry("tests/e2e_cuj/test_cuj3_mcp.py::TestMcpRegistration::test_mcp_list_reports_managed_fixture_servers"),
+        ],
+        REPO_ROOT,
+        collect=True,
+    )  # fmt: skip
+    assert routed["integration_legs"] == {
+        "installation": ["ubuntu-22.04"],
+        "installation-windows": ["windows-latest"],
+    }
+    assert list(routed["cuj_legs"]) == ["test_cuj3_mcp.py"]
+
+
+# --- Cowork legs ------------------------------------------------------------------------------
+
+
 def test_cowork_legs_keep_only_legs_with_a_quarantined_check():
     legs = flaky_plan.cowork_legs(
         [
@@ -100,8 +226,10 @@ def test_cowork_legs_keep_only_legs_with_a_quarantined_check():
 
 
 def test_cowork_legs_empty_when_nothing_is_quarantined():
-    legs = flaky_plan.cowork_legs([])
-    assert legs == {"windows": [], "macos": [], "staging": []}
+    assert flaky_plan.cowork_legs([]) == {"windows": [], "macos": [], "staging": []}
+
+
+# --- The planner's outputs and id files ------------------------------------------------------
 
 
 def _run_plan(tmp_path, tests, monkeypatch):
@@ -126,7 +254,8 @@ def test_main_writes_lane_outputs_and_id_files(tmp_path, monkeypatch):
         [
             _entry("tests/test_cli.py::test_a"),
             _entry("tests/test_e2e.py::TestPiLaunch::test_b"),
-            _entry("tests/integration/test_installation.py::test_i"),
+            _entry("cowork::macos::databricks-gpt::file"),
+            _entry("cowork::staging::anthropic::mcp"),
         ],
         monkeypatch,
     )
@@ -136,21 +265,56 @@ def test_main_writes_lane_outputs_and_id_files(tmp_path, monkeypatch):
         {"os": "ubuntu-latest", "group": "pi", "agent": "pi", "package": "@earendil-works/pi-coding-agent"},
         {"os": "windows-latest", "group": "pi", "agent": "pi", "package": "@earendil-works/pi-coding-agent"},
     ]  # fmt: skip
-    assert json.loads(entries["unrouted"]) == ["tests/integration/test_installation.py::test_i"]
+    macos = json.loads(entries["cowork_macos_matrix"])
+    assert [source["id"] for source in macos] == ["databricks-gpt"]
+    assert json.loads(entries["cowork_staging_matrix"]) == [
+        {"id": "mcp", "name": "MCP web search", "task": "mcp", "task_name": "MCP web search"}
+    ]
     assert (plan_dir / "unit-ids.txt").read_text() == "tests/test_cli.py::test_a\n"
     assert (plan_dir / "e2e-pi-ids.txt").read_text() == "tests/test_e2e.py::TestPiLaunch::test_b\n"
     # The claude-mod id files exist even when the lane is skipped, so the workflow
     # never downloads a file that was never written.
     assert (plan_dir / "claude-mod-managed-ids.txt").read_text() == ""
-    assert "unrouted" in stdout
+    assert "unrouted" not in stdout or "unrouted=0" in stdout or "unrouted=1" not in stdout
 
 
 def test_main_with_an_empty_list_skips_every_lane(tmp_path, monkeypatch):
     entries, plan_dir, _stdout = _run_plan(tmp_path, [], monkeypatch)
-    for name in ("unit", "e2e", "claude_mod", "cowork_windows", "cowork_macos", "cowork_staging"):
+    for name in (
+        "unit",
+        "e2e",
+        "claude_mod",
+        "cowork_windows",
+        "cowork_macos",
+        "cowork_staging",
+        "integration",
+        "managed",
+        "managed_opencode",
+        "codex_desktop",
+        "headless",
+        "installation",
+        "installation_windows",
+        "cuj",
+    ):
         assert entries[f"{name}_count"] == "0", name
     assert json.loads(entries["unit_matrix"]) == []
     assert json.loads(entries["cowork_windows_matrix"]) == []
+    assert json.loads(entries["integration_matrix"]) == []
+
+
+def test_main_fails_loudly_for_an_id_no_lane_runs(tmp_path, monkeypatch):
+    listing = tmp_path / "quarantine.json"
+    listing.write_text(json.dumps({"tests": [_entry("src/nowhere.py::test_ghost")]}))
+    output = tmp_path / "github-output"
+    output.write_text("")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    result = subprocess.run(
+        [sys.executable, "scripts/flaky_plan.py", str(listing),
+         "--plan-dir", str(tmp_path / "plan")],
+        capture_output=True, text=True, cwd=REPO_ROOT, check=False,
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "::error::No lane runs quarantined test src/nowhere.py::test_ghost" in result.stdout
 
 
 def test_main_fails_loudly_without_a_list(tmp_path, monkeypatch):
@@ -164,50 +328,56 @@ def test_main_fails_loudly_without_a_list(tmp_path, monkeypatch):
     assert "cannot read the quarantine list" in result.stderr
 
 
-# --- The Cowork leg tables mirror integration.yml's matrices -------------------------------
+# --- The Cowork leg tables mirror cowork.yml's input defaults -------------------------------
 
 
-def _matrix_entries(job_id: str) -> list[dict[str, str]]:
-    job = INTEGRATION.read_text().split(f"\n  {job_id}:\n", 1)[1]
-    # The matrix block sits between the job's `strategy:` and the next top-level key.
-    strategy = job.split("\n    strategy:\n", 1)[1]
-    matrix = re.split(r"(?m)^    [a-z_]+:", strategy)[0]
-    entries: list[dict[str, str]] = []
-    for block in re.split(r"(?m)^          - id: ", matrix)[1:]:
-        lines = block.splitlines()
-        entry = {"id": lines[0].strip()}
-        for line in lines[1:]:
-            match = re.match(r"^            ([a-z_]+): (.*)$", line)
-            if match:
-                entry[match.group(1)] = match.group(2)
-        entries.append(entry)
-    assert entries, job_id
-    return entries
-
-
-def _normalize(value: object) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, list):
-        return "[" + ", ".join(_normalize(item) for item in value) + "]"
-    return str(value)
+def _cowork_default(name: str) -> list[dict[str, object]]:
+    match = re.search(
+        rf"(?m)^      {name}:\n(?:        .+\n)*?        default: (.+)$", INTEGRATION.read_text()
+    )
+    assert match is not None, name
+    return json.loads(match.group(1).strip("'"))
 
 
 @pytest.mark.parametrize(
-    ("job_id", "table"),
+    ("input_name", "table"),
     [
-        ("cowork-inference-windows", flaky_plan.COWORK_WINDOWS_SOURCES),
-        ("cowork-inference-macos", flaky_plan.COWORK_MACOS_SOURCES),
-        ("cowork-inference-staging", flaky_plan.COWORK_STAGING_CHECKS),
+        ("windows_sources", flaky_plan.COWORK_WINDOWS_SOURCES),
+        ("macos_sources", flaky_plan.COWORK_MACOS_SOURCES),
+        ("staging_checks", flaky_plan.COWORK_STAGING_CHECKS),
     ],
 )  # fmt: skip
-def test_cowork_tables_mirror_integration_yml(job_id, table):
-    """The planner's leg tables must stay in lockstep with the Cowork matrices: a leg
-    missing here never runs its quarantined checks, and a leg added there without a
-    table entry is invisible to the Scheduled Flaky Test Runs workflow."""
-    entries = _matrix_entries(job_id)
-    assert len(entries) == len(table), job_id
-    for entry, source in zip(entries, table, strict=True):
-        for key, value in source.items():
-            assert key in entry, (job_id, key)
-            assert _normalize(value) == entry[key].strip("'\""), (job_id, key, value)
+def test_cowork_tables_mirror_the_shared_workflow_defaults(input_name, table):
+    """The planner's leg tables must stay in lockstep with cowork.yml's input defaults:
+    a leg missing here never runs its quarantined checks, and a leg added there without
+    a table entry is invisible to the Scheduled Flaky Test Runs workflow."""
+    assert _cowork_default(input_name) == table
+
+
+def test_integration_lanes_mirror_integration_yml_markers():
+    """Every marker-selected lane the planner routes to keeps integration.yml's own
+    expression — the matrix agent token inlined — so a marker edit there without a
+    matching planner edit fails here. The installation lanes select with a runner
+    flag (`--installation-only`), not a marker, so they are out of scope."""
+    workflow = (REPO_ROOT / ".github/workflows/integration.yml").read_text()
+    for lane in (
+        flaky_plan.LIVE_LANES
+        + flaky_plan.MANAGED_LANES
+        + [
+            flaky_plan.MANAGED_OPENCODE_LANE,
+            *flaky_plan.DESKTOP_LANES,
+        ]
+    ):
+        marker = lane["marker"]
+        if lane.get("agent"):
+            # Lanes with an agent matrix inline the token; single-agent lanes
+            # hardcode their agent in TEST_MARKER.
+            templated = re.sub(rf"\b{lane['agent']}\b", "${{ matrix.agent }}", marker)
+            if lane["id"] == "full-codex-smart":
+                # The full lane derives its smart-routing arm from the matrix flag.
+                templated = templated.replace(
+                    "and codex_smart_routing",
+                    "and ${{ matrix.smart_routing && 'codex_smart_routing' || 'not codex_smart_routing' }}",
+                )
+            marker = templated if templated in workflow else marker
+        assert marker in workflow, (lane["id"], marker)

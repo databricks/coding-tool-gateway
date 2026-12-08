@@ -1,18 +1,21 @@
 """Plan the Scheduled Flaky Test Runs workflow from the active quarantine list.
 
 The workflow's fetch job writes quarantine.json (test ids plus each row's failing lanes);
-this script turns it into the workflow's inputs: the pytest node ids each suite lane runs
-and, for the Cowork desktop lanes, the matrix legs with at least one quarantined check.
-A Cowork leg keeps its full check set — a leg's checks share one configured Desktop
-session whose journeys depend on each other — and every assert step runs without
+this script turns it into the workflow's inputs: the pytest node ids each suite lane
+runs and, for the Cowork desktop lanes, the matrix legs with at least one quarantined
+check. A Cowork leg keeps its full check set — a leg's checks share one configured
+Desktop session whose journeys depend on each other — and every assert step runs without
 continue-on-error, so failures are real step failures.
 
-The Cowork leg tables mirror the matrices of the Cowork jobs in
-.github/workflows/integration.yml; tests/test_flaky_plan.py pins the two together.
-Suite routing follows each pytest id's path prefix, mirroring the lane that normally
-runs it (docs/flaky-test-quarantine.md). The integration and CUJ lanes select cases by
-marker, not id, so ids under tests/integration/ and tests/e2e_cuj/ are reported as
-unrouted: the automation treats a no-show as UNKNOWN rather than a pass.
+Suite routing mirrors the lane that normally runs each id (docs/flaky-test-quarantine.md):
+unit tests and the Claude mod suite on their ci.yml legs, tests/test_e2e.py launch tests
+on the agent lane their class belongs to, and Cowork checks on the leg (platform, source)
+that carries them. Integration and CUJ ids are routed by collection: the planner loads
+every node's markers through `pytest -p scripts.marker_dump --collect-only` — under the
+same ini and confcutdir the lanes collect with — and maps the id to every lane whose
+`-m` expression selects it, applying each lane's OS constraints (Windows-unsupported
+modules and nodes, desktop-app modules). Anything that maps to no lane fails the plan
+loudly: a stale or invisible row must never quietly count as a passing recovery run.
 """
 
 from __future__ import annotations
@@ -20,8 +23,20 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from run_integration import (  # noqa: E402
+    DESKTOP_APP_MODULES,
+    HEADLESS_TEST_NODES,
+    WINDOWS_UNSUPPORTED_MODULES,
+    WINDOWS_UNSUPPORTED_NODES,
+    select_marker,
+)
 
 # e2e-shards in .github/workflows/ci.yml routes tests/test_e2e.py by class; gateway is the
 # residue that needs no agent CLI.
@@ -41,8 +56,8 @@ UNIT_OS = ["ubuntu-latest", "windows-latest"]
 # claude-mod runs the native suite on two legs; test_cowork_display.py only runs managed.
 COWORK_DISPLAY_TEST = "tests/native_claude/test_cowork_display.py"
 
-# The Cowork matrices of .github/workflows/integration.yml, mirrored here so the planner
-# can emit only the legs that have a quarantined check.
+# The Cowork matrices of .github/workflows/cowork.yml, mirrored here so the planner can
+# emit only the legs that have a quarantined check.
 COWORK_WINDOWS_SOURCES = [
     {
         "id": "databricks",
@@ -108,6 +123,164 @@ COWORK_STAGING_CHECKS = [
     {"id": "mcp", "name": "MCP web search", "task": "mcp", "task_name": "MCP web search"},
 ]
 
+UBUNTU = "ubuntu-22.04"
+WINDOWS = "windows-latest"
+PROTECTED_LINUX = {"group": "databricks-protected-runner-group", "labels": "linux-ubuntu-latest"}
+PROTECTED_WINDOWS = {
+    "group": "databricks-protected-runner-group",
+    "labels": "windows-server-latest",
+}
+
+# The live lanes of .github/workflows/integration.yml that run through the shared
+# live-steps action, markers exactly as each lane passes them to pytest.
+LIVE_LANES = [
+    {
+        "id": "smoke-claude",
+        "agent": "claude",
+        "os": [UBUNTU, WINDOWS],
+        "marker": "live and smoke and claude",
+    },
+    {
+        "id": "smoke-codex",
+        "agent": "codex",
+        "os": [UBUNTU, WINDOWS],
+        "marker": "live and smoke and codex",
+    },
+    {
+        "id": "full-claude",
+        "agent": "claude",
+        "os": [UBUNTU, WINDOWS],
+        "oauth": True,
+        "marker": "live and claude and not smoke and not anthropic_mps and not codex_relay "
+        "and not codex_smart_routing",
+    },
+    {
+        "id": "full-codex",
+        "agent": "codex",
+        "os": [UBUNTU, WINDOWS],
+        "oauth": True,
+        "marker": "live and codex and not smoke and not anthropic_mps and not codex_relay "
+        "and not codex_smart_routing",
+    },
+    {
+        "id": "full-codex-smart",
+        "agent": "codex",
+        "os": [UBUNTU, WINDOWS],
+        "oauth": True,
+        "codex_version": "0.171.0",
+        "marker": "live and codex and not smoke and not anthropic_mps and not codex_relay "
+        "and codex_smart_routing",
+    },
+    {
+        "id": "codex-relay",
+        "agent": "codex",
+        "os": [UBUNTU],
+        "protected": True,
+        "marker": "live and codex and codex_relay",
+    },
+    {
+        "id": "anthropic-mps-claude",
+        "agent": "claude",
+        "os": [UBUNTU, WINDOWS],
+        "protected": True,
+        "workspace": "staging",
+        "model_ledger": "staging",
+        "proxy": True,
+        "marker": "anthropic_mps and claude",
+    },
+    {
+        "id": "anthropic-mps-copilot",
+        "agent": "copilot",
+        "os": [UBUNTU, WINDOWS],
+        "protected": True,
+        "workspace": "staging",
+        "model_ledger": "staging",
+        "proxy": True,
+        "marker": "anthropic_mps and copilot",
+    },
+    {"id": "antigravity", "agent": "antigravity", "os": [UBUNTU], "marker": "live and antigravity"},
+    {"id": "opencode", "agent": "opencode", "os": [UBUNTU, WINDOWS], "marker": "live and opencode"},
+    {
+        "id": "copilot",
+        "agent": "copilot",
+        "os": [UBUNTU, WINDOWS],
+        "marker": "live and copilot and not anthropic_mps",
+    },
+    {"id": "vscode", "agent": "vscode", "os": [UBUNTU], "marker": "live and vscode"},
+]
+# The managed lanes install both agent CLIs against the managed e2e workspace, so they
+# share their own step list instead of the live-steps action.
+MANAGED_LANES = [
+    {
+        "id": "managed-claude",
+        "agent": "claude",
+        "os": [UBUNTU],
+        "marker": "(managed_fixture or workspace_switch) and claude and not anthropic_mps "
+        "and not codex_smart_routing and not claude_relay",
+    },
+    {
+        "id": "managed-codex",
+        "agent": "codex",
+        "os": [UBUNTU],
+        "marker": "(managed_fixture or workspace_switch) and codex and not anthropic_mps "
+        "and not codex_smart_routing and not claude_relay",
+    },
+    {
+        "id": "managed-smart",
+        "agent": "codex",
+        "os": [UBUNTU],
+        "codex_version": "0.171.0",
+        "marker": "(managed_fixture or workspace_switch) and codex and not anthropic_mps "
+        "and codex_smart_routing",
+    },
+]
+# Lanes with bespoke step lists in integration.yml; the markers mirror their TEST_MARKER.
+MANAGED_OPENCODE_LANE = {
+    "id": "managed-opencode",
+    "os": [UBUNTU],
+    "marker": "managed_fixture and opencode",
+}
+DESKTOP_LANES = [
+    {
+        "id": "codex-desktop-macos",
+        "os": ["macos-latest"],
+        "marker": "managed_fixture and macos_desktop and codex",
+    },
+    {
+        "id": "codex-desktop-windows",
+        "os": [WINDOWS],
+        "marker": "managed_fixture and windows_desktop and codex",
+    },
+]
+# The headless lane completes one real noninteractive prompt journey for Claude.
+HEADLESS_LANE = {
+    "id": "headless-windows",
+    "os": [WINDOWS],
+    "marker": "live and smoke and claude",
+    "node": f"tests/integration/{HEADLESS_TEST_NODES['claude']}",
+}
+INSTALLATION_LANES = [
+    {"id": "installation", "os": [UBUNTU], "marker": "installation"},
+    # On Windows the installation lane runs only test_installation.py.
+    {
+        "id": "installation-windows",
+        "os": [WINDOWS],
+        "marker": "installation",
+        "module": "test_installation.py",
+    },
+]
+ALL_INTEGRATION_LANES = [
+    *LIVE_LANES,
+    *MANAGED_LANES,
+    MANAGED_OPENCODE_LANE,
+    *DESKTOP_LANES,
+    *INSTALLATION_LANES,
+    HEADLESS_LANE,
+]
+
+# dedicated-cuj pins a newer Codex for the smart-routing and model-discovery CUJ files.
+CUJ_CODEX_0171 = {"test_cuj4_smart_routing.py", "test_cuj7_model_discovery.py"}
+
 
 def load_tests(path: Path) -> list[dict[str, object]]:
     """The quarantine.json artifact the fetch job wrote; absent or corrupt is fatal here —
@@ -133,14 +306,140 @@ def e2e_group(test_id: str) -> tuple[str, str, str] | None:
     return group, group, package
 
 
-def route_tests(tests: list[dict[str, object]]) -> dict[str, object]:
+def collect_markers(root: Path, dump: Path, suite_args: list[str]) -> dict[str, set[str]]:
+    """node id -> its markers, collected the way the lanes collect: same ini and
+    confcutdir, with scripts/marker_dump.py writing the dump during collection."""
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", *suite_args, "--collect-only", "-q",
+         "-p", "scripts.marker_dump"],
+        cwd=root, env={**os.environ, "MARKER_DUMP_FILE": str(dump)},
+        capture_output=True, text=True, timeout=600, check=False,
+    )  # fmt: skip
+    if result.returncode != 0:
+        raise SystemExit(
+            f"flaky-plan: marker collection failed ({' '.join(suite_args)}):\n"
+            f"{result.stdout}\n{result.stderr}"
+        )
+    markers: dict[str, set[str]] = {}
+    for line in dump.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line)
+        markers[record["id"]] = set(record["markers"])
+    return markers
+
+
+_TOKEN = re.compile(r"\(|\)|\band\b|\bor\b|\bnot\b|[^\s()]+")
+
+
+def evaluate_marker(expression: str, markers: set[str]) -> bool:
+    """Evaluate a pytest -m expression against a node's markers (and/or/not, parens)."""
+    tokens = _TOKEN.findall(expression)
+
+    def parse_or(index: int) -> tuple[bool, int]:
+        value, index = parse_and(index)
+        while index < len(tokens) and tokens[index] == "or":
+            rhs, index = parse_and(index + 1)
+            value = value or rhs
+        return value, index
+
+    def parse_and(index: int) -> tuple[bool, int]:
+        value, index = parse_not(index)
+        while index < len(tokens) and tokens[index] == "and":
+            rhs, index = parse_not(index + 1)
+            value = value and rhs
+        return value, index
+
+    def parse_not(index: int) -> tuple[bool, int]:
+        if index < len(tokens) and tokens[index] == "not":
+            value, index = parse_not(index + 1)
+            return not value, index
+        return parse_atom(index)
+
+    def parse_atom(index: int) -> tuple[bool, int]:
+        if index < len(tokens) and tokens[index] == "(":
+            value, index = parse_or(index + 1)
+            if index >= len(tokens) or tokens[index] != ")":
+                raise ValueError(f"unbalanced marker expression: {expression}")
+            return value, index + 1
+        if index >= len(tokens) or tokens[index] in {"and", "or", "not", ")"}:
+            raise ValueError(f"invalid marker expression: {expression}")
+        return tokens[index] in markers, index + 1
+
+    value, index = parse_or(0)
+    if index != len(tokens):
+        raise ValueError(f"trailing tokens in marker expression: {expression}")
+    return value
+
+
+def _runner(lane: dict[str, object], os_name: str) -> str:
+    """The runs-on value as JSON: a runner label, or the protected runner group spec."""
+    if lane.get("protected"):
+        return json.dumps(PROTECTED_WINDOWS if os_name == WINDOWS else PROTECTED_LINUX)
+    return json.dumps(os_name)
+
+
+def _lane_selects(lane: dict[str, object], markers: set[str]) -> bool:
+    """The lane's composed marker (`select_marker` mirrors scripts/run_integration.py)."""
+    return evaluate_marker(select_marker(lane["marker"]), markers)  # type: ignore[arg-type]
+
+
+def route_integration(
+    test_id: str, integration_markers: dict[str, set[str]]
+) -> dict[str, list[str]]:
+    """Every lane leg (lane id + OS list) that runs this tests/integration id today."""
+    markers = integration_markers.get(test_id)
+    if markers is None:
+        return {}
+    module = test_id.split("::", 1)[0].rsplit("/", 1)[1]
+    node_tail = test_id.split("::", 1)[1] if "::" in test_id else ""
+    desktop_ids = {lane["id"] for lane in DESKTOP_LANES}
+    legs: dict[str, list[str]] = {}
+    for lane in ALL_INTEGRATION_LANES:
+        if lane is not HEADLESS_LANE:
+            if not _lane_selects(lane, markers):
+                continue
+            if lane.get("module") and module != lane["module"]:
+                continue
+        elif test_id != lane["node"] or not _lane_selects(lane, markers):
+            continue
+        for os_name in lane["os"]:  # type: ignore[union-attr]
+            if os_name == WINDOWS:
+                bare = f"{module}::{node_tail}"
+                deselected = (
+                    module in WINDOWS_UNSUPPORTED_MODULES
+                    # The deselect entries name the unparametrized node, so they also
+                    # cover its parametrized children.
+                    or any(
+                        bare == node or bare.startswith(f"{node}[")
+                        for node in WINDOWS_UNSUPPORTED_NODES
+                    )
+                )
+                if deselected:
+                    continue  # the Windows lanes deselect these modules and nodes
+            if lane["id"] not in desktop_ids and module in DESKTOP_APP_MODULES:
+                continue  # desktop-app journeys run only in the desktop lanes
+            legs.setdefault(str(lane["id"]), []).append(os_name)
+    return legs
+
+
+def route_cuj(test_id: str, cuj_markers: dict[str, set[str]]) -> str | None:
+    """The dedicated-cuj leg (its file) that runs this tests/e2e_cuj id today."""
+    if test_id not in cuj_markers:
+        return None
+    return test_id.split("::", 1)[0].rsplit("/", 1)[1]
+
+
+def route_tests(tests: list[dict[str, object]], root: Path, collect: bool) -> dict[str, object]:
     """Split the quarantined ids into the lanes that can run them."""
+    integration_ids: list[str] = []
+    cuj_ids: list[str] = []
     routed: dict[str, object] = {
         "unit": [],
         "e2e": {},
         "claude_mod": [],
         "claude_mod_managed_only": [],
         "cowork": [],
+        "integration_legs": {},
+        "cuj_legs": {},
         "unrouted": [],
     }
     for entry in tests:
@@ -150,8 +449,7 @@ def route_tests(tests: list[dict[str, object]]) -> dict[str, object]:
             continue
         match = e2e_group(test_id)
         if match is not None:
-            group = match[0]
-            routed["e2e"].setdefault(group, []).append(test_id)
+            routed["e2e"].setdefault(match[0], []).append(test_id)  # type: ignore[union-attr]
             continue
         if test_id.startswith("tests/native_claude/"):
             (
@@ -160,24 +458,62 @@ def route_tests(tests: list[dict[str, object]]) -> dict[str, object]:
                 else routed["claude_mod"]
             ).append(test_id)
             continue
-        # The integration and CUJ lanes select cases by marker, not id; an id alone
-        # cannot name the lane, so those stay unrouted (UNKNOWN for recovery).
-        if test_id.startswith("tests/integration/") or test_id.startswith("tests/e2e_cuj/"):
-            routed["unrouted"].append(test_id)
+        if test_id.startswith("tests/integration/"):
+            integration_ids.append(test_id)
+            continue
+        if test_id.startswith("tests/e2e_cuj/"):
+            cuj_ids.append(test_id)
             continue
         if test_id.startswith("tests/"):
             routed["unit"].append(test_id)
             continue
         routed["unrouted"].append(test_id)
+
+    integration_markers: dict[str, set[str]] = {}
+    cuj_markers: dict[str, set[str]] = {}
+    if collect and (integration_ids or cuj_ids):
+        # The dumps land outside the checkout: the plan step must not dirty the tree.
+        if integration_ids:
+            integration_markers = collect_markers(
+                root, Path(tempfile.gettempdir()) / "flaky-marker-dump-integration.jsonl",
+                ["-c", "tests/integration/pytest.ini", "--confcutdir=tests/integration",
+                 "tests/integration"],
+            )  # fmt: skip
+        if cuj_ids:
+            cuj_markers = collect_markers(
+                root, Path(tempfile.gettempdir()) / "flaky-marker-dump-cuj.jsonl",
+                ["--confcutdir=tests/e2e_cuj", "tests/e2e_cuj"],
+            )  # fmt: skip
+
+    integration_legs: dict[str, list[str]] = routed["integration_legs"]  # type: ignore[assignment]
+    cuj_legs: dict[str, list[str]] = routed["cuj_legs"]  # type: ignore[assignment]
+    for test_id in integration_ids:
+        legs = route_integration(test_id, integration_markers)
+        if not legs:
+            routed["unrouted"].append(test_id)
+            continue
+        for lane_id, os_names in legs.items():
+            integration_legs.setdefault(lane_id, [])
+            integration_legs[lane_id].extend(
+                os_name for os_name in os_names if os_name not in integration_legs[lane_id]
+            )
+    for test_id in cuj_ids:
+        leg = route_cuj(test_id, cuj_markers)
+        if leg is None:
+            routed["unrouted"].append(test_id)
+            continue
+        cuj_legs.setdefault(leg, []).append(test_id)
     return routed
 
 
 def cowork_legs(cowork_ids: list[str]) -> dict[str, list[dict[str, object]]]:
     """The matrix legs with at least one quarantined check, per Cowork lane.
 
-    A leg keeps its full check set: a leg's checks share one configured Desktop
+    A leg keeps its full check set — a leg's checks share one configured Desktop
     session, and the recovery rules need every lane of a row covered, not only the
-    checks that failed when it was quarantined."""
+    checks that failed when it was quarantined. The shared Cowork workflow gates each
+    check step in strict mode, so only the quarantined checks (plus the journeys they
+    depend on) actually run."""
     quarantined = set(cowork_ids)
     legs: dict[str, list[dict[str, object]]] = {
         "windows": [],
@@ -198,6 +534,19 @@ def cowork_legs(cowork_ids: list[str]) -> dict[str, list[dict[str, object]]]:
     return legs
 
 
+def _cuj_name(root: Path, test: str) -> str:
+    match = re.search(r'^CUJ_NAME = "(.*)"$', (root / "tests/e2e_cuj" / test).read_text(), re.M)
+    if match is None:
+        raise SystemExit(f"flaky-plan: {test} must define CUJ_NAME")
+    return match.group(1)
+
+
+def _os_label(os_name: str) -> str:
+    return {"ubuntu-22.04": "ubuntu", "windows-latest": "windows", "macos-latest": "macos"}.get(
+        os_name, os_name
+    )
+
+
 def _write_output(name: str, value: str) -> None:
     path = os.environ.get("GITHUB_OUTPUT")
     if path:
@@ -215,12 +564,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--plan-dir", default="flaky-plan", help="directory for the per-lane id files artifact"
     )
+    parser.add_argument(
+        "--no-collect",
+        action="store_true",
+        help="skip the pytest marker collection (tests only; the workflow always collects)",
+    )
     args = parser.parse_args(argv)
     plan_dir = Path(args.plan_dir)
     plan_dir.mkdir(parents=True, exist_ok=True)
+    root = Path(__file__).resolve().parents[1]
 
     tests = load_tests(Path(args.quarantine))
-    routed = route_tests(tests)
+    routed = route_tests(tests, root, collect=not args.no_collect)
     legs = cowork_legs(routed["cowork"])
 
     e2e: dict[str, list[str]] = routed["e2e"]  # type: ignore[assignment]
@@ -230,7 +585,7 @@ def main(argv: list[str] | None = None) -> int:
         for package in [e2e_group(e2e[group][0])[2]]  # type: ignore[index]
         for os_name in E2E_OS
     ]
-    for group, ids in sorted(routed["e2e"].items()):
+    for group, ids in sorted(e2e.items()):
         _write_ids(plan_dir, f"e2e-{group}-ids.txt", sorted(ids))
     _write_ids(plan_dir, "unit-ids.txt", sorted(routed["unit"]))
     _write_ids(plan_dir, "claude-mod-unmanaged-ids.txt", sorted(routed["claude_mod"]))
@@ -239,6 +594,75 @@ def main(argv: list[str] | None = None) -> int:
         "claude-mod-managed-ids.txt",
         sorted(routed["claude_mod"] + routed["claude_mod_managed_only"]),
     )
+
+    # Integration and CUJ lanes: one id file per lane (shared across its OS legs), and
+    # matrix entries per lane for the workflow's parameterized jobs.
+    integration_legs: dict[str, list[str]] = routed["integration_legs"]  # type: ignore[assignment]
+    cuj_legs: dict[str, list[str]] = routed["cuj_legs"]  # type: ignore[assignment]
+    live_matrix = []
+    managed_matrix = []
+    desktop_matrix = []
+    opencode_ids: list[str] = []
+    headless_ids: list[str] = []
+    installation_ids: list[str] = []
+    installation_windows_ids: list[str] = []
+    live_ids = {lane["id"] for lane in LIVE_LANES}
+    managed_ids = {lane["id"] for lane in MANAGED_LANES}
+    desktop_ids = {lane["id"] for lane in DESKTOP_LANES}
+    for lane_id, os_names in sorted(integration_legs.items()):
+        lane_ids = sorted(_ids_per_lane(lane_id, integration_legs))
+        _write_ids(plan_dir, f"{lane_id}-ids.txt", lane_ids)
+        if lane_id == MANAGED_OPENCODE_LANE["id"]:
+            opencode_ids = lane_ids
+        elif lane_id == HEADLESS_LANE["id"]:
+            headless_ids = lane_ids
+        elif lane_id == "installation":
+            installation_ids = lane_ids
+        elif lane_id == "installation-windows":
+            installation_windows_ids = lane_ids
+        elif lane_id in live_ids:
+            lane = next(item for item in LIVE_LANES if item["id"] == lane_id)
+            for os_name in sorted(os_names):
+                live_matrix.append(
+                    {
+                        "lane": lane_id,
+                        "os": os_name,
+                        "runner": _runner(lane, os_name),
+                        "agent": lane["agent"],
+                        "marker": lane["marker"],
+                        "artifact": f"flaky-integration-{lane_id}-{_os_label(os_name)}",
+                        "workspace": lane.get("workspace", "ci"),
+                        "oauth": bool(lane.get("oauth")),
+                        "model_ledger": lane.get("model_ledger", ""),
+                        "codex_version": lane.get("codex_version", ""),
+                        "proxy": bool(lane.get("proxy")),
+                    }
+                )
+        elif lane_id in managed_ids:
+            lane = next(item for item in MANAGED_LANES if item["id"] == lane_id)
+            managed_matrix.append(
+                {
+                    "lane": lane_id,
+                    "agent": lane["agent"],
+                    "smart": lane_id == "managed-smart",
+                    "codex_version": lane.get("codex_version", ""),
+                }
+            )
+        elif lane_id in desktop_ids:
+            for os_name in sorted(os_names):
+                desktop_matrix.append({"lane": lane_id, "os": os_name})
+
+    cuj_matrix = []
+    for test in sorted(cuj_legs):
+        _write_ids(plan_dir, f"cuj-{test}-ids.txt", sorted(cuj_legs[test]))
+        cuj_matrix.append(
+            {
+                "test": test,
+                "name": _cuj_name(root, test),
+                "codex_version": "0.171.0" if test in CUJ_CODEX_0171 else "",
+                "artifact": f"flaky-cuj-{test.removesuffix('.py')}",
+            }
+        )
 
     _write_output("unit_matrix", json.dumps(UNIT_OS if routed["unit"] else []))
     _write_output("unit_count", str(len(routed["unit"])))
@@ -253,26 +677,54 @@ def main(argv: list[str] | None = None) -> int:
     _write_output("cowork_macos_count", str(len(legs["macos"])))
     _write_output("cowork_staging_matrix", json.dumps(legs["staging"]))
     _write_output("cowork_staging_count", str(len(legs["staging"])))
+    _write_output("integration_matrix", json.dumps(live_matrix))
+    _write_output("integration_count", str(len(live_matrix)))
+    _write_output("managed_matrix", json.dumps(managed_matrix))
+    _write_output("managed_count", str(len(managed_matrix)))
+    _write_output("managed_opencode_count", str(len(opencode_ids)))
+    _write_output("codex_desktop_matrix", json.dumps(desktop_matrix))
+    _write_output("codex_desktop_count", str(len(desktop_matrix)))
+    _write_output("headless_count", str(len(headless_ids)))
+    _write_output("installation_count", str(len(installation_ids)))
+    _write_output("installation_windows_count", str(len(installation_windows_ids)))
+    _write_output("cuj_matrix", json.dumps(cuj_matrix))
+    _write_output("cuj_count", str(len(cuj_matrix)))
     _write_output("unrouted_count", str(len(routed["unrouted"])))
     _write_output("unrouted", json.dumps(sorted(routed["unrouted"])))
 
     summary = {
         "unit": sorted(routed["unit"]),
-        "e2e": {group: sorted(ids) for group, ids in routed["e2e"].items()},
+        "e2e": {group: sorted(ids) for group, ids in sorted(e2e.items())},
         "claude_mod": sorted(routed["claude_mod"] + routed["claude_mod_managed_only"]),
         "cowork": sorted(routed["cowork"]),
+        "integration": {
+            lane_id: sorted(integration_legs[lane_id]) for lane_id in sorted(integration_legs)
+        },
+        "cuj": {test: sorted(ids) for test, ids in sorted(cuj_legs.items())},
         "unrouted": sorted(routed["unrouted"]),
     }
     (plan_dir / "plan.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
     print(f"flaky-plan: {len(tests)} quarantined test(s)")
     print(
         f"flaky-plan: unit={len(routed['unit'])} e2e-legs={len(e2e_matrix)} "
         f"claude-mod={len(summary['claude_mod'])} cowork={len(routed['cowork'])} "
+        f"live-legs={len(live_matrix)} managed={len(managed_matrix)} "
+        f"desktop={len(desktop_matrix)} opencode={len(opencode_ids)} "
+        f"headless={len(headless_ids)} install={len(installation_ids)}/"
+        f"{len(installation_windows_ids)} cuj={len(cuj_matrix)} "
         f"unrouted={len(routed['unrouted'])}"
     )
     for test_id in summary["unrouted"]:
-        print(f"flaky-plan: unrouted (no lane can be derived from the id): {test_id}")
+        print(f"::error::No lane runs quarantined test {test_id}; fix or un-quarantine the row")
+    if routed["unrouted"]:
+        return 1
     return 0
+
+
+def _ids_per_lane(lane_id: str, integration_legs: dict[str, list[str]]) -> list[str]:
+    """The quarantined ids routed to one integration lane."""
+    return integration_legs[lane_id]
 
 
 if __name__ == "__main__":

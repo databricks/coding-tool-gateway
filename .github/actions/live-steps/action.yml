@@ -12,6 +12,11 @@ inputs:
     description: Commit to test; empty checks out the caller's own sha
     default: ''
     required: false
+  ids_file:
+    description: File of repo-relative node ids to run exactly, instead of the marker
+      selection; the Scheduled Flaky Test Runs lanes use it for quarantined cases.
+    default: ''
+    required: false
 
 runs:
   using: composite
@@ -97,11 +102,16 @@ runs:
         if [[ -n "$LIVE_SHARD" ]]; then
           args+=(--test-shard "$LIVE_SHARD" --shard-lane "$LIVE_SHARD_LANE")
         fi
+        selection=(-m "$TEST_MARKER")
+        if [[ -n "${{ inputs.ids_file }}" && -f "${{ inputs.ids_file }}" ]]; then
+          args+=(--tests-file "${{ inputs.ids_file }}")
+          selection=()
+        fi
         uv run --no-project --python 3.12 python scripts/run_integration.py \
           --python 3.12 --ug-version "$UG_VERSION" --entry-point "$ENTRY_POINT" \
           --default-index "$PACKAGE_INDEX" --output "$RUNNER_TEMP/ug-integration" \
           --npm-registry "$NPM_REGISTRY" \
-          "${args[@]}" -- -m "$TEST_MARKER"
+          "${args[@]}" "${selection[@]+"${selection[@]}"}"
     - name: Record staging model usage
       if: ${{ !cancelled() && env.UG_MODEL_LEDGER == 'staging' }}
       continue-on-error: true

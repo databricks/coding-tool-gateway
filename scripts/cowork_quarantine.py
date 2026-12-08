@@ -51,13 +51,16 @@ def main(argv: list[str]) -> int:
     reasons = load_quarantine(quarantine_path())
     lines = []
     for pair in argv:
-        output, separator, test_id = pair.partition("=")
-        if not separator or not output or not test_id:
-            raise SystemExit(f"expected <output>=<test_id>, got {pair!r}")
-        reason = reasons.get(test_id)
-        if reason is not None:
+        output, separator, ids = pair.partition("=")
+        # A `+`-joined id list makes one any-of flag (the strict-mode routing bootstrap:
+        # true when either routing check of the leg is quarantined).
+        test_ids = ids.split("+") if ids else []
+        if not separator or not output or not test_ids:
+            raise SystemExit(f"expected <output>=<test_id>[+<test_id>...], got {pair!r}")
+        matches = [(test_id, reasons[test_id]) for test_id in test_ids if test_id in reasons]
+        for test_id, reason in matches:
             print(f"::warning::Cowork check quarantined: {test_id} ({reason})")
-        lines.append(f"{output}={'true' if reason is not None else 'false'}")
+        lines.append(f"{output}={'true' if matches else 'false'}")
     output_path = os.environ.get("GITHUB_OUTPUT")
     if output_path:
         with open(output_path, "a", encoding="utf-8") as output:

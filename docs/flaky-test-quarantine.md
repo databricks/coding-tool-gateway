@@ -30,12 +30,14 @@ automation owns the list: it quarantines a test that fails in at least 2 of the 
   whatever the pytest rootdir is, e.g. `tests/integration/test_installation.py::test_x` or
   `tests/test_e2e.py::TestGeminiLaunch::test_launch_gemini_per_model[param]`.
 - The Cowork desktop lanes are UI automation scripts, not pytest, so the plugin never sees
-  them. Their jobs (`cowork-inference-windows`, `cowork-inference-macos`,
-  `cowork-inference-staging` in `.github/workflows/integration.yml`) download the same
+  them. Their jobs (`cowork-inference-windows`, `cowork-build-wheels`,
+  `cowork-inference-macos`, `cowork-inference-staging`) live in the shared
+  `.github/workflows/cowork.yml`, which `integration.yml` calls for every CI run type and
+  the Scheduled Flaky Test Runs workflow calls with `strict: true`. They download the same
   artifact and run `scripts/cowork_quarantine.py`, which maps `cowork::` ids onto
-  `steps.quarantine.outputs` flags. A quarantined check keeps running (its evidence still
-  uploads) but its `Assert Cowork …` steps carry `continue-on-error`, so it cannot fail any
-  CI run — the scheduled main runs included. The ids are:
+  `steps.quarantine.outputs` flags. In CI a quarantined check keeps running (its evidence
+  still uploads) but its `Assert Cowork …` steps carry `continue-on-error`, so it cannot
+  fail any CI run — the scheduled main runs included. The ids are:
   - `cowork::windows::<source.id>::<check>`, one per assert step — checks `inference`,
     `file`, `skill`, `mcp`, `routing` — with the source ids of the Windows matrix
     (`databricks`, `anthropic-relay`);
@@ -56,7 +58,7 @@ automation owns the list: it quarantines a test that fails in at least 2 of the 
 | Claude mod (`tests/native_claude`) | root `conftest.py` | download step, default path |
 | Integration (`scripts/run_integration.py`, `live-steps` action and direct lanes) | `tests/integration/conftest.py` | download step; `run_integration.py` forwards `UG_QUARANTINE_FILE` into the isolated pytest |
 | CUJs (`tests/e2e_cuj`, `dedicated-cuj`) | `tests/e2e_cuj/conftest.py` | download step, default path |
-| Cowork desktop tasks (Windows, macOS, staging) | no plugin — `scripts/cowork_quarantine.py` | download step; `Check Cowork quarantine` step turns ids into `continue-on-error` flags |
+| Cowork desktop tasks (Windows, macOS, staging) | no plugin — `scripts/cowork_quarantine.py` | download step; `Check Cowork quarantine` step turns ids into `continue-on-error` flags (shared `cowork.yml`) |
 | Scheduled Flaky Test Runs (`scheduled-flaky-tests.yml`) | inverted plugin mode (`UG_QUARANTINE_ONLY`); Cowork lanes run unsoftened | own fail-closed `Quarantine list` fetch; `scripts/flaky_plan.py` routes ids and Cowork legs (see below) |
 
 `run_integration.py` normally fails on any skipped test. It now tolerates skips whose JUnit message
@@ -76,26 +78,35 @@ runs every 30 minutes on `main` plus manual dispatch:
 - Its `Quarantine list` job fetches with `--required`: a failed fetch fails the run, because
   an empty run must never look like a pass. An empty list (nothing quarantined) skips every
   lane cheaply and the run stays green.
-- `scripts/flaky_plan.py` routes each quarantined id to the lane that normally runs it:
-  unit tests and the Claude mod suite on both of their `ci.yml` legs, `tests/test_e2e.py`
-  launch tests on the agent lane their class belongs to (Linux and Windows, as in
-  `e2e-shards`), and Cowork checks to the leg (platform, source) that carries them. A
-  Cowork leg keeps its full check set, because a leg's checks share one configured Desktop
-  session whose journeys depend on each other.
+- `scripts/flaky_plan.py` routes each quarantined id to every lane that runs it today:
+  - Unit tests and the Claude mod suite on their `ci.yml` legs, `tests/test_e2e.py` launch
+    tests on the agent lanes their classes belong to (Linux and Windows, as `e2e-shards`).
+  - `tests/integration/` and `tests/e2e_cuj/` ids by collection: the planner loads every
+    node's markers with `pytest -p scripts.marker_dump --collect-only` — under the same
+    ini and confcutdir the lanes collect with — and maps the id to every lane whose
+    `-m` expression selects it, with that lane's OS constraints (Windows-deselected
+    modules and nodes, desktop-app modules). The integration lanes run through the shared
+    `live-steps` action with `--tests-file` (exact node ids in the lane's own runner,
+    versions, workspace and secrets); the managed, desktop-app, headless, installation and
+    per-file CUJ lanes keep their own step lists, as in `integration.yml`.
+  - Cowork checks to the leg (platform, source) that carries them, whose matrices live in
+    the shared `cowork.yml` (see above); only the legs with a quarantined check run.
 - Pytest lanes run exactly the quarantined node ids with `UG_QUARANTINE_ONLY=1`, which
   inverts `tests/quarantine.py`: everything not quarantined is deselected and the
   quarantined cases run without skip markers, so their PASS/FAIL is real evidence. The
   JUnit artifacts keep stable `flaky-*` names (`flaky-unit-<OS>`, `flaky-e2e-<agent>-<OS>`,
-  `flaky-claude-mod-<version>`).
-- The Cowork lanes (`Flaky Cowork desktop tasks · Windows/macOS/Staging · <leg>`) mirror the
-  Cowork jobs of `integration.yml` but run only legs with a quarantined check and no
-  `Assert Cowork …` step carries `continue-on-error`: a failing quarantined check fails the
-  job. The automation reads those step conclusions, and the pytest JUnit, to decide when to
-  un-quarantine.
-- Known gap: ids under `tests/integration/` and `tests/e2e_cuj/` are **unrouted** — those
-  lanes select cases by marker, not id, and the planner cannot name the lane from the id
-  alone. The planner logs them as unrouted and the automation treats a no-show as UNKNOWN
-  (no recovery progress, no reset), never as a pass.
+  `flaky-claude-mod-<version>`, `flaky-integration-<lane>-<OS>`, `flaky-managed-<lane>`,
+  `flaky-codex-desktop-<OS>`, `flaky-headless-windows`, `flaky-installation[-windows]`,
+  `flaky-cuj-<file>`).
+- The Cowork call (`strict: true`) runs the same jobs, steps and names as required CI
+  but unsoftened, and a leg runs only its quarantined checks plus the journeys they
+  depend on: each `Assert Cowork …` step is gated on its quarantine flag, and a failed
+  prerequisite journey leaves the dependent checks skipped (UNKNOWN), never FAIL.
+- Backlog is bounded: the concurrency group keeps at most one running and one pending run
+  (a Cowork leg can outlast the 30-minute cadence; the next tick waits), and every job
+  carries a `timeout-minutes` ceiling.
+- A quarantined id that no lane runs (a stale row) makes the planner fail loudly with
+  `::error::`, so it can never silently count as a passing recovery run.
 
 The old flow — reading recovery evidence from `event=schedule` runs of `ci.yml` — no longer
 exists: those runs skip quarantined tests and soften Cowork checks exactly like PR runs do.
