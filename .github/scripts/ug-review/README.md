@@ -28,6 +28,20 @@ carries warnings — with or without findings — becomes "No recommendation": t
 note comment says why. The recommendation never approves or merges the PR, and
 the review job reaches it only after the completeness check passed.
 
+Before the model call, a deterministic gate blocks auto-approval of changes to
+the user-visible `ug` command surface. The workflow collects the pull request's
+changed files and patches from the compare API into `/tmp/ug-pr-files.json`;
+`recommendation.py` returns "No recommendation" with a needs-human-review note
+when the diff adds, removes, or renames a user-visible command registration in
+`src/ucode/cli.py` (`@app.command(...)`, `@<group>_app.command/callback(...)`,
+`app.add_typer(...)`). Hidden commands are exempt, and a listed cli.py whose
+patch GitHub withheld (large or binary diff), or an unreadable changed-file
+list, fails closed the same way. The compare API caps the file list, so a PR
+with more changed files than the cap could miss the gate; such PRs are rare
+here. Flag or help changes to an existing command are not caught
+deterministically — the rubric tells the reviewer to report them, and the
+recommendation prompt rejects on them as major findings.
+
 The job retains the existing protected runner, workspace, service principal, and
 `UG_CLI_REVIEW_BOT_SP_CLIENT_SECRET`. `auth.py` uses the same OAuth
 `client_credentials` exchange with `scope=all-apis`, masks the result, and exposes

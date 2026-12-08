@@ -9,6 +9,13 @@ findings approves without a model call. A missing or unparseable marker, a
 failed model request, or an incomplete review becomes ``recommendation=none``:
 the posted note says why and any stale ``ready-to-approve`` label is removed.
 The recommendation is advisory; the workflow keeps the label in sync with it.
+
+A deterministic gate runs before the model call: when the pull request's
+changed files (written by the workflow from the compare API) add, remove, or
+rename a user-visible ``ug`` command registration in ``src/ucode/cli.py``, the
+recommendation is ``none`` with a needs-human-review note. A changed file whose
+patch GitHub withheld, or an unreadable changed-file list, fails closed the
+same way, so the command surface is never auto-approved.
 """
 
 from __future__ import annotations
@@ -23,11 +30,28 @@ from typing import Any, Callable
 
 RESULT_PATH = "/tmp/ocr-result.json"
 BODY_PATH = "/tmp/ug-recommendation-body.md"
+PR_FILES_PATH = "/tmp/ug-pr-files.json"
 DEFAULT_MODEL = "system.ai.claude-opus-5-5"
 MAX_PROMPT_FINDINGS = 8
 MAX_FINDING_CHARS = 500
 MAX_REASON_CHARS = 300
 MAX_REASONS = 8
+
+# Every `ug` command and command group is registered in the Typer app in cli.py
+# (pyproject.toml maps `ug` to ucode.entrypoint, which dispatches there), so its
+# diff is the authoritative user-visible command surface.
+CLI_SURFACE_FILES = ("src/ucode/cli.py",)
+COMMAND_REGISTRATION_RE = re.compile(
+    r"^\s*@(?:app|configure_app|mcp_app|skill_app|agents_app)\.(?:command|callback)\(|"
+    r"^\s*(?:app|configure_app|mcp_app|skill_app|agents_app)\.(?:command|callback|add_typer)\("
+)
+HIDDEN_RE = re.compile(r"\bhidden\s*=\s*True\b")
+DECORATOR_WINDOW_LINES = 10
+HUMAN_REVIEW_NOTE = (
+    "this pull request changes the user-visible `ug` command surface (a user-facing "
+    "command or command group was added, removed, or renamed in src/ucode/cli.py), "
+    "which needs human review before it can be auto-approved"
+)
 
 # The marker must sit on its own line so prose mentioning the word cannot parse.
 MARKER_RE = re.compile(r"(?mi)^\s*RECOMMENDATION:[ \t]+(APPROVE|REJECT)\s*$")
@@ -84,6 +108,51 @@ def extract_reasons(text: str | None, marker: str | None) -> list[str]:
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 4}
 
 
+def changed_files() -> list[Any]:
+    """Read the pull request's changed-file entries the workflow wrote, failing closed."""
+    path = Path(os.environ.get("PR_FILES_PATH", PR_FILES_PATH))
+    raw = path.read_text(encoding="utf-8").strip()
+    files = json.loads(raw) if raw else []
+    if not isinstance(files, list):
+        raise RecommendationError("changed-file list is not a JSON array")
+    return files
+
+
+def cli_surface_changes(files: list[Any]) -> bool:
+    """Return True when the diff adds, removes, or renames a user-visible command.
+
+    Registration lines in the Typer app (``@app.command(...)``,
+    ``@<group>_app.command/callback(...)`` and ``app.add_typer(...)``) are the
+    command surface; hidden commands are not user-facing and stay exempt. A
+    changed command-surface file whose patch GitHub withheld (large or binary
+    diff) also counts as a change so the gate fails closed.
+    """
+    for entry in files:
+        if not isinstance(entry, dict) or entry.get("filename") not in CLI_SURFACE_FILES:
+            continue
+        patch = entry.get("patch")
+        if not isinstance(patch, str) or not patch.strip():
+            return True
+        lines = patch.splitlines()
+        for index, line in enumerate(lines):
+            sign = line[:1]
+            if sign not in ("+", "-") or line.startswith(("+++", "---")):
+                continue
+            body = line[1:]
+            if not COMMAND_REGISTRATION_RE.match(body):
+                continue
+            window = [body]
+            for follow in lines[index + 1 : index + 1 + DECORATOR_WINDOW_LINES]:
+                if follow[:1] != sign:
+                    break
+                window.append(follow[1:])
+                if ")" in follow[1:]:
+                    break
+            if not any(HIDDEN_RE.search(part) for part in window):
+                return True
+    return False
+
+
 def finding_briefs(comments: list[Any]) -> list[dict[str, Any]]:
     """Shape OCR comments into compact, bounded briefs for the model prompt.
 
@@ -127,10 +196,12 @@ def build_prompt(briefs: list[dict[str, Any]]) -> str:
         "Decide whether the pull request should be approved or rejected. Reject when "
         "any finding is a blocker or a major issue: data loss, credential or "
         "cross-workspace leakage, broken existing workflows, incorrect configuration "
-        "ownership, a reproducible behavioral bug, an unsafe rollout assumption, or "
-        "missing necessary regression coverage. Critical or high severities usually "
-        "indicate this. Approve when the remaining findings are minor, optional "
-        "follow-ups, or style notes. Respond with exactly:\n\n"
+        "ownership, a reproducible behavioral bug, an unsafe rollout assumption, "
+        "missing necessary regression coverage, or a change to the user-visible "
+        "command surface of the `ug` CLI (a user-facing command added, removed, or "
+        "renamed, or one whose visible flags or help changed). Critical or high "
+        "severities usually indicate this. Approve when the remaining findings are "
+        "minor, optional follow-ups, or style notes. Respond with exactly:\n\n"
         "RECOMMENDATION: APPROVE\n"
         "REASONS:\n"
         "- <one concise reason per line>\n\n"
@@ -295,9 +366,14 @@ def main() -> int:
         if result.get("status") == "complete" and (not host or not token):
             raise RecommendationError("DATABRICKS_HOST or GATEWAY_TOKEN is missing")
 
-        recommendation, reasons, briefs, note = derive(
-            result, request_recommendation, host, token, model
-        )
+        # The deterministic gate runs first: a user-visible command-surface change
+        # needs human review even when the review itself found nothing.
+        if cli_surface_changes(changed_files()):
+            note = HUMAN_REVIEW_NOTE
+        else:
+            recommendation, reasons, briefs, note = derive(
+                result, request_recommendation, host, token, model
+            )
     except (RecommendationError, OSError, ValueError) as exc:
         note = f"the recommendation could not be derived ({exc})"
         recommendation = None
