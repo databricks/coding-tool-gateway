@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ucode import claude_answer_delivery, skills
+from ucode import claude_answer_delivery, claude_transcript, skills
 from ucode.claude_transcript import NIL_UUID
 from ucode.smart_routing import orchestrator, session_env
 
@@ -351,6 +351,19 @@ def test_orchestrator_context_is_injected_after_a_malformed_parent(orchestrator_
     assert _submit(transcript) == first
 
 
+def test_orchestrator_installed_skill_context_gets_no_reminder(
+    orchestrator_session, tmp_path, monkeypatch
+):
+    # Stubbed: skill detection reads the user's installed skills, not what this test covers.
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: True)
+    transcript = tmp_path / "transcript.jsonl"
+    context = _submit(transcript)
+    assert context.endswith(orchestrator.INSTALLED_SKILL_CONTEXT)
+    _record(transcript, _injected(context), REPLY)
+
+    assert _submit(transcript) is None
+
+
 def test_orchestrator_context_ignores_subagent_replies(orchestrator_session, tmp_path):
     transcript = tmp_path / "transcript.jsonl"
     first = _submit(transcript)
@@ -365,7 +378,7 @@ def test_orchestrator_context_is_injected_from_an_unreadable_transcript(
     garbage = tmp_path / "garbage.jsonl"
     garbage.write_bytes(b"\x00not json\n{\n")
 
-    for transcript in (tmp_path / "missing.jsonl", garbage, tmp_path / "nul\x00.jsonl"):
+    for transcript in (tmp_path / "missing.jsonl", garbage):
         assert orchestrator.CLAUDE_AGENT_DESCRIPTION in _submit(transcript)
 
 
@@ -445,3 +458,7 @@ def test_codex_discovery_completion_requires_coverage_and_validation(tmp_path, m
         "The child returns once every obligation is covered and required validation is complete, "
         "or a named blocker prevents completion" in instructions
     )
+
+
+def test_transcript_reader_yields_nothing_for_a_path_with_a_nul_byte(tmp_path):
+    assert list(claude_transcript.recent_entries(str(tmp_path / "nul\x00.jsonl"), 4096)) == []

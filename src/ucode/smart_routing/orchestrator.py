@@ -558,16 +558,19 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
     ):
         return None
     context = DISABLED_CONTEXT
-    on = enabled(agent=agent)
-    if on:
+    # Only the active workflow gets a reminder; the off and installed-skill texts are sent once.
+    remind = False
+    if enabled(agent=agent):
         context = active_context(agent)
         if context is None:
             return None
+        remind = True
         if agent == AGENT_CLAUDE and (
             installed_skill_active(payload)
             or (event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload))
         ):
             context = INSTALLED_SKILL_CONTEXT
+            remind = False
         if agent == AGENT_CLAUDE:
             # Answer delivery concerns the output surface, so it applies under a skill too.
             marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
@@ -578,7 +581,7 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             )
             context = f"{delivery}\n\n{context}"
     if agent == AGENT_CLAUDE:
-        return claude_hook_output(payload, context, remind=on)
+        return claude_hook_output(payload, context, remind=remind)
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
 
 
@@ -622,6 +625,12 @@ def _delivered_context_id(transcript_path: object) -> str | None:
             ):
                 return context_id
     return None
+
+
+def strip_context_id(context: str) -> str:
+    """``context`` without the leading id line ``claude_hook_output`` adds."""
+    match = _CONTEXT_ID_PATTERN.match(context)
+    return context[match.end() + 1 :] if match else context
 
 
 def _attachment_context_id(attachment: dict) -> str | None:
