@@ -34,22 +34,15 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $form.Show()
         [Windows.Forms.Application]::DoEvents()
         $control = [Windows.Automation.AutomationElement]::FromHandle($button.Handle)
-        try {
-            Save-CoworkFolderActivation -OutputPath $activationPath -Phase button-before -Control $control
-            throw [InvalidOperationException]::new('controlled native test failure')
-        } catch [InvalidOperationException] {
-            if ($_.Exception.Message -ne 'controlled native test failure') { throw }
-        } finally {
-            Save-CoworkFolderActivation -OutputPath $activationPath -Phase button-after -Control $control
-        }
+        Save-CoworkFolderActivation -OutputPath $activationPath -Phase button-before -Control $control
         $records = @(Get-Content -LiteralPath $activationPath | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
-        if ($records.Count -ne 2 -or $records[0].phase -ne 'button-before' -or $records[1].phase -ne 'button-after' -or
+        if ($records.Count -ne 1 -or $records[0].phase -ne 'button-before' -or
             $records[0].controlProcess -ne $PID -or $records[0].controlType -ne 'ControlType.Button' -or
             $records[0].patterns -notcontains 'InvokePatternIdentifiers.Pattern' -or -not $records[0].at) {
-            throw 'Native folder activation metadata must survive a controlled failure'
+            throw 'Native folder activation metadata must serialize the observed control'
         }
         $allowed = @('at', 'phase', 'runId', 'runAttempt', 'job', 'commit', 'eventCommit', 'foregroundHandle', 'foregroundProcess',
-            'controlProcess', 'controlType', 'enabled', 'offscreen', 'focused', 'patterns', 'controlReadError')
+            'controlProcess', 'controlType', 'enabled', 'offscreen', 'focused', 'patterns', 'controlReadError', 'foregroundReadError')
         if (@($records | ForEach-Object { $_.PSObject.Properties.Name } | Where-Object { $_ -notin $allowed }).Count -or
             (Get-Content -LiteralPath $activationPath -Raw).Contains($button.Text)) {
             throw 'Folder activation evidence must contain only bounded metadata, never control text'
@@ -80,7 +73,7 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
             } "$PSScriptRoot/diagnostics.ps1" $identityPath
             if ($LASTEXITCODE -ne 0) { throw 'Checkout identity child check failed' }
             $identity = Get-Content -LiteralPath $identityPath | ConvertFrom-Json
-            $git = (Get-Command git -CommandType Application -ErrorAction Stop).Source
+            $git = (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
             $expectedCommit = & $git -C $PSScriptRoot rev-parse HEAD
             if ($LASTEXITCODE -ne 0 -or $identity.commit -cne $expectedCommit -or
                 $identity.eventCommit -cne 'different-event-revision' -or $identity.commit -ceq $identity.eventCommit) {

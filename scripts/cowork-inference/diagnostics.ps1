@@ -127,7 +127,7 @@ function Convert-CoworkUiControl {
 $script:CoworkCheckoutCommit = $null
 if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
     try {
-        $git = (Get-Command git -CommandType Application -ErrorAction Stop).Source
+        $git = (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         $checkoutCommit = & $git -C $PSScriptRoot rev-parse HEAD
         if ($LASTEXITCODE -ne 0 -or $checkoutCommit -notmatch '^[0-9a-f]{40}$') { throw 'Checkout revision unavailable' }
         $script:CoworkCheckoutCommit = $checkoutCommit
@@ -161,11 +161,13 @@ function Save-CoworkFolderActivation {
             commit = $script:CoworkCheckoutCommit
             eventCommit = $env:GITHUB_SHA
         }
-        $foreground = [CoworkForegroundWindow]::GetForegroundWindow()
-        $foregroundProcess = [uint32]0
-        [void][CoworkForegroundWindow]::GetWindowThreadProcessId($foreground, [ref]$foregroundProcess)
-        $row.foregroundHandle = $foreground.ToInt64()
-        $row.foregroundProcess = $foregroundProcess
+        try {
+            $foreground = [CoworkForegroundWindow]::GetForegroundWindow()
+            $foregroundProcess = [uint32]0
+            [void][CoworkForegroundWindow]::GetWindowThreadProcessId($foreground, [ref]$foregroundProcess)
+            $row.foregroundHandle = $foreground.ToInt64()
+            $row.foregroundProcess = $foregroundProcess
+        } catch { $row.foregroundReadError = $_.Exception.GetType().FullName }
         try {
             $current = $Control.Current
             $row.controlProcess = $current.ProcessId

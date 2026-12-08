@@ -21,7 +21,9 @@ deadlines, retries and product behavior are unchanged. A before/after observatio
 does not establish native delivery or a successful UI transition.
 
 The existing Windows diagnostics self-check uses a real WinForms control and
-UI Automation, retains serialized evidence across a controlled failure, checks
-the metadata allowlist and exercises unavailable controls and a failed write.
+UI Automation, checks serialized metadata and its allowlist, and exercises
+unavailable controls and a failed write. A child PowerShell process with a
+different event revision verifies actual checkout attribution. Native Git lookup
+selects one executable when Windows exposes several Git installations.
 Linux cannot execute this native check; Windows CI is required. No README edits
 or monkey-patch tests.
