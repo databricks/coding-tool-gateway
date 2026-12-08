@@ -23,7 +23,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 DEFAULT_REPO = "databricks/unity-gateway"
-KILL_SWITCH_VARIABLE = "BABYSIT_ENABLED"
 SUMMARY_ISSUE_TITLE = "PR babysitter daily summary"
 
 BOT_LOGIN = "github-actions"
@@ -149,7 +148,6 @@ def decide(
     pr: dict,
     *,
     now: datetime,
-    enabled: bool,
     failure_classes: dict[str, str] | None = None,
     caps: Caps = DEFAULT_CAPS,
     trusted: frozenset[str] | set[str] = frozenset({"rohita5l"}),
@@ -165,8 +163,6 @@ def decide(
     head = pr["head_sha"]
 
     # 0. skip
-    if not enabled:
-        return _entry(pr, "skip", "kill switch off")
     if pr["is_draft"]:
         return _entry(pr, "skip", "draft")
     if pr["state"] != "OPEN":
@@ -493,12 +489,6 @@ def graphql(query: str, **variables: str | None) -> dict:
     raise AssertionError("unreachable")
 
 
-def kill_switch_on(repo: str) -> bool:
-    """Fail closed: an unset or unreadable variable disables the babysitter."""
-    out = gh("variable", "get", KILL_SWITCH_VARIABLE, "--repo", repo, check=False)
-    return out.strip().lower() == "true"
-
-
 def fetch_main_failing_checks(repo: str) -> set[str]:
     owner, name = repo.split("/")
     repository = graphql(MAIN_HISTORY_QUERY, owner=owner, name=name)["repository"]
@@ -516,12 +506,13 @@ def fetch_candidate_prs(repo: str, label: str = LABEL_OPT_IN) -> list[dict]:
     search = f'repo:{repo} is:pr is:open draft:false base:main label:"{label}"'
     nodes: list[dict] = []
     cursor = None
-    while True:
+    for _ in range(100):
         page = graphql(PR_SEARCH_QUERY, q=search, cursor=cursor)["search"]
         nodes += [n for n in page["nodes"] if n]
         if not page["pageInfo"]["hasNextPage"]:
             return [normalize_pr(n) for n in nodes]
         cursor = page["pageInfo"]["endCursor"]
+    raise RuntimeError("too many result pages")
 
 
 def failed_log(repo: str, run_id: int, limit: int = 200_000) -> str:
@@ -627,9 +618,6 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--apply", action="store_true", help="execute cheap actions")
         p.add_argument("--daily-summary", action="store_true", help="with --apply: daily issue")
         p.add_argument(
-            "--ignore-kill-switch", action="store_true", help="dry-run only: plan despite switch"
-        )
-        p.add_argument(
             "--label", default=LABEL_OPT_IN, help="dry-run only: scan PRs with this label instead"
         )
         p.add_argument("--only", type=int, action="append", help="restrict to these PR numbers")
@@ -640,6 +628,10 @@ def main(argv: list[str] | None = None) -> int:
     mark_p.add_argument("--task", choices=["conflict", "review-fix", "ci-fix"])
     mark_p.add_argument("--sha", required=True)
     mark_p.add_argument("--outcome", default="")
+
+    esc_p = sub.add_parser("escalate", help="label babysit:needs-human and mention the author")
+    esc_p.add_argument("--pr", type=int, required=True)
+    esc_p.add_argument("--reason", required=True)
 
     guard_p = sub.add_parser("guard", help="exit 0 only if the PR head still equals --start-sha")
     guard_p.add_argument("--pr", type=int, required=True)
@@ -656,31 +648,40 @@ def main(argv: list[str] | None = None) -> int:
             attrs["outcome"] = args.outcome
         comment(repo, args.pr, f"pr-babysitter: {args.kind} {marker(args.kind, **attrs)}")
         return 0
+    if args.command == "escalate":
+        info = json.loads(
+            gh("pr", "view", str(args.pr), "--repo", repo, "--json", "author,headRefOid")
+        )
+        entry = {
+            "number": args.pr,
+            "action": "escalate",
+            "author": info["author"]["login"],
+            "head_sha": info["headRefOid"],
+            "reason": args.reason,
+        }
+        print(apply_entry(repo, entry))
+        return 0
     if args.command == "guard":
         remote = pr_head(repo, args.pr)
         ok = fixer_may_push(args.start_sha, remote)
         print("ok" if ok else f"abort: head moved {args.start_sha[:8]} -> {remote[:8]}")
         return 0 if ok else 1
 
-    if args.apply and (args.ignore_kill_switch or args.label != LABEL_OPT_IN):
-        parser.error("--ignore-kill-switch and --label are dry-run only")
+    if args.apply and args.label != LABEL_OPT_IN:
+        parser.error("--label is dry-run only")
     now = datetime.now(UTC)
-    enabled = kill_switch_on(repo)
-    if not enabled and not args.ignore_kill_switch:
-        print(
-            json.dumps({"enabled": False, "reason": f"{KILL_SWITCH_VARIABLE} != true", "plan": []})
-        )
-        return 0
-
     prs = fetch_candidate_prs(repo, args.label)
     main_failing = fetch_main_failing_checks(repo)
     if args.only:
         prs = [p for p in prs if p["number"] in args.only]
+    if args.label != LABEL_OPT_IN:
+        for pr in prs:  # dry-run simulation: pretend these PRs opted in
+            pr["labels"].add(LABEL_OPT_IN)
     trusted = {"rohita5l", gh("api", "user", "-q", ".login").strip()}
     plan = []
     for pr in prs:
         classes = build_failure_classes(repo, pr, main_failing)
-        plan.append(decide(pr, now=now, enabled=True, failure_classes=classes, trusted=trusted))
+        plan.append(decide(pr, now=now, failure_classes=classes, trusted=trusted))
 
     in_flight = sum(
         1
@@ -694,7 +695,6 @@ def main(argv: list[str] | None = None) -> int:
         for entry in plan:
             applied[entry["number"]] = apply_entry(repo, entry) if entry["action"] != "skip" else []
     result = {
-        "enabled": enabled,
         "dry_run": not args.apply,
         "main_failing_checks": sorted(main_failing),
         "counts": summarize(plan),

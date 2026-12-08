@@ -58,7 +58,6 @@ def make_pr(**overrides) -> dict:
 
 
 def run(pr: dict, **kwargs) -> dict:
-    kwargs.setdefault("enabled", True)
     return scan.decide(pr, now=NOW, trusted={ME}, **kwargs)
 
 
@@ -89,12 +88,6 @@ class TestSkips:
         entry = run(make_pr(**overrides))
         assert entry["action"] == "skip"
         assert reason in entry["reason"]
-
-    def test_kill_switch_wins_over_everything(self):
-        pr = make_pr(mergeable="CONFLICTING")
-        assert run(pr, enabled=False) == run(pr, enabled=False)
-        assert run(pr, enabled=False)["action"] == "skip"
-        assert "kill switch" in run(pr, enabled=False)["reason"]
 
     def test_skipped_pr_never_gets_ack(self):
         assert "post_ack" not in run(make_pr(is_draft=True, comments=[]))
