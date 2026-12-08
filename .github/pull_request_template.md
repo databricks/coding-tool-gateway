@@ -3,6 +3,14 @@
 - [ ] Comment `/ug-review` and address the comments.
 - [ ] Comment `/integration-test` and address any failures.
 
-Optional: add the `babysit` label and the PR babysitter fixes merge conflicts, addresses `/ug-review` comments, retries flaky CI, and re-posts `/ug-review` and `/integration-test` until the PR is ready to approve. Remove the label to stop.
+## Babysit PR to get merged
+
+Optional: add the `babysit` label and the PR babysitter works the PR toward merge-ready. Remove the label to stop it.
+
+- Resolves merge conflicts with `main`.
+- Addresses `/ug-review` comments and resolves the threads.
+- Retries flaky CI and attempts fixes for real failures.
+- Re-posts `/ug-review` and `/integration-test` on the latest commit.
+- Escalates with `babysit:needs-human` when stuck. It never approves or enqueues; approval is left to reviewers and the Approval Factory.
 
 > **Note:** If this is your first time contributing to unity-gateway, please request a maintainer to comment for you. Only Databricks org members can comment `/integration-test`, because it runs your changes with CI secrets; ask a maintainer to run it after they review your changes.
