@@ -24,6 +24,30 @@ test('session start adds the entrypoint token to the ucode User-Agent, and no la
   expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe('x-a: 1\nUser-Agent: ucode/1 claude/2 entrypoint/sdk-cli (macos 15.1; arm64)');
 });
 
+test('UG_DISABLE_ENTRYPOINT_TAG adds no token and removes a stale one, leaving other lines alone', async ($, on) => {
+  const untagged = 'x-a: 1\nUser-Agent: ucode/1 claude/2 (macos 15.1; arm64)\nx-b: 2';
+  const env = setup(on, { ...routed, CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' });
+  for (const optOut of ['1', 'true', 'TRUE', ' yes ', 'on']) {
+    env.UG_DISABLE_ENTRYPOINT_TAG = optOut;
+    env.ANTHROPIC_CUSTOM_HEADERS = untagged;
+    await $.session.start(start);
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(untagged);
+    env.ANTHROPIC_CUSTOM_HEADERS = 'x-a: 1\nUser-Agent: ucode/1 claude/2 entrypoint/cli (macos 15.1; arm64)\nx-b: 2';
+    await $.session.start(start);
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe(untagged);
+  }
+});
+
+test('an unset or falsy UG_DISABLE_ENTRYPOINT_TAG still adds the token', async ($, on) => {
+  const env = setup(on, { ...routed, CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' });
+  for (const optOut of [undefined, '', '0', 'false', 'no', 'off']) {
+    env.UG_DISABLE_ENTRYPOINT_TAG = optOut;
+    env.ANTHROPIC_CUSTOM_HEADERS = 'User-Agent: ucode/1 claude/2 (macos 15.1; arm64)';
+    await $.session.start(start);
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe('User-Agent: ucode/1 claude/2 entrypoint/sdk-cli (macos 15.1; arm64)');
+  }
+});
+
 test('the entrypoint token goes before the platform comment of a ucode User-Agent only', () => {
   const ua = 'User-Agent: ucode/0.2.1 claude/2.1.300 (linux ubuntu-24.04; x86_64; mdm)';
   expect(withEntrypoint(ua, 'cli')).toBe(

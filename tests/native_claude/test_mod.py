@@ -24,7 +24,7 @@ from test_credentials import _STREAM
 from tests.native_claude.messages_api import messages_api
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
-from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode.constants import SMART_ROUTING_ENV_KEYS, UG_DISABLE_ENTRYPOINT_TAG_ENV_VAR
 from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import claude_statusline, config, orchestrator, savings, session_env
 from ucode.smart_routing.v2 import (
@@ -162,6 +162,7 @@ def test_header_mod_validation_and_merge(native_binary, tmp_path):
             assert "CLAUDE_CODE_GATEWAY_HINT_HEADERS" not in writes
             reads = next(line for line in result.stdout.splitlines() if "env reads:" in line)
             assert "CLAUDE_CODE_ENTRYPOINT" not in reads
+            assert UG_DISABLE_ENTRYPOINT_TAG_ENV_VAR not in reads
 
 
 def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
@@ -185,6 +186,7 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
             assert "ANTHROPIC_BASE_URL" not in writes
             reads = next(line for line in result.stdout.splitlines() if "env reads:" in line)
             assert "CLAUDE_CODE_ENTRYPOINT" in reads
+            assert UG_DISABLE_ENTRYPOINT_TAG_ENV_VAR in reads
             assert "UG_HEADERS" not in reads
 
 
@@ -247,6 +249,13 @@ def _bwrap_with_policy_or_skip(policy: Path) -> list[str]:
         ),
         # A stale token in the managed User-Agent never wins.
         (BOTH_MODS, "ucode/1 claude/2 entrypoint/cli", {}, "entrypoint/sdk-cli"),
+        # The opt-out sends no token and removes a stale one, leaving the pre-token User-Agent.
+        (
+            BOTH_MODS,
+            "ucode/1 claude/2 entrypoint/cli",
+            {UG_DISABLE_ENTRYPOINT_TAG_ENV_VAR: "1"},
+            None,
+        ),
         # A published-config managed run enables the recipe mod alone.
         (("recipe",), "ucode/1 claude/2", {}, "entrypoint/sdk-cli"),
         # The header mod never tags, so it alone sends no token (ug never enables it alone).
@@ -260,6 +269,7 @@ def _bwrap_with_policy_or_skip(policy: Path) -> list[str]:
         "sdk-child",
         "renamed",
         "stale-token",
+        "opt-out",
         "recipe-only",
         "header-only",
         "no-mods",

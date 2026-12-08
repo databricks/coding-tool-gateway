@@ -62,6 +62,8 @@ AI_GATEWAY_REQUEST_TAGS_HEADER = "Databricks-Ai-Gateway-Request-Tags"
 AI_GATEWAY_REQUEST_TAGS_ENV_VAR = "AI_GATEWAY_REQUEST_TAGS"
 # Extra Databricks request headers, one `Name: value` per line; `ug --header` adds to it.
 UG_HEADERS_ENV_VAR = "UG_HEADERS"
+# Truthy turns off the `entrypoint/<value>` token in ug's Claude Code User-Agent (read by the recipe mod).
+UG_DISABLE_ENTRYPOINT_TAG_ENV_VAR = "UG_DISABLE_ENTRYPOINT_TAG"
 # Launch-scoped opt-in to the Unity Gateway's server-side Anthropic web search for Claude Code.
 UG_CLAUDE_SERVER_SIDE_WEB_SEARCH_ENV_VAR = "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH"
 # Saved by `ug configure --enable-server-side-web-search`; absent means off.

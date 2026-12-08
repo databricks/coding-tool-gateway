@@ -380,7 +380,8 @@ ug's `User-Agent` is `ucode/<v> <agent>/<v> (<os> <os_ver>; <arch>[; mdm])`. ug'
 Code recipe mod also adds Claude's own entrypoint before the platform comment, e.g.
 `ucode/0.2.1 claude/2.1.325 entrypoint/sdk-cli (macos 15.1; arm64)`. The value is whatever Claude
 reports as its entrypoint (for example `cli`, `sdk-cli`, `sdk-ts`, `claude-vscode`), not a binary
-interactive/headless flag. It is sent after a bare or `--global`
+interactive/headless flag. Set `UG_DISABLE_ENTRYPOINT_TAG=1` (or `true`, `yes`, `on`) in the
+environment you launch `ug` from to send no token and drop a stale one. It is sent after a bare or `--global`
 `ug configure` and on published-config runs, not under `--user` or `UG_SKIP_OS_SETTINGS=1` on a
 machine never configured machine-wide. `--user` after an earlier machine-wide configure keeps that
 managed file, so the token is still sent. After upgrading ug, run `ug configure` again (on a managed

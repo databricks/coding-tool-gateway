@@ -58,7 +58,10 @@ async function tagUserAgent($: EngineInterface): Promise<void> {
   try {
     // Claude's capability scanner requires literal environment-variable names.
     const current = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
-    const tagged = withEntrypoint(current, await $.env.get('CLAUDE_CODE_ENTRYPOINT'));
+    // Same truthy values as ug's `env_bool`. Opting out sends no token and drops a stale one.
+    const optOut = ['1', 'true', 'yes', 'on'].includes(`${await $.env.get('UG_DISABLE_ENTRYPOINT_TAG') ?? ''}`.toLowerCase().trim());
+    const entrypoint = await $.env.get('CLAUDE_CODE_ENTRYPOINT');
+    const tagged = withEntrypoint(current, optOut ? undefined : entrypoint);
     if (tagged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged);
   } catch {}
 }
