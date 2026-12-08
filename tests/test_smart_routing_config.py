@@ -906,6 +906,7 @@ def test_apply_config_keeps_a_consumed_presets_policy_version(monkeypatch):
     monkeypatch.setenv(
         SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1
     )
+    previous: dict[str, str | None] = {}
     try:
         with config.version_scope():
             previous = config.apply_config(agent=AGENT_CLAUDE)
@@ -915,3 +916,15 @@ def test_apply_config_keeps_a_consumed_presets_policy_version(monkeypatch):
             assert os.environ[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
     finally:
         v2.restore_smart_routing_env(previous, os.environ)
+
+
+def test_apply_config_keeps_an_exported_policy_version_for_an_unknown_selector():
+    # Unknown selectors stay a no-op per the contract, so even a newer
+    # client's preset never drops the inherited policy value.
+    env = {
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR: "unsupported_version",
+        ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
+    }
+
+    assert config.apply_config(env, agent=AGENT_CLAUDE) == {}
+    assert env[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"

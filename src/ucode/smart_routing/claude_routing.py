@@ -188,15 +188,19 @@ def _user_message_text(line: str) -> str | None | _StopScan:
         # A message typed mid-turn is recorded as a queued_command attachment
         # rather than a user entry; its prompt is the human's newest words.
         # Task notifications and agent hand-backs also queue as queued_command
-        # attachments (their prompts are wrapper text), so the same harness
-        # check as user entries filters them and the scan keeps going back.
+        # attachments (their prompts are wrapper text), so the same wrapper
+        # treatment as user entries applies: harness output skips, a queued
+        # slash command or bash line stops the scan like its user-entry twin.
         attachment = entry.get("attachment")
         if isinstance(attachment, dict) and attachment.get("type") == "queued_command":
             prompt = attachment.get("prompt")
             if isinstance(prompt, str):
                 prompt = _SYSTEM_REMINDER_RE.sub("", prompt).strip()
-                if prompt and not any(prompt.startswith(prefix) for prefix in _HARNESS_PREFIXES):
-                    return prompt
+                if any(prompt.startswith(prefix) for prefix in _HARNESS_PREFIXES):
+                    return None
+                if not prompt or any(prompt.startswith(prefix) for prefix in _STOP_PREFIXES):
+                    return _STOP_SCAN
+                return prompt
         return None
     if entry.get("type") != "user":
         return None

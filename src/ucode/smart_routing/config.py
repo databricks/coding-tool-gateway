@@ -368,10 +368,13 @@ def apply_config(
     if preset is None:
         # Only a preset may set the policy; drop a shell export unless this
         # launch already consumed one (the wholesale clears' "0" stays).
-        # A caller-owned env carries its own selector, so read the consumed
-        # version from it; os.environ also honors the launch's version scope.
+        # Unknown selectors stay a no-op per the contract, so a newer
+        # client's preset (or a typo) never mutates the env; only an absent
+        # selector drops. A caller-owned env carries its own selector, so
+        # read the consumed version from it; os.environ also honors the
+        # launch's version scope.
         consumed = selected_version(None if target is os.environ else target)
-        if consumed not in _VERSIONS:
+        if not version and consumed not in _VERSIONS:
             value = target.get(ROUTER_POLICIES_VERSION_ENV_VAR, "")
             if value not in ("", "0"):
                 target.pop(ROUTER_POLICIES_VERSION_ENV_VAR, None)
