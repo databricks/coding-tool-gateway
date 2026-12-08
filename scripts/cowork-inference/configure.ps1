@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $env:UCODE_TEST_WORKSPACE -or -not ($env:DATABRICKS_BEARER -or $env:DATABRICKS_BEARER_COMMAND)) {
     throw 'Existing CI workspace and a bearer or bearer command are required'
 }
+$python = Join-Path (Split-Path -Parent $env:UG_COWORK_TEST_BINARY) 'python.exe'
 $provider = $env:UG_COWORK_PROVIDER
 $relay = $env:UG_COWORK_RELAY -eq 'true'
 $targetModel = if ($env:UG_COWORK_MODEL) { $env:UG_COWORK_MODEL } else { 'system.ai.claude-haiku-4-5' }
@@ -10,7 +11,6 @@ $config = Join-Path $env:USERPROFILE '.databrickscfg'
 # Desktop gives connectors a near-empty environment, so MCP lanes use a PAT profile read from disk.
 $usePat = $env:UG_COWORK_MCP -eq 'true'
 if ($usePat) {
-    $python = Join-Path (Split-Path -Parent $env:UG_COWORK_TEST_BINARY) 'python.exe'
     $pat = & $python "$PSScriptRoot/desktop-pat.py" create --config $config `
         --state (Join-Path $env:RUNNER_TEMP 'cowork-pat-id')
     if ($LASTEXITCODE -ne 0 -or -not $pat) { throw 'Could not mint the Desktop PAT' }
@@ -65,15 +65,22 @@ if (($helperArgs -ccontains '--relay') -ne $relay) {
 if (($helperArgs -ccontains '--claude-binary') -ne $relay) {
     throw "Desktop credential helper Claude CLI binary presence is $(-not $relay), expected $relay"
 }
-$models = @($desktopProfile.inferenceModels | Where-Object { $_.name -eq $targetModel })
+$modelIdHelper = Join-Path $PSScriptRoot '../../tests/integration/utils/model_discovery.py'
+$targetModelId = $targetModel
+if (-not $provider) {
+    $targetModelId = & $python $modelIdHelper $targetModel
+    if ($LASTEXITCODE -ne 0 -or -not $targetModelId) { throw 'Could not resolve the Desktop model ID' }
+}
+$models = @($desktopProfile.inferenceModels | Where-Object { $_.name -ceq $targetModelId })
 if ($models.Count -ne 1) { throw "Expected Claude model $targetModel is missing from the configured profile" }
 $label = $models[0].labelOverride
-if (-not $label) { $label = $targetModel }
-$matchingLabels = @($desktopProfile.inferenceModels | Where-Object { $_.labelOverride -eq $label -or $_.name -eq $label })
+if (-not $label) { $label = $targetModelId }
+$matchingLabels = @($desktopProfile.inferenceModels | Where-Object { $_.labelOverride -ceq $label -or $_.name -ceq $label })
 if ($matchingLabels.Count -ne 1) { throw 'Configured target model label is ambiguous' }
 $report.configured = $true
 $report.provider = $desktopProfile.inferenceProvider
 $report.targetModel = $targetModel
+$report.targetModelId = $targetModelId
 $report.targetModelLabel = $label
 $report | ConvertTo-Json |
     Set-Content "$env:RUNNER_TEMP/cowork-inference/configuration.json"

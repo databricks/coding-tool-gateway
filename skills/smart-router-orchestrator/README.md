@@ -2,16 +2,30 @@
 
 UG bundles the `smart-router-orchestrator` workflow and five Claude role definitions.
 Smart-routed Claude and Codex launches install and activate this skill alongside
-`smart-router` with `SMART_ROUTER_CONFIG_VERSION=subagent_orch_v0` or `subagent_orch_v1`.
-With `--enable-smart-routing` or workspace smart routing and no other version set, the default
-`subagent_orch_v0` installs both skills for Claude and Codex. An explicitly selected
-`subagent_orch_v0_claude_only` keeps Codex unrouted.
-UG expands the selected version into the session's legacy feature flags. The `_v1` revision
+`smart-router` with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0`, `subagent_orch_v0`, `subagent_orch_v1`, or
+`subagent_orch_v2`. With `--enable-smart-routing` or workspace smart routing and no other
+version set, the default `subagent_orch_v0_blind_subagent_model` installs both skills for Claude and Codex. An
+explicitly selected `subagent_orch_v0_claude_only` keeps Codex unrouted.
+UG expands the selected version into the session's feature flags. The `_v1` revision
 enables both V2 and subagent-only routing flags alongside orchestration; subagent-only still
-takes precedence, so the first prompt is not routed.
+takes precedence, so the first prompt is not routed. `first_prompt_and_subagent_orch_v0`
+routes the first prompt with orchestration on; for Claude, the workflow reaches the prompt UG
+re-sends after switching to the routed model. `first_prompt_and_subagent_orch_v0_claude_only`
+does the same for Claude and leaves Codex unrouted.
+`subagent_orch_v2` is an alias of `subagent_orch_v1` for both agents; it previously
+selected the removed Codex orchestration runtime relay. Routed Codex launches require
+version 0.171.0 or newer.
 The existing `ENABLE_SMART_ROUTER_ORCHESTRATOR=1` opt-in remains supported when
 `SMART_ROUTER_CONFIG_VERSION` is unset; `subagent_only_v0` explicitly leaves orchestration off.
 Otherwise the feature is off; routing alone installs only `smart-router`.
+
+## Codex owner-contract delivery
+
+Routed `ug codex` sessions have no local provider relay. The orchestrator hook delivers
+the complete bundled skill on every root turn, and when the bundled skill carries
+delegated-owner markers it appends the hash-bound owner contract so the parent includes
+it in each child brief. Without those markers the hook delivers the workflow only and
+the parent's existing delegation instructions apply.
 
 `SKILL.claude.md` and `SKILL.codex.md` hold each agent's instructions. UG installs
 the selected file as `SKILL.md` and injects that same version through the hooks.
@@ -28,6 +42,13 @@ An installed skill or saved model preference cannot enable orchestration.
 Explicit user requests for subagents still use native harness behavior while routing
 is off, without the Smart Router Orchestrator workflow.
 User instructions take precedence, and easy tasks remain in the root.
+
+When a Claude session invokes an installed skill (a user, project or plugin skill; built-in
+skills and UG's own skills do not count), the prompt and compaction hook replaces this
+workflow with one line deferring to that skill, and spawns of `ug-smart-router:<role>`
+agents are denied by the routing hook, in both the native mod and the PreToolUse path. The
+Agent tool description drops the orchestrator advice too. The hook reads only the transcript
+bytes appended since its last call, so long sessions stay within the hook timeout.
 
 Claude loads the bundled roles as `ug-smart-router:<role>` in its temporary
 routing plugin. Claude omits model overrides; its bundled roles default to Sonnet.
@@ -52,11 +73,17 @@ must belong directly to this session and have completed its latest revision succ
 A `SendMessage` resume invalidates its previous answer. Background answers must match
 their completion notification. Invalid selections fail with a nonzero exit status.
 
-The launcher buffers native stream-json output until exit, then renders the requested
-text, JSON or stream-json format. It rewrites the final root text and result, retaining
-usage, costs, stderr and exit status. Partial events stay raw. The result's
-`ug_answer_delivery` field and session-local `claude-answer-delivery-receipts.json`
-record selection receipts with hashes, without answer bodies.
+The launcher relays native stream-json output as it arrives. It holds back the latest root
+text message and the result. A root message without a directive is released once later
+output shows it is not the final answer. A root message with a directive is a barrier: every
+later event is held until a newer root text message supersedes it or the session ends, since
+only the last root text can be rewritten. When delivery later rejects the selection, a root
+message already emitted is emitted again with the rejection text and a `ug_answer_delivery`
+field marked `"replaces": true`. Text and JSON output are rendered after the
+session exits. The final root text and result are rewritten, retaining usage, costs, stderr
+and exit status. Partial events stay raw. The result's `ug_answer_delivery` field and session-local
+`claude-answer-delivery-receipts.json` record selection receipts with hashes, without answer
+bodies.
 
 `--input-format stream-json` bypasses delivery and first-prompt routing so native control
 responses and multi-turn input remain live. Interactive Claude and Codex also retain
@@ -102,7 +129,7 @@ model selection and requires no preference setup or locking.
 Migrated from the Databricks `model-orchestrator` plugin by Arnav Singhvi. The base
 workflow came from version 0.4.21 (source commit
 `474b08e5809205d0aa9abbd059b82d5ab541ca92`); the Claude and Codex workflows now carry
-separate refinements. Claude uses version 1.5.0; Codex uses version 1.2.0.
+separate refinements. Claude uses version 1.5.0; Codex uses version 1.3.0.
 Originally adapted from
 [donvito/codex-astra-luna-orchestrator](https://github.com/donvito/codex-astra-luna-orchestrator/tree/21710352ec201f8634874d8298e0eca694e298a8)
 under Apache-2.0; see [LICENSE.upstream](LICENSE.upstream). UG changes add shared

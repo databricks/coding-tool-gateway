@@ -8,9 +8,12 @@ import logging
 import os
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from ucode.config_io import atomic_write_json
 from ucode.constants import (
@@ -18,8 +21,11 @@ from ucode.constants import (
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
 )
+from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
+from ucode.smart_routing import routing
 from ucode.smart_routing.config import resolve_environment
 
+AUTO_MODEL = "ug-auto-codex"
 SESSION_ENV_VAR = "UCODE_SESSION_ENV_FILE"
 SESSION_PYTHON_ENV_VAR = "UCODE_SMART_ROUTER_PYTHON"
 CONTROLS_READ_ATTEMPTS = 10
@@ -27,10 +33,29 @@ CONTROLS_READ_RETRY_SECONDS = 0.1
 _ALLOWED_KEYS = frozenset(SMART_ROUTING_ENV_KEYS)
 
 
-def start_session(env: MutableMapping[str, str] | None = None) -> Path:
+class SessionFileWrites:
+    """Stop background publication before cleanup, without waiting for network work."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._closed = False
+
+    @contextmanager
+    def publish(self) -> Iterator[bool]:
+        with self._lock:
+            yield not self._closed
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+
+
+def start_session(
+    env: MutableMapping[str, str] | None = None, *, directory: Path | None = None
+) -> Path:
     """Create an empty override file and expose it to the launched harness."""
     target = os.environ if env is None else env
-    path = Path(tempfile.mkdtemp(prefix="ug-session-env-")) / "env.json"
+    path = (directory or Path(tempfile.mkdtemp(prefix="ug-session-env-"))) / "env.json"
     atomic_write_json(path, {})
     target[SESSION_ENV_VAR] = str(path)
     # Preserve the virtualenv executable: resolving its symlink can select system Python.
@@ -49,6 +74,10 @@ def session_env_path(env: Mapping[str, str] | None = None) -> Path:
     )
 
 
+def auto_state_path(controls: Path) -> Path:
+    return controls.with_suffix(".auto.json")
+
+
 def _validate(values: object) -> dict[str, str]:
     if not isinstance(values, dict) or any(
         key not in _ALLOWED_KEYS or not isinstance(value, str) for key, value in values.items()
@@ -58,7 +87,8 @@ def _validate(values: object) -> dict[str, str]:
 
 
 def _read(path: Path) -> dict[str, str]:
-    return _validate(json.loads(path.read_text(encoding="utf-8")))
+    with open_text_read_shared(path) as handle:
+        return _validate(json.load(handle))
 
 
 def _read_with_retry(path: Path) -> dict[str, str]:
@@ -79,6 +109,76 @@ def session_routing_enabled(path: Path, *, retry: bool = True) -> bool:
         overrides.get(key) == "0"
         for key in (ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR)
     )
+
+
+def validation_result_path(session_controls: Path) -> Path:
+    return session_controls.with_suffix(".validation.json")
+
+
+def validation_dismissed_path(session_controls: Path) -> Path:
+    return session_controls.with_suffix(".validation.dismissed")
+
+
+def latest_user_instruction_path(session_controls: Path) -> Path:
+    return session_controls.with_suffix(".instruction.json")
+
+
+def write_latest_user_instruction(session_controls: Path, text: str | None) -> None:
+    """Best-effort handoff of the human's latest turn from the interposer to hooks.
+
+    The Codex interposer sees every human turn in its process while subagent
+    routing runs in hook subprocesses, so this sibling file is the shared channel.
+    A turn without plaintext clears it, so hooks never see a stale instruction.
+    It is user content: read only here, never logged.
+    """
+    try:
+        capped = routing.capped_user_instruction(text) if text else ""
+        atomic_write_json(latest_user_instruction_path(session_controls), {"text": capped})
+    except (OSError, RuntimeError):
+        pass
+
+
+def read_latest_user_instruction(session_controls: Path) -> str | None:
+    """The human's latest turn, or None; never raises so routing cannot break."""
+    try:
+        with open_text_read_shared(latest_user_instruction_path(session_controls)) as handle:
+            payload = json.load(handle)
+    except (OSError, UnicodeError, ValueError):
+        return None
+    text = payload.get("text") if isinstance(payload, dict) else None
+    return text if isinstance(text, str) and text.strip() else None
+
+
+def read_validation_result(session_controls: Path) -> dict[str, Any] | None:
+    try:
+        with open_text_read_shared(validation_result_path(session_controls)) as handle:
+            result = json.load(handle)
+    except (OSError, UnicodeError, ValueError):
+        return None
+    return result if isinstance(result, dict) else None
+
+
+def read_unsupported_validation(session_controls: Path) -> dict[str, Any] | None:
+    """Return the startup validation result when it turned routing off, else None."""
+    result = read_validation_result(session_controls)
+    if (
+        result is not None
+        and result.get("routing_disabled") is True
+        and result.get("logged") is not True
+    ):
+        return result
+    return None
+
+
+def validation_warning(result: dict[str, Any] | None) -> str | None:
+    """Return the footer warning for a check that found a problem, else None."""
+    if result is None:
+        return None
+    if result.get("validation_failed") is True:
+        return "⚠ Smart Router couldn't validate this session's model list"
+    if "validation_ms" in result:
+        return "⚠ smart routing unsupported"
+    return None
 
 
 def effective_environment(
@@ -123,7 +223,7 @@ def set_session_environment(
     if current == requested:
         return False
     try:
-        atomic_write_json(path, requested)
+        atomic_write_json(path, requested, create_parent=False)
     except (OSError, RuntimeError) as exc:
         # The atomic writer wraps mkdir and replacement failures, but not mkstemp failures.
         cause = exc.__cause__ if isinstance(exc, RuntimeError) else exc

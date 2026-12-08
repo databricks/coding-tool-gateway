@@ -1,9 +1,14 @@
-"""Live budget recommendation and default-model checks for a fixed workspace tier."""
+"""Live budget recommendation and default-model checks for a fixed workspace tier.
+
+Above-tier spend comes from the cuj5-spend-seed workflow; if those cases fail with zero spend,
+don't change the assertions: see "If the above-tier CUJ5 cases fail" in tests/integration/README.md.
+"""
 
 import json
 import re
 from decimal import ROUND_HALF_UP, Decimal
 
+from scripts import seed_cuj5_spend
 from tests.integration.utils.terminal import AgentTerminal, TerminalProcess
 
 from .base import BaseCujTest
@@ -14,11 +19,11 @@ CUJ_NAME = "CUJ 5 · Budget-driven defaults"
 
 
 class _BudgetDefaultsBase(BaseCujTest):
-    WORKSPACE_URL = "https://dbc-497adeef-62c0.cloud.databricks.com"
-    BUDGET_ID = "25c4ce5c-fcd6-4d00-8266-69030cc1a236"
-    SONNET_MODEL = "system.ai.claude-sonnet-4-6"
+    WORKSPACE_URL = seed_cuj5_spend.HOST
+    BUDGET_ID = seed_cuj5_spend.BUDGET_ID
+    SONNET_MODEL = seed_cuj5_spend.SONNET_MODEL
     SOL_MODEL = "system.ai.gpt-5-6-sol"
-    LUNA_MODEL = "system.ai.gpt-5-6-luna"
+    LUNA_MODEL = seed_cuj5_spend.LUNA_MODEL
 
 
 class TestCujBudgetDefaultsBelowTier(_BudgetDefaultsBase):

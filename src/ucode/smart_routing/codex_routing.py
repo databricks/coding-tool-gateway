@@ -22,7 +22,13 @@ from typing import Any
 from ucode.codex_config import provider_http_headers
 from ucode.config_io import APP_DIR
 from ucode.constants import AGENT_CODEX
-from ucode.smart_routing import orchestrator, routing, session_log
+from ucode.smart_routing import (
+    orchestrator,
+    route_validation,
+    routing,
+    session_env,
+    session_log,
+)
 from ucode.smart_routing.routing import RoutingDecision
 
 ROUTER_NAME = routing.ROUTER_NAME
@@ -47,6 +53,31 @@ def prioritize_gpt_models(models: list[str]) -> list[str]:
     return list(dict.fromkeys([*(model for model in models if _GPT_RE.search(model)), *models]))
 
 
+def codex_route_options(available_models: list[str]) -> list[tuple[str, str]]:
+    models = list(dict.fromkeys(available_models))
+    if len(models) > routing.MAX_ROUTE_OPTIONS:
+        models = prioritize_gpt_models(models)[: routing.MAX_ROUTE_OPTIONS]
+    return routing.route_options_for(models, "codex")
+
+
+def validate_codex_model_list(
+    workspace: str,
+    token: str,
+    available_models: list[str],
+    *,
+    provider: str | None = None,
+) -> dict[str, Any]:
+    """Return the shared route validation verdict for the Codex model list."""
+    return route_validation.validate(
+        workspace,
+        token,
+        codex_route_options(available_models),
+        router_name=routing.configured_router_name(),
+        provider=provider,
+        available_harness=AGENT_CODEX,
+    )
+
+
 def request_routing_decision(
     workspace: str,
     token: str,
@@ -57,12 +88,11 @@ def request_routing_decision(
     log: Callable[[str], None] | None = None,
     attribution_headers: Mapping[str, str] | None = None,
     provider: str | None = None,
+    policy_version: str | None = None,
+    latest_user_instruction: str | None = None,
 ) -> tuple[RoutingDecision | None, str | None]:
     """Ask the router for a servable Codex model."""
-    models = list(dict.fromkeys(available_models))
-    if len(models) > routing.MAX_ROUTE_OPTIONS:
-        models = prioritize_gpt_models(models)[: routing.MAX_ROUTE_OPTIONS]
-    route_options = routing.route_options_for(models, "codex")
+    route_options = codex_route_options(available_models)
     if not route_options:
         return None, "no cached model services are available"
     if attribution_headers is None:
@@ -71,12 +101,13 @@ def request_routing_decision(
         )
     router_name = routing.configured_router_name()
     if log is not None:
+        # latest_user_instruction is user content, so it stays out of the logged body.
         payload = {
             "route_options": [
                 {"model": model, "harness": harness} for model, harness in route_options
             ],
             "task": {"prompt": task},
-            "route_selector": {"router_name": router_name},
+            "route_selector": routing.route_selector(router_name, policy_version=policy_version),
         }
         url = workspace.rstrip("/") + ROUTING_PATH
         log(f"[ROUTE] request POST {url}: {json.dumps(payload, separators=(',', ':'))}")
@@ -89,7 +120,23 @@ def request_routing_decision(
         timeout=timeout,
         attribution_headers=attribution_headers,
         **({"provider": provider} if provider else {}),
+        **(
+            {
+                "policy_version": policy_version,
+                "latest_user_instruction": latest_user_instruction,
+            }
+            if policy_version
+            else {}
+        ),
     )
+
+
+def _latest_user_instruction() -> str | None:
+    """The human's latest turn, shared by the interposer through the session controls."""
+    try:
+        return session_env.read_latest_user_instruction(session_env.session_env_path())
+    except (OSError, RuntimeError):
+        return None
 
 
 def route_pre_tool_use(
@@ -133,6 +180,11 @@ def route_pre_tool_use(
             )
 
     name_suffix = " [orchestrator on]" if orchestrator.enabled(agent=AGENT_CODEX) else ""
+    # The interposer records the human's latest turn beside the session controls;
+    # hook subprocesses read it there. The shared state is only read when the
+    # policy layer is opted into; missing state just leaves the field out.
+    policy_version = routing.configured_policy_version()
+    user_instruction = _latest_user_instruction() if policy_version else None
     return routing.route_spawn_tool(
         payload,
         is_spawn_agent=is_spawn_agent_tool,
@@ -143,6 +195,8 @@ def route_pre_tool_use(
             available_models,
             timeout=timeout,
             attribution_headers=attribution,
+            policy_version=policy_version,
+            latest_user_instruction=user_instruction,
             **({"provider": provider} if provider else {}),
         ),
         model_id_mapper=codex_model_id,

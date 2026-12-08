@@ -1,35 +1,38 @@
 import type { EngineInterface, On, PluginOptions, PromptOrigin } from 'claude-code';
 import {
   endStatusBandTurn,
+  holdStatusBand,
+  markModelListUnsupported,
   registerStatusBand,
   settleStartupValidation,
   showStatusBand,
   skipStartupValidation,
   startStartupValidation,
+  startStatusBandTurn,
+  statusBandTakesPriority,
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { routeAgentStream, endSubagentRoutingTurn, registerSubagentRouting, routedDisplays, routedModels, savedRoutedDisplay } from './subagent-routing.ts';
+import { endSubagentRoutingTurn, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
   MODEL_KEPT_PREFIX,
   CLI_MODULE,
   DISABLE_ROUTING_FLAG,
-  DISABLED_RECIPE,
   ENABLE_ROUTING_FLAG,
   envBool,
-  RECIPE_FIELD,
   SMART_ROUTER_OFF_REPLY,
   SMART_ROUTER_ON_REPLY,
   OMNI_LAUNCH_MODE,
   UNSUPPORTED_MODEL_LIST_WARNING,
   VALIDATION_FAILED_WARNING,
+  VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
-import { mergeExtraBody } from './extra-body.ts';
-import { createIsaacFeedbackState, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
+import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 import {
+  AUTO_RETRY_HINT,
   LOGS_COMMAND_TIMEOUT_MS,
   ROUTING_LOGS_PANE,
   applyRoutingLogsRead,
@@ -106,7 +109,22 @@ async function initStaticVariant($: EngineInterface, auto: AutoPicker): Promise<
   auto.variant = auto.models.find(row => row.model === saved)?.model ?? auto.mainModel;
 }
 
-type RoutingSyncState = {model?: string; failedModel?: string};
+type RouteVerdict = 'pending' | 'supported' | 'unsupported' | 'failed';
+// Auto routes unless the route validation rejects or fails; the verdict is kept for later Auto picks.
+type RoutingSyncState = {
+  model?: string;
+  failedModel?: string;
+  verdict: RouteVerdict;
+  queue?: Promise<void>;
+  turnActive: boolean;
+  sessionActive: boolean;
+  selectionGeneration: number;
+  fallback?: number;
+  fallbackCommand?: {model: string; generation: number};
+  internalModels: string[];
+  dismissChooser: () => void;
+  deferFallback: () => boolean;
+};
 type ManualOffRequest = {autoModel: string; manualModel: string; phase: 'restoring' | 'feedback' | 'committing'};
 type AutoSaveRequest = {
   model: string;
@@ -115,24 +133,72 @@ type AutoSaveRequest = {
   confirmation?: 'accepted' | 'cancelled';
   finish: () => Promise<void>;
 };
-async function syncAutoRouting($: EngineInterface, options: PluginOptions, auto: AutoPicker, state: RoutingSyncState): Promise<void> {
-  const model = await selectedModel($, auto);
-  if (model === state.failedModel) return;
+// `picked` is a person choosing Auto again; `validated` is a new route validation verdict.
+// Syncs run one at a time, so an older sync can never write after a newer one.
+function syncAutoRouting(
+  $: EngineInterface,
+  options: PluginOptions,
+  auto: AutoPicker,
+  state: RoutingSyncState,
+  change?: 'picked' | 'validated',
+): Promise<void> {
+  const sync = (state.queue ?? Promise.resolve()).then(() => applyAutoRouting($, options, auto, state, change));
+  state.queue = sync.catch(() => {});
+  return sync;
+}
+
+async function applyAutoRouting(
+  $: EngineInterface,
+  options: PluginOptions,
+  auto: AutoPicker,
+  state: RoutingSyncState,
+  change?: 'picked' | 'validated',
+): Promise<void> {
+  let model: string | undefined;
   try {
-    const enabled = await autoSelected($, auto);
+    model = await selectedModel($, auto);
+    // A new verdict or Auto pick retries an update that failed for this model.
+    if (model === state.failedModel && !change) return;
+    const selected = await autoSelected($, auto);
+    const picked = selected && (change === 'picked' || model !== state.model);
+    // Choosing Auto is the retry for a failed check, which routes like a pending one.
+    const command = options.validateCommand as string[] | undefined;
+    const rerun = change !== 'validated' && picked && state.verdict === 'failed' && !!command?.length;
+    const enabled = selected && (rerun || state.verdict === 'supported' || state.verdict === 'pending');
     const current = isRoutingEnabled(await readSessionEnvironment($));
     // Fresh Auto controls start OFF. Initialize the process too, even when
     // the control file already agrees with a native manual-model selection.
-    if (state.model === undefined || current !== enabled) await setRouting($, options, enabled, true);
-    if (model !== state.model || current !== enabled) {
-      showStatusBand();
+    if (state.model === undefined || current !== enabled || (change === 'validated' && !enabled)) {
+      const syncMode = !enabled && (state.verdict === 'unsupported' || state.verdict === 'failed') ? 'automatic' : 'manual';
+      await setRouting($, options, enabled, syncMode);
+    }
+    if (!enabled && (state.verdict === 'unsupported' || state.verdict === 'failed')) {
+      state.dismissChooser();
+      await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
+    }
+    const retried = change === 'picked' && selected && state.verdict !== 'supported';
+    if (change === 'validated' || retried || model !== state.model || current !== enabled) {
+      showStatusBand(state.model !== undefined);
+      if (selected && state.verdict === 'unsupported') warnUnsupportedModelList();
+      if (selected && state.verdict === 'failed' && change === 'validated') warnValidationFailed();
       $.ui.invalidate('ui.render');
     }
     state.model = model;
     state.failedModel = undefined;
+    if (enabled) state.fallback = undefined;
+    if (selected && !enabled && (state.verdict === 'unsupported' || state.verdict === 'failed')) {
+      state.fallback = state.selectionGeneration;
+      if (!state.turnActive) scheduleAutoFallback($, auto, state);
+    }
+    // Starts after this sync's writes, so a fast verdict is never overwritten.
+    if (rerun) void revalidateAutoRouting($, options, auto, state, command!)
+      .catch(() => settleAutoValidation($, options, auto, state, 'failed'));
   } catch (error) {
     state.failedModel = model;
-    $.ui.toast(`Could not update Smart Routing: ${String(error)}. Restart ug claude to retry.`);
+    const guidance = state.verdict === 'unsupported' || state.verdict === 'failed'
+      ? 'Restart ug claude to retry.'
+      : AUTO_RETRY_HINT;
+    $.ui.toast(`Could not update Smart Routing: ${String(error)}. ${guidance}`);
   }
 }
 
@@ -151,14 +217,15 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
     ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
     ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
     ENABLE_SMART_ROUTER_ORCHESTRATOR: await $.env.get('ENABLE_SMART_ROUTER_ORCHESTRATOR'),
+    ENABLE_SMART_ROUTING_SAVINGS: await readSavingsFlag($),
     ENABLE_SMART_ROUTER_AUTO_MODE: await $.env.get('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI'),
-    CLAUDE_CODE_EXTRA_BODY: await $.env.get('CLAUDE_CODE_EXTRA_BODY'),
+    ROUTER_POLICIES_VERSION: await $.env.get('ROUTER_POLICIES_VERSION'),
   };
 }
 
-async function readSessionEnvironment($: EngineInterface): Promise<Environment> {
-  const current = await readEnvironment($);
+async function readSessionControls($: EngineInterface): Promise<Environment> {
+  const current: Environment = {};
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (sessionFile) {
     try {
@@ -167,8 +234,10 @@ async function readSessionEnvironment($: EngineInterface): Promise<Environment> 
         'ENABLE_SMART_ROUTING_V2',
         'ENABLE_SMART_ROUTING_SUBAGENT_ONLY',
         'ENABLE_SMART_ROUTER_ORCHESTRATOR',
+        'ENABLE_SMART_ROUTING_SAVINGS',
         'ENABLE_SMART_ROUTER_AUTO_MODE',
         'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI',
+        'ROUTER_POLICIES_VERSION',
       ]) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
       }
@@ -177,6 +246,10 @@ async function readSessionEnvironment($: EngineInterface): Promise<Environment> 
     }
   }
   return current;
+}
+
+async function readSessionEnvironment($: EngineInterface): Promise<Environment> {
+  return { ...await readEnvironment($), ...await readSessionControls($) };
 }
 
 // While the Smart Router logs pane is open, a finished turn reruns the reader, so
@@ -210,10 +283,27 @@ async function refreshRoutingLogsPane($: EngineInterface, options: PluginOptions
   if (note) $.ui.log(note, { to: 'debug' });
 }
 
-async function readOrchestratorState($: EngineInterface, options: PluginOptions): Promise<boolean> {
+// The routing hooks record an installed skill at the path the launch passes in, since the mod
+// cannot read the transcript. Read on every check, not cached: the hooks can reset the record.
+async function installedSkillActive($: EngineInterface, options: PluginOptions): Promise<boolean> {
+  const recordPath = options.installedSkillRecord as string | undefined;
+  if (!recordPath) return false;
+  try {
+    const sessionId = await $.session.id();
+    const record = JSON.parse(await $.fs.read(recordPath));
+    // A record from another session (after /clear or a resume) installs nothing here.
+    return record?.installed === true && record?.session_id === sessionId;
+  } catch {
+    return false;
+  }
+}
+
+async function readOrchestratorState($: EngineInterface, options: PluginOptions, snapshot?: Environment): Promise<boolean> {
   if (!options.orchestratorInstructions) return false;
-  const current = await readSessionEnvironment($);
-  return isRoutingEnabled(current) && current.ENABLE_SMART_ROUTER_ORCHESTRATOR === '1';
+  const current = snapshot ?? await readSessionEnvironment($);
+  // An installed skill supersedes the orchestrator workflow, so its advice steps aside.
+  return isRoutingEnabled(current) && current.ENABLE_SMART_ROUTER_ORCHESTRATOR === '1'
+    && !await installedSkillActive($, options);
 }
 
 async function writeEnvironment($: EngineInterface, env: Environment): Promise<void> {
@@ -221,9 +311,13 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
   await $.env.set('ENABLE_SMART_ROUTING_V2', env.ENABLE_SMART_ROUTING_V2);
   await $.env.set('ENABLE_SMART_ROUTING_SUBAGENT_ONLY', env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY);
   await $.env.set('ENABLE_SMART_ROUTER_ORCHESTRATOR', env.ENABLE_SMART_ROUTER_ORCHESTRATOR);
+  // Optional accounting must not block routing controls or their rollback.
+  try { await $.env.set('ENABLE_SMART_ROUTING_SAVINGS', env.ENABLE_SMART_ROUTING_SAVINGS); } catch {}
   await $.env.set('ENABLE_SMART_ROUTER_AUTO_MODE', env.ENABLE_SMART_ROUTER_AUTO_MODE);
   await $.env.set('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI', env.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI);
-  await $.env.set('CLAUDE_CODE_EXTRA_BODY', env.CLAUDE_CODE_EXTRA_BODY);
+  await $.env.set('ROUTER_POLICIES_VERSION', env.ROUTER_POLICIES_VERSION);
+  // `CLAUDE_CODE_EXTRA_BODY` is never written here: the guard denies that variable to the user
+  // tier, and ug's managed recipe mod owns it at the policy tier instead.
 }
 
 // The session-control file stays Python's to write: the CLI validates it and replaces it
@@ -231,6 +325,7 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
 async function writeSessionControls(
   $: EngineInterface,
   enabled: boolean,
+  syncSessionControls: 'automatic' | 'manual',
   sessionControlArgs: readonly string[],
 ): Promise<void> {
   // Claude's capability scanner requires literal environment-variable names.
@@ -241,7 +336,8 @@ async function writeSessionControls(
   }
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
   const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
-  const result = await $.process.run(args);
+  const result = await $.process.run(args, syncSessionControls === 'automatic'
+    ? {env:{ISAAC_SMART_ROUTER_FEEDBACK:'0'}} : undefined);
   if (result.exitCode !== 0) {
     throw new Error(`Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`);
   }
@@ -251,33 +347,31 @@ async function setRouting(
   $: EngineInterface,
   options: PluginOptions,
   enabled: boolean,
-  syncSessionControls: boolean,
+  syncSessionControls: 'automatic' | 'manual' | false,
   sessionControlArgs: readonly string[] = [],
 ): Promise<void> {
   const original = (key: string): string | undefined =>
     (options.unset as readonly string[]).includes(key) ? undefined : options[key] as string;
   const previous = await readEnvironment($);
-  const recipe = enabled ? options.recipe : DISABLED_RECIPE;
-  if (typeof recipe !== 'string' || /[\r\n]/.test(recipe)) {
-    throw new Error('Smart Router recipe must be a single-line string.');
-  }
   const environment = {
     ENABLE_SMART_ROUTING_V2: enabled ? original('ENABLE_SMART_ROUTING_V2') : '0',
     ENABLE_SMART_ROUTING_SUBAGENT_ONLY: enabled ? original('ENABLE_SMART_ROUTING_SUBAGENT_ONLY') : '0',
     ENABLE_SMART_ROUTER_ORCHESTRATOR: enabled ? original('ENABLE_SMART_ROUTER_ORCHESTRATOR') : '0',
+    ENABLE_SMART_ROUTING_SAVINGS: enabled ? original('ENABLE_SMART_ROUTING_SAVINGS') : '0',
     ENABLE_SMART_ROUTER_AUTO_MODE: original('ENABLE_SMART_ROUTER_AUTO_MODE'),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: enabled ? original('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI') : '0',
-    CLAUDE_CODE_EXTRA_BODY: mergeExtraBody(previous.CLAUDE_CODE_EXTRA_BODY, {
-      [RECIPE_FIELD]: recipe,
-    }),
+    // The preset-scoped policy version is preserved across toggles, never cleared.
+    ROUTER_POLICIES_VERSION: original('ROUTER_POLICIES_VERSION'),
   };
   try {
     await writeEnvironment($, environment);
     // An explicit toggle must also replace the CLI/skill's saved session overrides,
     // which the routing hooks apply on top of the environment and would otherwise win.
     if (syncSessionControls) {
-      await writeSessionControls($, enabled, sessionControlArgs);
+      await writeSessionControls($, enabled, syncSessionControls, sessionControlArgs);
     }
+    savingsControlRevision += 1;
+    setSavingsActive($, environment.ENABLE_SMART_ROUTING_SAVINGS === '1');
     $.ui.invalidate('tool.describe');
   } catch (error) {
     // Restore earlier successful writes if a later environment write is denied.
@@ -287,9 +381,19 @@ async function setRouting(
 }
 
 const VALIDATION_POLL_MS = 100;
-// Longer than the Python check's 4 s deadline, which always publishes its result first.
-const VALIDATION_WAIT_MS = 5000;
-const VALIDATE_COMMAND_TIMEOUT_MS = 10000;
+// Longer than the Python check's 10 s deadline, which always publishes its result first.
+const VALIDATION_WAIT_MS = 11000;
+const VALIDATE_COMMAND_TIMEOUT_MS = 16000;
+// The logs row for a startup check whose result never arrived, recorded like a Python timeout.
+const TIMED_OUT_VALIDATION = JSON.stringify({
+  routing_disabled: true,
+  validation_failed: true,
+  validation_failure_reason: VALIDATION_TIMED_OUT_REASON,
+  eligible_route_options: [],
+  ineligible_route_options: [],
+  available_route_options: [],
+  validation_ms: VALIDATION_WAIT_MS,
+});
 
 // Persists the unsupported or failed result as a Smart Router logs row; the warning band is transient.
 // A resultPath of '-' reads the result from stdin.
@@ -319,12 +423,55 @@ async function validateToggle($: EngineInterface, command: string[]): Promise<To
   return { disabled: true, failed: true };
 }
 
-async function watchStartupValidation($: EngineInterface, options: PluginOptions): Promise<void> {
+function toVerdict({ disabled, failed }: Pick<ToggleVerdict, 'disabled' | 'failed'>): RouteVerdict {
+  return !disabled ? 'supported' : failed ? 'failed' : 'unsupported';
+}
+
+async function settleAutoValidation(
+  $: EngineInterface,
+  options: PluginOptions,
+  auto: AutoPicker,
+  state: RoutingSyncState,
+  verdict: RouteVerdict,
+): Promise<void> {
+  state.verdict = verdict;
+  if (verdict === 'unsupported') markModelListUnsupported();
+  settleStartupValidation();
+  await syncAutoRouting($, options, auto, state, 'validated');
+}
+
+async function revalidateAutoRouting(
+  $: EngineInterface,
+  options: PluginOptions,
+  auto: AutoPicker,
+  state: RoutingSyncState,
+  command: string[],
+): Promise<void> {
+  state.verdict = 'pending';
+  holdStatusBand();
+  $.ui.invalidate('ui.render');
+  const verdict = await validateToggle($, command);
+  if (verdict.record) void recordRouteValidation($, options, '-', verdict.record).catch(() => {});
+  await settleAutoValidation($, options, auto, state, toVerdict(verdict));
+}
+
+// Auto applies every verdict through the routing sync, so a pick or switch before the
+// result follows it, and a missing result fails closed.
+async function watchStartupValidation(
+  $: EngineInterface,
+  options: PluginOptions,
+  auto: AutoPicker | undefined,
+  state: RoutingSyncState,
+): Promise<void> {
   if (!startStartupValidation()) return;
+  const settle = async (verdict: RouteVerdict): Promise<void> => {
+    if (auto) await settleAutoValidation($, options, auto, state, verdict);
+    else settleStartupValidation();
+  };
   try {
     const controls = await $.env.get('UCODE_SESSION_ENV_FILE');
     if (typeof controls !== 'string' || !controls.endsWith('.json')) {
-      settleStartupValidation();
+      await settle('supported');
       $.ui.invalidate('ui.render');
       return;
     }
@@ -332,10 +479,10 @@ async function watchStartupValidation($: EngineInterface, options: PluginOptions
     let complete = false;
     let waited = 0;
     let poll: { cancel: () => void } | undefined;
-    const finish = (): void => {
+    const finish = async (verdict: RouteVerdict): Promise<void> => {
       complete = true;
-      settleStartupValidation();
       poll?.cancel();
+      await settle(verdict);
       $.ui.invalidate('ui.render');
     };
     const check = async (): Promise<void> => {
@@ -346,34 +493,42 @@ async function watchStartupValidation($: EngineInterface, options: PluginOptions
       } catch {}
       if (complete) return;
       if (!result || !('routing_disabled' in result)) {
-        if (waited >= VALIDATION_WAIT_MS) finish();
+        if (waited < VALIDATION_WAIT_MS) return;
+        complete = true;
+        if (auto) void recordRouteValidation($, options, '-', TIMED_OUT_VALIDATION).catch(() => {});
+        await finish(auto ? 'failed' : 'supported');
         return;
       }
       complete = true;
-      if (result.routing_disabled === true) {
-        const failed = result.validation_failed === true;
-        if (failed) warnValidationFailed();
-        else warnUnsupportedModelList();
+      const disabled = result.routing_disabled === true;
+      const failed = disabled && result.validation_failed === true;
+      if (disabled) {
+        // Auto shows the warning only while Auto is selected.
+        if (!auto) {
+          if (failed) warnValidationFailed();
+          else warnUnsupportedModelList();
+        }
         void recordRouteValidation($, options, resultPath).catch(() => {});
         try {
           await setRouting($, options, false, false);
         } catch {}
-        if (await $.env.get('ISAAC_LAUNCH_MODE') === OMNI_LAUNCH_MODE) {
+        if (!auto && await $.env.get('ISAAC_LAUNCH_MODE') === OMNI_LAUNCH_MODE) {
           $.ui.log(SMART_ROUTER_OFF_REPLY);
           $.ui.log(failed ? VALIDATION_FAILED_WARNING : UNSUPPORTED_MODEL_LIST_WARNING);
         }
       }
-      finish();
+      await finish(toVerdict({ disabled, failed }));
     };
-    await check();
+    const fail = () => finish(auto ? 'failed' : 'supported');
+    await check().catch(fail);
     if (!complete) {
       poll = $.clock.every(VALIDATION_POLL_MS, () => {
         waited += VALIDATION_POLL_MS;
-        return check();
+        return check().catch(fail);
       });
     }
   } catch {
-    settleStartupValidation();
+    await settle(auto ? 'failed' : 'supported');
   }
 }
 
@@ -388,9 +543,45 @@ async function runInternalModel($: EngineInterface, internalModels: string[], mo
   }
 }
 
+function scheduleAutoFallback($: EngineInterface, auto: AutoPicker, state: RoutingSyncState): void {
+  $.clock.after(0, async () => {
+    try {
+      const generation = state.fallback;
+      if (generation === undefined || !state.sessionActive || state.turnActive || state.deferFallback()
+        || (state.verdict !== 'unsupported' && state.verdict !== 'failed')) return;
+      const selected = await autoSelected($, auto);
+      const model = await mainModel($, auto);
+      if (state.fallback !== generation || state.selectionGeneration !== generation || !selected || !state.sessionActive || state.turnActive || state.deferFallback()
+        || (state.verdict !== 'unsupported' && state.verdict !== 'failed')) return;
+      state.fallback = undefined;
+      const label = auto.models.find(row => row.model === model)?.label ?? model;
+      $.ui.log(state.verdict === 'unsupported'
+        ? `Smart Routing is unavailable for this session's models. Switching to ${label}.`
+        : `Smart Router couldn't be reached. Switching to ${label}.`);
+      const command = {model, generation};
+      state.fallbackCommand = command;
+      try {
+        await runInternalModel($, state.internalModels, model);
+        const current = await selectedModel($, auto);
+        if (state.sessionActive && state.selectionGeneration === generation) state.model = current;
+      } finally {
+        if (state.fallbackCommand === command) state.fallbackCommand = undefined;
+      }
+    } catch (error) {
+      $.ui.toast(`Could not leave Auto: ${String(error)}. Select a model in /model.`);
+    }
+  });
+}
+
 export function register(on: On, options: PluginOptions): void {
   const auto: AutoPicker | undefined = options.ENABLE_SMART_ROUTER_AUTO_MODE === '1' && options.autoPicker ? JSON.parse(options.autoPicker as string) : undefined;
-  const routingSync: RoutingSyncState = {};
+  registerSavings(on, options, auto);
+  const internalModels: string[] = [];
+  const routingSync: RoutingSyncState = {
+    verdict: options.startupValidation === '1' ? 'pending' : 'supported',
+    turnActive: false, sessionActive: true, selectionGeneration: 0, internalModels, dismissChooser: dismissAutoChooser,
+    deferFallback: () => manualOffRequest !== undefined,
+  };
   type MainModelChooser = {
     key: string;
     options?: {value:string; label:string}[];
@@ -401,14 +592,13 @@ export function register(on: On, options: PluginOptions): void {
   let reopenChooser: (() => Promise<void>) | undefined;
   let awaitingModelChoice = false;
   let switchingAuto = false;
-  const internalModels: string[] = [];
-  let sessionActive = true;
   let manualOffRequest: ManualOffRequest | undefined;
   let autoSave: AutoSaveRequest | undefined;
   let publicAutoEcho: { model: string; args: string; origin: PromptOrigin } | undefined;
   // The main model a public /model command enters the static Auto row with.
-  let staticEntry: string | undefined;
+  let modelRequest: { entry: string; retry: boolean; baseline: string } | undefined;
   let pendingSelection: { cancel: () => void } | undefined;
+  let pendingManualOff: { cancel: () => void } | undefined;
   const feedback = createIsaacFeedbackState();
   const launchedEnabled = isRoutingEnabled(options);
   if (options.startupValidation !== '1') skipStartupValidation();
@@ -420,13 +610,29 @@ export function register(on: On, options: PluginOptions): void {
   }
 
   function resetChooser(): void {
+    pendingManualOff?.cancel();
+    pendingManualOff = undefined;
     pendingChooser = undefined;
     awaitingModelChoice = false;
+    modelRequest = undefined;
     manualOffRequest = undefined;
     clearAutoSave();
   }
 
+  function autoUnavailable(): boolean {
+    return routingSync.verdict === 'unsupported' || routingSync.verdict === 'failed';
+  }
+
+  function dismissAutoChooser(): void {
+    pendingSelection?.cancel();
+    pendingSelection = undefined;
+    pendingChooser = undefined;
+    awaitingModelChoice = false;
+    clearAutoSave();
+  }
+
   on('session.start', async ($, e, next) => {
+    routingSync.turnActive = false;
     routedDisplays.records.clear();
     try {
       const session_id = await $.session.id();
@@ -450,7 +656,10 @@ export function register(on: On, options: PluginOptions): void {
       $.ui.log('Could not restore subagent display labels; native labels remain where unavailable.');
     }
     $.ui.invalidate('ui.render');
-    sessionActive = true;
+    routingSync.sessionActive = true;
+    savingsSessionActive = true;
+    endedSessionId = null;
+    resumePending = false;
     try {
       if (auto) {
         await $.command.register({ name: 'auto', description: 'Customize main agent model', immediate: true });
@@ -464,13 +673,30 @@ export function register(on: On, options: PluginOptions): void {
       }
     } finally {
       // After the launch write, so a disabling result cannot be overwritten by it.
-      await watchStartupValidation($, options);
+      await watchStartupValidation($, options, auto, routingSync);
     }
+    await savingsSessionStart($, auto);
     return next(e);
   });
 
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
-    sessionActive = false;
+    routingSync.sessionActive = false;
+    routingSync.turnActive = false;
+    routingSync.selectionGeneration++;
+    routingSync.fallback = undefined;
+    routingSync.fallbackCommand = undefined;
+    if (sessionUsage) endedUsage.set(sessionUsage.sessionId, sessionUsage);
+    // Native keeps the process on clear/resume without another session.start.
+    savingsSessionActive = e.reason === 'clear' || e.reason === 'resume';
+    resumePending = e.reason === 'resume';
+    endedSessionId = str(e.sessionId) ?? sessionUsage?.sessionId ?? null;
+    sessionEpoch += 1;
+    sessionUsage = null;
+    setEstimate($, null);
+    // Clear/resume must not block the next prompt. Process exit waits for accepted
+    // usage to reach disk, but never for an optional price calculation.
+    const saved = flush($);
+    if (!savingsSessionActive) await saved;
     if (pendingChooser || awaitingModelChoice || autoSave) await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
     resetChooser();
     internalModels.length = 0;
@@ -478,13 +704,116 @@ export function register(on: On, options: PluginOptions): void {
     return next(e);
   });
 
-  on('turn.step', async function* ($, e, next) {
+  on('prompt.submit', async ($, e, next) => {
+    savingsIntroSubmitted ||= savingsVisible();
+    startStatusBandTurn();
+    await savingsPromptSubmit($, e, auto);
+    return next(e);
+  });
+
+  // Claude permits one unmatched turn.step handler, so orchestration and savings share it.
+  on('turn.step', async function* ($, e, forward) {
+    if (auto && !e.agentId) routingSync.turnActive = true;
     if (auto && !e.agentId && !switchingAuto && !manualOffRequest) await syncAutoRouting($, options, auto, routingSync);
-    const active = await readOrchestratorState($, options);
-    if (active !== orchestratorActive) {
-      orchestratorActive = active;
-      // A CLI/skill toggle changes the session file without notifying this process.
-      $.ui.invalidate('tool.describe');
+    let current: Environment | undefined;
+    if (options.orchestratorInstructions || savingsConfigured) {
+      try { current = await readSessionEnvironment($); } catch {}
+    }
+    async function* trackedStep(request: typeof e) {
+      const epoch = sessionEpoch;
+      const agent = str(request.agentId);
+      let routed = agent !== null && routedModels.model(agent) !== undefined;
+      let trackSavings = false;
+      let state: SessionUsage | null = null;
+      let baseline: string | null = null;
+      try {
+        trackSavings = await ready($, current);
+        state = epoch === sessionEpoch ? sessionUsage : null;
+        // Keep selection history while accounting is off. A request may override its
+        // model without changing the user's selection for later main/child work.
+        if (state) {
+          // Restored accounting does not change the model native resumes a child on.
+          routed ||= agent !== null && state.routedAgents.has(agent);
+          // OFF responses are excluded from totals but must not erase routing identity.
+          if (agent !== null && routed && !state.routedAgents.has(agent)) {
+            state.routedAgents.add(agent);
+            state.dirty = true;
+          }
+          const selected = await savingsMainModel($, auto);
+          if (state !== sessionUsage || !savingsSessionActive) trackSavings = false;
+          else {
+            if (!selected && trackSavings) markUsageIncomplete($, state);
+            if (selected) {
+              state.lastMainModel = selected;
+              if (agent === null) {
+                state.firstMainModel ??= selected;
+                state.firstPromptSeen = true;
+              }
+              state.userSwitched ||= state.firstMainModel !== null && selected !== state.firstMainModel;
+              state.dirty = true;
+            }
+            if (routed) baseline = selected;
+          }
+        }
+      } catch {
+        trackSavings = false;
+      }
+      const beforeUserSwitch = !state?.userSwitched;
+      const useStartBaseline = pricer.includes('--baseline-session-start')
+        && beforeUserSwitch && (agent === null || routed);
+      const startBaseline = state?.startModel ?? null;
+      const pendingState = trackSavings ? state : null;
+      if (pendingState) {
+        pendingState.pendingSteps += 1;
+        pendingState.dirty = true;
+        void publishSavingsStatusline($);
+      }
+      let completed = false;
+      try {
+        const result = yield* forward(request);
+        completed = true;
+        try {
+          const usage = (result as any)?.usage;
+          const served = str(request.model) ?? str(usage?.model);
+          const base = useStartBaseline ? startBaseline : routed ? baseline : served;
+          // A late response still belongs to its captured session; OFF excludes it.
+          if (trackSavings && state) {
+            const active = await readSavingsState($);
+            if (active !== false) {
+              if (active === undefined || !validTokenUsage(usage) || !served || !base) {
+                markUsageIncomplete($, state);
+              } else {
+                accumulate(state, agent ?? 'main', base, served, beforeUserSwitch, routed, usage);
+                state.dirty = true;
+              }
+            }
+          }
+        } catch {}
+        return result;
+      } finally {
+        // A thrown or cancelled request may have been billed without returning usage.
+        if (!completed && trackSavings) {
+          try {
+            if (state && await readSavingsState($) !== false) markUsageIncomplete($, state);
+          } catch {}
+        }
+        if (pendingState) {
+          pendingState.pendingSteps -= 1;
+          pendingState.dirty = true;
+          // A background step can finish after the parent's last turn.complete.
+          const turnFinished = pendingState.turnCompleted && pendingState.pendingSteps === 0;
+          if (turnFinished || epoch !== sessionEpoch
+            || pendingState !== sessionUsage || !savingsSessionActive) void flush($);
+        }
+      }
+    }
+    if (current !== undefined) {
+      const active = await readOrchestratorState($, options, current);
+      if (active !== orchestratorActive) {
+        orchestratorActive = active;
+        // A CLI/skill toggle changes the session file without notifying this process.
+        $.ui.invalidate('tool.describe');
+      }
     }
     // An Auto alias is a picker identity, not a gateway model. A subagent the router did
     // not route inherits the session's alias, so every loop sends the alias's real target.
@@ -496,6 +825,11 @@ export function register(on: On, options: PluginOptions): void {
       session: {id: () => $.session.id(), model: () => $.session.model()},
       // A server-side auto-mode verdict covers the call as the model wrote it.
       serverReview: async () => await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER') === '1',
+      // Claude's local auto-mode fallback check is off when any of these is set, mirroring its
+      // own CT(): any non-empty value for the first two, 1/true/yes/on for DO_NOT_TRACK.
+      fallbackOff: async () => Boolean(await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'))
+        || Boolean(await $.env.get('DISABLE_TELEMETRY'))
+        || ['1', 'true', 'yes', 'on'].includes(`${await $.env.get('DO_NOT_TRACK') ?? ''}`.toLowerCase().trim()),
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
@@ -504,14 +838,14 @@ export function register(on: On, options: PluginOptions): void {
       clock: {now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick)},
       ui: {invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text)},
     };
-    return yield* routeAgentStream(routing, e, next(model ? {...e, model} : e));
+    return yield* routeAgentStream(routing, e, trackedStep(model ? {...e, model} : e));
   });
 
   if (auto) {
-    on('ui.render', {component:'Pane', requestId:AUTO_MODELS_PANE.id}, ($, e, next) => {
+    on('ui.render', {component:'Pane', requestId:AUTO_MODELS_PANE.id}, ($, e) => {
       const chooser = pendingChooser;
-      if (!chooser?.options || !chooser.choose) return next(e);
       const {Box, Text, Select} = $.ui.resolve(e);
+      if (!chooser?.options || !chooser.choose) return Box({children:[]});
       const current = chooser.options[0];
       const heading = `${AUTO_MAIN_TITLE} (currently ${current.label}).`;
       // Native Select appends its value and caret after the label. Cover that line with the routing hint.
@@ -534,25 +868,39 @@ export function register(on: On, options: PluginOptions): void {
       return next(e);
     });
     on('ui.close', {id:'auto-main'}, ($, e, next) => {
-      if (feedback.paneId === 'auto-main' && !feedback.submitted) manualOffRequest = undefined;
+      if (manualOffRequest?.phase === 'feedback' && !feedback.submitted) {
+        manualOffRequest = undefined;
+        if (routingSync.fallback !== undefined) scheduleAutoFallback($, auto, routingSync);
+      }
       return next(e);
     });
     on('session.append', {door:'prompt'}, async ($, e, next) => {
       if (!e.agentId && !e.message.isMeta) {
+        routingSync.turnActive = true;
         if (pendingChooser || awaitingModelChoice || autoSave) await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
         resetChooser();
       }
       return next(e);
     });
-    on('classic.PreModelSwitch', async ($, e, next) => {
+    on('classic.PreModelSwitch', {to_model:auto.models.flatMap(row => row.autoModel.endsWith('[1m]')
+      ? [row.autoModel, row.autoModel.slice(0, -4)] : [row.autoModel])}, async ($, e, next) => {
       const result = await next(e);
       if (result.permissionDecision === 'deny' || result.permissionDecision === 'ask' || result.block || result.preventContinuation) return result;
       const to = resolveAutoModel(auto, e.to_model);
+      if (routingSync.verdict === 'unsupported' && auto.models.some(row => row.autoModel === to)) {
+        awaitingModelChoice = false;
+        modelRequest = undefined;
+        publicAutoEcho = undefined;
+        showStatusBand();
+        warnUnsupportedModelList();
+        $.ui.invalidate('ui.render');
+        return {...result, permissionDecision:'deny', reason:UNSUPPORTED_MODEL_LIST_WARNING};
+      }
       if (resolveAutoModel(auto, e.requested_model) !== to || !auto.models.some(row => row.autoModel === to)) return result;
       const settings = await $.settings.read();
       const usage = await $.session.usage();
       const target = isStaticAuto(auto, to)
-        ? auto.models.find(row => row.model === (staticEntry ?? auto.variant))?.autoModel ?? to
+        ? auto.models.find(row => row.model === (modelRequest?.entry ?? auto.variant))?.autoModel ?? to
         : to;
       return sameAutoTarget(auto, e.from_model, target, settings.modelOverrides, usage.context?.window)
         ? {...result, permissionDecision:'allow'} : result;
@@ -562,8 +910,8 @@ export function register(on: On, options: PluginOptions): void {
         if (autoSave) return;
         manualOffRequest = undefined;
         const active = auto.models.some(row => row.autoModel === baseline);
-        const previousMain = isStaticAuto(auto, baseline) && staticEntry ? staticEntry : await mainModel($, auto);
-        if (pendingChooser !== chooserRequest || !sessionActive) return;
+        const previousMain = isStaticAuto(auto, baseline) && modelRequest ? modelRequest.entry : await mainModel($, auto);
+        if (pendingChooser !== chooserRequest || !routingSync.sessionActive) return;
         pendingChooser = undefined;
         pendingSelection?.cancel();
         const request: AutoSaveRequest = {
@@ -590,12 +938,13 @@ export function register(on: On, options: PluginOptions): void {
                 auto.variant = selected.model;
                 // A native confirmation still pending from the /model that opened
                 // this chooser must not restore the main model it started from.
-                staticEntry = undefined;
+                modelRequest = undefined;
               }
               await $.store.set(auto.storeKey, selected.model);
               if (autoSave !== request) return;
-              await syncAutoRouting($, options, auto, routingSync);
+              await syncAutoRouting($, options, auto, routingSync, 'picked');
               if (autoSave !== request) return;
+              await recordSavingsModelSwitch($, auto);
               $.ui.invalidate('ui.render');
               await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => {
                 $.ui.toast('Auto saved. Press Esc to close the main model chooser.');
@@ -668,7 +1017,7 @@ export function register(on: On, options: PluginOptions): void {
       };
 
       async function openChooser(): Promise<void> {
-        if (pendingChooser || !sessionActive) return;
+        if (pendingChooser || !routingSync.sessionActive || autoUnavailable()) return;
         // Native retains a Select's last submitted value by key, including a cancelled switch.
         const request: MainModelChooser = {key:`main-model-${++chooserGeneration}`};
         pendingChooser = request;
@@ -681,9 +1030,9 @@ export function register(on: On, options: PluginOptions): void {
         try {
           pendingSelection?.cancel();
           const baseline = await selectedModel($, auto);
-          const current = isStaticAuto(auto, baseline) && staticEntry ? staticEntry : await mainModel($, auto);
+          const current = isStaticAuto(auto, baseline) && modelRequest ? modelRequest.entry : await mainModel($, auto);
           const rows = [...auto.models.filter(row => row.model === current), ...auto.models.filter(row => row.model !== current)];
-          if (pendingChooser !== request || !sessionActive) return;
+          if (pendingChooser !== request || !routingSync.sessionActive) return;
           request.options = rows.map(row => ({
             value:row.model, label:rows.some(other => other !== row && other.label === row.label)
               ? `${row.label} (${row.model})` : row.label,
@@ -701,6 +1050,10 @@ export function register(on: On, options: PluginOptions): void {
           const focusPane = async () => {
             if (pendingChooser !== request) return;
             const pane = await $.ui.open({...AUTO_MODELS_PANE, focus:true});
+            if (pendingChooser !== request) {
+              if (!pendingChooser) await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
+              return;
+            }
             if (!pane.isPlaced) throw new Error('Claude could not place the chooser pane');
           };
           await focusPane();
@@ -712,6 +1065,12 @@ export function register(on: On, options: PluginOptions): void {
       }
       reopenChooser = openChooser;
       if (e.command === 'auto') {
+        if (manualOffRequest?.phase === 'committing') return {};
+        if (manualOffRequest) {
+          resetChooser();
+          await $.ui.close({id:'auto-main'}).catch(() => undefined);
+          if (routingSync.fallback !== undefined) scheduleAutoFallback($, auto, routingSync);
+        }
         if (pendingChooser) return {};
         clearAutoSave();
         await openChooser();
@@ -721,11 +1080,12 @@ export function register(on: On, options: PluginOptions): void {
         && (switchingAuto || (e.origin?.kind === 'plugin' && e.origin.name === 'ug-smart-router'));
       let entry: string | undefined;
       if (!internalCommand) {
+        const retry = routingSync.verdict === 'failed';
         if (pendingChooser || awaitingModelChoice || autoSave) await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
         resetChooser();
         awaitingModelChoice = true;
         entry = await entryMainModel($, auto);
-        staticEntry = entry;
+        modelRequest = { entry, retry, baseline: await selectedModel($, auto) };
         await customAutoRow($, auto, entry);
       }
       let command = e;
@@ -743,15 +1103,29 @@ export function register(on: On, options: PluginOptions): void {
         throw error;
       }
       if (internalCommand) return result;
-      if (!e.args.trim() && typeof result.ref === 'number') {
-        // Reserve the seat behind /model. Narrow terminals only seat panes opened by the person's command.
-        await $.ui.open(AUTO_MODELS_PANE);
-        if (envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))) {
-          await $.ui.open({id:'auto-main', title:'Smart Router feedback'});
-          await $.ui.close({id:'auto-main'});
+      const canRetryValidation = Boolean((options.validateCommand as string[] | undefined)?.length);
+      if (!e.args.trim() && typeof result.ref === 'number'
+        && (!autoUnavailable() || (routingSync.verdict === 'failed' && canRetryValidation))) {
+        try {
+          // Narrow terminals only seat panes opened by the person's command.
+          await $.ui.open(AUTO_MODELS_PANE);
+          if (autoUnavailable() && (routingSync.verdict !== 'failed' || !canRetryValidation)) {
+            await $.ui.close({id:AUTO_MODELS_PANE.id});
+            dismissAutoChooser();
+            return result;
+          }
+          if (offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING'))) {
+            await $.ui.open({id:'auto-main', title:'Smart Router feedback'});
+            await $.ui.close({id:'auto-main'});
+          }
+        } catch (error) {
+          await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
+          await $.ui.close({id:'auto-main'}).catch(() => undefined);
+          $.ui.toast(`Could not prepare Auto controls: ${String(error)}. Retry /model or restart ug claude.`);
+          return result;
         }
       }
-      if (e.args.trim().toLowerCase() === 'auto' && awaitingModelChoice && await autoSelected($, auto)) {
+      if (e.args.trim().toLowerCase() === 'auto' && awaitingModelChoice && !autoUnavailable() && await autoSelected($, auto)) {
         awaitingModelChoice = false;
         await openChooser();
       }
@@ -784,21 +1158,31 @@ export function register(on: On, options: PluginOptions): void {
         const index = internalModels.indexOf(saving.model);
         if (index >= 0) internalModels.splice(index, 1);
       }
-      const internalIndex = selected && e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router'
+      const fallbackSwitch = setModel && e.origin.kind === 'engine' && routingSync.sessionActive
+        && routingSync.fallbackCommand?.model === selected
+        && routingSync.fallbackCommand.generation === routingSync.selectionGeneration;
+      const internalIndex = selected && (fallbackSwitch || (e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router'))
         ? internalModels.indexOf(selected) : -1;
-      const internalSwitch = Boolean(saving) || internalIndex >= 0;
+      const internalSwitch = Boolean(saving) || internalIndex >= 0 || fallbackSwitch;
+      if (!internalSwitch && (setModel || keptModel)) {
+        pendingManualOff?.cancel();
+        pendingManualOff = undefined;
+        routingSync.selectionGeneration++;
+        routingSync.fallback = undefined;
+      }
       if (internalIndex >= 0) internalModels.splice(internalIndex, 1);
+      const retryAuto = modelRequest?.retry === true;
       if (setModel || keptModel || cancelledModel) {
         // A public selection of the static Auto row enters it with the main model
         // the /model command started from; switches never change the native row.
-        if (!internalSwitch && (setModel || keptModel) && selected && isStaticAuto(auto, selected) && staticEntry) auto.variant = staticEntry;
-        staticEntry = undefined;
+        if (!internalSwitch && (setModel || keptModel) && selected && isStaticAuto(auto, selected) && modelRequest) auto.variant = modelRequest.entry;
+        modelRequest = undefined;
       }
       const previousAuto = routingSync.model;
       const manualModel = setModel && !internalSwitch ? await selectedModel($, auto) : undefined;
       const requested: ManualOffRequest | undefined = manualModel && previousAuto && auto.models.some(row => row.autoModel === previousAuto)
         && !auto.models.some(row => row.autoModel === manualModel)
-        && envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))
+        && offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING'))
         && isRoutingEnabled(await readSessionEnvironment($))
         ? {autoModel: previousAuto, manualModel, phase:'restoring'} : undefined;
       const restored = internalSwitch && manualOffRequest?.phase === 'restoring'
@@ -815,6 +1199,12 @@ export function register(on: On, options: PluginOptions): void {
         await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => undefined);
         await $.ui.close({id:'auto-main'}).catch(() => undefined);
         if (setModel && !request) await syncAutoRouting($, options, auto, routingSync);
+        // Reselecting Auto keeps the model; it still retries a failed check.
+        else if (keptModel && await autoSelected($, auto)) await syncAutoRouting($, options, auto, routingSync, 'picked');
+        else if (keptModel) {
+          showStatusBand();
+          $.ui.invalidate('ui.render');
+        }
       }
       const echo = MODEL_COMMAND_ECHO.exec(text);
       const echoModel = echo ? resolveAutoModel(auto, echo[2]) : undefined;
@@ -846,7 +1236,7 @@ export function register(on: On, options: PluginOptions): void {
       }
       if (request) {
         if (restored) request.phase = 'feedback';
-        pendingSelection = $.clock.after(0, async () => {
+        pendingManualOff = $.clock.after(0, async () => {
           if (manualOffRequest !== request) return;
           if (!restored) {
             switchingAuto = true;
@@ -863,8 +1253,16 @@ export function register(on: On, options: PluginOptions): void {
             return;
           }
           try {
+            if (autoUnavailable()) await syncAutoRouting($, options, auto, routingSync, 'validated');
+            if (manualOffRequest !== request || await selectedModel($, auto) !== request.autoModel) return;
             // Native command.run skips this plugin's own hooks. Bind the existing form directly.
+            feedback.routingOffPending = () => manualOffRequest === request;
             feedback.readRoutingEnabled = async () => isRoutingEnabled(await readEnvironment($));
+            feedback.cancelRoutingOff = () => {
+              if (manualOffRequest !== request) return;
+              manualOffRequest = undefined;
+              if (routingSync.fallback !== undefined) scheduleAutoFallback($, auto, routingSync);
+            };
             feedback.disableRouting = async (sessionControlArgs) => {
               if (manualOffRequest !== request || await selectedModel($, auto) !== request.autoModel) {
                 throw new Error('The model selection changed. Select a model again.');
@@ -873,7 +1271,7 @@ export function register(on: On, options: PluginOptions): void {
               switchingAuto = true;
               let disabled = false;
               try {
-                await setRouting($, options, false, true, sessionControlArgs);
+                await setRouting($, options, false, 'manual', sessionControlArgs);
                 disabled = true;
                 if (manualOffRequest !== request) throw new Error('The model selection changed while updating routing.');
                 await runInternalModel($, internalModels, request.manualModel);
@@ -882,10 +1280,11 @@ export function register(on: On, options: PluginOptions): void {
                 if (manualOffRequest !== request) throw new Error('The model selection changed.');
                 routingSync.model = request.manualModel;
                 routingSync.failedModel = undefined;
+                routingSync.fallback = undefined;
                 manualOffRequest = undefined;
               } catch (error) {
                 if (manualOffRequest !== request) {
-                  if (sessionActive && auto) await syncAutoRouting($, options, auto, routingSync);
+                  if (routingSync.sessionActive && auto) await syncAutoRouting($, options, auto, routingSync);
                   throw error;
                 }
                 try {
@@ -894,9 +1293,9 @@ export function register(on: On, options: PluginOptions): void {
                 } catch (restoreError) {
                   $.ui.toast(`Could not restore Auto: ${String(restoreError)}. Check /model before continuing.`);
                 }
-                if (disabled && manualOffRequest === request) {
+                if (disabled && manualOffRequest === request && !autoUnavailable()) {
                   try {
-                    await setRouting($, options, true, true);
+                    await setRouting($, options, true, 'manual');
                   } catch (restoreError) {
                     $.ui.toast(`Could not reenable Smart Routing: ${String(restoreError)}. Restart ug claude to retry.`);
                   }
@@ -906,6 +1305,7 @@ export function register(on: On, options: PluginOptions): void {
               } finally {
                 switchingAuto = false;
                 if (manualOffRequest === request) manualOffRequest = undefined;
+                if (routingSync.fallback !== undefined) scheduleAutoFallback($, auto, routingSync);
               }
               showStatusBand();
               $.ui.invalidate('ui.render');
@@ -923,17 +1323,22 @@ export function register(on: On, options: PluginOptions): void {
             feedback.paneId = undefined;
             $.ui.toast(`Could not open the feedback form: ${String(error)}. Retry selecting a model in /model.`);
           }
+          if (!manualOffRequest && routingSync.fallback !== undefined) scheduleAutoFallback($, auto, routingSync);
           $.ui.invalidate('ui.render');
         });
         return result;
       }
-      if (dismiss && setModel) $.ui.invalidate('ui.render');
-      if (internalSwitch || dismiss) return result;
-      if (setModel && awaitingModelChoice) {
-        awaitingModelChoice = false;
-        await syncAutoRouting($, options, auto, routingSync);
+      if (dismiss && setModel) {
+        showStatusBand();
         $.ui.invalidate('ui.render');
-        if (await autoSelected($, auto)) await reopenChooser?.();
+      }
+      if (internalSwitch || dismiss) return result;
+      if (setModel && await autoSelected($, auto)) {
+        const showChooser = awaitingModelChoice;
+        awaitingModelChoice = false;
+        await syncAutoRouting($, options, auto, routingSync, retryAuto ? 'picked' : undefined);
+        $.ui.invalidate('ui.render');
+        if (showChooser && await autoSelected($, auto)) await reopenChooser?.();
       }
       return result;
     });
@@ -957,7 +1362,7 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   // The installed smart-router skill already supplies the slash command.
-  registerRoutingLogs(on, options, launchedEnabled);
+  registerRoutingLogs(on, options, launchedEnabled, Boolean(auto && (options.validateCommand as string[] | undefined)?.length));
   // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
@@ -967,7 +1372,7 @@ export function register(on: On, options: PluginOptions): void {
     if (command.action === 'off') {
       feedback.readRoutingEnabled = async () => isRoutingEnabled(await readEnvironment($));
       feedback.disableRouting = async (sessionControlArgs) => {
-        await setRouting($, options, false, true, sessionControlArgs);
+        await setRouting($, options, false, 'manual', sessionControlArgs);
         showStatusBand();
         $.ui.invalidate('ui.render');
       };
@@ -983,7 +1388,7 @@ export function register(on: On, options: PluginOptions): void {
     try {
       const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
       enabled &&= !verdict?.disabled;
-      await setRouting($, options, enabled, true);
+      await setRouting($, options, enabled, 'manual');
       showStatusBand();
       if (verdict?.disabled) {
         if (verdict.failed) warnValidationFailed();
@@ -993,20 +1398,721 @@ export function register(on: On, options: PluginOptions): void {
       }
       $.ui.invalidate('ui.render');
     } catch {
-      return {text: 'Could not update Smart Router. Check the recipe, CLAUDE_CODE_EXTRA_BODY, and environment permissions; retry or restart through UG.'};
+      return {text: 'Could not update Smart Router. Check the environment permissions; retry or restart through UG.'};
     }
     return {text: enabled ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY};
   });
-  registerStatusBand(on, auto);
+  registerStatusBand(on, auto, savingsVisible);
   registerSubagentRouting(on, options, auto?.models.map(row => row.autoModel));
   // Claude allows one unmatched turn.complete handler per plugin, so both modules share it.
   on('turn.complete', async ($, e, next) => {
-    endSubagentRoutingTurn(e.isAborted);
+    if (auto && !e.agentId) routingSync.turnActive = false;
+    endSubagentRoutingTurn(e.isAborted, e.agentId);
     if (endStatusBandTurn()) $.ui.invalidate('ui.render');
     const result = await next(e);
+    if (auto && !e.agentId && modelRequest && !manualOffRequest && !autoSave && !switchingAuto) {
+      const request = modelRequest;
+      $.clock.after(0, async () => {
+        if (!routingSync.sessionActive || routingSync.turnActive || modelRequest !== request
+          || manualOffRequest || autoSave || switchingAuto) return;
+        const selected = await selectedModel($, auto);
+        if (modelRequest !== request) return;
+        if (selected !== request.baseline && auto.models.some(row => row.autoModel === selected)) {
+          if (isStaticAuto(auto, selected)) auto.variant = request.entry;
+          modelRequest = undefined;
+          await syncAutoRouting($, options, auto, routingSync, request.retry ? 'picked' : undefined);
+        }
+        if (routingSync.fallback !== undefined) scheduleAutoFallback($, auto, routingSync);
+      });
+    } else if (auto && !e.agentId && routingSync.fallback !== undefined) scheduleAutoFallback($, auto, routingSync);
     // Start the reader after turn completion, as the spawn hook does, so a slow read cannot
     // hold up completion or status cleanup.
     void refreshRoutingLogsPane($, options).catch(() => {});
     return result;
   });
+}
+
+// Price turn-step usage by the requested model ID; gateway response IDs can drift.
+// Only routed children use the main model as their baseline; unrouted children
+// keep their actual cost in both totals. First-prompt routing preserves the user's
+// pre-routing model until a manual switch. See docs/claude-mod.md.
+
+const USAGE_VERSION = 2;
+// Match the idle snapshot cleanup in smart_routing/savings.py.
+const USAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const PRICER_TIMEOUT_MS = 20_000;
+const USAGE_SAVE_TIMEOUT_MS = 5_000;
+const TOKEN_KEYS = [
+  'input_tokens',
+  'output_tokens',
+  'cache_creation_input_tokens',
+  'cache_read_input_tokens',
+] as const;
+const CACHE_SPLIT_KEYS = ['ephemeral_5m_input_tokens', 'ephemeral_1h_input_tokens'] as const;
+
+type Totals = Record<(typeof TOKEN_KEYS)[number], number> & {
+  cache_creation?: Partial<Record<(typeof CACHE_SPLIT_KEYS)[number], number>>;
+};
+type Entry = {
+  agent: string;
+  baseline: string;
+  served: string;
+  before_user_switch: boolean;
+  routed?: boolean;
+  usage: Totals;
+};
+// The pricer's segment: a saving, or a cost increase when routing chose pricier models.
+type Estimate = { saved: boolean; amount: string; percent: string; expiresAt: number; revision: number };
+
+const num = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) ? value : 0;
+
+const str = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
+
+// Set from the launch's plugin options by register.
+const SAVINGS_READER_TTL_MS = 5000;
+let savingsPublicationTtlMs = 0;
+let pricer: string[] = [];
+let usageDirectory: string | null = null;
+let savingsStatuslineReceipt: string | null = null;
+let savingsActivation: string | null = null;
+let savingsIntroSubmitted = false;
+let savingsCompact = false;
+let statuslinePublishing: Promise<void> | undefined;
+let statuslineRequested = false;
+let statuslineAvailable = false;
+let savingsConfigured = false;
+let version: string | null = null;
+let savingsSessionActive = true;
+let savingsActive = false;
+let savingsControlRevision = 0;
+let savingsRefresh: { cancel: () => void } | undefined;
+
+function stopSavingsRefresh(): void {
+  savingsRefresh?.cancel();
+  savingsRefresh = undefined;
+  savingsCompact = false;
+}
+
+type SessionUsage = {
+  sessionId: string;
+  usagePath: string;
+  entries: Map<string, Entry>;
+  routedAgents: Set<string>;
+  // Captured before first-prompt routing; a preceding /model choice is honored.
+  startModel: string | null;
+  firstPromptSeen: boolean;
+  // Selected main model, used as the routed subagent request's baseline.
+  lastMainModel: string | null;
+  firstMainModel: string | null;
+  userSwitched: boolean;
+  // Later totals cannot recover an unmetered response's possibly billed usage.
+  incompleteUsage: boolean;
+  pendingSteps: number;
+  // Remains true through later background steps until the next main turn starts.
+  turnCompleted: boolean;
+  seeding?: Promise<void>;
+  // A failed load must never replace an existing snapshot with partial totals.
+  canPersist: boolean;
+  dirty: boolean;
+  writeRevision: number;
+};
+let sessionUsage: SessionUsage | null = null;
+const endedUsage = new Map<string, SessionUsage>();
+let sessionEpoch = 0;
+let endedSessionId: string | null = null;
+let resumePending = false;
+let estimate: Estimate | null = null;
+let flushing: Promise<void> | undefined;
+let rerun = false;
+let pricing: Promise<void> | undefined;
+let priceRequested: SessionUsage | null = null;
+
+async function savingsMainModel($: EngineInterface, auto?: AutoPicker): Promise<string | null> {
+  try {
+    const selected = str(await $.session.model());
+    return selected && auto ? autoTarget(auto, selected) ?? selected : selected;
+  } catch {
+    return null;
+  }
+}
+
+function accumulate(
+  state: SessionUsage,
+  agent: string,
+  baseline: string,
+  served: string,
+  beforeUserSwitch: boolean,
+  routed: boolean | undefined,
+  usage: any,
+): void {
+  const key = JSON.stringify([agent, baseline, served, beforeUserSwitch, routed]);
+  let entry = state.entries.get(key);
+  if (!entry) {
+    entry = {
+      agent,
+      baseline,
+      served,
+      before_user_switch: beforeUserSwitch,
+      routed,
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+      },
+    };
+    state.entries.set(key, entry);
+  }
+  for (const k of TOKEN_KEYS) entry.usage[k] += num(usage[k]);
+  // The 5m/1h cache-write split is only summed where the API reported it.
+  const split = usage.cache_creation;
+  // Split-only responses still need a total in the persisted cumulative record.
+  if (usage.cache_creation_input_tokens === undefined) {
+    entry.usage.cache_creation_input_tokens += CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(split?.[key]), 0);
+  }
+  if (split && typeof split === 'object') {
+    const sums = entry.usage.cache_creation ?? {};
+    for (const k of CACHE_SPLIT_KEYS) if (k in split) sums[k] = (sums[k] ?? 0) + num(split[k]);
+    entry.usage.cache_creation = sums;
+  }
+}
+
+function validTokenUsage(usage: any): boolean {
+  const optionalTokens = (value: unknown): boolean => value === undefined
+    || (typeof value === 'number' && Number.isInteger(value) && value >= 0);
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)
+    || !TOKEN_KEYS.every(key => optionalTokens(usage[key]))) return false;
+  const split = usage.cache_creation;
+  const hasCounts = TOKEN_KEYS.some(key => usage[key] !== undefined);
+  if (split === undefined) return hasCounts;
+  return split !== null && typeof split === 'object'
+    && !Array.isArray(split) && CACHE_SPLIT_KEYS.every(key => optionalTokens(split[key]))
+    && (hasCounts || CACHE_SPLIT_KEYS.some(key => split[key] !== undefined))
+    && (usage.cache_creation_input_tokens === undefined
+      || CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(split[key]), 0) <= usage.cache_creation_input_tokens);
+}
+
+function validSavedUsage(saved: any): boolean {
+  if (!saved || ![1, USAGE_VERSION].includes(saved.version) || !Array.isArray(saved.entries)) return false;
+  if (saved.pending_steps !== undefined
+    && (!Number.isInteger(saved.pending_steps) || saved.pending_steps < 0)) return false;
+  if (saved.session_id !== undefined && str(saved.session_id) === null) return false;
+  if (saved.routed_agents !== undefined
+    && (str(saved.session_id) === null || !Array.isArray(saved.routed_agents)
+      || saved.routed_agents.some((agent: unknown) => str(agent) === null))) return false;
+  if (['start_model', 'main_model', 'first_main_model'].some(key =>
+    saved[key] != null && str(saved[key]) === null)) return false;
+  if (['first_prompt_seen', 'user_switched', 'incomplete_usage'].some(key =>
+    saved[key] !== undefined && typeof saved[key] !== 'boolean')) return false;
+  return saved.entries.every((item: any) => {
+    const usage = item?.usage;
+    if (!str(item?.agent) || !str(item?.baseline) || !str(item?.served) || !validTokenUsage(usage)) return false;
+    return !['routed', 'before_user_switch'].some(key => item[key] !== undefined && typeof item[key] !== 'boolean');
+  });
+}
+
+async function loadUsage($: any, state: SessionUsage): Promise<void> {
+  try {
+    const exists = await $.fs.exists(state.usagePath);
+    if (state !== sessionUsage) return;
+    if (!exists) {
+      state.canPersist = true;
+      return;
+    }
+    const modified = (await $.fs.stat(state.usagePath)).mtimeMs;
+    const now = await savingsNow($);
+    if (state !== sessionUsage || !Number.isFinite(modified) || now === undefined) return;
+    // Do not restore and refresh totals whose inactivity retention already elapsed.
+    if (modified < now - USAGE_RETENTION_MS) {
+      state.canPersist = true;
+      return;
+    }
+    const saved = JSON.parse(await $.fs.read(state.usagePath));
+    if (state !== sessionUsage || !validSavedUsage(saved)) return;
+    if (typeof saved.session_id === 'string' && saved.session_id !== state.sessionId) return;
+    state.canPersist = true;
+    for (const agent of saved.routed_agents ?? []) state.routedAgents.add(agent);
+    // Older snapshots cannot establish which session owns their recorded usage.
+    if (saved.session_id !== state.sessionId && saved.entries.length) state.incompleteUsage = true;
+    for (const item of saved.entries) {
+      const routed = typeof item.routed === 'boolean' ? item.routed : undefined;
+      if (routed && item.agent !== 'main') state.routedAgents.add(item.agent);
+      const hasTokens = TOKEN_KEYS.some(key => num(item.usage[key]) > 0)
+        || CACHE_SPLIT_KEYS.some(key => num(item.usage.cache_creation?.[key]) > 0);
+      if (item.agent !== 'main' && routed === undefined && hasTokens) {
+        state.incompleteUsage = true;
+      }
+      const beforeSwitch = saved.version === 1
+        ? item.before_user_switch !== false : item.before_user_switch === true;
+      // Version 1 did not record whether pre-switch work used the session-start baseline.
+      if (saved.version === 1 && hasTokens
+        && !(item.agent !== 'main' && routed === false) && beforeSwitch
+        && item.baseline !== str(saved.start_model)) state.incompleteUsage = true;
+      accumulate(state, item.agent, item.baseline, item.served, beforeSwitch, routed, item.usage);
+      state.dirty = true;
+    }
+    state.startModel ??= str(saved.start_model);
+    state.lastMainModel ??= str(saved.main_model);
+    state.firstMainModel ??= str(saved.first_main_model);
+    state.firstPromptSeen ||= saved.first_prompt_seen === true || state.firstMainModel !== null;
+    state.userSwitched ||= saved.user_switched === true;
+    state.incompleteUsage ||= saved.incomplete_usage === true || num(saved.pending_steps) > 0;
+    state.dirty ||= saved.version !== USAGE_VERSION || num(saved.pending_steps) > 0;
+  } catch {}
+}
+
+async function readSavingsFlag($: EngineInterface): Promise<string | undefined> {
+  try {
+    return await $.env.get('ENABLE_SMART_ROUTING_SAVINGS');
+  } catch {
+    return undefined;
+  }
+}
+
+async function readSavingsState($: EngineInterface, snapshot?: Environment): Promise<boolean | undefined> {
+  if (!savingsConfigured) return false;
+  try {
+    if (snapshot) return isRoutingEnabled(snapshot) && snapshot.ENABLE_SMART_ROUTING_SAVINGS === '1';
+    const controls = await readSessionControls($);
+    if ((controls.ENABLE_SMART_ROUTING_SAVINGS ?? await $.env.get('ENABLE_SMART_ROUTING_SAVINGS')) !== '1') return false;
+    // A denied optional flag write must not undo a successful routing OFF.
+    // Either known ON flag is sufficient when the other read is denied.
+    let full: string | undefined;
+    let subagent: string | undefined;
+    let unreadable = false;
+    try { full = controls.ENABLE_SMART_ROUTING_V2 ?? await $.env.get('ENABLE_SMART_ROUTING_V2'); } catch { unreadable = true; }
+    try { subagent = controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY ?? await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'); } catch { unreadable = true; }
+    if (isRoutingEnabled({ ENABLE_SMART_ROUTING_V2: full, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: subagent })) return true;
+    return unreadable ? undefined : false;
+  } catch {
+    return undefined;
+  }
+}
+
+function setSavingsActive($: EngineInterface, active: boolean): void {
+  if (savingsActive !== active) {
+    savingsActive = active;
+    savingsCompact = false;
+    if (active) {
+      savingsIntroSubmitted = false;
+      savingsActivation = crypto.randomUUID();
+    }
+    void publishSavingsStatusline($);
+    $.ui.invalidate('ui.render');
+  }
+}
+
+async function refreshSavingsState($: EngineInterface, snapshot?: Environment): Promise<boolean> {
+  const state = sessionUsage;
+  const revision = savingsControlRevision;
+  const active = await readSavingsState($, snapshot);
+  if (state !== sessionUsage || !savingsSessionActive) return false;
+  // A slow control read cannot undo a native toggle that just completed.
+  if (revision === savingsControlRevision) setSavingsActive($, active === true);
+  return savingsActive;
+}
+
+// Concurrent hooks share one load; admitted requests keep their originating session.
+async function ready($: any, snapshot?: Environment): Promise<boolean> {
+  try {
+    if (!savingsConfigured || !savingsSessionActive) return false;
+    const epoch = sessionEpoch;
+    const sessionId = str(await $.session.id());
+    if (!sessionId || sessionId === endedSessionId || !savingsSessionActive || epoch !== sessionEpoch) return false;
+    if (sessionUsage?.sessionId !== sessionId) {
+      savingsIntroSubmitted = savingsCompact = false;
+      savingsActivation = crypto.randomUUID();
+      endedSessionId = null;
+      if (sessionUsage) endedUsage.set(sessionUsage.sessionId, sessionUsage);
+      const previous = endedUsage.get(sessionId);
+      if (previous) {
+        // Reuse the owner while saves or requests are pending. An unfinished load
+        // gets a fresh object so its old callback cannot populate the resumed state.
+        sessionUsage = previous.canPersist ? previous
+          : { ...previous, entries: new Map(), routedAgents: new Set(), seeding: undefined };
+        sessionUsage.dirty = true;
+      } else {
+        sessionUsage = {
+          sessionId, usagePath: `${usageDirectory}/${encodeURIComponent(sessionId)}.json`,
+          entries: new Map(), routedAgents: new Set(), startModel: null, firstPromptSeen: false,
+          lastMainModel: null, firstMainModel: null, userSwitched: false,
+          incompleteUsage: false, pendingSteps: 0, turnCompleted: false,
+          canPersist: false, dirty: false, writeRevision: 0,
+        };
+      }
+      endedUsage.delete(sessionId);
+      setEstimate($, null);
+    }
+    const state = sessionUsage;
+    state.seeding ??= state.canPersist ? Promise.resolve() : loadUsage($, state);
+    await state.seeding;
+    const active = await refreshSavingsState($, snapshot);
+    return state === sessionUsage && savingsSessionActive && state.canPersist && active;
+  } catch {
+    return false;
+  }
+}
+
+async function savingsPromptSubmit($: EngineInterface, e: any, auto?: AutoPicker): Promise<void> {
+  try {
+    if (e.isMeta || e.command || !e.text.trim() || e.text.trimStart().startsWith('/')) return;
+    if (resumePending && savingsSessionActive) {
+      endedSessionId = null;
+      resumePending = false;
+    }
+    await ready($);
+    const state = sessionUsage;
+    if (!savingsSessionActive || !state?.canPersist) return;
+    // Only a new user turn ends the idle period; native main-thread side requests do not.
+    state.turnCompleted = false;
+    if (state.firstPromptSeen) return;
+    // Capture selection history while OFF too, before the PTY router handles this prompt.
+    const selected = await savingsMainModel($, auto);
+    if (state !== sessionUsage || !savingsSessionActive) return;
+    state.startModel = selected;
+    state.firstPromptSeen = true;
+    state.dirty = true;
+    void flush($);
+  } catch {}
+}
+
+async function savingsNow($: EngineInterface): Promise<number | undefined> {
+  try {
+    const current = await $.clock.now();
+    return Number.isFinite(current) ? current : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function estimateOf(output: any, startedAt: number | undefined, revision: number): Estimate | null {
+  const value = output?.savings;
+  const validForMs = num(output?.valid_for_ms);
+  if (startedAt === undefined || validForMs <= 0) return null;
+  if (!value || typeof value !== 'object' || typeof value.saved !== 'boolean') return null;
+  const amount = str(value.amount);
+  const percent = str(value.percent);
+  const expiresAt = startedAt + validForMs;
+  return amount && percent && Number.isFinite(expiresAt)
+    ? { saved: value.saved, amount, percent, expiresAt, revision } : null;
+}
+
+async function expireEstimate($: EngineInterface): Promise<void> {
+  const current = estimate;
+  if (current === null) return;
+  const now = await savingsNow($);
+  if (estimate === current && (now === undefined || now >= current.expiresAt)) setEstimate($, null);
+}
+
+async function writeUsage($: any, state: SessionUsage): Promise<void> {
+  state.dirty = false;
+  state.writeRevision += 1;
+  try {
+    const run = await $.process.run([...pricer, '--usage', state.usagePath, '--write-usage', '--no-price'], {
+      timeoutMs: USAGE_SAVE_TIMEOUT_MS,
+      stdin: JSON.stringify({
+        version: USAGE_VERSION,
+        session_id: state.sessionId,
+        start_model: state.startModel,
+        main_model: state.lastMainModel,
+        first_main_model: state.firstMainModel,
+        first_prompt_seen: state.firstPromptSeen,
+        user_switched: state.userSwitched,
+        incomplete_usage: state.incompleteUsage,
+        pending_steps: state.pendingSteps,
+        routed_agents: Array.from(state.routedAgents),
+        entries: Array.from(state.entries.values()),
+      }),
+    });
+    if (run?.exitCode !== 0) throw new Error('Could not persist savings usage.');
+    if (state === sessionUsage && savingsSessionActive) {
+      if (savingsActive) requestPrice($, state);
+      else setEstimate($, null);
+    }
+  } catch {
+    // A later turn or exit can retry without claiming an estimate from stale totals.
+    state.dirty = true;
+    if (state === sessionUsage && savingsSessionActive) setEstimate($, null);
+  }
+}
+
+async function priceUsage($: EngineInterface, state: SessionUsage): Promise<void> {
+  const revision = state.writeRevision;
+  const current = (): boolean => state === sessionUsage && savingsSessionActive
+    && state.writeRevision === revision && !state.dirty;
+  // Retain the last completed estimate while admitted requests finish. Missing
+  // usage and failed saves still clear it; pending work is not incomplete usage.
+  if (!current() || !savingsActive || state.pendingSteps > 0) return;
+  try {
+    // Starting before the subprocess makes its remaining lifetime conservative.
+    const startedAt = await savingsNow($);
+    if (!current()) return;
+    const run = await $.process.run([...pricer, '--usage', state.usagePath], { timeoutMs: PRICER_TIMEOUT_MS });
+    if (run?.exitCode !== 0) throw new Error('Could not price savings usage.');
+    const out = JSON.parse(String(run.stdout ?? '').trim().split('\n').pop() ?? '');
+    const next = estimateOf(out, startedAt, revision);
+    const now = next === null ? undefined : await savingsNow($);
+    if (!current()) return;
+    await refreshSavingsState($);
+    if (current()) {
+      setEstimate($, savingsActive && !state.incompleteUsage && next !== null && now !== undefined && now < next.expiresAt ? next : null);
+    }
+  } catch {
+    if (current()) setEstimate($, null);
+  }
+}
+
+// One optional pricer at a time; newer saved snapshots replace queued requests.
+function requestPrice($: EngineInterface, state: SessionUsage): void {
+  priceRequested = state;
+  if (pricing) return;
+  pricing = (async () => {
+    while (priceRequested) {
+      const next = priceRequested;
+      priceRequested = null;
+      await priceUsage($, next);
+    }
+  })().finally(() => {
+    pricing = undefined;
+    if (priceRequested) requestPrice($, priceRequested);
+  });
+}
+
+function markUsageIncomplete($: EngineInterface, state: SessionUsage): void {
+  state.incompleteUsage = true;
+  state.dirty = true;
+  if (state === sessionUsage) setEstimate($, null);
+}
+
+// Native status-line commands inherit this process's environment. A short lease
+// suppresses stale values after a denied update, hot reload, or interrupted hook.
+function publishSavingsStatusline($: EngineInterface): Promise<void> {
+  if (!savingsStatuslineReceipt) return Promise.resolve();
+  statuslineRequested = true;
+  if (statuslinePublishing) return statuslinePublishing;
+  statuslinePublishing = (async () => {
+    while (statuslineRequested) {
+      statuslineRequested = false;
+      try {
+        const now = await savingsNow($);
+        const state = sessionUsage;
+        const value = savingsDisplayable() && estimate && state && savingsPublicationTtlMs > 0
+          && now !== undefined && now < estimate.expiresAt
+          ? JSON.stringify({
+            version: 1, session_id: state.sessionId, activation: savingsActivation, receipt: savingsStatuslineReceipt,
+            saved: estimate.saved, amount: estimate.amount, compact: savingsIntroSubmitted,
+            // Keep the reader alive without showing old totals beside a current cost.
+            pending: state.dirty || state.pendingSteps > 0 || estimate.revision !== state.writeRevision,
+            expires_at: Math.min(estimate.expiresAt, now + savingsPublicationTtlMs),
+          }) : undefined;
+        const result = await $.env.set('UCODE_CLAUDE_SAVINGS', value);
+        if (result?.deny) throw new Error('Savings status-line publication denied');
+        statuslineAvailable = value !== undefined;
+      } catch {
+        statuslineAvailable = false;
+        if (savingsCompact) {
+          savingsCompact = false;
+          $.ui.invalidate('ui.render');
+        }
+      }
+    }
+  })().finally(() => {
+    statuslinePublishing = undefined;
+    if (statuslineRequested) void publishSavingsStatusline($);
+  });
+  return statuslinePublishing;
+}
+
+function setEstimate($: EngineInterface, next: Estimate | null): void {
+  if (next === null) stopSavingsRefresh();
+  if (JSON.stringify(next) !== JSON.stringify(estimate)) {
+    estimate = next;
+    // Claude Code only redraws the band when its props change, not when module state does.
+    $.ui.invalidate('ui.render');
+  }
+  void publishSavingsStatusline($);
+}
+
+// Serialize saves, including ending sessions, independently of controls and pricing.
+function flush($: EngineInterface): Promise<void> {
+  if (!savingsConfigured) return Promise.resolve();
+  if (flushing) {
+    rerun = true;
+    return flushing;
+  }
+  const pending = (async () => {
+    do {
+      rerun = false;
+      const states = new Map(endedUsage);
+      if (sessionUsage) states.set(sessionUsage.sessionId, sessionUsage);
+      for (const state of states.values()) {
+        if (!state.canPersist) {
+          // No request is admitted until loading succeeds; the original file stays untouched.
+          if (state.pendingSteps === 0 && endedUsage.get(state.sessionId) === state) endedUsage.delete(state.sessionId);
+          continue;
+        }
+        if (state.dirty) await writeUsage($, state);
+        if (!state.dirty && state.pendingSteps === 0 && endedUsage.get(state.sessionId) === state) endedUsage.delete(state.sessionId);
+      }
+    } while (rerun);
+  })();
+  flushing = pending.finally(() => {
+    flushing = undefined;
+    // A hook can ask for another save after the loop drains but before this callback.
+    if (rerun) return flush($);
+  });
+  return flushing;
+}
+
+// Styled like the status band: a bold label, the amount in a pill, a dim italic trailer.
+// Nothing until there is an estimate: the band and prompt hint already show routing state.
+function savingsRow({ Box, Text }: any): unknown {
+  if (!estimate) return null;
+  const color = estimate.saved ? 'green' : 'yellow';
+  const children: unknown[] = [
+    Text({
+      bold: true,
+      children: [estimate.saved ? '💰 Est. saved with smart routing' : 'Smart routing cost'],
+    }),
+    Text({ bold: true, color: 'black', backgroundColor: color, children: [` ${estimate.amount} `] }),
+    Text({ color, children: [`${estimate.saved ? '' : 'more '}(${estimate.percent})`] }),
+  ];
+  if (version) {
+    children.push(
+      Text({ dimColor: true, italic: true, children: [`— Unity Gateway Smart Router v${version}`] }),
+    );
+  }
+  return Box({ flexDirection: 'row', columnGap: 1, children });
+}
+
+async function recordSavingsModelSwitch($: EngineInterface, auto?: AutoPicker): Promise<void> {
+  try {
+    await ready($);
+    const state = sessionUsage;
+    if (!state?.canPersist || state.firstMainModel === null || !savingsSessionActive) return;
+    const selected = await savingsMainModel($, auto);
+    if (state !== sessionUsage || !savingsSessionActive) return;
+    if (!selected) markUsageIncomplete($, state);
+    else if (selected !== state.lastMainModel) {
+      state.userSwitched ||= selected !== state.firstMainModel;
+      state.lastMainModel = selected;
+      state.dirty = true;
+    }
+    if (state.dirty) void flush($);
+  } catch {}
+}
+
+function savingsDisplayable(): boolean {
+  const state = sessionUsage;
+  return savingsSessionActive && savingsActive && estimate !== null
+    && state !== null && state.canPersist && !state.incompleteUsage;
+}
+
+function savingsVisible(): boolean {
+  return savingsDisplayable() && !savingsCompact && !statusBandTakesPriority();
+}
+
+async function refreshSavingsCompact($: EngineInterface): Promise<void> {
+  const state = sessionUsage;
+  const activation = savingsActivation;
+  let compact = false;
+  if (savingsDisplayable() && statuslineAvailable && savingsIntroSubmitted && savingsStatuslineReceipt && state && activation) {
+    try {
+      const receipt = JSON.parse(await $.fs.read(savingsStatuslineReceipt));
+      const now = await savingsNow($);
+      // Allow the reader's two-second refresh plus scheduling slack, but never
+      // reuse an acknowledgement from an earlier activation of this session.
+      compact = savingsDisplayable() && statuslineAvailable && receipt?.session_id === state.sessionId
+        && receipt?.activation === activation && typeof receipt?.rendered_at === 'number'
+        && Number.isFinite(receipt.rendered_at) && now !== undefined
+        && receipt.rendered_at <= now && now - receipt.rendered_at < SAVINGS_READER_TTL_MS;
+    } catch {}
+  }
+  if (state !== sessionUsage || activation !== savingsActivation) return;
+  if (compact !== savingsCompact) {
+    savingsCompact = compact;
+    $.ui.invalidate('ui.render');
+  }
+}
+
+function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): void {
+  if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') return;
+  const raw = options as Record<string, unknown>;
+  pricer =
+    Array.isArray(raw.savings_pricer) && raw.savings_pricer.every(arg => typeof arg === 'string')
+      ? (raw.savings_pricer as string[])
+      : [];
+  usageDirectory = str(raw.savings_usage_dir);
+  savingsStatuslineReceipt = str(raw.savings_statusline_receipt);
+  savingsPublicationTtlMs = num(raw.savings_publication_ttl_ms);
+  savingsConfigured = pricer.length > 0 && usageDirectory !== null;
+  version = str(raw.orchestrator_version);
+
+  // Native confirmations retain switches away and back between model requests.
+  on('session.append', { door: 'command' }, async ($, e, next) => {
+    const content = e.message?.content;
+    const setModel = Array.isArray(content) && content.some(block =>
+      block.type === 'text' && block.text.startsWith(MODEL_SET_PREFIX));
+    const result = await next(e);
+    if (!e.agentId && setModel) await recordSavingsModelSwitch($, auto);
+    return result;
+  });
+
+  // Flush completed turns too, off the turn's critical path. The status band holds the
+  // event's one unmatched hook, so this one matches every turn instead.
+  on('turn.complete', { isAborted: [false, true] }, async ($, e, next) => {
+    const result = await next(e);
+    await ready($);
+    if (sessionUsage && !e.agentId) sessionUsage.turnCompleted = true;
+    if (sessionUsage?.dirty || endedUsage.size) void flush($);
+    return result;
+  });
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (!savingsSessionActive) {
+      stopSavingsRefresh();
+      return next(e);
+    }
+    await expireEstimate($);
+    // Only an existing estimate needs refreshes for expiry and file-based off/on toggles.
+    if (!savingsSessionActive || estimate === null) {
+      stopSavingsRefresh();
+    } else if (!savingsRefresh) {
+      try {
+        savingsRefresh = $.clock.every(1000, async () => {
+          await expireEstimate($);
+          if (!savingsSessionActive || estimate === null) {
+            stopSavingsRefresh();
+            return;
+          }
+          try {
+            await refreshSavingsState($);
+            void publishSavingsStatusline($);
+            await refreshSavingsCompact($);
+          } catch {}
+        });
+      } catch {}
+    }
+    const theirs = await next(e);
+    if (!savingsVisible()) return theirs;
+    const ui = $.ui.resolve(e);
+    const row = savingsRow(ui);
+    if (row === null) return theirs;
+    return theirs ? ui.Box({ flexDirection: 'column', children: [theirs, row] }) : row;
+  });
+}
+
+async function savingsSessionStart($: EngineInterface, auto?: AutoPicker): Promise<void> {
+  if (await ready($)) {
+    const state = sessionUsage;
+    const selected = await savingsMainModel($, auto);
+    if (state && state === sessionUsage && savingsSessionActive) {
+      if (state.startModel === null && selected !== null) {
+        state.startModel = selected;
+        state.dirty = true;
+      }
+      void flush($);
+    }
+  }
 }

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import ssl
+import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -127,19 +130,38 @@ def parse_codex_provider_catalog(payload: object) -> tuple[str, ...]:
     return tuple(model_ids)
 
 
+_GET_ATTEMPTS = 3
+
+
+def _is_tls_eof(error: BaseException) -> bool:
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    return isinstance(reason, ssl.SSLEOFError)
+
+
 def _get_json(url: str, headers: dict[str, str]) -> object:
-    request = urllib.request.Request(url, headers=headers)
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            getcode = getattr(response, "getcode", None)
-            status = getcode() if callable(getcode) else getattr(response, "status", None)
-            if status is not None and not 200 <= status < 300:
-                _fail(f"GET {url} returned HTTP {status}")
-            raw_body = response.read()
-    except urllib.error.HTTPError as error:
-        raise AssertionError(f"GET {url} returned HTTP {error.code} {error.reason}") from error
-    except (urllib.error.URLError, OSError) as error:
-        raise AssertionError(f"GET {url} failed: {error}") from error
+    raw_body: bytes | None = None
+    for attempt in range(1, _GET_ATTEMPTS + 1):
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                getcode = getattr(response, "getcode", None)
+                status = getcode() if callable(getcode) else getattr(response, "status", None)
+                if status is not None and not 200 <= status < 300:
+                    _fail(f"GET {url} returned HTTP {status}")
+                raw_body = response.read()
+            break
+        except urllib.error.HTTPError as error:
+            raise AssertionError(f"GET {url} returned HTTP {error.code} {error.reason}") from error
+        except (urllib.error.URLError, OSError) as error:
+            if attempt == _GET_ATTEMPTS or not _is_tls_eof(error):
+                raise AssertionError(f"GET {url} failed: {error}") from error
+            reason = error.reason if isinstance(error, urllib.error.URLError) else error
+            print(
+                f"Provider catalog GET failed ({type(reason).__name__}); "
+                f"retrying {attempt + 1}/{_GET_ATTEMPTS}.",
+                file=sys.stderr,
+            )
+            time.sleep(2 * attempt)
 
     if isinstance(raw_body, bytes):
         try:

@@ -1,31 +1,27 @@
 import type { AgentInfo, On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
-import { RECIPE_FIELD } from '../hooks/constants.ts';
 import { mergeExtraBody } from '../hooks/extra-body.ts';
 import { parseSmartRouterCommand } from '../hooks/isaac-feedback.ts';
 import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
 
-const RECIPE = 'task_v3';
 const CALLER_BODY = '{"caller_field":"keep"}';
 const ROUTED = {
   ENABLE_SMART_ROUTING_V2: '0',
   ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
   ENABLE_SMART_ROUTER_ORCHESTRATOR: '1',
   unset: [],
-  recipe: RECIPE,
 };
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 
-// A pinned environment variable is the policy refusal the managed security default
-// raises; only the extra body may carry the recipe.
-function setup(on: On, { body = CALLER_BODY, pinned = '', launched = true } = {}) {
+function setup(on: On, { launched = true } = {}) {
   on('session.id', () => ({ value: 'session-1' }));
   on('fs.exists', () => ({ value: false }));
+
   // A routed launch puts its flags in the environment; session.start reads them back
   // so a reload keeps the toggle the session last applied.
   const env: Record<string, string | undefined> = {
     UCODE_AGENT_LABELS_DIR: '/plugin-data',
-    CLAUDE_CODE_EXTRA_BODY: body,
+    CLAUDE_CODE_EXTRA_BODY: CALLER_BODY,
     ENABLE_SMART_ROUTING_V2: launched ? ROUTED.ENABLE_SMART_ROUTING_V2 : '0',
     ENABLE_SMART_ROUTING_SUBAGENT_ONLY: launched ? ROUTED.ENABLE_SMART_ROUTING_SUBAGENT_ONLY : '0',
     ENABLE_SMART_ROUTER_ORCHESTRATOR: launched ? ROUTED.ENABLE_SMART_ROUTER_ORCHESTRATOR : '0',
@@ -34,14 +30,13 @@ function setup(on: On, { body = CALLER_BODY, pinned = '', launched = true } = {}
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => {
     writes.push(e.name);
-    if (e.name === pinned) return { deny: `env (managed): ${e.name} is not for plugins outside policy to change` };
     env[e.name] = e.value;
     return { value: undefined };
   });
   return { env, writes };
 }
 
-test('session start carries the launch recipe and forwards the event and result', { options: ROUTED }, async ($, on) => {
+test('session start moves only the routing flags and forwards the event and result', { options: ROUTED }, async ($, on) => {
   const { env, writes } = setup(on);
   let calls = 0;
   on('session.start', ($, e) => {
@@ -53,9 +48,10 @@ test('session start carries the launch recipe and forwards the event and result'
   const result = await $.session.start(start);
   expect(calls).toBe(1);
   expect(result).toEqual({ cwd: '/resolved-work' });
-  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: RECIPE });
-  // The recipe left ANTHROPIC_CUSTOM_HEADERS, which a managed config pins.
-  expect(writes).not.toContain('ANTHROPIC_CUSTOM_HEADERS');
+  // The recipe never comes from here: ug's managed policy-tier mod alone writes the body.
+  expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);
+  expect(writes).not.toContain('CLAUDE_CODE_EXTRA_BODY');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
 });
 
 test('an Auto flag without a launch picker leaves model and effort commands native', {
@@ -83,24 +79,22 @@ test('an Auto flag without a launch picker leaves model and effort commands nati
   expect(registered).not.toContain('auto');
 });
 
-test('a denied extra-body write restores the environment and reports failure', { options: ROUTED }, async ($, on) => {
-  const { env } = setup(on, { pinned: 'CLAUDE_CODE_EXTRA_BODY' });
+test('a toggle moves the flags and never the protected body', { options: ROUTED }, async ($, on) => {
+  const { env, writes } = setup(on);
+  // A routed launch supplies the session controls the toggle must also reach.
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }));
+  on('session.start', ($, e) => ({ cwd: e.cwd }));
+  await $.session.start(start);
 
   const reply = await $.command.run({ command: 'smart-router', args: 'off' });
 
-  expect(reply.text).toContain('Could not update Smart Router');
+  expect(reply.text).toBe('Smart Router is off');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(writes).not.toContain('CLAUDE_CODE_EXTRA_BODY');
+  // A body that is not even a JSON object is no concern of the session mod's.
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);
-  // The rollback puts the flags the launch set back, so routing stays as it was.
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-});
-
-test('a caller body that is not a JSON object is left alone', { options: ROUTED }, async ($, on) => {
-  const { env } = setup(on, { body: 'not json' });
-
-  const reply = await $.command.run({ command: 'smart-router', args: 'off' });
-
-  expect(reply.text).toContain('Could not update Smart Router');
-  expect(env.CLAUDE_CODE_EXTRA_BODY).toBe('not json');
 });
 
 test('a launch without routing keeps the command inert', { options: { ...ROUTED, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' } }, async ($, on) => {
@@ -301,6 +295,7 @@ test('the band is gone by the second turn after either toggle', { options: ROUTE
 });
 
 const ORCHESTRATED = { ...ROUTED, orchestratorInstructions: 'Delegate under the orchestrator.' };
+const RECORDED = { ...ORCHESTRATED, installedSkillRecord: '/session/env.installed-skills.json' };
 const CONTINUE = 'To continue a previously spawned agent, use SendMessage';
 const ROUTING_GUIDANCE = "Smart Router selects the execution model for each task-role subagent. This tool's built-in model choices are not Smart Router's model catalog. Do not infer that a requested model is unavailable because it is absent from this tool's choices. For a requested name outside those choices, launch a general-purpose subagent without the model argument. Do not refuse a requested spawn on that basis. After launch, use the launch receipt to identify the model actually used. In ordinary progress updates and answers, identify only the model actually launched. Do not repeat or contrast the requested model, or discuss model availability or tool limitations, unless the user explicitly asks about that difference.";
 
@@ -468,4 +463,104 @@ test('a failed off from the form logs no off reply', { options: WITH_ISAAC }, as
   expect(logs).not.toContain('Smart Router is off');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   await form.unmount();
+});
+
+
+for (const skip of [undefined, '0', '1', 'true']) {
+  test(`off skips Isaac feedback only with an explicit 1 (got ${skip})`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, runs, panes } = feedbackSession(on);
+    env.SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING = skip;
+    const reply = await $.command.run({ command: 'smart-router', args: 'off' });
+    if (skip === '1') {
+      expect(reply.text).toBe('Smart Router is off');
+      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+      expect(runs).toEqual([CLI_OFF]);
+      expect(panes).toEqual([]);
+    } else {
+      expect(reply.text).toBeUndefined();
+      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+      expect(panes).toEqual(['smart-router-feedback']);
+      expect(runs.some(argv => argv.includes('--disable-smart-routing'))).toBe(false);
+    }
+  });
+}
+
+test('an installed skill replaces the orchestrator advice with the routing guidance', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let installed = false;
+  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) : '{}' }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  installed = true;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+});
+
+test('an unreadable or foreign installed-skill record keeps the orchestrator advice', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let record: string | Error = '{not json';
+  on('fs.read', () => {
+    if (record instanceof Error) throw record;
+    return { value: record };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  // The malformed record is read before it is replaced, so the parse failure is what this checks.
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  record = new Error('record unreadable');
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  record = JSON.stringify({ installed: true, session_id: 'earlier-session', transcript: '/projects/p/earlier-session.jsonl' });
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a record reset to not installed restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let installed = true;
+  on('fs.read', ($, e) => {
+    if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
+    return { value: JSON.stringify({ installed, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+  installed = false;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a step after the record changes refreshes the Agent description', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let installed = false;
+  let invalidations = 0;
+  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, session_id: 'session-1' }) : '{}' }));
+  on('ui.invalidate', { event: 'tool.describe' }, () => { invalidations += 1; return { value: undefined }; });
+  on('turn.step', async function* ($, e) {
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], usage: null };
+  });
+  const step = async (turnId: string) => { await $.turn.step({ turnId, index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next(); };
+  await step('before');
+  const before = invalidations;
+  installed = true;
+  await step('after');
+  expect(invalidations).toBe(before + 1);
+  await step('unchanged');
+  expect(invalidations).toBe(before + 1);
+});
+
+test('a removed installed-skill record restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let present = true;
+  on('fs.read', ($, e) => {
+    if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
+    if (!present) throw new Error('no such record');
+    return { value: JSON.stringify({ installed: true, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+  present = false;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
 });

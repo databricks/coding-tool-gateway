@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import config, v2
+from ucode.smart_routing import config, route_validation, routing, v2
 
 
 def test_plugin_contains_mod_entry_point(tmp_path):
@@ -48,6 +48,25 @@ def test_plugin_contains_mod_entry_point(tmp_path):
     }
 
 
+def test_the_mods_default_recipe_matches_the_launch_default():
+    """The recipe mod bundles these constants, and it is the only extra-body writer: its fallback
+    recipe must not drift from the launch-side default in ``routing.ROUTER_NAME``."""
+    constants = (
+        Path(v2.__file__).parents[1] / "agents" / "claude_mods" / "constants.ts"
+    ).read_text(encoding="utf-8")
+    match = re.search(r"export const DEFAULT_RECIPE = '([^']+)'", constants)
+    assert match and match.group(1) == routing.ROUTER_NAME
+
+
+def test_the_mods_timeout_reason_matches_route_validation():
+    """The mod records a startup check with no result like the Python timeout."""
+    constants = (
+        Path(v2.__file__).parents[1] / "agents" / "claude_mods" / "constants.ts"
+    ).read_text(encoding="utf-8")
+    match = re.search(r'export const VALIDATION_TIMED_OUT_REASON = "([^"]+)"', constants)
+    assert match and match.group(1) == route_validation.TIMED_OUT_FAILURE_REASON
+
+
 def test_native_subagent_statusline_command(tmp_path):
     plugin = tmp_path / "plugin with spaces"
     v2._write_routed_claude_plugin(plugin, [])
@@ -55,7 +74,7 @@ def test_native_subagent_statusline_command(tmp_path):
     names.mkdir()
     (names / "agent-child-a.json").write_text('{"session_id":"s1","name":"Otter"}')
     (names / "agent-child-b.json").write_text('{"session_id":"s1","name":"Lynx 2"}')
-    (names / "agent-other-session.json").write_text('{"session_id":"s2","name":"Fox"}')
+    (names / "agent-other-session.json").write_text('{"session_id":"s2","name":"Panda"}')
     (names / "agent-partial.json").write_text('{"session_id":')
     command = json.loads((plugin / "settings.json").read_text())["subagentStatusLine"]["command"]
     if sys.platform != "win32":
@@ -139,25 +158,31 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
         "ENABLE_SMART_ROUTING_V2": "0",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0",
+        "ENABLE_SMART_ROUTING_SAVINGS": "0",
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "0",
         "SMART_ROUTER_NAME": " custom_recipe ",
     }
     before = env.copy()
-    expected = config._VERSIONS.get(version, {}).get(
-        AGENT_CLAUDE, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
-    )
+    preset = config._VERSIONS.get(version, {}).get(AGENT_CLAUDE)
+    if preset is None:
+        # Unknown selectors leave inherited values in place and preserve absent flags.
+        expected = {key: env.get(key, "") for key in SMART_ROUTING_ENV_KEYS}
+        unset = [key for key in SMART_ROUTING_ENV_KEYS if key not in env]
+    else:
+        expected = preset
+        unset = []
     isaac = shutil.which("isaac")
     assert v2._claude_mod_launch_options(env) == {
         **expected,
-        "unset": [],
-        "recipe": "custom_recipe",
+        "unset": unset,
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": "",
+        "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
-        "startupValidation": "",
+        "startupValidation": "1",
     }
     # Taking the baseline must not alter the caller's launch environment.
     assert env == before
@@ -169,20 +194,22 @@ def test_launch_options_preserve_empty_and_absent_values():
         "ENABLE_SMART_ROUTING_V2": "",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": "",
+        "ENABLE_SMART_ROUTING_SAVINGS": "",
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "",
+        "ROUTER_POLICIES_VERSION": "",
         "unset": [
             key
             for key in SMART_ROUTING_ENV_KEYS
             if key not in ("ENABLE_SMART_ROUTING_V2", "ENABLE_SMART_ROUTER_AUTO_MODE")
         ],
-        "recipe": "stable",
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": "",
+        "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
-        "startupValidation": "",
+        "startupValidation": "1",
     }
 
 
@@ -194,7 +221,15 @@ def test_mod_auto_flag_is_derived_only_from_version(version):
     before = env.copy()
     options = v2._claude_mod_launch_options(env)
     assert options["ENABLE_SMART_ROUTER_AUTO_MODE"] == (
-        "1" if version == config.SUBAGENT_AUTO_V0_CLAUDE_ONLY else "0"
+        "1"
+        if version
+        in (
+            config.SUBAGENT_AUTO_V0,
+            config.SUBAGENT_AUTO_SAVINGS_V0,
+            config.SUBAGENT_AUTO_V0_CLAUDE_ONLY,
+            config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
+        )
+        else "0"
     )
     assert "ENABLE_SMART_ROUTER_AUTO_MODE" not in options["unset"]
     assert env == before

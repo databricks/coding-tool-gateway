@@ -34,9 +34,11 @@ guard let app = NSWorkspace.shared.runningApplications.first(where: {
 
 let application = AXUIElementCreateApplication(app.processIdentifier)
 AXUIElementSetMessagingTimeout(application, 2)
-let windows = attribute(application, "AXWindows") as? [AXUIElement] ?? []
+var windowValue: CFTypeRef?
+let windowStatus = AXUIElementCopyAttributeValue(application, "AXWindows" as CFString, &windowValue)
+guard windowStatus == .success else { fail("Claude window is unavailable (AX error \(windowStatus.rawValue))") }
+let windows = windowValue as? [AXUIElement] ?? []
 guard !windows.isEmpty else { fail("Claude window is unavailable") }
-let controls = windows.flatMap { descendants($0) }
 let arguments = Array(CommandLine.arguments.dropFirst())
 let labelAttributes = ["AXTitle", "AXDescription", "AXValue", "AXHelp"]
 guard let operation = arguments.first else { fail("Expected snapshot, click, or type") }
@@ -46,6 +48,7 @@ if operation == "pid" {
     exit(0)
 }
 
+let controls = windows.flatMap { descendants($0) }
 let sheets = controls.filter { field($0, "AXRole") == "AXSheet" }
 let activeControls = sheets.last.map { descendants($0) } ?? controls
 
@@ -65,13 +68,18 @@ if operation == "snapshot" {
 }
 guard arguments.count >= 2 else { fail("Expected a control label") }
 let label = arguments[1]
-guard let control = activeControls.first(where: { element in
+let occurrence = operation == "click-last" ? -1 : 0
+let matchingControls = activeControls.filter { element in
+    field(element, "AXRole") == "AXButton" && labelAttributes.contains(where: { field(element, $0) == label })
+}
+let fallbackControl = activeControls.first { element in
     labelAttributes.contains(where: { field(element, $0) == label })
-}) else { fail("Control unavailable: \(label)") }
+}
+guard let control = (occurrence == -1 ? matchingControls.last : fallbackControl) else { fail("Control unavailable: \(label)") }
 guard (attribute(control, "AXEnabled") as? Bool) == true else {
     fail("Control disabled: \(label)")
 }
-if operation == "click" {
+if operation == "click" || operation == "click-last" {
     let result = AXUIElementPerformAction(control, "AXPress" as CFString)
     guard result == .success else { fail("AXPress failed for \(label): \(result.rawValue)") }
     print("clicked")

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import gzip
+import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -14,22 +17,75 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from auto_validation import AUTO_VALIDATION_CASES, check_auto_validation_case
 from session import Session, install_header_mod
 from test_credentials import _STREAM
 
+from tests.native_claude.messages_api import messages_api
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.databricks import AnthropicModelCatalog
-from ucode.smart_routing import config, orchestrator, session_env
+from ucode.smart_routing import claude_statusline, config, orchestrator, savings, session_env
 from ucode.smart_routing.v2 import (
+    CLAUDE_SAVINGS_OPTION_DEFAULTS,
     _claude_mod_launch_options,
     _routed_claude_agent_name,
     _write_routed_claude_plugin,
 )
 
 
-def test_mod_validation_and_event_forwarding(native_binary, tmp_path):
+def _savings_options(root: Path, *, first_prompt: bool = False) -> dict:
+    return {
+        # A space and a non-ASCII character check the argv survives the options round trip.
+        "savings_pricer": savings.pricer_argv(
+            python=sys.executable,
+            price_cache=root / "no prices λ.json",
+            baseline_session_start=first_prompt,
+        ),
+        "savings_usage_dir": str(root / "savings-usage"),
+        "orchestrator_version": "1.2.0",
+    }
+
+
+def _recorded_usage(path: Path, entry_count: int, *, output_tokens: int = 0) -> dict:
+    deadline = time.monotonic() + 10
+    recorded = None
+    while time.monotonic() < deadline:
+        try:
+            paths = list(path.glob("*.json")) if path.is_dir() else [path]
+            if len(paths) != 1:
+                raise ValueError(f"Expected one session snapshot, found {paths}")
+            recorded = json.loads(paths[0].read_text(encoding="utf-8"))
+            if (
+                len(recorded["entries"]) == entry_count
+                and sum(entry["usage"]["output_tokens"] for entry in recorded["entries"])
+                == output_tokens
+            ):
+                return recorded
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.05)
+    pytest.fail(f"savings did not record {entry_count} entries: {recorded}")
+
+
+_MOD_TEST_ROOT = Path(__file__).with_name("mod_tests")
+
+
+@pytest.mark.parametrize("case", AUTO_VALIDATION_CASES)
+def test_auto_validation_native_confirmations(native_binary, tmp_path, case):
+    """Exercise Auto validation and feedback through native model confirmations."""
+    check_auto_validation_case(native_binary, tmp_path, case)
+
+
+@pytest.mark.parametrize(
+    "test_file",
+    sorted(
+        path for path in _MOD_TEST_ROOT.rglob("*") if path.name.endswith((".test.ts", ".test.tsx"))
+    ),
+    ids=lambda path: str(path.relative_to(_MOD_TEST_ROOT)),
+)
+def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file):
     path = tmp_path / "plugin"
     _write_routed_claude_plugin(path, [])
     manifest = path / ".claude-plugin/plugin.json"
@@ -40,17 +96,52 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path):
         "route-subagent-mod",
     ]
     manifest.write_text(json.dumps(doc))
-    shutil.copytree(Path(__file__).with_name("mod_tests"), path / "tests")
+    # The native command runs files serially; let pytest schedule each file separately.
+    test_path = path / "tests" / test_file.relative_to(_MOD_TEST_ROOT)
+    test_path.parent.mkdir(parents=True)
+    shutil.copyfile(test_file, test_path)
     for command in ("validate", "test"):
-        result = subprocess.run(
-            [native_binary, "plugin", command, str(path)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        started = time.monotonic()
+        try:
+            result = subprocess.run(
+                [native_binary, "plugin", command, str(path)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired as exc:
+            # Pytest's exception repr truncates output needed to locate a slow native case.
+            try:
+                affinity = sorted(os.sched_getaffinity(0))
+            except (AttributeError, OSError):
+                affinity = None
+            print(
+                json.dumps(
+                    {
+                        "native_mod_command": command,
+                        "native_mod_test_file": str(test_file.relative_to(_MOD_TEST_ROOT)),
+                        "elapsed_seconds": time.monotonic() - started,
+                        "worker": os.environ.get("PYTEST_XDIST_WORKER"),
+                        "worker_count": os.environ.get("PYTEST_XDIST_WORKER_COUNT"),
+                        "cpu_count": os.cpu_count(),
+                        "affinity": affinity,
+                    }
+                )
+            )
+            for output in (exc.stdout, exc.stderr):
+                if output:
+                    print(
+                        output.decode("utf-8", errors="replace")
+                        if isinstance(output, bytes)
+                        else output
+                    )
+            raise
         assert result.returncode == 0, result.stdout + result.stderr
         if command == "validate":
-            assert "./register.ts hooks: session.start" in result.stdout
+            hooks = next(
+                line for line in result.stdout.splitlines() if "./register.ts hooks:" in line
+            )
+            assert "session.start" in hooks
 
 
 def test_header_mod_validation_and_merge(native_binary, tmp_path):
@@ -71,26 +162,486 @@ def test_header_mod_validation_and_merge(native_binary, tmp_path):
             assert "CLAUDE_CODE_GATEWAY_HINT_HEADERS" not in writes
 
 
+def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
+    from ucode.agents.claude import CLAUDE_ROUTER_MOD_NAME
+
+    plugin = install_header_mod(tmp_path) / CLAUDE_ROUTER_MOD_NAME
+    shutil.copytree(Path(__file__).with_name("recipe_mod_tests"), plugin / "tests")
+    for command in ("validate", "test"):
+        result = subprocess.run(
+            [native_binary, "plugin", command, str(plugin)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        if command == "validate":
+            writes = next(line for line in result.stdout.splitlines() if "env writes:" in line)
+            assert "CLAUDE_CODE_EXTRA_BODY" in writes
+            assert "ANTHROPIC_BASE_URL" not in writes
+
+
 def test_native_options_are_launch_local(native_binary, tmp_path):
     env = {
-        "SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_V0_CLAUDE_ONLY,
+        "SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
         "SMART_ROUTER_NAME": 'custom "quoted" λ',
     }
+    savings_options = _savings_options(tmp_path / "a")
     with (
-        Session(native_binary, tmp_path / "a", env) as a,
+        Session(native_binary, tmp_path / "a", env, options=savings_options) as a,
         Session(native_binary, tmp_path / "b", {}) as b,
     ):
         assert a.observe()["options"] == {
             **_claude_mod_launch_options(env),
+            **CLAUDE_SAVINGS_OPTION_DEFAULTS,
+            **savings_options,
             "autoPicker": "",
             "validateCommand": [],
         }
+        # Claude fills in the declared defaults for options a launch omits.
         assert b.observe()["options"] == {
             **_claude_mod_launch_options({}),
+            **CLAUDE_SAVINGS_OPTION_DEFAULTS,
             "autoPicker": "",
             "validateCommand": [],
         }
         assert not (a.plugin / "hooks/launch.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("alias", "family", "model"),
+    [
+        ("claude-sonnet-4-6", None, "claude-sonnet-4-6"),
+        ("sonnet", "SONNET", "system.ai.claude-sonnet-4-6"),
+        ("opus[1m]", "OPUS", "system.ai.claude-opus-4-8"),
+    ],
+)
+def test_savings_mod_resolves_the_starting_alias(native_binary, tmp_path, alias, family, model):
+    root = tmp_path / "session"
+    options = _savings_options(root, first_prompt=True)
+    with Session(
+        native_binary,
+        root,
+        {
+            "ENABLE_SMART_ROUTING_SAVINGS": "1",
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+            **({f"ANTHROPIC_DEFAULT_{family}_MODEL": model} if family is not None else {}),
+        },
+        model=alias,
+        options=options,
+    ) as session:
+        session.observe()
+        recorded = _recorded_usage(Path(options["savings_usage_dir"]), 0)
+
+    # Claude 2.1.290 retains the context selector; newer builds omit it.
+    expected_models = (model, model + "[1m]") if alias.endswith("[1m]") else (model,)
+    assert recorded["start_model"] in expected_models
+    assert isinstance(recorded["session_id"], str) and recorded["session_id"]
+    assert recorded == {
+        "version": 2,
+        "session_id": recorded["session_id"],
+        "start_model": recorded["start_model"],
+        "main_model": None,
+        "first_main_model": None,
+        "first_prompt_seen": False,
+        "user_switched": False,
+        "incomplete_usage": False,
+        "pending_steps": 0,
+        "routed_agents": [],
+        "entries": [],
+    }
+
+
+@pytest.mark.parametrize("routed", [False, True])
+def test_savings_mod_tracks_native_main_and_subagent_usage(native_binary, tmp_path, routed):
+    """Real Claude executes Agent and parses controlled API usage for every turn step."""
+    root = tmp_path / "session"
+    options = _savings_options(root)
+    main = "claude-sonnet-4-6"
+    child = "claude-haiku-4-5"
+    route = json.dumps({"model": child, "rationale": "Synthetic route"})
+    counts = [
+        {
+            "input_tokens": 11,
+            "output_tokens": 13,
+            "cache_creation_input_tokens": 17,
+            "cache_read_input_tokens": 19,
+        },
+        {
+            "input_tokens": 23,
+            "output_tokens": 29,
+            "cache_creation_input_tokens": 31,
+            "cache_read_input_tokens": 37,
+        },
+        {
+            "input_tokens": 41,
+            "output_tokens": 43,
+            "cache_creation_input_tokens": 47,
+            "cache_read_input_tokens": 53,
+        },
+    ]
+    replies = [
+        {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_fixture_child",
+                    "name": "Agent",
+                    "input": {
+                        "description": "Read the child assignment",
+                        "prompt": "Reply with child done.",
+                        "subagent_type": "general-purpose",
+                        "model": "sonnet" if routed else "haiku",
+                        "run_in_background": False,
+                    },
+                }
+            ],
+            "usage": counts[0],
+        },
+        {
+            "content": [{"type": "text", "text": "child done"}],
+            "usage": counts[1],
+            # The API's deployment spelling must not replace the requested billing model.
+            "model": "anthropic.claude-haiku-4-5-20251001-v1:0",
+        },
+        {"content": [{"type": "text", "text": "parent done"}], "usage": counts[2]},
+    ]
+    with (
+        messages_api(replies) as (api, requests),
+        Session(
+            native_binary,
+            root,
+            {
+                "ENABLE_SMART_ROUTING_SAVINGS": "1",
+                "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL": child,
+            },
+            api=api,
+            options=options,
+            route_command=(sys.executable, "-c", f"print({route!r})") if routed else (),
+        ) as session,
+    ):
+        result = session.send("Delegate the child assignment, then say parent done.")
+        assert result["result"] == "parent done"
+        assert [request["model"] for request in requests] == [main, child, main]
+        assert "child done" in json.dumps(requests[2]["messages"])
+        recorded = _recorded_usage(Path(options["savings_usage_dir"]), 2, output_tokens=85)
+
+    entries = recorded["entries"]
+    parent_entry = next(entry for entry in entries if entry["agent"] == "main")
+    child_entry = next(entry for entry in entries if entry["agent"] != "main")
+    assert parent_entry == {
+        "agent": "main",
+        "routed": False,
+        "baseline": main,
+        "served": main,
+        "before_user_switch": True,
+        "usage": {
+            "input_tokens": 52,
+            "output_tokens": 56,
+            "cache_creation_input_tokens": 64,
+            "cache_read_input_tokens": 72,
+        },
+    }
+    assert child_entry == {
+        "agent": child_entry["agent"],
+        "routed": routed,
+        "baseline": main if routed else child,
+        "served": child,
+        "before_user_switch": True,
+        "usage": counts[1],
+    }
+    assert recorded["start_model"] == recorded["main_model"] == main
+    assert recorded["user_switched"] is False
+
+
+def test_savings_baseline_uses_manual_model_before_first_prompt(native_binary, tmp_path):
+    root = tmp_path / "session"
+    options = _savings_options(root, first_prompt=True)
+    selected = "claude-haiku-4-5"
+    replies = [
+        {
+            "content": [{"type": "text", "text": "done"}],
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }
+    ]
+    with (
+        messages_api(replies) as (api, requests),
+        Session(
+            native_binary,
+            root,
+            {
+                "ENABLE_SMART_ROUTING_SAVINGS": "1",
+                "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL": selected,
+            },
+            api=api,
+            options=options,
+        ) as session,
+    ):
+        session.send("/model haiku")
+        assert session.send("Reply with done.")["result"] == "done"
+        recorded = _recorded_usage(Path(options["savings_usage_dir"]), 1, output_tokens=5)
+
+    assert [request["model"] for request in requests] == [selected]
+    assert recorded["start_model"] == selected
+    assert recorded["entries"][0]["baseline"] == selected
+    assert recorded["entries"][0]["served"] == selected
+
+
+def test_savings_clear_uses_a_new_native_session(native_binary, tmp_path):
+    root = tmp_path / "session"
+    options = _savings_options(root)
+    replies = [
+        {
+            "content": [{"type": "text", "text": answer}],
+            "usage": {"input_tokens": tokens, "output_tokens": tokens},
+        }
+        for answer, tokens in [("before clear", 11), ("after clear", 3)]
+    ]
+    with (
+        messages_api(replies) as (api, requests),
+        Session(
+            native_binary,
+            root,
+            {"ENABLE_SMART_ROUTING_SAVINGS": "1", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"},
+            api=api,
+            options=options,
+        ) as session,
+    ):
+        assert session.send("Reply before clear.")["result"] == "before clear"
+        before = _recorded_usage(Path(options["savings_usage_dir"]), 1, output_tokens=11)
+        cleared = session.send("/clear")
+        assert cleared["session_id"] != before["session_id"]
+        assert session.send("Reply after clear.")["result"] == "after clear"
+        old_path = Path(options["savings_usage_dir"]) / f"{before['session_id']}.json"
+        old_bytes = old_path.read_bytes()
+        after = _recorded_usage(
+            Path(options["savings_usage_dir"]) / f"{cleared['session_id']}.json", 1, output_tokens=3
+        )
+        assert old_path.read_bytes() == old_bytes
+
+    assert len(requests) == 2
+    assert after["session_id"] == cleared["session_id"]
+    assert after["entries"][0]["usage"]["input_tokens"] == 3
+    assert after["incomplete_usage"] is False
+
+
+@pytest.mark.parametrize("round_trip", [False, True], ids=["direct", "round_trip"])
+@pytest.mark.parametrize("accounting_off", [False, True])
+def test_savings_baseline_survives_routed_replay_and_later_model_change(
+    native_binary, tmp_path, request, accounting_off, round_trip
+):
+    """Exercise the native block/model/replay sequence used by the PTY, then a user switch."""
+    root = tmp_path / "session"
+    options = _savings_options(root, first_prompt=True)
+    blocked = tmp_path / "blocked"
+    hook = tmp_path / "block_first.py"
+    hook.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "payload = json.load(sys.stdin)\n"
+        "marker = Path(sys.argv[1])\n"
+        "if not payload['prompt'].lstrip().startswith('/') and not marker.exists():\n"
+        "    marker.write_text('blocked')\n"
+        "    print(json.dumps({'decision': 'block', 'reason': 'First prompt captured'}))\n"
+    )
+    selected, routed, later = "claude-opus-4-8", "claude-sonnet-4-6", "claude-haiku-4-5"
+    env = {
+        "ENABLE_SMART_ROUTING_V2": "1",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
+        "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0",
+        "ENABLE_SMART_ROUTING_SAVINGS": "1",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": selected,
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": routed,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": later,
+        "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+    }
+    controls = session_env.start_session(env)
+    request.addfinalizer(lambda: shutil.rmtree(controls.parent))
+    replies = [
+        {
+            "content": [{"type": "text", "text": "done"}],
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        },
+        {
+            "content": [{"type": "text", "text": "second done"}],
+            "usage": {"input_tokens": 20, "output_tokens": 7},
+        },
+    ]
+    if accounting_off:
+        replies.append(
+            {
+                "content": [{"type": "text", "text": "third done"}],
+                "usage": {"input_tokens": 30, "output_tokens": 11},
+            }
+        )
+    with (
+        messages_api(replies) as (api, requests),
+        Session(
+            native_binary,
+            root,
+            env,
+            api=api,
+            options=options,
+            hooks={
+                "UserPromptSubmit": [
+                    {
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": shlex.join([sys.executable, str(hook), str(blocked)]),
+                            }
+                        ]
+                    }
+                ]
+            },
+        ) as session,
+    ):
+        session.send("/model opus")
+        blocked_result = session.send("Reply with done.")
+        assert blocked_result["num_turns"] == 0
+        assert "First prompt captured" in blocked_result["result"]
+        assert blocked.read_text() == "blocked"
+        assert requests == []
+        # The PTY sends this native command after the hook has blocked the prompt.
+        session.send("/model sonnet")
+        assert session.send("Reply with done.")["result"] == "done"
+        first = _recorded_usage(Path(options["savings_usage_dir"]), 1, output_tokens=5)
+        steps = [("disable" if accounting_off else None, "haiku", "second done")]
+        if accounting_off:
+            steps.append(("enable", "sonnet", "third done"))
+        for action, model, answer in steps:
+            if action:
+                toggle = subprocess.run(
+                    [sys.executable, "-m", "ucode.cli", "claude", f"--{action}-smart-routing"],
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                assert toggle.returncode == 0, toggle.stderr
+            session.send(f"/model {model}")
+            if round_trip and model == "haiku":
+                session.send("/model sonnet")
+            assert session.send(f"Now reply with {answer}.")["result"] == answer
+        recorded = _recorded_usage(
+            Path(options["savings_usage_dir"]), 2, output_tokens=16 if accounting_off else 12
+        )
+
+    second_model = routed if round_trip else later
+    expected_models = [routed, second_model, routed] if accounting_off else [routed, second_model]
+    assert [request["model"] for request in requests] == expected_models
+    assert first["start_model"] == recorded["start_model"] == selected
+    assert recorded["first_main_model"] == routed
+    assert recorded["first_prompt_seen"] is True
+    assert recorded["user_switched"] is True
+    earlier = next(entry for entry in recorded["entries"] if entry["before_user_switch"])
+    assert first["entries"] == [earlier]
+    assert earlier["before_user_switch"] is True
+    assert earlier["baseline"] == selected
+    current = next(entry for entry in recorded["entries"] if not entry["before_user_switch"])
+    assert current["served"] == current["baseline"] == (routed if accounting_off else second_model)
+
+
+def test_savings_tracking_obeys_cli_session_controls(native_binary, tmp_path):
+    root = tmp_path / "session"
+    options = _savings_options(root)
+    env = {
+        "ENABLE_SMART_ROUTING_V2": "0",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0",
+        "ENABLE_SMART_ROUTING_SAVINGS": "1",
+        "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+    }
+    controls = session_env.start_session(env)
+    replies = [
+        {"content": [{"type": "text", "text": "done"}], "usage": usage}
+        for usage in (
+            {"input_tokens": 10, "output_tokens": 5},
+            {"input_tokens": 20, "output_tokens": 7},
+            {"input_tokens": 30, "output_tokens": 11},
+        )
+    ]
+    try:
+        with (
+            messages_api(replies) as (api, requests),
+            Session(native_binary, root, env, api=api, options=options) as session,
+        ):
+            assert session.send("Reply with done.")["result"] == "done"
+            _recorded_usage(Path(options["savings_usage_dir"]), 1, output_tokens=5)
+            for action in ("disable", "enable"):
+                result = subprocess.run(
+                    [sys.executable, "-m", "ucode.cli", "claude", f"--{action}-smart-routing"],
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                assert result.returncode == 0, result.stderr
+                saved_controls = json.loads(controls.read_text())
+                if action == "disable":
+                    assert saved_controls["ENABLE_SMART_ROUTING_SAVINGS"] == "0"
+                else:
+                    assert saved_controls == {}
+                assert session.send("Reply with done again.")["result"] == "done"
+            recorded = _recorded_usage(Path(options["savings_usage_dir"]), 1, output_tokens=16)
+        assert len(requests) == 3
+        assert recorded["entries"][0]["usage"] == {
+            "input_tokens": 40,
+            "output_tokens": 16,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+        }
+    finally:
+        shutil.rmtree(controls.parent)
+
+
+def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
+    """The managed policy-tier mod carries the recipe; the session mod never touches the body.
+
+    Inference deliberately fails without credentials; this checks the serialized environment
+    the gateway would read, not a model response.
+    """
+    env = {
+        "ENABLE_SMART_ROUTING_V2": "0",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        "SMART_ROUTER_NAME": "task_v3",
+        "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+    }
+    controls = session_env.start_session(env)
+    try:
+        with Session(native_binary, tmp_path / "routed", env) as session:
+            assert session.observe()["body"] == {
+                "caller_field": "keep",
+                "smart_router_recipe_name": "task_v3",
+            }
+            for action, recipe in (("off", "DISABLED"), ("on", "task_v3")):
+                assert (
+                    f"Smart Router is {action}" in session.send(f"/smart-router {action}")["result"]
+                )
+                # A turn applies the managed mod's write before the next request, as it does
+                # for the header mod's variables.
+                session.send("Reply OK.", expect_error=True)
+                assert session.observe()["body"] == {
+                    "caller_field": "keep",
+                    "smart_router_recipe_name": recipe,
+                }
+    finally:
+        shutil.rmtree(controls.parent)
+
+
+@pytest.mark.parametrize("flag", [None, "", "0"])
+def test_disabled_savings_does_not_create_usage_file(native_binary, tmp_path, flag):
+    root = tmp_path / "session"
+    options = _savings_options(root)
+    env = {} if flag is None else {"ENABLE_SMART_ROUTING_SAVINGS": flag}
+    # Stale savings options must not enable the feature without an explicit flag.
+    with Session(native_binary, root, env, options=options) as session:
+        session.observe()
+    assert not Path(options["savings_usage_dir"]).exists()
 
 
 def test_orchestrator_instructions_follow_native_toggles(native_binary, tmp_path):
@@ -260,7 +811,9 @@ def test_auto_manual_startup_with_feedback_stays_off_on_next_turn(native_binary,
                     session.send("Reply OK without tools.", expect_error=True)
                 observed = session.observe()
                 assert observed["environment"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
-                assert observed["body"]["smart_router_recipe_name"] == "DISABLED"
+                # The managed mod only replaces a recipe that is already there; a caller body
+                # without one (the fixture's) is left alone, so nothing names a recipe.
+                assert "smart_router_recipe_name" not in observed["body"]
                 assert not session_env.session_routing_enabled(controls)
     finally:
         shutil.rmtree(controls.parent)
@@ -301,6 +854,44 @@ def test_saved_custom_auto_alias_window_on_startup(
     assert f" / {window} " in tokens, tokens
 
 
+def test_native_savings_reader_receipt_uses_the_native_clock(native_binary, tmp_path):
+    """The real reader's receipt must fall within the native clock's subprocess interval."""
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    script = """
+import json, os, time
+from ucode.smart_routing import claude_statusline as reader
+
+controls = reader.session_env_path(os.environ)
+os.environ[reader.ESTIMATE_ENV_VAR] = json.dumps({
+    'version': 1, 'session_id': 'reader-session', 'activation': 'reader-activation',
+    'receipt': str(reader.receipt_path(controls)), 'saved': True, 'compact': True,
+    'amount': '$0.05', 'expires_at': time.time() * 1000 + reader.PUBLICATION_TTL_MS,
+})
+print(reader.render({'session_id': 'reader-session'}), end='')
+"""
+    with Session(
+        native_binary,
+        tmp_path / "reader",
+        {
+            "UCODE_SESSION_ENV_FILE": str(controls),
+            "ENABLE_SMART_ROUTING_SAVINGS": "1",
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        },
+        route_command=[sys.executable, "-P", "-c", script],
+    ) as session:
+        observed = session.observe()
+    result = observed["route"]
+    assert result["exitCode"] == 0, result
+    assert "$0.05" in result["stdout"]
+    receipt = json.loads(claude_statusline.receipt_path(controls).read_text())
+    assert receipt["session_id"] == "reader-session"
+    assert receipt["activation"] == "reader-activation"
+    assert (
+        observed["clock"]["startedAt"] <= receipt["rendered_at"] <= observed["clock"]["finishedAt"]
+    )
+
+
 def test_native_process_inherits_settings_and_runs_python_cli(native_binary, tmp_path):
     # The child checks launch settings before replacing itself with the real disabled router.
     script = (
@@ -325,13 +916,14 @@ def test_native_process_inherits_settings_and_runs_python_cli(native_binary, tmp
         assert result["stdout"] == result["stderr"] == "", result
 
 
+@pytest.mark.parametrize("server_mode", [None, "1"], ids=["server-default", "server-explicit"])
 @pytest.mark.parametrize("background", [False, True])
 @pytest.mark.parametrize(
     ("language", "setting_sources"),
     [("Chinese", "user"), (None, "user"), ("Chinese", "project,local")],
 )
 def test_auto_mode_preserves_reviewed_agent_and_routes_only_child_model(
-    native_binary, tmp_path, background, language, setting_sources
+    native_binary, tmp_path, background, language, setting_sources, server_mode
 ):
     """Scenario: Auto Mode approves or flags a native Agent call.
 
@@ -595,7 +1187,7 @@ print(json.dumps({"model": sys.argv[1], "rationale": "Synthetic route",
                     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                     "DISABLE_AUTOUPDATER": "1",
                     "CLAUDE_CODE_MAX_RETRIES": "0",
-                    "CLAUDE_CODE_AUTO_MODE_SERVER": "1",
+                    **({"CLAUDE_CODE_AUTO_MODE_SERVER": server_mode} if server_mode else {}),
                     "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
                     "CLAUDE_CODE_ELEGANT_MEADOW": "1",
                     "AUTOMODE_DECISION_LOG": "1",
@@ -705,6 +1297,9 @@ print(json.dumps({"model": sys.argv[1], "rationale": "Synthetic route",
                     path.read_text() for path in (root / "config/projects").glob("*/*.jsonl")
                 )
                 assert false_claim in saved
+                # The reviewed call keeps the description the model wrote, whatever
+                # CLAUDE_CODE_AUTO_MODE_SERVER or nonessential traffic say.
+                assert original["description"] in saved
                 for state in ("Running", "Finished"):
                     status = f" · {selected_model} · {state}"
                     assert not any(status in answer for answer in parent_answers), parent_answers
@@ -797,3 +1392,619 @@ def test_native_language_reload_updates_parent_context_once(native_binary, tmp_p
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_managed_cache_boundary_uses_native_fetch_for_parent_and_child(native_binary, tmp_path):
+    """Verify the native cache boundary on natural and controlled Messages requests.
+
+    The EXTRA_BODY cases retain deterministic eligibility and negative controls. Natural direct
+    gateway cases omit EXTRA_BODY and prove one trailing system marker moves to the request root
+    for parent, ordinary-child, and routed-child requests, with opt-out requests as controls.
+    """
+    if sys.platform != "linux" or shutil.which("bwrap") is None:
+        pytest.skip("Managed-mod proof needs Linux bubblewrap to isolate OS-managed settings")
+    supported = tuple(int(part) for part in os.environ["UCODE_TEST_CLAUDE_VERSION"].split(".")) >= (
+        2,
+        1,
+        321,
+    )
+    if not supported:
+        pytest.skip(
+            "Engine HTTP hooks require 2.1.321; older-version launch refusal has unit coverage"
+        )
+    parent_model = "system.ai.gpt-6-1-terra"
+    child_model = "system.ai.gpt-6-1-sol"
+    explicit_root_control = {"type": "ephemeral", "ttl": "5m"}
+    eligible_control = {"type": "ephemeral", "ttl": "1h"}
+    eligible_messages = [
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_eligible",
+                    "name": "Agent",
+                    "input": {"description": "Compute arithmetic"},
+                }
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_eligible",
+                    "content": [{"type": "text", "text": "10"}],
+                    "is_error": False,
+                    "cache_control": eligible_control,
+                },
+                {"type": "text", "text": "Continue with this result."},
+            ],
+        },
+    ]
+    moved_messages = json.loads(json.dumps(eligible_messages))
+    del moved_messages[-1]["content"][0]["cache_control"]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def send_json(self, value):
+            data = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def send_message(self, request, *, tool_call=False):
+            count = self.server.message_count
+            self.server.message_count += 1
+            if tool_call:
+                block = {
+                    "type": "tool_use",
+                    "id": f"toolu_cache_{count}",
+                    "name": "Agent",
+                    "input": {},
+                }
+                tool_input = {
+                    "description": "Compute arithmetic",
+                    "prompt": "Return 10. Use no tools.",
+                    "subagent_type": "general-purpose",
+                    "name": "CacheProof",
+                    "run_in_background": False,
+                }
+                if not self.server.inherit_parent_model:
+                    tool_input["model"] = "sonnet"
+                delta = {
+                    "type": "input_json_delta",
+                    "partial_json": json.dumps(tool_input),
+                }
+                stop_reason = "tool_use"
+            else:
+                block = {"type": "text", "text": ""}
+                delta = {"type": "text_delta", "text": "10"}
+                stop_reason = "end_turn"
+            events = [
+                (
+                    "message_start",
+                    {
+                        "type": "message_start",
+                        "message": {
+                            "id": f"msg_cache_{count}",
+                            "type": "message",
+                            "role": "assistant",
+                            "model": request["model"],
+                            "content": [],
+                            "stop_reason": None,
+                            "stop_sequence": None,
+                            "usage": {"input_tokens": 100, "output_tokens": 0},
+                        },
+                    },
+                ),
+                (
+                    "content_block_start",
+                    {"type": "content_block_start", "index": 0, "content_block": block},
+                ),
+                (
+                    "content_block_delta",
+                    {"type": "content_block_delta", "index": 0, "delta": delta},
+                ),
+                ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+                (
+                    "message_delta",
+                    {
+                        "type": "message_delta",
+                        "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                        "usage": {"output_tokens": 10},
+                    },
+                ),
+                ("message_stop", {"type": "message_stop"}),
+            ]
+            data = "".join(
+                f"event: {name}\ndata: {json.dumps(value)}\n\n" for name, value in events
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            path = self.path.split("?", 1)[0]
+            raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            headers = {name.lower(): value for name, value in self.headers.items()}
+            content_encoding = headers.get("content-encoding", "").lower()
+            if content_encoding == "gzip":
+                raw = gzip.decompress(raw)
+            else:
+                assert not content_encoding, f"Unsupported Content-Encoding: {content_encoding}"
+            if path.endswith("/count_tokens"):
+                self.send_json({"input_tokens": 100})
+                return
+            if path not in {
+                "/v1/messages",
+                "/ai-gateway/anthropic/v1/messages",
+            }:
+                self.send_json({})
+                return
+            request = json.loads(raw)
+            self.server.requests.append(
+                {
+                    "path": path,
+                    "session_root": self.server.session_root,
+                    "body": request,
+                    "headers": headers,
+                    "content_encoding": content_encoding or None,
+                }
+            )
+            tool_call = (
+                self.server.spawn_agent
+                and not self.server.spawned
+                and headers.get("x-claude-code-request-class") != "subagent"
+            )
+            if tool_call:
+                self.server.spawned = True
+            self.send_message(request, tool_call=tool_call)
+
+        do_GET = do_POST
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    base_url = f"http://127.0.0.1:{server.server_port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    route_script = """import json, sys
+event = json.load(sys.stdin)
+updated = {key: value for key, value in event["tool_input"].items() if key != "model"}
+updated["subagent_type"] = "general-purpose"
+print(json.dumps({"model": sys.argv[1], "rationale": "Cache boundary proof",
+                  "updatedInput": updated}))
+"""
+    route_command = [sys.executable, "-c", route_script, child_model]
+
+    def run_case(
+        label,
+        env,
+        model=parent_model,
+        *,
+        routed=False,
+        managed_header_mod=True,
+        route_model=None,
+        natural=False,
+        spawn_agent=None,
+        inherit_parent_model=False,
+        resume=None,
+    ):
+        server.requests = []
+        server.message_count = 0
+        server.spawn_agent = routed if spawn_agent is None else spawn_agent
+        server.spawned = False
+        server.inherit_parent_model = inherit_parent_model
+        server.session_root = str(tmp_path / label)
+        env = {
+            "ENABLE_PROMPT_CACHING_1H": "1",
+            "CLAUDE_CODE_USE_GATEWAY": "1",
+            "CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1",
+            "DISABLE_TELEMETRY": "1",
+            "DISABLE_ERROR_REPORTING": "1",
+            **env,
+        }
+        if routed:
+            env = {
+                **env,
+                "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+                "CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1",
+            }
+        try:
+            with Session(
+                native_binary,
+                tmp_path / label,
+                env,
+                resume=resume,
+                api=f"{base_url}/ai-gateway/anthropic" if natural else base_url,
+                route_command=(
+                    [sys.executable, "-c", route_script, route_model]
+                    if route_model
+                    else route_command
+                )
+                if routed
+                else (),
+                model=model,
+                extra_body=None if natural else '{"caller_field":"keep"}',
+                managed_settings=(
+                    _enable_header_mod({}, tmp_path / label / "managed-mod")
+                    if managed_header_mod
+                    else {"prependPlugins": ["sec-default@builtin"]}
+                ),
+            ) as session:
+                result = session.send(
+                    "Use a subagent to return 10, with no tools." if routed else "Reply with 10."
+                )
+                assert not result["is_error"], result
+                assert "10" in result["result"], result
+        finally:
+            receipt_dir = tmp_path / label
+            receipt_dir.mkdir(parents=True, exist_ok=True)
+            (receipt_dir / "requests.json").write_text(json.dumps(server.requests, indent=2))
+        return list(server.requests)
+
+    def cache_control_locations(value):
+        locations = []
+
+        def visit(current, path=()):
+            if isinstance(current, dict):
+                for key, item in current.items():
+                    item_path = (*path, key)
+                    if key == "cache_control":
+                        locations.append((item_path, json.dumps(item, sort_keys=True)))
+                    else:
+                        visit(item, item_path)
+            elif isinstance(current, list):
+                for index, item in enumerate(current):
+                    visit(item, (*path, index))
+
+        visit(value)
+        return locations
+
+    def marker_free(value):
+        if isinstance(value, dict):
+            return {key: marker_free(item) for key, item in value.items() if key != "cache_control"}
+        if isinstance(value, list):
+            return [marker_free(item) for item in value]
+        return value
+
+    def assert_natural_requests(requests, expected_parent, expected_child):
+        assert requests, requests
+        for request in requests:
+            body = request["body"]
+            is_subagent = request["headers"].get("x-claude-code-request-class") == "subagent"
+            assert request["path"] == "/ai-gateway/anthropic/v1/messages", request
+            assert body["model"] == (
+                expected_child if is_subagent and expected_child is not None else expected_parent
+            ), request
+            assert "caller_field" not in body and body.get("messages"), request
+        has_subagent = any(
+            request["headers"].get("x-claude-code-request-class") == "subagent"
+            for request in requests
+        )
+        assert has_subagent == (expected_child is not None), requests
+
+    def assert_natural_marker_moved(automatic, disabled):
+        for requests, enabled in ((automatic, True), (disabled, False)):
+            traces = []
+            shapes = {}
+            for path in Path(requests[0]["session_root"]).rglob("*.jsonl"):
+                message_hashes = []
+                for line in path.read_text().splitlines():
+                    record = json.loads(line)
+                    if record.get("type") == "api-request-shape":
+                        shapes[record["shapeHash"]] = record["shape"]
+                    elif record.get("type") == "api-request":
+                        message_hashes = message_hashes[: record["keep"]] + record["tail"]
+                        traces.append((record, message_hashes))
+            for request in requests:
+                body = request["body"]
+                hashes = []
+                for message in marker_free(body["messages"]):
+                    if isinstance(message.get("content"), str):
+                        message["content"] = [{"type": "text", "text": message["content"]}]
+                    hashes.append(
+                        hashlib.sha256(
+                            json.dumps(
+                                message, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                            ).encode()
+                        ).hexdigest()
+                    )
+                matching = [
+                    index
+                    for index, (record, original_hashes) in enumerate(traces)
+                    if record["params"]["model"] == body["model"]
+                    and original_hashes == hashes
+                    and bool(record.get("agentId"))
+                    == (request["headers"].get("x-claude-code-request-class") == "subagent")
+                ]
+                assert matching, "Received message content differs from its native request trace"
+                record, _ = traces.pop(matching[0])
+                shape = shapes[record["shapeHash"]]
+                assert marker_free(body.get("tools")) == shape.get("tools")
+                # The SDK adds its billing header after recording the native request shape.
+                assert body["system"][0]["text"].startswith("x-anthropic-billing-header:")
+                assert marker_free(body["system"][1:]) == shape["system"]
+                for key, value in record["params"].items():
+                    if key != "betas":
+                        assert body[key] == value, (key, body[key], value)
+                expected_markers = {}
+                for marker in record["cacheControl"]:
+                    path = list(marker["path"])
+                    if path[0] == "system":
+                        path[1] += 1
+                    expected_markers[(*path, "cache_control")] = json.dumps(
+                        marker["value"], sort_keys=True
+                    )
+                latest_index = len(body["messages"]) - 1
+                assert body["messages"][latest_index]["role"] in {"user", "system"}
+                latest_markers = [
+                    path
+                    for path in expected_markers
+                    if path[:3] == ("messages", latest_index, "content") and len(path) == 5
+                ]
+                assert latest_markers, record
+                if enabled:
+                    source = max(latest_markers, key=lambda path: path[3])
+                    expected_markers[("cache_control",)] = expected_markers.pop(source)
+                assert dict(cache_control_locations(body)) == expected_markers, body
+
+    def latest_user_controls(request):
+        body = request["body"]
+        user = next(message for message in reversed(body["messages"]) if message["role"] == "user")
+        assert isinstance(user["content"], list), user
+        return [
+            block["cache_control"]
+            for block in user["content"]
+            if isinstance(block, dict)
+            and isinstance(block.get("cache_control"), dict)
+            and block["cache_control"].get("type") == "ephemeral"
+            and block["cache_control"].get("ttl", "5m") in {"5m", "1h"}
+        ]
+
+    def requests_for_model(requests, model):
+        matching = [request for request in requests if request["body"].get("model") == model]
+        assert matching, (model, requests)
+        return matching
+
+    preserved_header_names = (
+        "accept",
+        "anthropic-version",
+        "content-encoding",
+        "content-type",
+        "user-agent",
+        "x-api-key",
+        "x-claude-code-request-class",
+    )
+
+    def assert_preserved(before, after):
+        assert before["body"].get("caller_field") == "keep", before["body"]
+        assert after["body"].get("caller_field") == "keep", after["body"]
+        assert before["headers"].get("x-api-key") == "fixture-dummy-key"
+        assert {name: before["headers"].get(name) for name in preserved_header_names} == {
+            name: after["headers"].get(name) for name in preserved_header_names
+        }
+        assert before["content_encoding"] == after["content_encoding"]
+
+    def assert_unmoved(request, root_control=None):
+        assert request["body"].get("cache_control") == root_control, request["body"]
+        assert latest_user_controls(request), request["body"]
+        assert request["body"].get("caller_field") == "keep", request["body"]
+
+    try:
+        extra_body = json.dumps({"caller_field": "keep", "messages": eligible_messages})
+        routed_env = {
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+            "UG_CLAUDE_GPT_CACHE_BOUNDARY": "0",
+            "CLAUDE_CODE_EXTRA_BODY": extra_body,
+        }
+        baseline = run_case("cache-boundary-zero-baseline", routed_env, routed=True)
+        active_env = {
+            "CLAUDE_CODE_EXTRA_BODY": extra_body,
+            "UG_CLAUDE_GPT_CACHE_BOUNDARY": "1",
+            "UG_CLAUDE_GPT_CACHE_BOUNDARY_BASE_URL": base_url,
+        }
+        active = run_case(
+            "cache-boundary-parent-child",
+            {**active_env, "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"},
+            routed=True,
+        )
+
+        for model in (parent_model, child_model):
+            before_requests = requests_for_model(baseline, model)
+            for before in before_requests:
+                assert latest_user_controls(before) == [eligible_control], before["body"]
+                assert before["body"]["messages"] == eligible_messages
+                assert "cache_control" not in before["body"], before["body"]
+            for after in requests_for_model(active, model):
+                assert_preserved(before_requests[0], after)
+                assert after["body"].get("cache_control") == eligible_control, after["body"]
+                assert after["body"]["messages"] == moved_messages, after["body"]
+                assert latest_user_controls(after) == [], after["body"]
+
+        assert any(
+            request["body"].get("model") == child_model
+            and request["headers"].get("x-claude-code-request-class") == "subagent"
+            for request in active
+        ), active
+
+        # Live routed sessions carry deployment-qualified model IDs on the wire
+        # (anthropic-aigw-<id>-system.ai.…); the router's choice must still qualify.
+        qualified_child = "anthropic-aigw-c442a48-system.ai.gpt-6-1-sol"
+        qualified = run_case(
+            "cache-boundary-qualified-child",
+            {**active_env, "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"},
+            routed=True,
+            route_model=qualified_child,
+        )
+        for qualified_request in requests_for_model(qualified, qualified_child):
+            assert qualified_request["headers"].get("x-claude-code-request-class") == "subagent", (
+                qualified_request
+            )
+            assert qualified_request["body"]["messages"] == moved_messages, qualified_request[
+                "body"
+            ]
+            assert qualified_request["body"].get("cache_control") == eligible_control
+            assert latest_user_controls(qualified_request) == [], qualified_request["body"]
+            assert qualified_request["body"].get("caller_field") == "keep"
+
+        natural_parent_model = "system.ai.gpt-6-luna"
+        natural_routed_child_model = "system.ai.gpt-6-astra"
+        natural_default = run_case(
+            "cache-boundary-natural-default-parent-child",
+            {},
+            natural_parent_model,
+            natural=True,
+            spawn_agent=True,
+            inherit_parent_model=True,
+        )
+        natural_optout = run_case(
+            "cache-boundary-natural-zero-parent-child",
+            {"UG_CLAUDE_GPT_CACHE_BOUNDARY": "0"},
+            natural_parent_model,
+            natural=True,
+            spawn_agent=True,
+            inherit_parent_model=True,
+        )
+        natural_routed = run_case(
+            "cache-boundary-natural-default-routed-child",
+            {},
+            natural_parent_model,
+            routed=True,
+            route_model=natural_routed_child_model,
+            natural=True,
+            spawn_agent=True,
+        )
+        natural_routed_optout = run_case(
+            "cache-boundary-natural-zero-routed-child",
+            {"UG_CLAUDE_GPT_CACHE_BOUNDARY": "0"},
+            natural_parent_model,
+            routed=True,
+            route_model=natural_routed_child_model,
+            natural=True,
+            spawn_agent=True,
+        )
+        assert_natural_requests(natural_default, natural_parent_model, natural_parent_model)
+        assert_natural_requests(natural_optout, natural_parent_model, natural_parent_model)
+        assert_natural_requests(natural_routed, natural_parent_model, natural_routed_child_model)
+        assert_natural_requests(
+            natural_routed_optout, natural_parent_model, natural_routed_child_model
+        )
+        assert_natural_marker_moved(natural_default, natural_optout)
+        assert_natural_marker_moved(natural_routed, natural_routed_optout)
+
+        resume_source = next(
+            (tmp_path / "cache-boundary-natural-default-parent-child").glob(
+                "config/projects/*/*.jsonl"
+            )
+        )
+        resumed_model = natural_routed_child_model
+        resumed_default = run_case(
+            "cache-boundary-natural-resume-model-switch-default",
+            {},
+            resumed_model,
+            natural=True,
+            resume=resume_source,
+        )
+        resumed_optout = run_case(
+            "cache-boundary-natural-resume-model-switch-zero",
+            {"UG_CLAUDE_GPT_CACHE_BOUNDARY": "0"},
+            resumed_model,
+            natural=True,
+            resume=resume_source,
+        )
+        assert_natural_requests(resumed_default, resumed_model, None)
+        assert_natural_requests(resumed_optout, resumed_model, None)
+        assert_natural_marker_moved(resumed_default, resumed_optout)
+
+        gate_cases = [
+            (
+                "cache-boundary-zero",
+                {**active_env, "UG_CLAUDE_GPT_CACHE_BOUNDARY": "0"},
+                parent_model,
+            ),
+            (
+                "cache-boundary-network-policy",
+                {**active_env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
+                parent_model,
+            ),
+            (
+                "cache-boundary-network-policy-zero",
+                {**active_env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "0"},
+                parent_model,
+            ),
+            (
+                "cache-boundary-wrong-origin",
+                {**active_env, "UG_CLAUDE_GPT_CACHE_BOUNDARY_BASE_URL": "http://127.0.0.1:1"},
+                parent_model,
+            ),
+            ("cache-boundary-sonnet", active_env, "claude-sonnet-4-6"),
+        ]
+        for label, env, model in gate_cases:
+            requests = run_case(label, env, model)
+            for request in requests_for_model(requests, model):
+                assert_unmoved(request)
+
+        user_plugin_only = run_case(
+            "cache-boundary-user-plugin-only",
+            active_env,
+            parent_model,
+            routed=True,
+            managed_header_mod=False,
+        )
+        for model in (parent_model, child_model):
+            for request in requests_for_model(user_plugin_only, model):
+                assert_unmoved(request)
+
+        root_env = {
+            **active_env,
+            "CLAUDE_CODE_EXTRA_BODY": json.dumps(
+                {
+                    "caller_field": "keep",
+                    "cache_control": explicit_root_control,
+                    "messages": eligible_messages,
+                }
+            ),
+        }
+        existing_root = run_case("cache-boundary-existing-root", root_env)
+        for root_request in requests_for_model(existing_root, parent_model):
+            assert root_request["body"].get("cache_control") == explicit_root_control
+            assert root_request["body"].get("caller_field") == "keep"
+            assert latest_user_controls(root_request) == [eligible_control], root_request["body"]
+            assert root_request["body"]["messages"] == eligible_messages
+            assert_preserved(requests_for_model(baseline, parent_model)[0], root_request)
+
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("mode", ["direct", "omni"])
+def test_off_skips_isaac_feedback_when_enabled(native_binary, tmp_path, mode):
+    """Scenario: Disable routing in real Claude with the feedback bypass set to 1.
+
+    Expected: Plain off disables persisted and live routing without asking for feedback.
+    """
+    env = {
+        "ENABLE_SMART_ROUTING_V2": "0",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        "ISAAC_LAUNCH_MODE": mode,
+        "ISAAC_SMART_ROUTER_FEEDBACK": "1",
+        "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING": "1",
+        "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+    }
+    controls = session_env.start_session(env)
+    try:
+        with Session(native_binary, tmp_path / mode, env) as session:
+            result = session.send("/smart-router off")["result"]
+            assert "Smart Router is off" in result
+            assert json.loads(controls.read_text())["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
+            assert session.observe()["environment"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
+    finally:
+        shutil.rmtree(controls.parent)

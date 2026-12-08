@@ -7,12 +7,26 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
-from ucode.constants import ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR
+from ucode.constants import (
+    ENABLE_SMART_ROUTING_ENV_VAR,
+    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
+    ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+)
+from ucode.smart_routing import codex_savings
 from ucode.smart_routing import codex_statusline as statusline
-from ucode.smart_routing.session_env import SESSION_ENV_VAR, set_session_environment, start_session
+from ucode.smart_routing.codex_statusline import LOGS_DETAILS_HINT
+from ucode.smart_routing.route_validation import VALIDATION_TIMEOUT_SECONDS
+from ucode.smart_routing.session_env import (
+    SESSION_ENV_VAR,
+    set_session_environment,
+    start_session,
+    validation_dismissed_path,
+    validation_result_path,
+)
 
 
 def _labels(tree):
@@ -42,15 +56,23 @@ def test_launch_config_pins_session_without_credentials(tmp_path):
 
 def test_terminal_config_preserves_features_without_server_settings(tmp_path):
     config = statusline.launch_config(tmp_path / "controls.json")
-    config["server_only"] = "private"
-    config["features"] = {"existing_feature": True}
+    config["features"] = {
+        "existing_feature": True,
+        "multi_agent_v2": {"subagent_usage_hint_text": "child hint"},
+    }
     config["features.hooks"] = True
     config["features.multi_agent_v2.non_code_mode_only"] = False
+    config["features.multi_agent_v2.root_agent_usage_hint_text"] = "root hint"
+    config["server_only"] = "private"
     assert statusline.tui_config(config) == {
-        "features": {"existing_feature": True},
+        "features.tui_extensions_statusline": True,
+        "features": {
+            "existing_feature": True,
+            "multi_agent_v2": {"subagent_usage_hint_text": "child hint"},
+        },
         "features.hooks": True,
         "features.multi_agent_v2.non_code_mode_only": False,
-        "features.tui_extensions_statusline": True,
+        "features.multi_agent_v2.root_agent_usage_hint_text": "root hint",
         "tui.status_line_provider": {
             "server": statusline.SERVER_NAME,
             "tool": statusline.TOOL_NAME,
@@ -132,6 +154,105 @@ def test_footer_handles_missing_snapshot_and_windows_paths(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize(
+    "saved,label,color", [(True, "est. saved", "green"), (False, "est. extra cost", "yellow")]
+)
+def test_savings_footer_shows_amount_percentage_and_direction(
+    tmp_path, monkeypatch, saved, label, color
+):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    codex_savings.footer_path(controls).write_text(
+        json.dumps(
+            {
+                "thread_id": "current",
+                "expires_at": time.time() + 60,
+                "savings": {"saved": saved, "amount": "$1.23", "percent": "12%"},
+            }
+        )
+    )
+    state = {"thread": {"id": "current", "model": {"display_name": "Main model"}}}
+    tree = statusline.render(state)
+    assert f"{label} $1.23 (12% vs main model)" in _labels(tree)
+    assert "Main model" in _labels(tree)
+    segment = next(
+        child for child in tree["children"] if isinstance(child, dict) and label in _labels(child)
+    )
+    assert segment["props"]["color"] == color
+    state["thread"]["id"] = "another-session"
+    assert "est." not in _labels(statusline.render(state))
+
+
+@pytest.mark.parametrize(
+    "suppression", ["off", "savings-off", "pending", "warning", "expired", "corrupt"]
+)
+def test_unavailable_savings_never_hides_routing_status(tmp_path, monkeypatch, suppression):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    estimate = codex_savings.footer_path(controls)
+    estimate.write_text(
+        json.dumps(
+            {
+                "thread_id": "current",
+                "expires_at": time.time() - 1 if suppression == "expired" else time.time() + 60,
+                "savings": {"saved": True, "amount": "$1.23", "percent": "12%"},
+            }
+        )
+    )
+    if suppression == "off":
+        set_session_environment(
+            {ENABLE_SMART_ROUTING_ENV_VAR: "0", ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"}
+        )
+    elif suppression == "savings-off":
+        set_session_environment({ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0"})
+    elif suppression in ("pending", "warning"):
+        result = (
+            {"pending": True}
+            if suppression == "pending"
+            else {"validation_failed": True, "routing_disabled": True}
+        )
+        validation_result_path(controls).write_text(json.dumps(result))
+    elif suppression == "corrupt":
+        estimate.write_text("not JSON")
+    labels = _labels(statusline.render({"thread": {"id": "current"}}))
+    assert "est." not in labels
+    assert "smart router" in labels
+    if suppression == "off":
+        assert "OFF" in labels
+    if suppression == "warning":
+        assert "ERROR" in labels and LOGS_DETAILS_HINT in labels
+
+
+def test_warning_and_savings_use_the_same_validation_snapshot(tmp_path, monkeypatch):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    result_path = validation_result_path(controls)
+    result_path.write_text(json.dumps({"validation_failed": True, "routing_disabled": True}))
+    codex_savings.footer_path(controls).write_text(
+        json.dumps(
+            {
+                "thread_id": "current",
+                "expires_at": time.time() + 60,
+                "savings": {"saved": True, "amount": "$1.23", "percent": "12%"},
+            }
+        )
+    )
+    read_result = statusline.read_validation_result
+
+    def cleared_after_read(path):
+        result = read_result(path)
+        result_path.unlink(missing_ok=True)
+        return result
+
+    monkeypatch.setattr(statusline, "read_validation_result", cleared_after_read)
+    labels = _labels(statusline.render({"thread": {"id": "current"}}))
+    assert "ERROR" in labels and LOGS_DETAILS_HINT in labels
+    assert "est." not in labels
+
+
+@pytest.mark.parametrize(
     ("enabled", "label", "background"), [(True, "ON", "green"), (False, "OFF", "#808080")]
 )
 def test_footer_matches_claude_badges(tmp_path, monkeypatch, enabled, label, background):
@@ -163,6 +284,99 @@ def test_unreadable_controls_show_unknown_and_recover(tmp_path, monkeypatch, con
     assert "smart router UNKNOWN" in _labels(statusline.render({}))
     controls.write_text("{}")
     assert "smart router ON" in _labels(statusline.render({}))
+
+
+UNSUPPORTED = {"routing_disabled": True, "validation_ms": 120}
+FAILED = {"routing_disabled": True, "validation_failed": True, "validation_ms": 90}
+
+
+def _controls(tmp_path, monkeypatch, enabled):
+    controls = tmp_path / "controls.json"
+    controls.write_text(
+        json.dumps(
+            {
+                ENABLE_SMART_ROUTING_ENV_VAR: "0",
+                ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if enabled else "0",
+            }
+        )
+    )
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    return controls
+
+
+@pytest.mark.parametrize(
+    ("enabled", "validation", "dismissed", "expected"),
+    [
+        pytest.param(
+            False,
+            UNSUPPORTED,
+            False,
+            (
+                "ERROR",
+                "⚠ smart routing unsupported",
+                LOGS_DETAILS_HINT,
+            ),
+            id="startup-unsupported",
+        ),
+        pytest.param(
+            False,
+            UNSUPPORTED,
+            True,
+            ("ERROR", LOGS_DETAILS_HINT),
+            id="startup-unsupported-after-turn",
+        ),
+        pytest.param(
+            False,
+            FAILED,
+            False,
+            (
+                "ERROR",
+                "⚠ Smart Router couldn't validate this session's model list",
+                LOGS_DETAILS_HINT,
+            ),
+            id="startup-failed",
+        ),
+        pytest.param(
+            False,
+            FAILED,
+            True,
+            ("ERROR", LOGS_DETAILS_HINT),
+            id="startup-failed-after-turn",
+        ),
+        pytest.param(True, {"routing_disabled": False}, False, ("ON",), id="supported"),
+        pytest.param(False, None, False, ("OFF",), id="no-result"),
+    ],
+)
+def test_footer_shows_the_validation_state(
+    tmp_path, monkeypatch, enabled, validation, dismissed, expected
+):
+    controls = _controls(tmp_path, monkeypatch, enabled)
+    if validation is not None:
+        validation_result_path(controls).write_text(json.dumps(validation))
+    if dismissed:
+        validation_dismissed_path(controls).touch()
+    labels = _labels(statusline.render({}))
+    assert labels.startswith(" ".join(("smart router", *expected)))
+
+
+@pytest.mark.parametrize(
+    ("age_seconds", "expected"),
+    [
+        (1, "smart router · Codex"),
+        (VALIDATION_TIMEOUT_SECONDS + 0.5, "smart router · Codex"),
+        (statusline.VALIDATION_PENDING_SECONDS + 1, "smart router ON · Codex"),
+    ],
+    ids=["pending", "pending-past-the-check-deadline", "timed-out"],
+)
+def test_footer_has_no_badge_while_the_startup_check_is_pending(
+    tmp_path, monkeypatch, age_seconds, expected
+):
+    controls = _controls(tmp_path, monkeypatch, True)
+    result = validation_result_path(controls)
+    result.write_text(json.dumps({"pending": True}))
+    past = time.time() - age_seconds
+    os.utime(result, (past, past))
+    assert _labels(statusline.render({})) == expected
 
 
 def test_footer_does_not_retry_blocked_file_reads(tmp_path, monkeypatch):
@@ -279,3 +493,27 @@ def test_real_stdio_process_keeps_sessions_separate_and_polls_live_controls():
             process.communicate(timeout=5)
             controls.unlink()
             controls.parent.rmdir()
+
+
+def test_footer_names_auto_main_model_only_for_auto_session(tmp_path, monkeypatch):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    controls.with_suffix(".auto.json").write_text('{"model":"gpt-two"}')
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    state = {
+        "thread": {
+            "model": {"id": "ug-auto-codex", "display_name": "Auto", "reasoning_level": "low"}
+        }
+    }
+    assert "Auto (gpt-two)" in _labels(statusline.render(state))
+    assert "low" not in _labels(statusline.render(state))
+    state["thread"]["model"] = {"id": "gpt-one"}
+    assert "Auto (gpt-one)" in _labels(statusline.render(state))
+    controls.with_suffix(".auto.json").unlink()
+    assert "Auto" not in _labels(statusline.render(state))
+    controls.with_suffix(".auto.json").write_text("{")
+    assert "Auto" not in _labels(statusline.render(state))
+    set_session_environment(
+        {ENABLE_SMART_ROUTING_ENV_VAR: "0", ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"}
+    )
+    assert "Auto" not in _labels(statusline.render(state))

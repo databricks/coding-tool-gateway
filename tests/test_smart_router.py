@@ -13,10 +13,39 @@ import pytest
 from typer.testing import CliRunner
 
 from ucode import cli, config_io, skills
+from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.skills import SMART_ROUTER_SKILL
-from ucode.smart_routing import session_env, v2
+from ucode.smart_routing import orchestrator, session_env, v2
 
 runner = CliRunner()
+
+
+@pytest.mark.parametrize(
+    ("frontmatter", "expected"),
+    [
+        ('---\nmetadata:\n  version: "2.3.4"\n---\n', "2.3.4"),
+        ("---\nmetadata:\n    version: '2.3.4'\n---\n", "2.3.4"),
+        ("---\nmetadata:\n  owner:\n    version: nested\n  version: actual\n---\n", "actual"),
+        ("---\nmetadata:\n  owner:\n    version: nested\n---\n", None),
+        ("---\nmetadata:\n  # Release version\n\n  version: actual\n---\n", "actual"),
+        ("---\nmetadata:\n  author: owner\nother:\n  version: unrelated\n---\n", None),
+    ],
+)
+def test_orchestrator_skill_version_reads_direct_metadata_child(
+    tmp_path, monkeypatch, frontmatter, expected
+):
+    (tmp_path / "SKILL.claude.md").write_text(frontmatter)
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: tmp_path)
+
+    assert orchestrator.skill_version(agent="claude") == expected
+
+
+def test_orchestrator_skill_version_selects_the_codex_entrypoint(tmp_path, monkeypatch):
+    (tmp_path / "SKILL.claude.md").write_text('---\nmetadata:\n  version: "1.0"\n---\n')
+    (tmp_path / "SKILL.codex.md").write_text('---\nmetadata:\n  version: "2.0"\n---\n')
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: tmp_path)
+
+    assert orchestrator.skill_version(agent="codex") == "2.0"
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -120,7 +149,7 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
         )
         assert result.returncode == 0, result.stdout + result.stderr
         assert f"Smart Router is {'off' if action == 'disable' else 'on'}" in result.stdout
-        expected = dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0") if action == "disable" else {}
+        expected = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if action == "disable" else {}
         assert json.loads(session_path.read_text()) == expected
 
 
@@ -129,7 +158,7 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
     [
         ("mkstemp", errno.EACCES),
         ("mkstemp", errno.EROFS),
-        ("mkdir", errno.EACCES),
+        ("replace", errno.EACCES),
         ("replace", errno.EPERM),
         ("replace", errno.EROFS),
         ("mkstemp", errno.ENOSPC),
@@ -170,8 +199,11 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
 
     with monkeypatch.context() as denied:
         # Inject filesystem failures at the raw and wrapped atomic-write boundaries.
-        target = {"mkstemp": config_io.tempfile, "mkdir": Path, "replace": config_io.os}[write_step]
-        original = getattr(target, write_step)
+        target, attribute = {
+            "mkstemp": (config_io.tempfile, "mkstemp"),
+            "replace": (config_io, "replace_file"),
+        }[write_step]
+        original = getattr(target, attribute)
 
         def fail_session_write(*args, **kwargs):
             path = (
@@ -183,7 +215,7 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
                 raise OSError(error_number, os.strerror(error_number))
             return original(*args, **kwargs)
 
-        denied.setattr(target, write_step, fail_session_write)
+        denied.setattr(target, attribute, fail_session_write)
         for flag in ("--disable-smart-routing", "--enable-smart-routing"):
             current = (
                 {}
@@ -265,3 +297,87 @@ def test_session_controls_reply_with_the_session_state(tmp_path, agent):
         "✔ Smart Router is on for this session",
         "✔ Smart Router is already on for this session",
     ]
+
+
+def test_subagent_router_failure_reports_safe_http_status(caplog):
+    from ucode.smart_routing import routing
+
+    result = routing.resolve_spawn_route(
+        {"tool_name": "Agent", "tool_input": {"prompt": "private task"}},
+        is_spawn_agent=lambda name: name == "Agent",
+        decision_fn=lambda task: (None, "router returned HTTP 503: private server detail"),
+        model_id_mapper=lambda model: model,
+    )
+    assert result is None
+    assert "router returned HTTP 503" in caplog.text
+    assert "private server detail" not in caplog.text
+    assert "private task" not in caplog.text
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_router_hook_reports_http_failure_on_stderr(agent, tmp_path):
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(503)
+            self.end_headers()
+            self.wfile.write(b"private server detail")
+
+        def log_message(self, format, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    payload = {
+        "tool_name": "Agent" if agent == "claude" else "spawn_agent",
+        "tool_input": {
+            "prompt" if agent == "claude" else "message": "private task",
+            "task_name": "check",
+            "model": "original-model",
+        },
+    }
+    environment: dict[str, str] = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "DATABRICKS_BEARER": "private-bearer",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+    }
+    environment.pop("UCODE_SESSION_ENV_FILE", None)
+    environment.pop("SMART_ROUTER_CONFIG_VERSION", None)
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "ucode.cli",
+                f"{agent}-router-hook",
+                "route-subagent-mod" if agent == "claude" else "route-subagent",
+                "--host",
+                f"http://127.0.0.1:{server.server_port}",
+                "--model",
+                "system.ai.claude-sonnet-5-5" if agent == "claude" else "system.ai.gpt-6-luna",
+            ],
+            env=environment,
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert result.returncode == 0, result.stderr
+    assert "router returned HTTP 503" in result.stderr
+    assert "private server detail" not in result.stderr
+    assert "private task" not in result.stderr
+    assert "private-bearer" not in result.stderr
+    if agent == "claude":
+        assert result.stdout == ""
+    else:
+        updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+        assert updated["message"] == "private task"
+        assert updated["model"] == "original-model"

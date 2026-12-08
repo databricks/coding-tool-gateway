@@ -7,6 +7,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.request
@@ -20,6 +22,16 @@ from utils.harness import UserSession
 from utils.managed import MANAGED_CONFIGS_PATH, assert_no_managed_config
 
 AGENT_BINARIES = {"antigravity": "agy", "vscode": "code"}
+
+
+def pytest_configure(config):
+    # The confcutdir excludes the root conftest, so load the CI quarantine plugin here; the
+    # suite runs with only this directory on sys.path, so add the repository root first.
+    root = str(Path(__file__).resolve().parents[2])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    config.pluginmanager.import_plugin("tests.quarantine")
+    config.pluginmanager.import_plugin("tests.retry_budget")
 
 
 def pytest_collection_modifyitems(config, items):
@@ -36,8 +48,52 @@ def pytest_collection_modifyitems(config, items):
             deselected.append(item)
         else:
             selected.append(item)
-    items[:] = selected
+    kept = selected
+    if os.environ.get("UG_LIVE_SHARD"):
+        # The suite runs with only this directory on sys.path; the live shard planner lives
+        # beside the unit one at the repository root.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from tests import live_shard
+
+        kept, dropped, report = live_shard.plan_items(
+            os.environ["UG_LIVE_SHARD_LANE"], os.environ["UG_LIVE_SHARD"], selected
+        )
+        deselected.extend(dropped)
+        _live_shard_state.update(
+            report=report,
+            mine={item.nodeid for item in deselected},
+            marker_deselected={},
+        )
+    items[:] = kept
     config.hook.pytest_deselected(items=deselected)
+
+
+# Under UG_LIVE_SHARD, the marker filter (and --deselect) still runs after this conftest, so the
+# observer records those drops per file for the coverage proof.
+_live_shard_state: dict = {}
+
+
+def pytest_deselected(items):
+    if not _live_shard_state or not os.environ.get("UG_LIVE_SHARD_REPORT"):
+        return
+    marker_deselected = _live_shard_state["marker_deselected"]
+    for item in items:
+        if item.nodeid in _live_shard_state["mine"]:
+            continue
+        path = item.nodeid.split("::", 1)[0]
+        marker_deselected[path] = marker_deselected.get(path, 0) + 1
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if not _live_shard_state or not os.environ.get("UG_LIVE_SHARD_REPORT"):
+        return
+    from tests import live_shard
+
+    live_shard.write_report(
+        os.environ["UG_LIVE_SHARD_REPORT"],
+        _live_shard_state["report"],
+        _live_shard_state["marker_deselected"],
+    )
 
 
 @pytest.fixture(scope="session")
@@ -144,8 +200,51 @@ def session(request, installed_binary):
                 if value := os.environ.get(key):
                     user.env[key] = value
             user.env.setdefault("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        provisioning_before = None
+        if request.node.get_closest_marker("windows_desktop"):
+            from utils.windows_app import windows_sandbox_provisioning_snapshot
+
+            provisioning_before = windows_sandbox_provisioning_snapshot(user.home)
         try:
-            yield user
+            try:
+                yield user
+            finally:
+                if request.node.get_closest_marker("windows_desktop"):
+                    from utils.windows_app import (
+                        record_windows_proxy_diagnostics,
+                        record_windows_sandbox_selection,
+                    )
+
+                    record_windows_sandbox_selection(user)
+                    record_windows_proxy_diagnostics(user)
+                    user.record(
+                        "windows-sandbox-provisioning.json",
+                        {
+                            "before": provisioning_before,
+                            "after": windows_sandbox_provisioning_snapshot(user.home),
+                        },
+                    )
+                if os.environ.get("UG_MODEL_LEDGER"):
+                    from utils.traffic_ledger import record_case_usage
+
+                    workspace_label = (
+                        None
+                        if request.node.get_closest_marker("workspace_switch")
+                        else "staging"
+                        if os.environ.get("UG_MODEL_LEDGER") == "staging"
+                        else "managed-primary"
+                    )
+                    try:
+                        record_case_usage(user, workspace=workspace_label)
+                    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                        user.record(
+                            "model-ledger.json",
+                            {
+                                "coverage": "unmapped",
+                                "responses": [],
+                                "error": type(error).__name__,
+                            },
+                        )
         finally:
             try:
                 # Restore machine-level settings through the same public CLI that
@@ -185,6 +284,16 @@ def live_session(session, workspace):
             pytest.fail(f"Required integration binary is missing: {binary}")
     session.env["DATABRICKS_BEARER"] = os.environ["DATABRICKS_BEARER"]
     return session
+
+
+@pytest.fixture
+def version_aware_codex_session(live_session):
+    old_bin = os.environ.get("UG_INTEGRATION_OLD_CODEX_BIN_DIR")
+    if os.environ.get("UG_MODEL_LEDGER") == "smart":
+        assert old_bin, "The smart lane requires its isolated old Codex prefix"
+    if old_bin:
+        live_session.env["PATH"] = os.pathsep.join((old_bin, live_session.env["PATH"]))
+    return live_session
 
 
 @pytest.fixture(scope="session")
@@ -241,6 +350,61 @@ def claude_foundry_provider():
 @pytest.fixture(scope="session")
 def claude_foundry_provider_model():
     return os.environ["UG_INTEGRATION_CLAUDE_FOUNDRY_PROVIDER_MODEL"]
+
+
+@pytest.fixture(scope="session")
+def shared_ug(installed_binary):
+    """The version under test installed outside every home folder, as ``--global`` requires.
+
+    Like ``scripts/mdm``, the Python goes in the shared location too. The runner's interpreter
+    is copied there when it lives in a home folder, and the runner's frozen package set is
+    installed into a new environment.
+    """
+    sudo = shutil.which("sudo")
+    assert sudo, "The --global journey needs sudo to create a shared installation."
+    root = Path("/opt") / f"ug-integration-{fresh_id()}"
+    subprocess.run(
+        [sudo, "-n", "install", "-d", "-m", "0755", "-o", str(os.getuid()), str(root)],
+        check=True,
+        timeout=30,
+    )
+    try:
+        base = (installed_binary.parent / "python").resolve()
+        if any(base.is_relative_to(home) for home in (Path("/home"), Path("/Users"))):
+            shutil.copytree(base.parent.parent, root / "python", symlinks=True)
+            base = root / "python" / "bin" / base.name
+        venv = root / "venv"
+        subprocess.run([str(base), "-m", "venv", str(venv)], check=True, timeout=120)
+        frozen = Path(os.environ["UG_INTEGRATION_RUN_DIR"]) / "installed.txt"
+        subprocess.run(
+            [
+                str(venv / "bin/python"),
+                "-m",
+                "pip",
+                "install",
+                "--no-deps",
+                "--no-cache-dir",
+                "--disable-pip-version-check",
+                "--index-url",
+                os.environ["UV_DEFAULT_INDEX"],
+                "-r",
+                str(frozen),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            timeout=600,
+        )
+        binary = venv / "bin" / installed_binary.name
+        versions = [
+            subprocess.run(
+                [str(path), "--version"], capture_output=True, text=True, check=True, timeout=60
+            ).stdout
+            for path in (installed_binary, binary)
+        ]
+        assert versions[0] == versions[1], versions
+        yield binary
+    finally:
+        subprocess.run([sudo, "-n", "rm", "-rf", str(root)], check=False, timeout=60)
 
 
 @pytest.fixture(scope="session")

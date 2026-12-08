@@ -1,8 +1,8 @@
-"""Smart Router model-list check at startup and on `/smart-router on`.
+"""Smart Router model-list check at startup and on `/smart-router on`, shared by both harnesses.
 
 At startup, an unsupported model list or a failed check turns routing off for the session. HTTP 404
 is the flag-off answer from the endpoint, so it leaves routing on and records nothing. On
-`/smart-router on`, only an unsupported result is reported and routing stays on.
+`/smart-router on`, the caller reads the verdict before turning routing on.
 """
 
 from __future__ import annotations
@@ -11,23 +11,29 @@ import contextvars
 import re
 import threading
 import time
+from collections.abc import Iterable, Mapping
+from concurrent.futures import Future
 from contextlib import suppress
 from pathlib import Path
+from threading import Lock
 from typing import Any, cast
 
 from ucode import metrics
 from ucode.config_io import atomic_write_json
 from ucode.constants import (
+    ISAAC_LAUNCH_MODE_ENV_VAR,
+    ISAAC_OMNI_LAUNCH_MODE,
     MODEL_PROVIDER_SERVICE_HEADER,
     ROUTER_HARNESS_CLAUDE_CODE,
     SMART_ROUTING_ENV_KEYS,
 )
-from ucode.databricks import _http_post_json, workspace_origin
+from ucode.databricks import _HTTP_TRACE, _http_post_json, workspace_origin
 from ucode.smart_routing import routing
+from ucode.smart_routing.session_env import SessionFileWrites, validation_result_path
 from ucode.workspace import WorkspaceSelectionReason
 
-# The Claude mod shows routing ON after 5 s without a result, so the check must publish sooner.
-VALIDATION_TIMEOUT_SECONDS = 4
+# The Claude mod shows routing ON after 11 s without a result, so the check must publish sooner.
+VALIDATION_TIMEOUT_SECONDS = 10
 NOT_FOUND_REASON_PREFIX = "HTTP 404"
 HTTP_STATUS_PATTERN = re.compile(r"HTTP (\d{3})\b")
 ROUTE_VALIDATION_TIMED_OUT = "route validation timed out"
@@ -38,10 +44,104 @@ TIMED_OUT_FAILURE_REASON = "Smart Router didn't respond in time"
 HTTP_ERROR_FAILURE_REASON = "Smart Router returned an error (HTTP {status})"
 UNREACHABLE_FAILURE_REASON = "Smart Router couldn't be reached"
 UNEXPECTED_RESPONSE_FAILURE_REASON = "Smart Router returned an unexpected response"
+_REQUEST_ID_HEADERS = ("x-request-id", "request-id", "x-databricks-request-id")
 
 
-def result_path(session_controls: Path) -> Path:
-    return session_controls.with_suffix(".validation.json")
+def safe_request_id(headers: Iterable[tuple[str | bytes, str | bytes]]) -> str | None:
+    values: dict[str, str] = {}
+    for key, value in headers:
+        try:
+            name = key.decode("ascii") if isinstance(key, bytes) else key
+            request_id = value.decode("ascii") if isinstance(value, bytes) else value
+        except UnicodeDecodeError:
+            continue
+        if name.lower() in _REQUEST_ID_HEADERS and re.fullmatch(
+            r"[A-Za-z0-9._:-]{1,128}", request_id
+        ):
+            values.setdefault(name.lower(), request_id)
+    return next((values[name] for name in _REQUEST_ID_HEADERS if name in values), None)
+
+
+class _NetworkTimings:
+    """Capture only timing and an allowlisted request ID from one validation probe."""
+
+    def __init__(self) -> None:
+        self.lock = Lock()
+        self.started: dict[str, float] = {}
+        self.elapsed: dict[str, float] = {}
+        self.transport = "unknown"
+        self.sent = False
+        self.request_id = "unavailable"
+        self.ttfb_source = "unobserved"
+
+    def mark(self, phase: str, starting: bool, *, source: str = "") -> None:
+        now = time.monotonic()
+        with self.lock:
+            if starting:
+                self.started[phase] = now
+            elif phase in self.started:
+                self.elapsed[phase] = self.elapsed.get(phase, 0) + now - self.started.pop(phase)
+                if phase == "ttfb" and source:
+                    self.ttfb_source = source
+
+    def trace(self, event: str, info: dict[str, Any]) -> None:
+        for phase, name in (("connect_dns_tcp", "connect_tcp"), ("tls", "start_tls")):
+            if event.endswith(f"{name}.started"):
+                self.mark(phase, True)
+            elif event.endswith((f"{name}.complete", f"{name}.failed")):
+                self.mark(phase, False)
+        if event.startswith("transport."):
+            with self.lock:
+                self.transport = event.removeprefix("transport.")
+        if event.endswith("send_request_headers.started"):
+            with self.lock:
+                self.sent = True
+        if event.endswith("receive_response_headers.started"):
+            self.mark("ttfb", True)
+        if event.endswith("receive_response_headers.complete"):
+            self.mark("ttfb", False, source="headers-complete")
+        elif event.endswith("receive_response_headers.failed"):
+            self.mark("ttfb", False, source="headers-failed")
+        headers = info.get("headers", [])
+        if event.endswith("receive_response_headers.complete"):
+            response = info.get("return_value")
+            headers = response[3] if isinstance(response, tuple) and len(response) > 3 else []
+        request_id = safe_request_id(headers)
+        if request_id:
+            with self.lock:
+                self.request_id = request_id
+
+    def summary(self) -> str:
+        now = time.monotonic()
+        with self.lock:
+            fields = []
+            for phase in ("connect_dns_tcp", "tls", "ttfb"):
+                total = self.elapsed.get(phase, 0.0)
+                if phase in self.started:
+                    fields.append(f"{phase}={round((total + now - self.started[phase]) * 1000)}ms+")
+                elif phase in self.elapsed:
+                    fields.append(f"{phase}={round(total * 1000)}ms")
+                else:
+                    fields.append(f"{phase}=not-observed")
+            connection = (
+                "new"
+                if "connect_dns_tcp" in self.started or "connect_dns_tcp" in self.elapsed
+                else ("reused" if self.transport == "pooled" and self.sent else "unknown")
+            )
+            return ", ".join(
+                [
+                    *fields,
+                    f"ttfb_source={self.ttfb_source}",
+                    f"transport={self.transport}",
+                    f"connection={connection}",
+                    f"request_id={self.request_id}",
+                ]
+            )
+
+
+def is_route_validation_enabled(source: Mapping[str, str]) -> bool:
+    """Omnigent launches skip route validation until Omnigent shows its result."""
+    return source.get(ISAAC_LAUNCH_MODE_ENV_VAR) != ISAAC_OMNI_LAUNCH_MODE
 
 
 def _text(value: object) -> str | None:
@@ -68,7 +168,9 @@ def _is_unsupported(payload: object) -> bool:
     return isinstance(payload, dict) and payload.get("is_supported") is False
 
 
-def _unsupported_details(payload: dict[str, Any], router_name: str) -> dict[str, Any]:
+def _unsupported_details(
+    payload: dict[str, Any], router_name: str, available_harness: str
+) -> dict[str, Any]:
     metadata = payload.get("metadata")
     return {
         "router_name": router_name,
@@ -80,7 +182,7 @@ def _unsupported_details(payload: dict[str, Any], router_name: str) -> dict[str,
             payload.get("ineligible_route_options"), with_reason=True
         ),
         "available_route_options": _route_options(
-            payload.get("available_route_options"), harness=ROUTER_HARNESS_CLAUDE_CODE
+            payload.get("available_route_options"), harness=available_harness
         ),
     }
 
@@ -134,7 +236,7 @@ def _validate_route_options(
 
 def _publish(path: Path, result: dict[str, Any]) -> None:
     with suppress(OSError, RuntimeError):
-        atomic_write_json(path, result)
+        atomic_write_json(path, result, create_parent=False)
 
 
 def _probe(
@@ -143,11 +245,20 @@ def _probe(
     body: dict[str, Any],
     provider: str | None,
     outcome: dict[str, Any],
+    timings: _NetworkTimings,
 ) -> None:
+    def trace(event: str, info: dict[str, Any]) -> None:
+        # Diagnostic failures must not turn a successful validation into a failure.
+        with suppress(Exception):
+            timings.trace(event, info)
+
+    trace_token = _HTTP_TRACE.set(trace)
     try:
         outcome["response"] = _validate_route_options(workspace, token, body, provider)
     except Exception:
         outcome["response"] = (None, CHECK_FAILED_REASON)
+    finally:
+        _HTTP_TRACE.reset(trace_token)
 
 
 @metrics.timed(
@@ -158,17 +269,22 @@ def _check_route_options(
     token: str,
     body: dict[str, Any],
     provider: str | None,
-) -> tuple[object, str | None]:
+) -> tuple[object, str | None, str | None]:
     outcome: dict[str, Any] = {}
+    timings = _NetworkTimings()
     # The probe shares this measurement, so its HTTP status labels it; a late probe only fills `outcome`.
     probe = threading.Thread(
         target=contextvars.copy_context().run,
-        args=(_probe, workspace, token, body, provider, outcome),
+        args=(_probe, workspace, token, body, provider, outcome, timings),
         daemon=True,
     )
     probe.start()
     probe.join(VALIDATION_TIMEOUT_SECONDS)
-    return outcome.get("response", (None, ROUTE_VALIDATION_TIMED_OUT))
+    payload, reason = outcome.get("response", (None, ROUTE_VALIDATION_TIMED_OUT))
+    diagnostics = (
+        timings.summary() if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON else None
+    )
+    return payload, diagnostics, reason
 
 
 def _request_body(route_options: list[tuple[str, str]], router_name: str) -> dict[str, Any]:
@@ -179,7 +295,13 @@ def _request_body(route_options: list[tuple[str, str]], router_name: str) -> dic
 
 
 def _verdict(
-    payload: object, reason: str | None, router_name: str, started: float
+    payload: object,
+    reason: str | None,
+    router_name: str,
+    started: float,
+    available_harness: str,
+    *,
+    diagnostics: str | None = None,
 ) -> dict[str, Any]:
     if reason and reason.startswith(NOT_FOUND_REASON_PREFIX):
         return {"routing_disabled": False}
@@ -189,11 +311,23 @@ def _verdict(
     details = (
         _failure_details(failure, router_name)
         if failure is not None
-        else _unsupported_details(cast(dict, payload), router_name)
+        else _unsupported_details(cast(dict, payload), router_name, available_harness)
     )
-    return {
+    result = {
         "routing_disabled": True,
         **details,
+        "validation_ms": round((time.monotonic() - started) * 1000),
+    }
+    if failure == TIMED_OUT_FAILURE_REASON and diagnostics:
+        result["validation_diagnostics"] = diagnostics
+    return result
+
+
+def check_failed(router_name: str, started: float) -> dict[str, Any]:
+    """Return the verdict for a check that could not run."""
+    return {
+        "routing_disabled": True,
+        **_failure_details(CHECK_FAILED_REASON, router_name),
         "validation_ms": round((time.monotonic() - started) * 1000),
     }
 
@@ -205,16 +339,19 @@ def validate(
     *,
     router_name: str,
     provider: str | None = None,
+    available_harness: str = ROUTER_HARNESS_CLAUDE_CODE,
 ) -> dict[str, Any]:
     """Return the verdict; an unsupported list or a failed check disables routing."""
     started = time.monotonic()
     try:
-        payload, reason = _check_route_options(
+        payload, diagnostics, reason = _check_route_options(
             workspace, token, _request_body(route_options, router_name), provider
         )
     except Exception:
-        payload, reason = None, CHECK_FAILED_REASON
-    return _verdict(payload, reason, router_name, started)
+        payload, diagnostics, reason = None, None, CHECK_FAILED_REASON
+    return _verdict(
+        payload, reason, router_name, started, available_harness, diagnostics=diagnostics
+    )
 
 
 def start(
@@ -224,20 +361,40 @@ def start(
     *,
     router_name: str,
     session_controls: Path,
+    file_writes: SessionFileWrites | None = None,
     provider: str | None = None,
-) -> None:
+    available_harness: str = ROUTER_HARNESS_CLAUDE_CODE,
+) -> Future[dict[str, Any]]:
+    """Run the check in the background; the future resolves with the published verdict."""
+    writer = file_writes or SessionFileWrites()
     body = _request_body(route_options, router_name)
+    verdict: Future[dict[str, Any]] = Future()
 
     def check() -> None:
         started = time.monotonic()
-        payload, reason = _check_route_options(workspace, token, body, provider)
-        result = _verdict(payload, reason, router_name, started)
-        if result["routing_disabled"]:
-            try:
-                atomic_write_json(session_controls, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
-            except (OSError, RuntimeError):
-                result = {"routing_disabled": False}
-        _publish(result_path(session_controls), result)
+        try:
+            payload, diagnostics, reason = _check_route_options(workspace, token, body, provider)
+            result = _verdict(
+                payload, reason, router_name, started, available_harness, diagnostics=diagnostics
+            )
+        except Exception:
+            result = check_failed(router_name, started)
+        with writer.publish() as active:
+            if active:
+                if result["routing_disabled"]:
+                    try:
+                        atomic_write_json(
+                            session_controls,
+                            dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
+                            create_parent=False,
+                        )
+                    except (OSError, RuntimeError):
+                        result = {"routing_disabled": False}
+                _publish(validation_result_path(session_controls), result)
+        verdict.set_result(result)
 
-    with suppress(Exception):
+    try:
         threading.Thread(target=check, daemon=True).start()
+    except RuntimeError:
+        verdict.set_result(check_failed(router_name, time.monotonic()))
+    return verdict

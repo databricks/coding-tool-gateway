@@ -166,3 +166,16 @@ def test_rejects_invalid_install_requests(tmp_path):
         skills.uninstall_skill("../smart-router", tmp_path)
     with pytest.raises(ValueError, match="Unsupported skill agent"):
         skills.install_skill(skills.SMART_ROUTER_SKILL, "other", tmp_path)
+
+
+def test_codex_discovery_completion_requires_coverage_and_validation(tmp_path, monkeypatch):
+    source = Path(__file__).parents[1] / "skills"
+    monkeypatch.setattr(skills, "_skills_source", lambda: source)
+
+    installed = skills.install_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, "codex", tmp_path)
+    instructions = " ".join(installed.joinpath("SKILL.md").read_text().split())
+
+    assert (
+        "The child returns once every obligation is covered and required validation is complete, "
+        "or a named blocker prevents completion" in instructions
+    )

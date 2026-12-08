@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ import pytest
 
 from ucode import agents, codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
+from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
 from ucode.smart_routing import codex_interposer, codex_routing, v2
 
 WS = "https://example.databricks.com"
@@ -430,6 +432,7 @@ class TestLaunchCodex:
                 assert path.read_text() == content
         assert codex._smart_routing_config_model({"codex_default_model": "admin"}) == "admin"
 
+    @pytest.mark.parametrize("omnigent", [False, True], ids=["cli", "omnigent"])
     @pytest.mark.parametrize("platform_name", ["posix", "nt"])
     @pytest.mark.parametrize("first_prompt", [False, True])
     @pytest.mark.parametrize(
@@ -438,12 +441,31 @@ class TestLaunchCodex:
         ids=["default-model", "split-model", "equals-model", "short-model"],
     )
     def test_owns_app_server_interposer_and_tui_lifecycle(
-        self, tmp_path, monkeypatch, platform_name, first_prompt, model_args
+        self, tmp_path, monkeypatch, platform_name, first_prompt, model_args, omnigent
     ):
         processes = []
         interposer_args = {}
         stopped = []
         token_calls = []
+        validation_requests = []
+        validation_starts = []
+        startup_check_sent = threading.Event()
+        start_validation = v2.route_validation.start
+
+        def track_validation_start(*args, **kwargs):
+            validation_starts.append(True)
+            return start_validation(*args, **kwargs)
+
+        monkeypatch.setattr(v2.route_validation, "start", track_validation_start)
+
+        def validate(url, token, body, **kwargs):
+            validation_requests.append((token, body, kwargs.get("headers")))
+            startup_check_sent.set()
+            return {"is_supported": True}, None
+
+        monkeypatch.setattr(v2.route_validation, "_http_post_json", validate)
+        if omnigent:
+            monkeypatch.setenv(ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE)
         user_config = tmp_path / "config.toml"
         saved_config = (
             b"[features.multi_agent_v2]\nnon_code_mode_only = true\n"
@@ -508,6 +530,7 @@ class TestLaunchCodex:
                     "profile": "myprof",
                     "codex_models": ["system.ai.gpt-5-6-sol"],
                     "oss_models": ["system.ai.glm-5-2"],
+                    "_codex_launch_provider": "provider-a",
                 },
                 ["--search", *model_args],
                 binary="codex",
@@ -516,6 +539,23 @@ class TestLaunchCodex:
             )
 
         assert exc.value.code == 7
+        if omnigent:
+            assert validation_starts == []
+            assert not startup_check_sent.is_set()
+        else:
+            assert validation_starts == [True]
+            assert startup_check_sent.wait(3)
+        validation_body = {
+            "route_options": [
+                {"model": "system.ai.gpt-5-6-sol", "harness": "codex"},
+                {"model": "system.ai.glm-5-2", "harness": "codex"},
+            ],
+            "route_selector": {"router_name": v2.routing.configured_router_name()},
+        }
+        provider_header = {v2.route_validation.MODEL_PROVIDER_SERVICE_HEADER: "provider-a"}
+        assert validation_requests == (
+            [] if omnigent else [("token-1", validation_body, provider_header)]
+        )
         assert processes[0].argv[:7] == [
             "codex",
             "app-server",
@@ -642,19 +682,34 @@ class TestLaunchCodex:
         assert os.environ[v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == ("0" if first_prompt else "1")
         assert os.environ[v2.OAUTH_TOKEN_ENV_VAR] == "token-1"
         assert interposer_args["kwargs"]["switch_message_fn"] is v2.format_routing_notice
+        if omnigent:
+            assert interposer_args["kwargs"]["validate_model_list"] is None
+            assert validation_requests == []
+        else:
+            assert interposer_args["kwargs"]["validate_model_list"]() == {"routing_disabled": False}
+            assert validation_requests[1:] == [
+                (f"token-{len(token_calls)}", validation_body, provider_header)
+            ]
         assert stopped == [True]
         assert processes[0].terminated is True
 
+    @pytest.mark.parametrize("platform_name", ["posix", "nt"])
     @pytest.mark.parametrize("managed_model", [None, "admin-model"])
     def test_app_server_launch_runs_the_given_command_with_routing_settings(
-        self, monkeypatch, managed_model
+        self, monkeypatch, managed_model, platform_name
     ):
         launches = []
+        validations = []
+        # Windows waits on the spawned app-server, so only there does the background check survive.
+        monkeypatch.setattr(v2, "os", SimpleNamespace(name=platform_name, environ=os.environ))
         monkeypatch.setattr(codex, "ug_version", lambda: "0.1.0")
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.148.0")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kw: "token")
         monkeypatch.setattr(
             v2.subprocess, "Popen", lambda *_args, **_kw: pytest.fail("started another process")
+        )
+        monkeypatch.setattr(
+            v2.route_validation, "start", lambda *args, **_kw: validations.append(args)
         )
 
         def hand_off(argv):
@@ -702,6 +757,7 @@ class TestLaunchCodex:
             "UCODE_SMART_ROUTER_PYTHON": os.environ["UCODE_SMART_ROUTER_PYTHON"],
         }
         assert os.environ[v2.OAUTH_TOKEN_ENV_VAR] == "token"
+        assert len(validations) == (platform_name == "nt")
 
     def _run_app_server_launch_case(
         self,
@@ -748,7 +804,8 @@ class TestLaunchCodex:
                 )
                 catalogs[name] = path
         monkeypatch.setattr(v2, "custom_catalog_path", lambda: catalogs.get(catalog_source))
-        session_env_path = tmp_path / "session.env"
+        session_env_path = tmp_path / "launch" / "env.json"
+        session_env_path.parent.mkdir()
         monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: session_env_path)
         monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
 
@@ -769,8 +826,13 @@ class TestLaunchCodex:
 
             monkeypatch.setattr(v2, "write_json_file", fail_write)
 
+        launch_catalogs = {}
+
         def hand_off(argv):
             launches.append(argv)
+            config = tomllib.loads("\n".join(argv[1:-1][1::2]))
+            if catalog := config.get("model_catalog_json"):
+                launch_catalogs[catalog] = json.loads(Path(catalog).read_text())
             raise SystemExit(0)
 
         monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
@@ -806,6 +868,7 @@ class TestLaunchCodex:
             "config": config,
             "empty_discovery": empty_discovery,
             "output": session_env_path.with_suffix(".models.json"),
+            "launch_catalogs": launch_catalogs,
             "token_calls": token_calls,
             "warnings": warnings,
         }
@@ -840,7 +903,7 @@ class TestLaunchCodex:
 
         if expected_source:
             assert Path(result["config"]["model_catalog_json"]) == result["output"]
-            assert json.loads(result["output"].read_text(encoding="utf-8")) == {
+            assert result["launch_catalogs"][str(result["output"])] == {
                 "models": [
                     {
                         "slug": f"{expected_source}-model",
@@ -855,7 +918,7 @@ class TestLaunchCodex:
 
         if result["empty_discovery"]:
             assert Path(result["config"]["model_catalog_json"]) == result["output"]
-            assert json.loads(result["output"].read_text(encoding="utf-8")) == {
+            assert result["launch_catalogs"][str(result["output"])] == {
                 "models": [
                     {"slug": name, "multi_agent_tools_in_code_mode": True}
                     for name in ("gpt-start", "gpt-alternative")
@@ -865,6 +928,7 @@ class TestLaunchCodex:
             assert "model metadata is unavailable" in result["warnings"][0]
         else:
             assert result["warnings"] == []
+        assert not result["output"].parent.exists()
 
     def test_app_server_launch_builder_failure_keeps_launch_config(
         self, tmp_path, monkeypatch, native_catalog
@@ -1187,6 +1251,7 @@ class TestCustomCatalogModels:
         monkeypatch.setattr(codex, "agent_version", lambda _binary: "0.156.0")
         monkeypatch.setattr(codex, "ug_version", lambda: "test")
         launched = []
+        launch_catalogs = {}
         warnings = []
         monkeypatch.setattr(v2, "print_warning", warnings.append)
         if write_fails:
@@ -1199,6 +1264,10 @@ class TestCustomCatalogModels:
         class FakeProcess:
             def __init__(self, argv, **kwargs):
                 launched.append(argv)
+                for arg in argv:
+                    if arg.startswith("model_catalog_json="):
+                        path = json.loads(arg.split("=", 1)[1])
+                        launch_catalogs[path] = json.loads(Path(path).read_text())
 
             def wait(self, timeout=None):
                 return 0
@@ -1240,7 +1309,8 @@ class TestCustomCatalogModels:
             expected = json.loads(source_catalog.read_text())
             for model in expected["models"]:
                 model["multi_agent_tools_in_code_mode"] = True
-            assert json.loads(session_catalog.read_text()) == expected
+            assert launch_catalogs[str(session_catalog)] == expected
+            assert not session_catalog.parent.exists()
             assert warnings == []
         assert all(
             "multi_agent_tools_in_code_mode" not in row
@@ -1274,6 +1344,38 @@ class TestCustomCatalogModels:
             )
 
         assert calls[0]["start_model"] == "gpt-6-astra"
+
+
+def test_app_server_that_never_becomes_ready_is_terminated(monkeypatch):
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setattr(codex, "agent_version", lambda binary: "0.171.0")
+    monkeypatch.setattr(codex, "ug_version", lambda: "test")
+    monkeypatch.setattr(v2, "launch_token", lambda state, workspace, **kwargs: "token")
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: False)
+    processes = []
+
+    class Child:
+        def __init__(self, argv, **kwargs):
+            self.terminated = False
+            processes.append(self)
+
+        def wait(self, timeout=None):
+            return 0
+
+        def terminate(self):
+            self.terminated = True
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
+    with pytest.raises(RuntimeError, match="did not become ready"):
+        v2.launch_codex(
+            {"workspace": "https://workspace.example", "codex_models": ["test-model"]},
+            [],
+            binary="codex",
+            start_model="test-model",
+            render_overlay=codex.render_overlay,
+        )
+    assert len(processes) == 1
+    assert processes[0].terminated
 
 
 def test_interposer_startup_failure_is_propagated(monkeypatch):
@@ -1612,3 +1714,66 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
         ("gpt-5.6-sol", "codex"),
         ("system.ai.gpt-5-6-luna", "codex"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("tool_args", "picker"),
+    [([], True), (["resume"], False), (["--model", "gpt-pinned"], False)],
+    ids=["fresh", "resume", "pinned-model"],
+)
+@pytest.mark.parametrize("version", [None, "subagent_auto_v0", "subagent_auto_savings_v0"])
+def test_codex_session_routing_under_default_and_auto_versions(
+    tmp_path, monkeypatch, tool_args, picker, version
+):
+    """Only a fresh launch with an explicit Auto version gets the Auto picker;
+    the default, resumed and model-pinned launches keep subagent routing on."""
+    from ucode.smart_routing import codex_interposer, config, session_env
+
+    monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    if version:
+        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
+    monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: tmp_path / "s.env")
+    monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
+    monkeypatch.setattr(v2, "launch_token", lambda *a, **k: "token")
+    monkeypatch.setattr(v2, "_codex_routing_catalog", lambda *a, **k: str(tmp_path / "c.json"))
+    session_updates = []
+    monkeypatch.setattr(session_env, "set_session_environment", session_updates.append)
+    interposers = []
+
+    def start_interposer(*_args, **kwargs):
+        interposers.append(kwargs)
+        return 1234, lambda: None
+
+    monkeypatch.setattr(codex_interposer, "start_interposer_thread", start_interposer)
+
+    class Child:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: True)
+    with config.version_scope():
+        config.apply_enabled_version(agent="codex")
+        assert config.auto_mode_enabled() is (version is not None)
+        try:
+            v2.launch_codex(
+                {"workspace": WS},
+                tool_args,
+                binary="codex",
+                start_model="gpt-start",
+                render_overlay=lambda *_a, **_k: {"model_provider": "Databricks"},
+                available_models=["gpt-start"],
+            )
+        except SystemExit:
+            pass
+    [launch] = interposers
+    assert launch.get("auto_picker", False) is (picker and version is not None)
+    # Routing is never switched off for the session; subagent routing and orchestration stay on.
+    assert session_updates == []
+    assert os.environ.get("ENABLE_SMART_ROUTING_SUBAGENT_ONLY") != "0"

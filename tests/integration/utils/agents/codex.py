@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 
 from ..model_discovery import codex_model_in_picker as model_in_picker
 from . import _evidence_id
@@ -15,10 +16,32 @@ __all__ = [
     "completed_smart_router_results",
     "routed_assignment_digests",
     "model_in_picker",
+    "routing_native_slugs",
 ]
 
 SESSION_DIRECTORY = ".codex/sessions"
 EVIDENCE_KIND = "client-selected model"
+
+
+def routing_native_slugs(models: list[str]) -> set[str]:
+    """The native slugs ug's Codex mapper emits for the offered gateway models.
+
+    The runner's installed codex bundle is not the source of truth: CI installs
+    codex versions whose bundled catalog predates the offered family, while the
+    gateway resolves whatever slug ug emits. Mirror the mapper's dashed-to-dotted
+    version rule (pinned by tests/test_codex_routing.py) as this journey's oracle.
+    """
+    slugs = set()
+    for model in models:
+        bare = model.rsplit("/", 1)[-1].removeprefix("system.ai.")
+        match = re.fullmatch(r"gpt-(\d+)(?:[.-](\d+))?(?:[.-](\d+))?(-.+|[a-z].*)?", bare)
+        if not match:
+            slugs.add(model)
+            continue
+        major, minor, revision, suffix = match.groups()
+        version = major + (f".{minor}" if minor else "") + (f".{revision}" if revision else "")
+        slugs.add(f"gpt-{version}{suffix or ''}")
+    return slugs
 
 
 def routed_assignment_digests(sessions: dict[str, list[dict]], marker: str) -> set[str]:
@@ -104,6 +127,31 @@ def completed_command_outputs(
     ]
 
 
+def completed_file_read_turns(records: list[dict], filename: str, value: str) -> set[str]:
+    """Match an actual successful file read and a completed answer in the same turn."""
+    completed = {
+        row["payload"].get("turn_id")
+        for row in records
+        if row.get("type") == "event_msg"
+        and row.get("payload", {}).get("type") == "task_complete"
+        and row["payload"].get("turn_id")
+        and row["payload"].get("last_agent_message")
+    }
+    return {
+        row["payload"]["turn_id"]
+        for row in records
+        if row.get("type") == "event_msg"
+        and row.get("payload", {}).get("type") == "item_completed"
+        and row["payload"].get("turn_id") in completed
+        and (item := row["payload"].get("item", {})).get("type") == "CommandExecution"
+        and item.get("status") == "completed"
+        and item.get("exit_code") == 0
+        and filename in _command_text(item.get("command"))
+        and isinstance(item.get("aggregated_output"), str)
+        and value in item["aggregated_output"].splitlines()
+    }
+
+
 def completed_smart_router_results(records: list[dict], action: str) -> list[dict]:
     results = []
     for row in records:
@@ -158,9 +206,9 @@ def assistant_answers(records: list[dict]) -> list[str]:
     return answers
 
 
-def completed_task_models(records: list[dict], answer_value: str) -> set[str]:
+def completed_task_models(records: list[dict], answer_value: str | None) -> set[str]:
     """Join Codex's completed answer turn to its client-selected context model."""
-    assert isinstance(answer_value, str) and answer_value.strip(), (
+    assert answer_value is None or (isinstance(answer_value, str) and answer_value.strip()), (
         "Expected a nonempty answer value"
     )
     completed: set[str] = set()
@@ -173,7 +221,7 @@ def completed_task_models(records: list[dict], answer_value: str) -> set[str]:
             continue
         answer = payload.get("last_agent_message")
         assert isinstance(answer, str), "Missing or malformed Codex completed answer"
-        if answer_value in answer:
+        if answer.strip() and (answer_value is None or answer_value in answer):
             completed.add(_evidence_id(payload.get("turn_id"), "turn ID"))
     models: dict[str, set[str]] = {turn_id: set() for turn_id in completed}
     for record in records:

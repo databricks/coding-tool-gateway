@@ -8,6 +8,7 @@ from pathlib import Path, PosixPath
 
 import pytest
 
+from tests.conftest import assert_poll_hold_hook
 from ucode import custom_oauth
 from ucode.agents import claude
 from ucode.databricks import AnthropicModelCatalog
@@ -55,13 +56,13 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     monkeypatch.delenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, raising=False)
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda: None)
+    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: None)
     monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
     monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
     monkeypatch.setattr(
         v2,
         "list_anthropic_model_catalog",
-        lambda *_args: AnthropicModelCatalog(
+        lambda *_args, provider=None: AnthropicModelCatalog(
             model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
         ),
     )
@@ -120,7 +121,10 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     assert settings["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
     assert v2.ENABLE_SMART_ROUTING_ENV_VAR not in settings["env"]
     assert "UserPromptSubmit" not in settings["hooks"]
-    assert "PreToolUse" not in settings["hooks"]
+    # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
+    pretooluse = settings["hooks"]["PreToolUse"]
+    assert len(pretooluse) == 1
+    assert_poll_hold_hook(pretooluse[0])
     command = settings["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"]["routeCommand"]
     assert command[1:3] == ["claude-router-hook", "route-subagent-mod"]
     assert settings["modelOverrides"] == {"claude-opus-4-8": "system.ai.claude-opus-4-8"}

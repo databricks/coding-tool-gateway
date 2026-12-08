@@ -7,6 +7,7 @@ gateway, application function, configuration file, or model response.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import queue
 import re
@@ -20,7 +21,14 @@ from pathlib import PurePath
 import pyte
 from pyte.screens import wcwidth  # wcwidth is only a pyte dependency
 
-from .evidence import agent_sessions, assert_no_terminal_api_error, fresh_id
+from .agents import antigravity
+from .evidence import (
+    FileTask,
+    agent_sessions,
+    assert_no_terminal_api_error,
+    fresh_id,
+    read_jsonl,
+)
 
 SELECTED = "[›❯>]"
 
@@ -44,8 +52,10 @@ def codex_session_footer_shown(screen: str, cwd: PurePath) -> bool:
     """Whether Codex's prompt has its model/directory footer, which its startup draft lacks."""
     return bool(
         re.search(
-            rf"(?m)^[ \t]*[›❯>][ \t]+[^\n]*\n(?:[ \t]*\n)*"
-            rf"[ \t]*\S[^\n]* · [^\n]*{re.escape(cwd.name)}(?: · [^\n]*)?"
+            r"(?m)^[ \t]*[›❯>][ \t]+(?!\d+[.)])\S[^\n]*\n"
+            # Keep the footer nearby without depending on terminal border style or width.
+            r"(?:[ \t\u2500-\u257f=+|_-]*\n){0,6}"
+            rf"[ \t]*\S[^\n]* · (?:[^\n]*[/\\])?{re.escape(cwd.name)}(?: · [^\n]*)?"
             # Codex 0.156 appends a warning badge after the directory.
             r"(?:[ \t]+⚠[ \t]+\d+ warnings? · f2 to view)?$",
             screen,
@@ -319,11 +329,89 @@ class TerminalProcess:
 
     def __exit__(self, exc_type, exc, traceback):
         self.child.kill()
+        if self.agent == "antigravity":
+            # Optional evidence must not replace the test's original failure.
+            with contextlib.suppress(OSError):
+                antigravity.requested_urls(self.session)
         routing_log = (
             self.session.home
             / ".ucode"
             / ("claude-v2-pty.log" if self.agent == "claude" else "codex-v2-interposer.log")
         )
+        route_validations = []
+        validation_dir = self.session.home / ".ucode/smart-router/sessions"
+        for path in sorted(validation_dir.glob("*.jsonl")):
+            try:
+                records = read_jsonl(path)
+            except (OSError, ValueError) as error:
+                route_validations.append({"read_error": type(error).__name__})
+                continue
+            for record in records:
+                if record.get("type") == "route_validation":
+                    route_validations.append(
+                        {
+                            key: record[key]
+                            for key in (
+                                "validation_id",
+                                "at",
+                                "harness",
+                                "validation_failed",
+                                "validation_failure_reason",
+                                "validation_diagnostics",
+                                "validation_ms",
+                            )
+                            if key in record
+                        }
+                    )
+        mcp_diagnostics = []
+        mcp_root = self.session.home / ".ucode/mcp-proxy"
+        paths = [
+            *mcp_root.glob("*/backend.log"),
+            *mcp_root.glob("*/transport.log"),
+            *mcp_root.glob("*/transport.log.1"),
+        ]
+        for path in sorted(paths):
+            try:
+                lines = self.session.redact(path.read_text(encoding="utf-8", errors="replace"))
+            except OSError as error:
+                mcp_diagnostics.append(
+                    {
+                        "backend": path.parent.name,
+                        "file": path.name,
+                        "read_error": type(error).__name__,
+                    }
+                )
+                continue
+            events = []
+            for line in lines.splitlines():
+                if not line.startswith("mcp-diagnostic "):
+                    continue
+                try:
+                    record = json.loads(line.removeprefix("mcp-diagnostic "))
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(record, dict):
+                    events.append(
+                        {
+                            key: record[key]
+                            for key in (
+                                "timestamp_ms",
+                                "session_id",
+                                "event",
+                                "request_id",
+                                "method",
+                                "phase",
+                                "elapsed_ms",
+                                "status",
+                                "error_type",
+                                "dropped_count",
+                            )
+                            if key in record
+                        }
+                    )
+            mcp_diagnostics.append(
+                {"backend": path.parent.name, "file": path.name, "events": events}
+            )
         self.session.record(
             f"{self.name}.json",
             {
@@ -336,6 +424,8 @@ class TerminalProcess:
                 "signalstatus": self.child.signalstatus,
                 "normal_exit_observed": self.ended and self.child.exitstatus == 0,
                 "routing_log": routing_log.read_text() if routing_log.is_file() else None,
+                "route_validations": route_validations,
+                "mcp_transport_diagnostics": mcp_diagnostics,
                 "proxy_diagnostics": self.proxy_diagnostics.read_text(encoding="utf-8")
                 if self.proxy_diagnostics.is_file()
                 else None,
@@ -720,9 +810,20 @@ class AgentTerminal(TerminalProcess):
             if self.approve_windows_command(screen):
                 return False
             permission_in_progress = False
-            return (
-                completion() if completion is not None else task.completed(self.session, self.agent)
+            if completion is not None:
+                return completion()
+            if task.completed(self.session, self.agent):
+                return True
+            # Other task kinds (subagent calculations, MCP fixtures) judge their own answers.
+            wrong = (
+                task.wrong_final_answer(self.session, self.agent)
+                if isinstance(task, FileTask)
+                else None
             )
+            assert wrong is None, (
+                f"The turn finished with {wrong!r}, not the file's value {task.value!r}."
+            )
+            return False
 
         self.wait_for(
             completed,

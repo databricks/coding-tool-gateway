@@ -86,6 +86,107 @@ def fast_steps(monkeypatch):
     monkeypatch.setattr(vscode_module, "POLL_S", 0.01)
 
 
+def test_model_picker_dismisses_topmost_dropdown_before_closing_editor():
+    class Element:
+        def __init__(self, window):
+            self.window = window
+            self.first = self
+
+        def locator(self, *_args, **_kwargs):
+            return self
+
+        def filter(self, **_kwargs):
+            return self
+
+        def element_handle(self, **_kwargs):
+            return self
+
+        def is_visible(self):
+            return self.window.current["modelsEditor"]
+
+        def click(self, **_kwargs):
+            assert not self.window.current["dropdown"], (
+                "dropdown must be dismissed before editor close"
+            )
+            self.window.current["modelsEditor"] = False
+
+    class OverlappingWindow(VSCode):
+        def __init__(self):
+            self.current = {
+                "onboarding": None,
+                "dialog": None,
+                "tour": None,
+                "copilotChatOffNotice": False,
+                "modelsEditor": True,
+                "dropdown": True,
+                "picker": "Databricks model",
+                "modelButton": f"Models, {LABEL}",
+            }
+            self.actions, self.states, self.started = [], [], time.monotonic()
+            self.copilot_session_ready = True
+            self.code = SimpleNamespace(poll=lambda: None)
+            element = Element(self)
+            self.page = SimpleNamespace(
+                locator=lambda *_: element,
+                keyboard=SimpleNamespace(press=self.dismiss),
+                mouse=SimpleNamespace(move=lambda *_: None),
+            )
+
+        def screen(self):
+            return dict(self.current)
+
+        def dismiss(self, key):
+            assert key == "Escape"
+            self.current.update(dropdown=False, picker=None)
+
+        def shot(self, _name):
+            pass
+
+    window = OverlappingWindow()
+    assert window._picker_state(window.screen(), LABEL) == "dropdown blocking editor"
+    window.pick_model(LABEL)
+    assert window.actions == ["model picker: dismiss dropdown", "Language Models editor: Close"]
+    assert not window.current["dropdown"] and not window.current["modelsEditor"]
+
+
+@pytest.mark.parametrize(
+    ("screen", "message"),
+    [
+        ({"modelsEditor": True, "dropdown": True}, "dropdown appeared before the click"),
+        ({"modelsEditor": False, "dropdown": False}, "editor closed before the click"),
+        ({"modelsEditor": True, "dropdown": False}, None),
+    ],
+)
+def test_editor_close_timeout_reports_observed_transition(screen, message):
+    class Element:
+        first = None
+
+        def __init__(self):
+            self.first = self
+
+        def filter(self, **_kwargs):
+            return self
+
+        def element_handle(self, **_kwargs):
+            from playwright.sync_api import TimeoutError
+
+            raise TimeoutError("click target changed")
+
+    window = object.__new__(VSCode)
+    window.actions = []
+    window.page = SimpleNamespace(locator=lambda *_: Element())
+    window.screen = lambda: screen
+    if message is None:
+        from playwright.sync_api import TimeoutError
+
+        with pytest.raises(TimeoutError, match="click target changed"):
+            window._close_models_editor()
+        assert window.actions == []
+    else:
+        assert window._close_models_editor()()
+        assert window.actions == [f"  ({message})"]
+
+
 def test_pick_model_closes_a_language_models_editor_that_opens_as_the_last_one_closes():
     # The second editor is already up on the first read after the first one closed.
     window = ScriptedVSCode(
@@ -95,6 +196,26 @@ def test_pick_model_closes_a_language_models_editor_that_opens_as_the_last_one_c
     window.pick_model(LABEL)
 
     assert window.actions == ["language models editor", "language models editor", "picker closed"]
+
+
+def test_assert_not_in_picker_handles_dropdown_blocking_editor():
+    overlap = {"state": "dropdown blocking editor", "modelsEditor": True, "picker": "open"}
+    window = ScriptedVSCode(
+        overlap,
+        {
+            "dropdown blocking editor": [EDITOR],
+            "language models editor": [CLOSED],
+            "picker closed": [NO_MATCH],
+        },
+    )
+    window.assert_not_in_picker(LABEL)
+    assert window.actions == [
+        "dropdown blocking editor",
+        "language models editor",
+        "picker closed",
+        "model picker: Escape",
+    ]
+    assert window.current["picker"] is None
 
 
 def test_assert_not_in_picker_closes_a_language_models_editor_that_opens_as_the_last_one_closes():
@@ -178,23 +299,6 @@ class ScreenedVSCode(VSCode):
         pass
 
 
-def test_closing_the_language_models_editor_dismisses_a_dropdown_first():
-    window = ScreenedVSCode(
-        [
-            {"modelsEditor": True, "dropdown": True},
-            {"modelsEditor": True, "dropdown": False},
-            {"modelsEditor": False},
-        ]
-    )
-
-    window._wait(window._close_models_editor(), 1, "the editor to close")
-
-    assert window.actions == [
-        "Language Models editor: Escape",
-        "Language Models editor: Close",
-    ]
-
-
 PROMPT = "Read the local file input.txt in the current directory using a tool."
 READ_CONFIRMATION = 'Read input.txt Input { "path": "/tmp/project/input.txt" } Allow Once Skip'
 
@@ -242,3 +346,32 @@ def test_wait_for_answer_refuses_a_confirmation_that_is_not_read_only():
 )
 def test_read_only_tool_confirmation(text, expected):
     assert vscode_module.read_only_tool_confirmation(text) is expected
+
+
+def test_pick_model_from_picker_waits_for_the_session_to_list_the_model():
+    # ug's extension already put the model in the chat, but the Copilot session drops that id on
+    # send and asks for a sign-in; only a row the picker lists proves the session has its copy.
+    row = {"state": "picker: row shown", "modelsEditor": False, "picker": LABEL}
+    window = ScriptedVSCode(
+        CLOSED,
+        {"picker closed": [NO_MATCH, row], "picker: row shown": [PICKED]},
+        button=f"Models, {LABEL}",
+    )
+
+    window.pick_model(LABEL, from_picker=True)
+
+    assert window.actions == [
+        "picker closed",
+        "model picker: Escape",
+        "picker closed",
+        "picker: row shown",
+    ]
+    assert window.current["state"] == "picked"
+
+
+def test_pick_model_without_from_picker_keeps_the_model_the_extension_chose():
+    window = ScriptedVSCode(PICKED, {}, button=f"Models, {LABEL}")
+
+    window.pick_model(LABEL)
+
+    assert window.actions == []

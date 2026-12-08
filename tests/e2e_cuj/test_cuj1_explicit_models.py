@@ -10,6 +10,7 @@ import tomllib
 import pytest
 
 from tests.integration.utils.evidence import FileTask, fresh_id
+from tests.integration.utils.model_discovery import claude_desktop_model_id
 from tests.integration.utils.sql import query_count, resolve_trace_table, resolve_warehouse_id
 from tests.integration.utils.terminal import AgentTerminal
 
@@ -36,7 +37,6 @@ from .helpers.tui_request_recorder import TuiRequestRecorder
 
 CUJ_NAME = "CUJ 1 · Explicit models, tracing, headers"
 
-# Claude-family models: Desktop keeps only `claude-*` ids and the TUI checks look for these.
 CLAUDE_FAMILY_MODELS = [CLAUDE_OPUS_MODEL, CLAUDE_SONNET_MODEL, CLAUDE_HAIKU_MODEL]
 # The published Claude Code list also offers two GPT models after the Claude family.
 CLAUDE_MODELS = [*CLAUDE_FAMILY_MODELS, CLAUDE_GPT_LUNA_MODEL, CLAUDE_GPT_SOL_MODEL]
@@ -395,8 +395,8 @@ class TestCujManagedConfiguration(BaseCujTest):
         """Scenario: configure a fresh session against the published two-agent policy.
 
         Expected: configure selects both agents without a picker and writes their managed settings
-        and the complete Desktop profile/metadata for its Databricks-hosted Claude models,
-        including the expected OTLP fields.
+        and the complete Desktop profile/metadata for its Databricks-hosted models,
+        including GPT discovery aliases and the expected OTLP fields.
         """
         session, workspace, _ = cuj
         config_library = enable_claude_desktop(session, workspace.url)
@@ -413,14 +413,31 @@ class TestCujManagedConfiguration(BaseCujTest):
         entries = _managed_entries(raw)
         claude_headers = _assert_published_config(raw, entries)
         _assert_generated_configs(session, claude_headers, workspace.url)
+        catalog = workspace.client.api_client.do(
+            "GET", "/ai-gateway/anthropic/v1/models", query={"limit": 1000}
+        )
+        assert not catalog.get("has_more"), "Desktop label assertions require the full catalog"
+        desktop_labels = {
+            claude_desktop_model_id(model["id"]): model["display_name"] for model in catalog["data"]
+        }
         assert_claude_desktop_profile(
             session,
             config_library,
             workspace.url,
             models=[
-                {"name": option["model"], "labelOverride": option["label"]}
+                {
+                    "name": claude_desktop_model_id(option["model"].removesuffix("[1m]")),
+                    "labelOverride": desktop_labels[
+                        claude_desktop_model_id(option["model"].removesuffix("[1m]"))
+                    ],
+                    **({"prefer1m": True} if option["model"].endswith("[1m]") else {}),
+                    **(
+                        {"behavesAs": option["model"].removeprefix("system.ai.")}
+                        if option["model"].startswith("system.ai.claude-")
+                        else {}
+                    ),
+                }
                 for option in CLAUDE_PICKER_OPTIONS
-                if option["model"] in CLAUDE_FAMILY_MODELS
             ],
             custom_headers={
                 "x-databricks-use-coding-agent-mode": "true",

@@ -18,8 +18,14 @@ from ucode import cli as cli_mod
 from ucode import managed_files
 from ucode.agents import claude, codex
 from ucode.agents.desktop import setup as desktop_setup
+from ucode.mcp import McpRevertResult
 
 MODEL = "databricks-claude-sonnet-4"
+
+
+def _flat(text: str) -> str:
+    """Drop all whitespace so assertions hold however the terminal wraps long paths."""
+    return "".join(text.split())
 
 
 def _headless(monkeypatch, *, explicit: bool) -> None:
@@ -189,7 +195,7 @@ def isolated_revert(monkeypatch):
     monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
     monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
     monkeypatch.setattr(desktop_setup, "revert_desktop", lambda: "unchanged")
-    monkeypatch.setattr(cli_mod, "revert_mcp_configs", lambda state: {})
+    monkeypatch.setattr(cli_mod, "revert_mcp_configs", lambda state: McpRevertResult({}, False))
     monkeypatch.setattr(cli_mod, "restore_file", lambda *args: False)
     monkeypatch.setattr(cli_mod, "revert_legacy_shared_config", lambda: False)
     monkeypatch.setattr(cli_mod.copilot_agent, "scrub_stored_credentials", lambda: None)
@@ -232,14 +238,14 @@ def test_revert_cli_reports_managed_file_deletion_failure(
     monkeypatch.setattr(managed_files, "_sudo_remove", denied)
     monkeypatch.setattr(managed_files, "_sudo_replace", reject_write)
 
-    result = CliRunner().invoke(cli_mod.app, ["revert"], env={"COLUMNS": "240"})
+    result = CliRunner().invoke(cli_mod.app, ["revert"])
 
-    output = " ".join(result.output.split())
+    output = _flat(result.output)
     assert result.exit_code == 1, result.output
-    assert f"Could not restore {display} managed settings" in output
-    assert str(path) in output
-    assert "The backup was retained" in output
-    assert "run `ug revert` again" in output
+    assert _flat(f"Could not restore {display} managed settings") in output
+    assert _flat(str(path)) in output
+    assert _flat("The backup was retained") in output
+    assert _flat("run `ug revert` again") in output
     assert path.read_text(encoding="utf-8") == contents
     assert {file.name: file.read_bytes() for file in backup_dir.iterdir()} == backup
     assert cli_mod.load_state() == state_before
@@ -264,13 +270,15 @@ def test_revert_cli_explains_untracked_managed_file(
         manifest.write_text('{"version": 1, "files": {}}', encoding="utf-8")
     cli_mod.save_state({"workspace": WS})
 
-    result = CliRunner().invoke(cli_mod.app, ["revert"], env={"COLUMNS": "240"})
+    result = CliRunner().invoke(cli_mod.app, ["revert"])
 
-    output = " ".join(result.output.split())
+    output = _flat(result.output)
     assert result.exit_code == 0, result.output
-    assert f"{display} managed settings at {path} were left unchanged" in output
-    assert "no UG backup record was found" in output
-    assert "If no longer needed, remove the file manually or ask your administrator" in output
+    assert _flat(f"{display} managed settings at {path} were left unchanged") in output
+    assert _flat("no UG backup record was found") in output
+    assert (
+        _flat("If no longer needed, remove the file manually or ask your administrator") in output
+    )
     assert path.read_bytes() == contents
     assert manifest.exists() == manifest_present
     if manifest_present:
@@ -318,12 +326,12 @@ def test_revert_cli_reports_an_uninspectable_managed_path_without_failing_cleanu
     monkeypatch.setattr(Path, "exists", exists)
     cli_mod.save_state({"workspace": WS})
 
-    result = CliRunner().invoke(cli_mod.app, ["revert"], env={"COLUMNS": "240"})
+    result = CliRunner().invoke(cli_mod.app, ["revert"])
 
-    output = " ".join(result.output.split())
+    output = _flat(result.output)
     assert result.exit_code == 0, result.output
-    assert f"Could not inspect {display} managed settings at {path}" in output
-    assert "Check this file manually or ask your administrator" in output
+    assert _flat(f"Could not inspect {display} managed settings at {path}") in output
+    assert _flat("Check this file manually or ask your administrator") in output
     assert cli_mod.load_state() == {}
 
 
@@ -375,13 +383,13 @@ def test_revert_cli_explains_untracked_settings_after_relay_conflict(
     monkeypatch.setattr(claude, "claude_header_mod_root", lambda: None)
     cli_mod.save_state(state)
 
-    result = CliRunner().invoke(cli_mod.app, ["revert"], env={"COLUMNS": "240"})
+    result = CliRunner().invoke(cli_mod.app, ["revert"])
 
-    output = " ".join(result.output.split())
+    output = _flat(result.output)
     assert result.exit_code == 0, result.output
-    assert str(path) in output
-    assert "no UG backup record was found" in output
-    assert "remove the file manually" in output
+    assert _flat(str(path)) in output
+    assert _flat("no UG backup record was found") in output
+    assert _flat("remove the file manually") in output
     assert path.read_bytes() == contents
     assert not managed_files.MANAGED_BACKUP_MANIFEST_PATH.exists()
     assert cli_mod.load_state() == {}

@@ -1,7 +1,7 @@
 import type { On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
 import {
-  DISABLED_RECIPE, LOGS_DETAILS_HINT, RECIPE_FIELD, SMART_ROUTER_OFF_REPLY, SMART_ROUTER_ON_REPLY, UNSUPPORTED_MODEL_LIST_WARNING, UNSUPPORTED_ROUTER_STATE,
+  LOGS_DETAILS_HINT, SMART_ROUTER_OFF_REPLY, SMART_ROUTER_ON_REPLY, UNSUPPORTED_MODEL_LIST_WARNING, UNSUPPORTED_ROUTER_STATE,
   VALIDATION_FAILED_WARNING,
 } from '../hooks/constants.ts';
 
@@ -10,11 +10,10 @@ const ROUTED = {
   ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
   ENABLE_SMART_ROUTER_ORCHESTRATOR: '0',
   unset: [],
-  recipe: 'task_v3',
 };
 const VALIDATED = { ...ROUTED, startupValidation: '1' };
 const OFF = '{"ENABLE_SMART_ROUTING_V2":"0","ENABLE_SMART_ROUTING_SUBAGENT_ONLY":"0","ENABLE_SMART_ROUTER_ORCHESTRATOR":"0"}';
-const WARNING = "This session's model list isn't supported by smart router";
+const WARNING = "smart routing unsupported";
 const FAILED = {
   routing_disabled: true, validation_failed: true, validation_failure_reason: "Smart Router didn't respond in time",
   router_name: 'stable', eligible_route_options: [], ineligible_route_options: [], available_route_options: [], validation_ms: 4000,
@@ -101,8 +100,9 @@ for (const { name, result, routed, warning } of cases) {
     if (warning) expect(shown).toContain(`${warning} ${LOGS_DETAILS_HINT}`);
     expect(await hint($)).toBe(`smart router ${routed ? 'ON' : UNSUPPORTED_ROUTER_STATE}`);
     expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(routed ? '1' : '0');
-    expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY as string)[RECIPE_FIELD])
-      .toBe(routed ? 'task_v3' : DISABLED_RECIPE);
+    // No recipe writer runs here: only the session mod is loaded, and ug's managed
+    // policy-tier mod owns the extra body.
+    expect(env.CLAUDE_CODE_EXTRA_BODY).toBe('{}');
     expect(state.opened).toBe(0);
     expect(state.notices).toEqual([]);
 
@@ -136,11 +136,11 @@ for (const { name, launchMode, result, warning } of omniLogCases) {
   });
 }
 
-test('startup validation shows the band ON after 5 seconds without a result and stops polling', { options: VALIDATED }, async ($, on) => {
+test('startup validation shows the band ON after 11 seconds without a result and stops polling', { options: VALIDATED }, async ($, on) => {
   const { clock, state, hint } = engine(on);
   const ui = await $.ui.mount(abovePrompt);
   await $.session.start(start);
-  await clock.advance(4900);
+  await clock.advance(10900);
   expect(JSON.stringify(await ui.drawn())).not.toContain('unity gateway smart router');
   await clock.advance(100);
   const shown = JSON.stringify(await ui.drawn());

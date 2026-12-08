@@ -1,7 +1,13 @@
 import base64
+import errno
 import io
+import json
+import os
+import socket
+import ssl
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +16,128 @@ from scripts import run_integration as runner
 
 def windows_live_environment():
     return {"DATABRICKS_BEARER": "bearer"}
+
+
+def test_isolated_runner_forwards_only_explicit_uia_diagnostic_settings():
+    environment = {
+        "PATH": "/bin",
+        "UG_UIA_BASELINE_SAMPLE": "1",
+        "UG_UIA_PROBE_ASSEMBLY": "C:/probe.dll",
+        "UG_MODEL_LEDGER": "smart",
+        "UG_INTEGRATION_OLD_CODEX_BIN_DIR": "/old/bin",
+        "UG_INTEGRATION_NPM_CACHE": "/public-npm-cache",
+        "NPM_CONFIG_CACHE": "/agent-installer-cache",
+        "DATABRICKS_BEARER": "secret",
+        "UNRELATED_SETTING": "private",
+    }
+    assert runner.isolated_base_environment(environment) == {
+        "PATH": "/bin",
+        "UG_UIA_BASELINE_SAMPLE": "1",
+        "UG_UIA_PROBE_ASSEMBLY": "C:/probe.dll",
+        "UG_MODEL_LEDGER": "smart",
+        "UG_INTEGRATION_OLD_CODEX_BIN_DIR": "/old/bin",
+        "UG_INTEGRATION_NPM_CACHE": "/public-npm-cache",
+    }
+
+
+def test_old_codex_selection_is_confined_to_one_session(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent / "integration"))
+    from tests.integration import conftest as integration_fixtures
+    from tests.integration.utils.harness import UserSession
+
+    old_dir, new_dir = tmp_path / "old", tmp_path / "new"
+    old_dir.mkdir()
+    new_dir.mkdir()
+    executable = "codex.cmd" if os.name == "nt" else "codex"
+    for directory in (old_dir, new_dir):
+        path = directory / executable
+        path.write_text("placeholder")
+        path.chmod(0o755)
+    project = tmp_path / "projects"
+    project.mkdir()
+    one = UserSession(tmp_path / "one", project, tmp_path / "ug", tmp_path / "artifacts-one")
+    project_two = tmp_path / "projects-two"
+    project_two.mkdir()
+    other = UserSession(tmp_path / "two", project_two, tmp_path / "ug", tmp_path / "artifacts-two")
+    one.env["PATH"] = other.env["PATH"] = str(new_dir)
+    monkeypatch.setenv("UG_MODEL_LEDGER", "smart")
+    monkeypatch.setenv("UG_INTEGRATION_OLD_CODEX_BIN_DIR", str(old_dir))
+    selected = integration_fixtures.version_aware_codex_session.__wrapped__(one)
+    assert selected.which("codex").resolve() == (old_dir / executable).resolve()
+    assert other.which("codex").resolve() == (new_dir / executable).resolve()
+    monkeypatch.delenv("UG_INTEGRATION_OLD_CODEX_BIN_DIR")
+    with pytest.raises(AssertionError, match="old Codex"):
+        integration_fixtures.version_aware_codex_session.__wrapped__(other)
+    monkeypatch.delenv("UG_MODEL_LEDGER")
+    assert (
+        integration_fixtures.version_aware_codex_session.__wrapped__(other).which("codex").resolve()
+        == (new_dir / executable).resolve()
+    )
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure"])
+def test_windows_desktop_session_records_sandbox_selection_on_teardown(
+    tmp_path, monkeypatch, outcome
+):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent / "integration"))
+    from tests.integration import conftest as integration_fixtures
+
+    monkeypatch.setenv("UG_INTEGRATION_RUN_DIR", str(tmp_path))
+    monkeypatch.delenv("UG_MODEL_LEDGER", raising=False)
+    node = SimpleNamespace(
+        name="desktop", get_closest_marker=lambda marker: marker == "windows_desktop"
+    )
+    fixture = integration_fixtures.session.__wrapped__(SimpleNamespace(node=node), tmp_path / "ug")
+    session = next(fixture)
+    log = session.home / ".codex" / ".sandbox" / "sandbox.2026-11-25.log"
+    log.parent.mkdir(parents=True)
+    line = "[2026-11-25 12:34:56.789 codex.exe] Windows sandbox selection: disabled"
+    log.write_text(line + "\n", encoding="utf-8")
+    if outcome == "failure":
+        with pytest.raises(RuntimeError, match="case failed"):
+            fixture.throw(RuntimeError("case failed"))
+    else:
+        with pytest.raises(StopIteration):
+            next(fixture)
+    evidence = json.loads((session.artifacts / "windows-sandbox-selection.json").read_text())
+    assert evidence == {"lines": [line]}
+    proxy = json.loads((session.artifacts / "windows-mcp-proxy-diagnostics.json").read_text())
+    assert proxy == {"log_count": 0, "events": []}
+    provisioning = json.loads((session.artifacts / "windows-sandbox-provisioning.json").read_text())
+    assert provisioning["before"]["config"]["exists"] is False
+    assert provisioning["after"]["marker"]["exists"] is False
+
+
+def test_staging_session_ledger_uses_staging_workspace(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent / "integration"))
+    from tests.integration import conftest as integration_fixtures
+
+    monkeypatch.setenv("UG_INTEGRATION_RUN_DIR", str(tmp_path))
+    monkeypatch.setenv("UG_MODEL_LEDGER", "staging")
+    monkeypatch.setenv("UG_INTEGRATION_CLAUDE_PROVIDER_MODEL", "claude-haiku-4-5-20251001")
+    node = SimpleNamespace(name="case", get_closest_marker=lambda marker: False)
+    fixture = integration_fixtures.session.__wrapped__(SimpleNamespace(node=node), tmp_path / "ug")
+    session = next(fixture)
+    path = session.home / ".claude/projects/session.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "type": "assistant",
+                "timestamp": "2026-11-25T00:00:01Z",
+                "message": {
+                    "id": "response",
+                    "model": "claude-haiku-4-5-20251001",
+                    "usage": {"input_tokens": 3, "output_tokens": 1},
+                },
+            }
+        )
+        + "\n"
+    )
+    with pytest.raises(StopIteration):
+        next(fixture)
+    result = json.loads((session.artifacts / "model-ledger.json").read_text())
+    assert result["responses"][0]["workspace"] == "staging"
 
 
 def test_secrets_are_redacted_from_build_output():
@@ -60,17 +188,18 @@ def test_m2m_token_reports_http_error_without_credentials(monkeypatch, body, exp
     monkeypatch.setattr(runner.urllib.request, "urlopen", denied)
 
     with pytest.raises(RuntimeError, match="HTTP 403") as error:
-        runner.mint_m2m_token("https://workspace.example", "client", "secret")
+        runner.mint_m2m_token("https://workspace.example", "service-principal-id", "secret")
 
-    assert str(error.value) == (
-        "Service-principal OAuth token request to https://workspace.example/oidc/v1/token "
-        "failed (HTTP 403): " + expected
-    )
+    assert "https://workspace.example/oidc/v1/token" in str(error.value)
+    assert "after 1 attempt(s): HTTPError (HTTP 403)" in str(error.value)
+    if body.startswith("{"):
+        assert "OAuth invalid_client" in str(error.value)
+    assert expected not in str(error.value)
     assert "secret" not in str(error.value)
     assert "Y2xpZW50OnNlY3JldA==" not in str(error.value)
 
 
-def test_m2m_token_redacts_before_truncating_error_body(monkeypatch):
+def test_m2m_token_omits_long_untrusted_error_body(monkeypatch):
     secret = "sensitive-client-secret"
     body = "x" * 1990 + secret + "x" * 2000
 
@@ -84,8 +213,9 @@ def test_m2m_token_redacts_before_truncating_error_body(monkeypatch):
     with pytest.raises(RuntimeError) as error:
         runner.mint_m2m_token("https://workspace.example", "client", secret)
 
-    detail = str(error.value).split("(HTTP 403): ", 1)[1]
-    assert detail == "x" * 1990 + "<redacted>"
+    assert "sensitive-client-secret" not in str(error.value)
+    assert "x" * 100 not in str(error.value)
+    assert "HTTP 403" in str(error.value)
 
 
 def test_headless_only_selects_exact_nodes_for_requested_agents(tmp_path):
@@ -100,6 +230,46 @@ def test_headless_only_selects_exact_nodes_for_requested_agents(tmp_path):
         f"{tmp_path / 'test_ug_claude_headless.py'}::test_ug_claude_headless_prompt_argument",
         f"{tmp_path / 'test_ug_codex_headless.py'}::test_ug_codex_headless_prompt_argument",
     ]
+
+
+def test_runner_excludes_advisory_cases_unless_selected():
+    base = ["--claude-version", "2.1.290"]
+    plain = {
+        "UCODE_TEST_WORKSPACE": "https://example.invalid",
+        "DATABRICKS_BEARER": "bearer",
+    }
+    # Lane markers and the -m-less default gain the exclusion; no env is involved.
+    args = runner.arguments(base + ["--", "-m", "live and claude"], environment=plain)
+    assert args.pytest_args == ["-m", "live and claude and not advisory"]
+    args = runner.arguments(base, environment=plain)
+    assert args.pytest_args == ["-m", "live and not advisory"]
+    # The installation composition keeps its grouping.
+    args = runner.arguments(
+        base + ["--installation-only", "--", "-m", "installation"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "installation and (installation) and not advisory"]
+    # An expression that names the marker — whole words only — selects as-is.
+    args = runner.arguments(base + ["--", "-m", "live and claude and advisory"], environment=plain)
+    assert args.pytest_args == ["-m", "live and claude and advisory"]
+    args = runner.arguments(base + ["--", "-m", "advisory"], environment=plain)
+    assert args.pytest_args == ["-m", "advisory"]
+    args = runner.arguments(
+        base + ["--", "-m", "live and claude and not advisory"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "live and claude and not advisory"]
+    # Marker-like names do not count as selecting it.
+    args = runner.arguments(
+        base + ["--", "-m", "live and claude and advisory_x"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "live and claude and advisory_x and not advisory"]
+    # A top-level `or` is grouped so the exclusion covers the whole expression.
+    args = runner.arguments(base + ["--", "-m", "live or smoke"], environment=plain)
+    assert args.pytest_args == ["-m", "(live or smoke) and not advisory"]
+    # harness-latest names the marker to keep the quarantined toggles.
+    args = runner.arguments(
+        base + ["--", "-m", "harness_latest and (managed_fixture or advisory)"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "harness_latest and (managed_fixture or advisory)"]
 
 
 def test_copilot_headless_target_and_exact_version(tmp_path):
@@ -505,7 +675,7 @@ def test_headless_only_is_allowed_on_windows_with_live_workspace_and_auth():
 
     assert args.headless_only is True
     assert args.installation_only is False
-    assert args.pytest_args == ["-m", "live"]
+    assert args.pytest_args == ["-m", "live and not advisory"]
 
 
 def test_windows_policy_paths_match_pinned_agent_locations():
@@ -547,3 +717,203 @@ def test_posix_policy_paths_include_the_installed_workspace_policy(system_platfo
 def test_windows_policy_preflight_fails_closed_without_required_roots():
     with pytest.raises(RuntimeError, match="PROGRAMDATA"):
         runner.managed_policy_paths(["codex"], {}, platform_name="nt", system_platform="win32")
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_m2m_auth_rejection_is_not_retried(monkeypatch, status):
+    calls = []
+
+    def denied(request, timeout):
+        calls.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, status, "secret-token", {}, None)
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", denied)
+    with pytest.raises(RuntimeError) as error:
+        runner.mint_m2m_token("https://workspace.example", "client", "secret")
+    assert len(calls) == 1 and f"HTTP {status}" in str(error.value)
+    assert "1 attempt(s)" in str(error.value) and "secret-token" not in str(error.value)
+
+
+def test_m2m_transport_exhaustion_is_redacted(monkeypatch):
+    calls = []
+
+    def dropped(request, timeout):
+        calls.append(request.full_url)
+        raise urllib.error.URLError(ConnectionResetError("secret-token"))
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", dropped)
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
+    with pytest.raises(RuntimeError) as error:
+        runner.mint_m2m_token("https://workspace.example", "client", "secret")
+    assert len(calls) == 3 and "3 attempt(s)" in str(error.value)
+    assert "URLError" in str(error.value) and "secret-token" not in str(error.value)
+
+
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_m2m_retries_transient_gateway_statuses(monkeypatch, status):
+    calls = []
+
+    def response(request, timeout):
+        calls.append(request.full_url)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError(request.full_url, status, "error", {}, None)
+        return io.BytesIO(b'{"access_token":"token"}')
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", response)
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
+    assert runner.mint_m2m_token("https://workspace.example", "client", "secret") == "token"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_m2m_certificate_verification_failure_is_not_retried(monkeypatch, wrapped):
+    calls = []
+
+    def denied(request, timeout):
+        calls.append(request.full_url)
+        error = ssl.SSLCertVerificationError("secret")
+        raise urllib.error.URLError(error) if wrapped else error
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", denied)
+    with pytest.raises(RuntimeError) as error:
+        runner.mint_m2m_token("https://workspace.example", "client", "secret")
+    assert len(calls) == 1 and "1 attempt(s)" in str(error.value)
+    assert "secret" not in str(error.value)
+
+
+def test_m2m_retries_a_truncated_response_without_logging_its_contents(monkeypatch):
+    calls = []
+
+    def response(request, timeout):
+        calls.append(request.full_url)
+        if len(calls) == 1:
+            raise runner.http.client.IncompleteRead(b"secret-token")
+        return io.BytesIO(b'{"access_token":"token"}')
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", response)
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
+    assert runner.mint_m2m_token("https://workspace.example", "client", "secret") == "token"
+    assert len(calls) == 2
+
+
+def test_m2m_non_transport_url_error_is_not_retried(monkeypatch):
+    calls = []
+
+    def invalid(request, timeout):
+        calls.append(request.full_url)
+        raise urllib.error.URLError("invalid URL containing secret")
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", invalid)
+    with pytest.raises(RuntimeError) as error:
+        runner.mint_m2m_token("https://workspace.example", "client", "secret")
+    assert len(calls) == 1 and "1 attempt(s)" in str(error.value)
+    assert "secret" not in str(error.value)
+
+
+@pytest.mark.parametrize("dns_error", [socket.EAI_NONAME, socket.EAI_AGAIN])
+def test_m2m_retries_only_temporary_dns_failures(monkeypatch, dns_error):
+    calls = []
+
+    def response(request, timeout):
+        calls.append(request.full_url)
+        if len(calls) == 1:
+            raise urllib.error.URLError(socket.gaierror(dns_error, "DNS failure"))
+        return io.BytesIO(b'{"access_token":"token"}')
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", response)
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
+    assert runner.mint_m2m_token("https://workspace.example", "client", "secret") == "token"
+    assert len(calls) == 2
+
+
+def test_m2m_permanent_dns_failure_is_not_retried(monkeypatch):
+    calls = []
+
+    def response(request, timeout):
+        calls.append(request.full_url)
+        raise urllib.error.URLError(socket.gaierror(socket.EAI_FAIL, "DNS failure"))
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", response)
+    with pytest.raises(RuntimeError, match="1 attempt"):
+        runner.mint_m2m_token("https://workspace.example", "client", "secret")
+    assert len(calls) == 1
+
+
+def test_m2m_retries_unreachable_network(monkeypatch):
+    calls = []
+
+    def response(request, timeout):
+        calls.append(request.full_url)
+        if len(calls) == 1:
+            raise OSError(errno.ENETUNREACH, "network unreachable")
+        return io.BytesIO(b'{"access_token":"token"}')
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", response)
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
+    assert runner.mint_m2m_token("https://workspace.example", "client", "secret") == "token"
+    assert len(calls) == 2
+
+
+def test_m2m_oauth_diagnostic_omits_untrusted_body_and_url_credentials(monkeypatch):
+    def denied(request, timeout):
+        body = json.dumps(
+            {
+                "error": "invalid_client",
+                "error_description": "arbitrary-access-token",
+                "access_token": "arbitrary-access-token",
+            }
+        ).encode()
+        raise urllib.error.HTTPError(request.full_url, 401, "secret", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", denied)
+    with pytest.raises(RuntimeError) as error:
+        runner.mint_m2m_token(
+            "https://url-user:url-password@workspace.example/?query-secret",
+            "service-principal-id",
+            "secret",
+        )
+    message = str(error.value)
+    assert "workspace.example" in message and "OAuth invalid_client" in message
+    assert "url-user" not in message and "url-password" not in message
+    assert "query-secret" not in message and "arbitrary-access-token" not in message
+
+
+def test_m2m_oauth_diagnostic_omits_unknown_error_name(monkeypatch):
+    def denied(request, timeout):
+        body = b'{"error":"arbitrary-access-token"}'
+        raise urllib.error.HTTPError(request.full_url, 401, "bad", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", denied)
+    with pytest.raises(RuntimeError) as error:
+        runner.mint_m2m_token("https://workspace.example", "client", "secret")
+    assert "HTTP 401" in str(error.value) and "arbitrary-access-token" not in str(error.value)
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_m2m_non_retryable_http_status_fails_immediately(monkeypatch, status):
+    calls = []
+
+    def denied(request, timeout):
+        calls.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, status, "secret", {}, None)
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", denied)
+    with pytest.raises(RuntimeError) as error:
+        runner.mint_m2m_token("https://workspace.example", "service-principal-id", "secret")
+    assert len(calls) == 1 and f"HTTP {status}" in str(error.value)
+    assert "1 attempt(s)" in str(error.value) and "secret" not in str(error.value)
+
+
+def test_m2m_oauth_error_body_read_failure_is_sanitized(monkeypatch):
+    class DroppedBody(io.BytesIO):
+        def read(self, size=-1):
+            raise runner.http.client.IncompleteRead(b"arbitrary-access-token")
+
+    def denied(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 401, "bad", {}, DroppedBody())
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", denied)
+    with pytest.raises(RuntimeError) as error:
+        runner.mint_m2m_token("https://workspace.example", "service-principal-id", "secret")
+    assert "HTTP 401" in str(error.value)
+    assert "arbitrary-access-token" not in str(error.value)

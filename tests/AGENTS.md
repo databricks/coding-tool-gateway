@@ -10,6 +10,16 @@ tests. Keep work scoped to the behavior requested by the user.
 - `integration/` tests installed ug with real agents and the real
   `UCODE_TEST_WORKSPACE` already used by e2e. The following rules cover every
   test, helper, and fixture in that directory.
+- Unit/component tests for changes affecting configuration, agent setup/launch,
+  or managed/user settings should cover bare `ug configure`,
+  `ug configure --global`, and `ug configure --user` (see `tests/test_cli.py`),
+  asserting each mode's expected behavior or documented skip/refusal when a
+  feature is user-only under `--global`. In `integration/`, keep scope-specific
+  live coverage in `tests/integration/test_ug_configure_scope.py` (or targeted
+  scope CUJs when end-to-end scope behavior changes) rather than duplicating
+  unrelated CUJs across all three modes or expanding into a broad
+  configure-option matrix (`--global` live runs require passwordless `sudo`, a
+  shared `/opt` install, and Linux/macOS).
 
 ## Integration rules: no test hacks
 
@@ -101,12 +111,12 @@ exercise.
   command forwarding, and configure/revert CUJs, plus Copilot CLI headless
   model tasks, one TUI model-switch journey, one MCP add, tool-call and revert journey,
   one OTLP trace-export journey and one managed-config journey turning off VS Code
-  (non-blocking lane), plus Antigravity CLI configure, TUI, headless, External Models,
+  (blocking Linux and Windows lane), plus Antigravity CLI configure, TUI, headless, External Models,
   MCP-tool, skill-directory, and revert journeys (blocking Linux lane), plus VS Code Copilot Chat
   configure/revert and chat journeys driven through the real VS Code window: file tasks on a
   Databricks Claude model then a GPT model in one window, a Model Provider Service model, and new
-  models after a reconfigure (non-blocking Linux and
-  Windows lane). The VS Code
+  models after a reconfigure (blocking Linux lane; the Windows leg runs in the
+  scheduled advisory workflow). The VS Code
   lane follows rules 1-12 with its window in place of a TUI: visible clicks and keys, no seeded
   settings or VS Code state, no driver extension or internal commands. Do not add other
   MCP/skills functionality,

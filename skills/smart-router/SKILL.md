@@ -3,7 +3,7 @@ name: smart-router
 description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in.
 allowed-tools: ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
 metadata:
-  version: "1.11.0"
+  version: "1.12.0"
 ---
 
 # Smart Router
@@ -58,6 +58,11 @@ to restart through an updated Unity Gateway with smart routing enabled.
 If the command reports that Smart Router is already on or already off, return that
 result and stop. Do not retry, restart a turn, or request feedback for unchanged settings.
 
+`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips feedback when turning routing off.
+The default is `0`; unset or any value other than exactly `1` keeps the existing
+feedback flow. Let the native tool or CLI apply this setting. Do not change it yourself.
+If off succeeds without requesting feedback, relay the result and stop.
+
 Omnigent launches (`ISAAC_LAUNCH_MODE=omni`) are exempt from this feedback flow.
 Relay the toggle result and stop if no feedback is requested.
 In Codex, the off call opens a native selection prompt when feedback is required:
@@ -102,7 +107,13 @@ Continue in the root unless the user explicitly requests a subagent. Honor that 
 native tools and normal harness model selection, without Smart Router Orchestrator; keep routing off.
 Existing children can finish. When turned on, apply the `smart-router-orchestrator`
 skill to further work only if the session was launched with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`.
-Do not change the orchestration feature flag. Return the command's result briefly, then stop.
+For Claude launches with `ENABLE_SMART_ROUTING_SAVINGS=1`, off/on also disables/restores
+savings tracking and its display row. The savings presets are
+`subagent_orch_savings_v0_blind_subagent_model` for blinded subagent routing with orchestration,
+`subagent_auto_savings_v0` for Claude and Codex Auto,
+and `subagent_auto_savings_v0_claude_only` for Claude Auto only. Other presets disable savings.
+In Claude Auto, use the native model picker to control routing; its mod handles savings too.
+Do not change the orchestration or savings launch baseline. Return the command's result briefly, then stop.
 `ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI=0` hides routing details in Claude's main terminal;
 Auto's and the blind orch v0 config versions set this flag. Hidden details do not mean
 routing is off.

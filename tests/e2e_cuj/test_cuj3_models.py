@@ -13,13 +13,13 @@ from tests.integration.utils.evidence import (
     copilot_ref,
     copilot_selected_models,
 )
-from tests.integration.utils.model_discovery import assert_picker_inventory
+from tests.integration.utils.model_discovery import assert_picker_inventory, claude_desktop_model_id
 from tests.integration.utils.provider_catalog import (
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
     parse_anthropic_provider_page,
     parse_codex_provider_catalog,
 )
-from tests.integration.utils.request_recorder import assert_served
+from tests.integration.utils.request_recorder import assert_served, served_inference_request
 from tests.integration.utils.terminal import AgentTerminal
 
 from .base import BaseCujTest
@@ -34,8 +34,15 @@ from .catalog_discovery_expectations import (
     MODEL_SCHEMA,
     OTHER_MODEL_SCHEMA,
 )
-from .helpers.constants import CLAUDE, CODEX, COPILOT, INFERENCE_PATHS
-from .helpers.desktop import assert_claude_desktop_unchanged, enable_claude_desktop
+from .helpers.constants import (
+    CLAUDE,
+    CODEX,
+    COPILOT,
+    FIXTURE_METADATA_MCP_SERVICE_NAME,
+    FIXTURE_READER_MCP_SERVICE_NAME,
+    INFERENCE_PATHS,
+)
+from .helpers.desktop import assert_claude_desktop_profile, enable_claude_desktop
 from .helpers.evidence import (
     SessionEvidence,
     assert_claude_headless_model,
@@ -101,15 +108,16 @@ class TestCatalogDiscovery(BaseCujTest):
     def test_catalog_discovery_claude_picker_preserves_default(self, cuj):
         """Scenario: configure, launch ug claude, inspect its picker, then submit a task.
 
-        Expected: only Sonnet/Haiku/Kimi/GPT Luna appear; Gemini and decoys are absent.
+        Expected: Claude Code lists Sonnet/Haiku/Kimi/GPT Luna/Gemini; decoys are absent.
         Dismissing the picker without a selection preserves Sonnet for the completed task.
-        Existing Desktop files remain unchanged: scoped aliases such as claude_haiku do not
-        match Desktop's Claude-family filter. CUJ1/CUJ2 check complete compatible profiles.
+        Desktop receives the same scoped Claude service IDs, including claude_haiku without
+        a hyphen and Kimi/GPT/Gemini gateway aliases, with full entity names as labels.
+        Desktop decides which names it accepts;
+        unrelated profile data is preserved.
         """
         session, workspace, recorder = cuj
         config_library = enable_claude_desktop(session, workspace.url)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
-        assert_claude_desktop_unchanged(session, config_library)
 
         parent_catalog = _catalog_display_names(workspace, CLAUDE, MODEL_SCHEMA)
         decoy_catalog = _catalog_display_names(workspace, CLAUDE, OTHER_MODEL_SCHEMA)
@@ -121,6 +129,24 @@ class TestCatalogDiscovery(BaseCujTest):
             claude.discovery_model_id(CODEX_DECOY),
         }, decoy_catalog
         default_display_name = parent_catalog[claude.discovery_model_id(CLAUDE_DEFAULT)]
+        desktop_labels = {claude.discovery_model_id(model): model for model in CLAUDE_MODELS}
+        assert_claude_desktop_profile(
+            session,
+            config_library,
+            workspace.url,
+            models=[
+                {
+                    "name": claude_desktop_model_id(model, custom_services=True),
+                    "labelOverride": desktop_labels[model],
+                }
+                for model in parent_catalog
+            ],
+            custom_headers={
+                "x-databricks-use-coding-agent-mode": "true",
+                MODEL_SERVICE_PARENT_SCHEMA_HEADER.lower(): MODEL_SCHEMA,
+            },
+            mcp_services=(FIXTURE_METADATA_MCP_SERVICE_NAME, FIXTURE_READER_MCP_SERVICE_NAME),
+        )
 
         task = claude_file_task(session)
         evidence = SessionEvidence(session.home, CLAUDE)
@@ -135,7 +161,7 @@ class TestCatalogDiscovery(BaseCujTest):
                 )
             )
             assert_picker_inventory(picker_screen, CLAUDE, parent_catalog)
-            for excluded in (GEMINI_MODEL, CLAUDE_DECOY, CODEX_DECOY):
+            for excluded in (CLAUDE_DECOY, CODEX_DECOY):
                 assert excluded not in picker_screen, picker_screen
                 assert excluded.rsplit(".", 1)[-1] not in picker_screen, picker_screen
             assert f"{default_display_name} · API Usage Billing" in tui.visible, tui.visible
@@ -373,10 +399,11 @@ class TestCatalogDiscovery(BaseCujTest):
         """Scenario: configure, launch ug copilot, read its live model registry, then submit a
         task.
 
-        Expected: the registry holds exactly the Claude-visible scoped services (Sonnet, Haiku, Kimi
-        and GPT Luna) under their full names on the gateway's Anthropic route, and neither Gemini
-        nor the other schema's decoys. The task completes on the managed default, claude_sonnet,
-        whose Messages requests ask for its full name and get a non-empty HTTP 200; the
+        Expected: the registry holds exactly the Claude-visible scoped services (Sonnet, Haiku, Kimi,
+        GPT Luna and Gemini) under their full names on the gateway's Anthropic route, and not the
+        other schema's decoys. The task completes on the managed default, claude_sonnet,
+        whose Messages requests ask for its full name and reach a non-empty HTTP 200,
+        allowing only the verified native block-binding compatibility retry; the
         credential-bearing registry is removed on exit.
         """
         session, _, recorder = cuj
@@ -426,6 +453,8 @@ class TestCatalogDiscovery(BaseCujTest):
         ]
         assert requests, "No Copilot Messages request carried the task"
         for request in requests:
-            assert_served(recorder, request, CLAUDE_DEFAULT)
+            assert request.payload["model"] == CLAUDE_DEFAULT, request.payload
+            served = served_inference_request(recorder, requests, request, COPILOT)
+            assert_served(recorder, served, CLAUDE_DEFAULT)
         session.assert_not_routed()
         assert_no_session_registry_left(session)

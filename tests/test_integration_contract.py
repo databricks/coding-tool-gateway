@@ -1,21 +1,28 @@
 """Keep the black-box suite independent of application internals and test doubles."""
 
 import ast
+import functools
+import http.client
+import importlib.util
 import io
 import json
 import os
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import textwrap
+import threading
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 import pytest
 
+from scripts.run_integration import select_marker
 from tests.integration.utils.harness import UserSession, clean_environment
 from tests.integration.utils.managed import assert_no_managed_config
 
@@ -33,10 +40,578 @@ def _markers(nodes):
     }
 
 
-def test_isolated_sessions_disable_antigravity_updates(tmp_path, monkeypatch):
-    monkeypatch.setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+@pytest.mark.parametrize("policy", ["true", "false"])
+@pytest.mark.parametrize("failing", ["", "npm", "uv", "sudo", "bwrap"])
+def test_native_mod_setup_propagates_parallel_failures(policy, failing):
+    job = _workflow("ci.yml").split("  claude-mod:\n", 1)[1].split("\n  vscode-extension:", 1)[0]
+    step = job.split("      - name: Install Claude and prepare native tests\n", 1)[1]
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+    functions = "\n".join(
+        f'{name}() {{ echo {name}; [ "$FAILING" != {name} ]; }}'
+        for name in ("npm", "uv", "sudo", "bwrap")
+    )
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, "-e", "-c", functions + "\n" + script],
+        env={
+            **os.environ,
+            "FAILING": failing,
+            "MANAGED_POLICY": policy,
+            "UCODE_TEST_CLAUDE_VERSION": "2.1.325",
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    expected_failure = failing in {"npm", "uv"} or (
+        policy == "true" and failing in {"sudo", "bwrap"}
+    )
+    assert (result.returncode != 0) == expected_failure, result.stderr
+    if not expected_failure:
+        recorded = result.stdout.splitlines()
+        assert "npm" in recorded and "uv" in recorded
+        assert ("bwrap" in recorded) == (policy == "true")
 
-    assert clean_environment(tmp_path)["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+
+def test_integration_model_ledger_captures_before_session_cleanup():
+    source = (Path(__file__).parent / "integration/conftest.py").read_text()
+    assert 'os.environ.get("UG_MODEL_LEDGER")' in source
+    assert source.index("record_case_usage(user") < source.index('"cleanup-revert"')
+    assert 'request.node.get_closest_marker("workspace_switch")' in source
+
+
+def test_windows_desktop_experiment_keeps_visible_setup_before_the_restart_gate():
+    source = Path(__file__).parent / "integration/test_ug_codex_desktop_windows.py"
+    cases = source.read_text().split("    with WindowsApp(")[1:]
+    assert len(cases) == 2
+    for case in cases:
+        setup = case.index("wait_for_windows_setup(app)")
+        assert setup < case.index('app.click("ControlType.Button", "Continue")', setup)
+        assert case.index("wait_for_windows_sandbox(app") < case.index(
+            "app.wait_for_setup_restart("
+        )
+        assert case.index("app.wait_for_setup_restart(") < case.index(
+            'app.mark_setup_phase("first-interaction-start")'
+        )
+
+
+def test_windows_uia_observer_is_compiled_before_desktop_launch():
+    workflow = _workflow("integration.yml")
+    windows_job = workflow.split("  codex-desktop-windows:\n", 1)[1]
+    assert windows_job.index("Compile UIA diagnostic observer") < windows_job.index(
+        "Complete a Codex turn in the desktop app"
+    )
+    observer = windows_job.split("      - name: Compile UIA diagnostic observer\n", 1)[1].split(
+        "      - name: Complete a Codex turn", 1
+    )[0]
+    assert observer.count("UG_UIA_PROBE_ASSEMBLY=") == 1
+    assert re.search(
+        r"if \(Test-Path -LiteralPath \$observer\) \{\s*"
+        r'"UG_UIA_PROBE_ASSEMBLY=\$observer" \| Out-File[^\n]*\n\s*\}',
+        observer,
+    )
+    assert "shell: powershell" in observer
+
+
+def test_unit_shards_upload_junit_evidence_even_when_a_test_fails():
+    workflow = _workflow("ci.yml")
+    report = workflow.split("      - &unit-report\n", 1)[1].split("\n\n  unit-windows:", 1)[0]
+    assert "if: ${{ !cancelled() }}" in report
+    assert "${{ runner.temp }}/junit.xml" in report
+
+
+def test_quota_diagnostics_emit_only_rate_and_caller_permission_fields():
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    assert script.is_file()
+    diagnostics = runpy.run_path(str(script))
+    service = {
+        "config": {
+            "rate_limits": [
+                {
+                    "key": "RATE_LIMIT_KEY_SERVICE_PRINCIPAL",
+                    "principal": "caller-id",
+                    "requests": 4,
+                },
+                {"key": "RATE_LIMIT_KEY_SERVICE_PRINCIPAL", "principal": "other-id", "tokens": 8},
+            ],
+            "secret": "never-print",
+        }
+    }
+    summary = diagnostics["summarize_service"](service, "caller-id")
+    assert summary == [
+        {"key": "RATE_LIMIT_KEY_SERVICE_PRINCIPAL", "requests": 4, "applies_to_caller": True},
+        {"key": "RATE_LIMIT_KEY_SERVICE_PRINCIPAL", "tokens": 8, "applies_to_caller": False},
+    ]
+    assert "never-print" not in repr(summary)
+    assert "caller-id" not in repr(summary)
+
+
+def test_staging_provider_quota_reports_only_safe_rate_fields(monkeypatch):
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    diagnostics = runpy.run_path(str(script))
+    calls = []
+
+    def read(host, token, path):
+        calls.append(path)
+        return 200, {
+            "config": {
+                "rate_limits": [
+                    {"key": "SERVICE_PRINCIPAL", "principal": "caller-id-secret", "tokens": 1000}
+                ],
+                "secret": "private-secret",
+            }
+        }
+
+    monkeypatch.setitem(diagnostics["provider_limits"].__globals__, "read_api", read)
+    result = diagnostics["provider_limits"](
+        "https://workspace", "token", "catalog.schema.service", "caller-id-secret"
+    )
+    assert calls == ["/api/2.1/unity-catalog/model-provider-services/catalog.schema.service"]
+    assert result == {
+        "status": 200,
+        "rate_limits_present": True,
+        "rate_limits": [{"key": "SERVICE_PRINCIPAL", "tokens": 1000, "applies_to_caller": True}],
+    }
+    assert "private" not in repr(result) and "caller-id-secret" not in repr(result)
+
+
+def test_staging_provider_quota_does_not_treat_denial_as_no_limit(monkeypatch):
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    provider_limits = runpy.run_path(str(script))["provider_limits"]
+    monkeypatch.setitem(provider_limits.__globals__, "read_api", lambda *args: (403, None))
+    assert provider_limits("https://workspace", "token", "catalog.schema.service", "caller") == {
+        "status": 403,
+        "rate_limits_present": None,
+        "rate_limits": [],
+    }
+
+
+def test_staging_provider_quota_uses_existing_m2m_and_no_inference(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    provider_main = runpy.run_path(str(script))["main"]
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://private.example")
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "private-client")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "private-secret")
+    monkeypatch.setenv("UG_COWORK_PROVIDER", "catalog.schema.service")
+    monkeypatch.setitem(
+        sys.modules,
+        "run_integration",
+        SimpleNamespace(mint_m2m_token=lambda *args: "private-token"),
+    )
+    calls = []
+    monkeypatch.setitem(
+        provider_main.__globals__,
+        "provider_limits",
+        lambda host, token, provider, caller: (
+            calls.append((host, token, provider, caller)) or {"status": 200}
+        ),
+    )
+    provider_main(provider_only=True)
+    assert len(calls) == 1
+    assert json.loads(capsys.readouterr().out) == {"status": 200}
+
+
+def test_quota_diagnostics_report_malformed_json_without_failing(monkeypatch):
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    diagnostics = runpy.run_path(str(script))
+
+    class Response(io.BytesIO):
+        status = 200
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: Response(b"not-json"))
+    assert diagnostics["read_api"]("https://private.example", "token", "/api") == (
+        "invalid-json",
+        None,
+    )
+
+
+def test_quota_diagnostics_report_truncated_response_without_failing(monkeypatch):
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    diagnostics = runpy.run_path(str(script))
+
+    class Response(io.BytesIO):
+        status = 200
+
+        def read(self, *args):
+            raise http.client.IncompleteRead(b"partial", 20)
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: Response())
+    assert diagnostics["read_api"]("https://private.example", "token", "/api") == (
+        "incomplete-read",
+        None,
+    )
+
+
+@pytest.mark.parametrize("error", [ConnectionResetError("connection"), TimeoutError("timeout")])
+def test_quota_diagnostics_report_connection_failures_without_failing(monkeypatch, error):
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    diagnostics = runpy.run_path(str(script))
+
+    def fail(request, timeout):
+        raise error
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    assert diagnostics["read_api"]("https://private.example", "token", "/api") == (
+        "connection-error",
+        None,
+    )
+
+
+def test_quota_diagnostics_handle_absent_optional_rate_configuration():
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    diagnostics = runpy.run_path(str(script))
+    assert diagnostics["summarize_service"]({"config": None}, "caller") == []
+    assert diagnostics["summarize_endpoint"]({"ai_gateway": None}, "caller") == []
+
+
+def test_quota_diagnostics_read_ai_gateway_endpoint_limits():
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    diagnostics = runpy.run_path(str(script))
+    endpoint = {"ai_gateway": {"rate_limits": [{"key": "endpoint", "calls": 9}]}}
+    assert diagnostics["summarize_endpoint"](endpoint, "caller-id") == [
+        {"key": "endpoint", "calls": 9}
+    ]
+
+
+def test_quota_diagnostics_use_m2m_and_do_not_print_credentials(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    main = runpy.run_path(str(script))["main"]
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://private.example")
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "private-id")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "private-secret")
+    monkeypatch.setitem(
+        sys.modules,
+        "run_integration",
+        SimpleNamespace(mint_m2m_token=lambda host, caller, secret: "private-token"),
+    )
+    monkeypatch.setitem(main.__globals__, "read_api", lambda host, token, path: (403, None))
+    monkeypatch.setitem(main.__globals__, "probe_model", lambda *args: [])
+    main()
+    output = capsys.readouterr().out
+    assert "model_service_status" in output and "403" in output
+    for value in ("private.example", "private-id", "private-secret", "private-token"):
+        assert value not in output
+
+
+@pytest.mark.parametrize(("config", "present"), [({}, False), ({"rate_limits": []}, True)])
+def test_quota_diagnostics_distinguish_omitted_from_empty_limits(
+    monkeypatch, capsys, config, present
+):
+    from types import SimpleNamespace
+
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    main = runpy.run_path(str(script))["main"]
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://private.example")
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "caller")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "secret")
+    monkeypatch.setitem(
+        sys.modules, "run_integration", SimpleNamespace(mint_m2m_token=lambda *args: "token")
+    )
+    monkeypatch.setitem(
+        main.__globals__, "read_api", lambda host, token, path: (200, {"config": config})
+    )
+    monkeypatch.setitem(main.__globals__, "probe_model", lambda *args: [])
+    main()
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert rows[0]["model_service_rate_limits_present"] is present
+
+
+def test_claude_quota_diagnostics_include_models_used_by_managed_fixtures(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    main = runpy.run_path(str(script))["main"]
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", "https://private.example")
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "caller")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "secret")
+    monkeypatch.setitem(
+        sys.modules, "run_integration", SimpleNamespace(mint_m2m_token=lambda *args: "token")
+    )
+    monkeypatch.setitem(main.__globals__, "read_api", lambda *args: (403, None))
+    monkeypatch.setitem(main.__globals__, "probe_model", lambda *args: [])
+    main()
+    models = {json.loads(line)["model"] for line in capsys.readouterr().out.splitlines()}
+    assert {"system.ai.claude-opus-4-8", "system.ai.claude-sonnet-4-6"} <= models
+
+
+def test_quota_probe_runs_exactly_three_concurrent_requests_and_redacts(monkeypatch):
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    probe = runpy.run_path(str(script))["probe_model"]
+    barrier = threading.Barrier(3)
+    requests = []
+
+    class Response(io.BytesIO):
+        status = 200
+        headers = {
+            "x-request-id": "request-id",
+            "x-ratelimit-remaining": "3",
+            "authorization": "secret",
+        }
+
+    def urlopen(request, timeout):
+        requests.append(request)
+        barrier.wait(timeout=5)
+        return Response(b"{}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    results = probe("https://private.example", "secret-token", "gpt-6-sol", "codex")
+    assert len(requests) == len(results) == 3
+    assert all(row["status"] == 200 and row["latency_ms"] >= 0 for row in results)
+    assert all(
+        row["headers"] == {"x-request-id": "request-id", "x-ratelimit-remaining": "3"}
+        for row in results
+    )
+    assert all(request.full_url.endswith("/ai-gateway/codex/v1/responses") for request in requests)
+    assert all(json.loads(request.data)["model"] == "system.ai.gpt-6-sol" for request in requests)
+    assert "private.example" not in repr(results) and "secret" not in repr(results)
+
+
+def test_quota_probe_rejects_unknown_agent_without_sending_requests(monkeypatch):
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    probe = runpy.run_path(str(script))["probe_model"]
+    requests = []
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: requests.append(args))
+    with pytest.raises(ValueError, match="agent"):
+        probe("https://private.example", "secret-token", "gpt-6-sol", "unknown")
+    assert not requests
+
+
+def test_quota_probe_marks_truncated_response_without_claiming_success(monkeypatch):
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    probe = runpy.run_path(str(script))["probe_model"]
+
+    class Response(io.BytesIO):
+        status = 200
+        headers = {"x-request-id": "request-id"}
+
+        def read(self, *args):
+            raise http.client.IncompleteRead(b"partial", 20)
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: Response())
+    results = probe("https://private.example", "secret-token", "gpt-6-sol", "codex")
+    assert len(results) == 3
+    assert all(row["status"] == 200 and row["error"] == "incomplete-read" for row in results)
+
+
+def test_quota_probe_records_connection_errors_without_retry(monkeypatch):
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    probe = runpy.run_path(str(script))["probe_model"]
+    requests = []
+
+    def disconnected(request, timeout):
+        requests.append(request)
+        raise ConnectionResetError("private diagnostic")
+
+    monkeypatch.setattr(urllib.request, "urlopen", disconnected)
+    results = probe("https://private.example", "secret-token", "gpt-6-sol", "codex")
+    assert len(requests) == len(results) == 3
+    assert all(row["status"] == "transport-error" for row in results)
+    assert "private diagnostic" not in repr(results)
+
+
+def test_quota_probe_never_retries_429(monkeypatch):
+    script = Path(__file__).parent.parent / "scripts/managed_quota_diagnostics.py"
+    probe = runpy.run_path(str(script))["probe_model"]
+    requests = []
+
+    def rejected(request, timeout):
+        requests.append(request)
+        raise urllib.error.HTTPError(request.full_url, 429, "limited", {"Retry-After": "9"}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", rejected)
+    results = probe("https://private.example", "secret-token", "gpt-5-6-sol", "codex")
+    assert len(requests) == len(results) == 3
+    assert all(row["status"] == 429 and row["headers"]["retry-after"] == "9" for row in results)
+
+
+def test_managed_quota_probe_runs_once_after_gate_without_blocking_e2e():
+    ci = _workflow("ci.yml").split("\njobs:\n", 1)[1]
+    jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", ci))
+    job = jobs["managed-quota-probe"]
+    assert "needs: [security-gate, integration]" in job
+    assert _requires_gate_success(job)
+    assert (
+        "if: ${{ always() && !cancelled() && needs.security-gate.result == 'success' && "
+        "(github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}"
+    ) in job
+    assert "continue-on-error: true" in job
+    assert "timeout-minutes: 10" in job
+    assert "python scripts/managed_quota_diagnostics.py" in job
+    assert "UCODE_TEST_WORKSPACE: ${{ secrets.E2E_ADMIN_WORKSPACE }}" in job
+    assert "DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}" in job
+    assert "DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}" in job
+    for name in ("e2e", "integration", "required-e2e"):
+        assert "managed-quota-probe" not in jobs[name]
+    for name in ("managed", "codex-desktop-macos", "codex-desktop-windows"):
+        assert "managed-quota-diagnostics" not in _integration_jobs()[name]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("AGY_CLI_DISABLE_AUTO_UPDATE", "true"), ("CODEX_SPARKLE_ENABLED", "false")],
+)
+def test_isolated_sessions_disable_agent_updates(tmp_path, monkeypatch, name, value):
+    monkeypatch.setenv(name, "1")
+
+    assert clean_environment(tmp_path)[name] == value
+
+
+def test_isolated_sessions_share_npm_download_cache_without_inheriting_npm_settings(
+    tmp_path, monkeypatch
+):
+    cache = str(tmp_path / "public-npm-cache")
+    monkeypatch.setenv("NPM_CONFIG_CACHE", "agent-installer-cache")
+    monkeypatch.setenv("UG_INTEGRATION_NPM_CACHE", cache)
+    monkeypatch.setenv("NPM_CONFIG_USERCONFIG", str(tmp_path / "private.npmrc"))
+    monkeypatch.setenv("NPM_TOKEN", "do-not-forward")
+
+    env = clean_environment(tmp_path / "home")
+
+    assert env["NPM_CONFIG_CACHE"] == cache
+    assert "UG_INTEGRATION_NPM_CACHE" not in env
+    assert "NPM_CONFIG_USERCONFIG" not in env
+    assert "NPM_TOKEN" not in env
+    assert env["HOME"] == str(tmp_path / "home")
+
+
+@pytest.mark.parametrize("caller", ["launch", "live", "managed"])
+def test_opencode_dependency_caches_save_only_from_trusted_main(caller):
+    source = {
+        "launch": _workflow("ci.yml"),
+        "live": LIVE_STEPS.read_text(),
+        "managed": _workflow("integration.yml").split("\n  managed-opencode:\n", 1)[1],
+    }[caller]
+    save = source.split("name: Save public OpenCode npm downloads\n", 1)[1]
+    condition = save.split("if: ", 1)[1].splitlines()[0]
+    assert "github.event_name == 'schedule'" in condition
+    assert "github.ref == 'refs/heads/main'" in condition
+    assert "||" not in condition
+    if caller != "launch":
+        assert "inputs.ref == ''" in condition
+
+
+def test_claude_launch_smoke_does_not_inherit_repo_instructions(tmp_path, monkeypatch):
+    from tests import test_e2e
+    from ucode.agents import claude
+
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    (repository / "CLAUDE.md").write_text("repository instruction sentinel")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.chdir(repository)
+    monkeypatch.setattr(test_e2e, "_require_binary", lambda _name: None)
+    monkeypatch.setattr(claude, "write_tool_config", lambda *_args: None)
+    # A real child checks its working-directory ancestry; no live model or credentials are needed.
+    command = (
+        "from pathlib import Path; "
+        f"assert Path({str(repository)!r}) not in (Path.cwd(), *Path.cwd().parents); "
+        "print('isolated')"
+    )
+    monkeypatch.setattr(claude, "validate_cmd", lambda _binary: [sys.executable, "-c", command])
+    test_e2e.TestClaudeLaunch().test_launch_claude_per_model(
+        ("opus", "system.ai.claude-opus-5-5"),
+        scratch,
+        monkeypatch,
+        {},
+        "https://example.invalid",
+        "synthetic-token",
+    )
+
+
+def test_claude_gateway_cache_diagnostics_capture_missing_and_present_cache(tmp_path, monkeypatch):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    cache = session.home / ".claude/cache/gateway-models.json"
+    output = session.artifacts / "claude-gateway-cache-diagnostics.json"
+
+    session.record_claude_gateway_diagnostics(["model-a"])
+    missing = json.loads(output.read_text())
+    assert missing["path"] == str(cache)
+    assert missing["expected_ids"] == ["model-a"]
+    assert missing["contents"] is None
+    assert missing["mtime_ns"] is None
+
+    cache.parent.mkdir(parents=True)
+    cache.write_text('{"models": []}')
+    session.record_claude_gateway_diagnostics(["model-a"])
+    captured = json.loads(output.read_text())
+    assert captured["contents"] == '{"models": []}'
+    assert captured["mtime_ns"] == cache.stat().st_mtime_ns
+
+    secret = 'synthetic"credential\\with-escape'
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", secret)
+    cache.write_text(json.dumps({"models": [{"id": secret}]}))
+    session.record_claude_gateway_diagnostics(["model-a"])
+    contents = json.loads(output.read_text())["contents"]
+    assert json.loads(contents)["models"][0]["id"] == "<redacted>"
+    assert secret not in contents
+
+
+def test_claude_gateway_diagnostics_capture_native_startup_error(tmp_path):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    debug = session.home / "claude-discovery-debug.log"
+    debug.write_bytes(b"GET /v1/models failed: TLS handshake timeout\ninvalid: \xff")
+
+    session.record_claude_gateway_diagnostics(["model-a"])
+
+    captured = json.loads((session.artifacts / "claude-gateway-cache-diagnostics.json").read_text())
+    assert captured["contents"] is None
+    assert captured["startup_debug_path"] == str(debug)
+    assert captured["startup_debug_read_error"] is None
+    assert "TLS handshake timeout" in captured["startup_debug_tail"]
+    assert "�" in captured["startup_debug_tail"]
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_claude_gateway_diagnostics_survive_missing_or_unreadable_startup_log(tmp_path, unreadable):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    if unreadable:
+        (session.home / "claude-discovery-debug.log").mkdir()
+
+    session.record_claude_gateway_diagnostics(["model-a"])
+
+    captured = json.loads((session.artifacts / "claude-gateway-cache-diagnostics.json").read_text())
+    assert captured["startup_debug_tail"] is None
+    assert captured["startup_debug_read_error"] in (
+        "FileNotFoundError",
+        "IsADirectoryError",
+        "PermissionError",
+    )
+
+
+def test_claude_gateway_diagnostics_redact_before_bounding_startup_log(tmp_path, monkeypatch):
+    secret = "synthetic-startup-credential-" * 4
+    monkeypatch.setenv("DATABRICKS_BEARER", secret)
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    debug = session.home / "claude-discovery-debug.log"
+    suffix = "y" * 15970 + "\nGET /v1/models: EOF"
+    debug.write_text("x" * 17000 + secret + suffix)
+
+    session.record_claude_gateway_diagnostics(["model-a"])
+
+    captured = json.loads((session.artifacts / "claude-gateway-cache-diagnostics.json").read_text())
+    tail = captured["startup_debug_tail"]
+    assert len(tail) == 16000
+    assert tail.endswith(suffix)
+    assert "<redacted>" in tail
+    assert "startup-credential" not in tail
 
 
 def test_isolated_sessions_capture_proxy_diagnostics(tmp_path, monkeypatch):
@@ -65,36 +640,128 @@ def test_isolated_sessions_capture_proxy_diagnostics(tmp_path, monkeypatch):
 def test_integration_ci_pins_a_skills_capable_databricks_cli():
     from ucode.databricks import SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION
 
-    workflow = Path(__file__).parent.parent / ".github/workflows/integration.yml"
-    setup_blocks = re.findall(
-        r"(?m)^      - uses: databricks/setup-cli@[^\n]+\n((?:        [^\n]*\n)*)",
-        workflow.read_text(),
+    action = (
+        Path(__file__).parent.parent / ".github/actions/setup-test-tools/action.yml"
+    ).read_text()
+    assert "uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a" in action
+    assert "version: ${{ inputs.databricks-cli-version }}" in action
+    versions = re.findall(
+        r"(?m)^ +databricks-cli-version: (\d+)\.(\d+)\.(\d+)\s*$",
+        WORKFLOW.read_text() + LIVE_STEPS.read_text(),
     )
-    assert setup_blocks, "Integration CI must install the Databricks CLI explicitly"
-    for block in setup_blocks:
-        version = re.search(r"(?m)^          version: (\d+)\.(\d+)\.(\d+)\s*$", block)
-        assert version, "Every integration setup-cli step must pin an exact CLI version"
-        assert tuple(map(int, version.groups())) >= SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION
+    assert versions
+    assert all(
+        tuple(map(int, version)) >= SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION for version in versions
+    )
+    assert 'cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"' in action
+    assert "retry-max-time = 60" in action
+    assert "if: ${{ inputs.node == 'true' }}" in action
+    assert "if: ${{ inputs.uv == 'true' }}" in action
+    assert "if: ${{ inputs.databricks-cli-version != '' }}" in action
+    assert "node-version: ${{ inputs.node-version }}" in action
+    assert "cache: ${{ inputs.node-cache }}" in action
+    assert "cache-dependency-path: ${{ inputs.node-cache-dependency-path }}" in action
+    ci = (WORKFLOW.parent / "ci.yml").read_text()
+    assert "node-cache: npm" in ci
+    assert "node-cache-dependency-path: vscode-extension/package-lock.json" in ci
+    assert "version: ${{ inputs.uv-version }}" in action
+    assert "enable-cache: ${{ inputs.uv-enable-cache }}" in action
+    assert "continue-on-error" not in action
+
+
+def test_live_host_lanes_use_shared_databricks_cli_setup():
+    jobs = _integration_jobs()
+    setup = "- uses: ./.ug-ci-trusted/.github/actions/setup-test-tools"
+    for name in (
+        "cowork-inference-windows",
+        "cowork-inference-macos",
+        "cowork-inference-staging",
+        "headless-windows",
+        "managed",
+        "managed-opencode",
+        "dedicated-cuj",
+        "codex-desktop-macos",
+        "codex-desktop-windows",
+    ):
+        job = jobs[name]
+        assert (
+            job.index("- uses: actions/checkout@")
+            < job.index("live-steps-checkout")
+            < job.index(setup)
+        ), name
+        assert "databricks-cli-version: 1.17.0" in job, name
+    assert "databricks-cli-version: 1.17.0" in LIVE_STEPS.read_text()
+    assert setup in LIVE_STEPS.read_text()
+    for workflow in ("ci.yml", "terminal-bench.yml", "harness-latest.yml"):
+        source = (WORKFLOW.parent / workflow).read_text()
+        assert "- uses: ./.github/actions/setup-test-tools" in source
+
+
+def test_model_ledger_case_directories_do_not_collide():
+    jobs = _integration_jobs()
+    for job_name in ("managed-smart", "codex-desktop-macos", "codex-desktop-windows"):
+        cases = _collect_integration_cases(_ci_marker_expression(jobs[job_name], "codex"))
+        names = [re.sub(r"[^a-zA-Z0-9_.-]", "_", case.split("::")[-1]) for case in cases]
+        assert len(names) == len(set(names)), job_name
+
+
+def test_managed_smart_old_codex_pin_matches_the_version_aware_test():
+    job = _integration_jobs()["managed"]
+    pinned = re.search(r"@openai/codex@(\d+)\.(\d+)\.(\d+)", job)
+    assert pinned, "The managed lane must pin the side-by-side old Codex"
+    source = (Path(__file__).parent / "integration/test_ug_smart_routing_hooks.py").read_text()
+    expected = re.search(r"assert installed_version == \((\d+), (\d+), (\d+)\)", source)
+    assert expected, "The version-aware test must pin the installed old Codex"
+    assert tuple(map(int, pinned.groups())) == tuple(map(int, expected.groups()))
+
+
+def test_managed_smart_uses_a_cached_side_by_side_old_codex():
+    job = _integration_jobs()["managed"]
+    assert "Cache Codex 0.156.0" in job
+    assert "codex-old-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-0.156.0" in job
+    assert "@openai/codex@0.156.0" in job
+    assert "UG_INTEGRATION_OLD_CODEX_BIN_DIR" in job
+    assert "env.UG_MODEL_LEDGER == 'smart'" in job
+
+
+def test_managed_smart_overlap_keeps_model_guard_and_required_rollup():
+    jobs = _integration_jobs()
+    assert not re.search(r"(?m)^    needs:", jobs["managed-smart"])
+    assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-macos"])
+    assert "if: ${{ !cancelled() && " in jobs["managed-smart"]
+    assert "if: ${{ !cancelled() && " in jobs["codex-desktop-macos"]
+    assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-windows"])
+    assert "max-parallel: 1" not in jobs["managed"]
+    assert "managed-smart" in re.search(r"(?m)^    needs: (.*)$", jobs["cujs"]).group(1)
+    assert "UG_MODEL_LEDGER: smart" in jobs["managed-smart"]
+    assert "steps: *managed-steps" in jobs["managed-smart"]
+    assert "name: Managed config · Codex · Smart routing" in jobs["managed-smart"]
+    assert (
+        "name: Managed config · ${{ matrix.agent == 'claude' && 'Claude' || 'Codex' }}"
+        in jobs["managed"]
+    )
+    for lane in ("codex-desktop-macos", "codex-desktop-windows"):
+        assert "UG_MODEL_LEDGER: desktop" in jobs[lane]
+        assert "--lane desktop" in jobs[lane]
+    assert '--lane "$UG_MODEL_LEDGER"' in jobs["managed"]
 
 
 def test_managed_integration_ci_is_blocking():
-    workflow = Path(__file__).parent.parent / ".github/workflows/integration.yml"
-    managed, gate = workflow.read_text().split("\n  managed:\n", 1)[1].split("\n  cujs:\n", 1)
-    assert "continue-on-error:" not in managed
+    jobs = _integration_jobs()
+    managed, smart, gate = jobs["managed"], jobs["managed-smart"], jobs["cujs"]
+    assert "continue-on-error:" not in managed and "continue-on-error:" not in smart
     needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", gate)
     assert needs is not None
-    assert "managed" in {job.strip() for job in needs.group(1).split(",")}
+    assert {"managed", "managed-smart"} <= {job.strip() for job in needs.group(1).split(",")}
     assert (
         "if: ${{ always() && (github.event_name != 'pull_request' || "
         "github.event.pull_request.head.repo.full_name == github.repository) }}"
     ) in gate
     baseline = _collect_integration_cases(_ci_marker_expression(managed, "codex"))
-    routing = _collect_integration_cases(
-        _ci_marker_expression(managed, "codex", smart_routing=True)
-    )
+    routing = _collect_integration_cases(_ci_marker_expression(smart, "codex"))
     assert not baseline & routing
     assert baseline | routing == _collect_integration_cases(
-        "(managed_fixture or workspace_switch) and codex and not soft_fail"
+        "(managed_fixture or workspace_switch) and codex and not advisory"
     )
     equals_model_case = (
         "test_ug_codex_v2_routing.py::"
@@ -115,7 +782,8 @@ def test_managed_integration_ci_is_blocking():
         "test_ug_smart_routing_hooks.py::"
         "test_smart_router_managed_default_matches_codex_version_at_launch"
     )
-    assert version_aware in baseline
+    assert version_aware not in baseline
+    assert version_aware in routing
     assert version_aware in _collect_integration_cases(
         "harness_latest and codex and managed_fixture"
     )
@@ -125,13 +793,75 @@ def test_managed_integration_ci_is_blocking():
     ) in routing
 
 
+def test_managed_smart_runs_both_of_its_balanced_shards_at_once():
+    jobs = _integration_jobs()
+    job = jobs["managed-smart"]
+    # Both shards run concurrently, which requires managed-workspace GPT-6 Sol/Luna
+    # ITPM of at least 1M: the lane's replayed Sol peak is 383k tokens per 60 s
+    # on one runner, so two shards need about 766k.
+    assert "max-parallel:" not in job
+    assert "fail-fast: false" in job
+    assert "concurrency:" not in job
+    assert not re.search(r"(?m)^    needs:", job)
+    assert "continue-on-error:" not in job
+    assert "steps: *managed-steps" in job
+    # Each shard still builds and validates its own model ledger against the
+    # desktop lane's models, so the lanes' model sets stay disjoint.
+    assert "UG_MODEL_LEDGER: smart" in job
+    assert "LIVE_SHARD_LANE: managed-smart" in job
+    for gate in ("cujs", "live-shard-times"):
+        needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs[gate]).group(1)
+        assert "managed-smart" in {name.strip() for name in needs.split(",")}
+
+
 WORKFLOW = Path(__file__).parent.parent / ".github/workflows/integration.yml"
-# The quarantined Claude Smart Router toggle journey, split into one test per toggle state.
+ADVISORY_WORKFLOW = Path(__file__).parent.parent / ".github/workflows/integration-advisory.yml"
+LIVE_STEPS = Path(__file__).parent.parent / ".github/actions/live-steps/action.yml"
+# The text every live lane uses to run the shared steps, loaded from the workflow revision.
+LIVE_STEPS_USE = "- uses: ./.ug-ci-trusted/.github/actions/live-steps"
+# The Claude Smart Router toggle journeys that keep the advisory marker: their
+# first-attempt pass rates sit below the required lanes' standard.
 CLAUDE_TOGGLE_TESTS = (
     "test_smart_router_routes_claude_subagent_at_launch",
     "test_smart_router_skill_turns_claude_subagent_routing_off",
     "test_smart_router_skill_turns_claude_subagent_routing_back_on",
 )
+
+
+def _jobs(path):
+    """Every job id and body of one workflow file."""
+    source = (Path(__file__).parent.parent / ".github/workflows" / path).read_text()
+    body = source.split("\njobs:\n", 1)[1]
+    return dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", body))
+
+
+def _integration_jobs():
+    return _jobs("integration.yml")
+
+
+def _advisory_jobs():
+    return _jobs("integration-advisory.yml")
+
+
+def _job_key(job, key):
+    """A job-level field like `needs` or `if`, or None when the job omits it."""
+    match = re.search(rf"(?m)^    {key}: (.+)$", job)
+    return match.group(1) if match else None
+
+
+def _cujs_needs():
+    """The lane ids the "All integration tests" aggregator waits on."""
+    needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", _integration_jobs()["cujs"])
+    assert needs is not None
+    return {name.strip() for name in needs.group(1).split(",")}
+
+
+def _job_text(name):
+    """Return the job definition from whichever integration workflow holds it."""
+    for jobs in (_integration_jobs(), _advisory_jobs()):
+        if name in jobs:
+            return jobs[name]
+    raise AssertionError(f"no integration job named {name}")
 
 
 def _workflow_job(name, next_name):
@@ -142,7 +872,7 @@ def _workflow_job(name, next_name):
 def _ci_marker_expression(job, agent, *, smart_routing=False):
     marker = re.search(r"(?m)^      TEST_MARKER: (.+)$", job) or re.search(r'-- -m "([^"]+)"', job)
     assert marker is not None
-    return (
+    expression = (
         marker.group(1)
         .replace("${{ matrix.agent }}", agent)
         .replace("$AGENT", agent)
@@ -151,6 +881,9 @@ def _ci_marker_expression(job, agent, *, smart_routing=False):
             "codex_smart_routing" if smart_routing else "not codex_smart_routing",
         )
     )
+    # Derive the effective marker from the runner's own rule, so the collection
+    # cannot drift from the runtime composition.
+    return select_marker(expression)
 
 
 def test_codex_desktop_macos_ci_is_blocking_and_installs_a_pinned_app():
@@ -212,37 +945,56 @@ def test_latest_harness_runs_the_newest_signed_chatgpt_app():
     }
 
 
-def test_soft_fail_ci_is_non_blocking_on_both_platforms():
-    jobs = _integration_jobs()
-    job = jobs["soft-fail"]
-    assert "continue-on-error: true" in job
-    assert "os: [ubuntu-22.04, windows-latest]" in job
-    assert "runs-on: ${{ matrix.os }}" in job
-    assert "needs: [workspace, full, managed]" in job
-    assert "!cancelled() && needs.workspace.result == 'success'" in job
-    assert "fail-fast: false" in job
-    assert "max-parallel: 1" in job
-    assert "agent: [claude]" in job
-    assert "AGENT: ${{ matrix.agent }}" in job
-    assert "ARTIFACT_NAME: integration-soft-fail-${{ matrix.agent }}-${{ matrix.os }}" in job
-    assert "steps: *live-steps" in job
-    needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
-    assert needs is not None
-    assert "soft-fail" not in {name.strip() for name in needs.group(1).split(",")}
-    for name in ("smoke", "full", "managed"):
-        assert "continue-on-error:" not in jobs[name]
-        assert "and not soft_fail" in jobs[name]
-
-
-def test_soft_fail_marks_only_the_affected_claude_journey():
+def test_advisory_cases_stay_in_the_scheduled_advisory_workflow():
+    # The Claude Smart Router toggle journeys still fail too often to gate merges,
+    # so they keep the advisory marker: the required workflow deselects the
+    # marker in one place, and only the six-hourly advisory workflow selects it.
     marked = []
     for path in (Path(__file__).parent / "integration").glob("test_*.py"):
         for node in ast.parse(path.read_text()).body:
-            if isinstance(node, ast.FunctionDef) and "soft_fail" in _markers(node.decorator_list):
+            if isinstance(node, ast.FunctionDef) and "advisory" in _markers(node.decorator_list):
                 marked.append((path.name, node.name))
     assert marked == [("test_ug_smart_routing_hooks.py", name) for name in CLAUDE_TOGGLE_TESTS]
+    ini = (Path(__file__).parent / "integration/pytest.ini").read_text()
+    assert "advisory" in ini
+    # One central exclusion with no flag to set: the runner composes
+    # "and not advisory" into every -m expression that does not name the marker
+    # (tests/test_integration_runner.py proves the composition); no required
+    # selector names it (test_no_pr_triggered_workflow_selects_the_flaky_tail
+    # scans every PR-reachable workflow for exactly that).
+    # Every lane that selects cases with -m goes through the runner, so none can
+    # bypass the exclusion; the only direct pytest invocation runs CUJ files by
+    # path, which never carry the marker.
+    for name, job in _integration_jobs().items():
+        if "-- -m" not in job:
+            continue
+        assert "run_integration.py" in job or LIVE_STEPS_USE in job, name
+    lane = _advisory_jobs()["claude-smart-router-toggles"]
+    assert "TEST_MARKER: live and claude and advisory" in lane
+    assert "os: [ubuntu-22.04, windows-latest]" in lane
+    assert "needs: workspace" in lane
+    # The lane selects exactly the quarantined cases; nothing else selects them.
+    assert _collect_integration_cases(_ci_marker_expression(lane, "claude")) == {
+        f"test_ug_smart_routing_hooks.py::{toggle}[{variant}]"
+        for toggle in CLAUDE_TOGGLE_TESTS
+        for variant in ("subagent_orch_v0", "managed-default")
+    }
+
+    # The required lanes stay blocking.
+    diagnostic_steps = {
+        "Record staging model usage",
+        "Inspect staging provider rate limits",
+        "Record staging Desktop model usage",
+    }
+    jobs = _integration_jobs()
+    for name in ("smoke", "full", "managed"):
+        assert not re.search(r"(?m)^    continue-on-error:", jobs[name])
+        for step in re.split(r"(?m)^      - ", jobs[name])[1:]:
+            if "continue-on-error:" in step:
+                assert step.splitlines()[0].removeprefix("name: ") in diagnostic_steps
 
 
+@functools.cache
 def _collect_integration_cases(expression):
     result = subprocess.run(
         [
@@ -264,7 +1016,7 @@ def _collect_integration_cases(expression):
     assert result.returncode == 0, result.stdout + result.stderr
     cases = {line for line in result.stdout.splitlines() if line.startswith("test_")}
     assert cases, result.stdout
-    return cases
+    return frozenset(cases)
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -283,7 +1035,7 @@ def test_live_ci_lanes_together_cover_every_blocking_live_case(agent):
             _ci_marker_expression(jobs["full"], agent, smart_routing=True)
         )
         managed_routing = _collect_integration_cases(
-            _ci_marker_expression(jobs["managed"], agent, smart_routing=True)
+            _ci_marker_expression(jobs["managed-smart"], agent)
         )
         assert not (smoke | full) & routing
         equals_model_case = (
@@ -298,19 +1050,19 @@ def test_live_ci_lanes_together_cover_every_blocking_live_case(agent):
                 f"[{model_option}]" in routing
             )
         assert any("::test_smart_routing_codex_route_subagent_hook[" in case for case in full)
-        for name in ("full", "managed"):
-            assert "smart_routing: [false]" in jobs[name]
-            assert (
-                "CODEX_VERSION: ${{ matrix.smart_routing && '0.171.0' || "
-                "inputs.codex_version || '0.156.0' }}"
-            ) in jobs[name]
-            assert "matrix.smart_routing && '-smart-routing' || ''" in jobs[name]
+        assert (
+            "CODEX_VERSION: ${{ matrix.smart_routing && '0.171.0' || "
+            "inputs.codex_version || '0.156.0' }}"
+        ) in jobs["full"]
+        assert "matrix.smart_routing && '-smart-routing' || ''" in jobs["full"]
+        assert "CODEX_VERSION: '0.171.0'" in jobs["managed-smart"]
+        assert "CODEX_VERSION: ${{ inputs.codex_version || '0.156.0' }}" in jobs["managed"]
         for platform in ("ubuntu-22.04", "windows-latest"):
             assert (
                 f"- os: {platform}\n            agent: codex\n            smart_routing: true"
                 in jobs["full"]
             )
-        assert "- agent: codex\n            smart_routing: true" in jobs["managed"]
+        assert "AGENT: codex" in jobs["managed-smart"]
         full |= routing
         relay = _collect_integration_cases(_ci_marker_expression(jobs["codex-relay"], agent))
         assert relay == {
@@ -320,16 +1072,21 @@ def test_live_ci_lanes_together_cover_every_blocking_live_case(agent):
         full |= relay
     # Full skips smoke cases only because smoke runs them on the same OS matrix.
     assert "os: [ubuntu-22.04, windows-latest]" in jobs["smoke"]
-    assert "os: [ubuntu-22.04, windows-latest]" in jobs["full"]
+    for platform in ("ubuntu-22.04", "windows-latest"):
+        for lane_agent in ("claude", "codex"):
+            assert f"- os: {platform}\n            agent: {lane_agent}" in jobs["full"]
     assert not smoke & full
     selected = smoke | full
     if agent == "claude":
+        relay = _collect_integration_cases("claude_relay")
+        assert relay <= full
+        assert not relay & _collect_integration_cases(_ci_marker_expression(jobs["managed"], agent))
         staging = _collect_integration_cases(
             f"({_ci_marker_expression(jobs['anthropic-mps'], agent)}) and live"
         )
         assert not selected & staging
         selected |= staging
-    assert selected == _collect_integration_cases(f"live and {agent} and not soft_fail")
+    assert selected == _collect_integration_cases(f"live and {agent} and not advisory")
 
 
 def test_codex_relay_ci_uses_allowlisted_runner_and_blocks_gate():
@@ -341,7 +1098,7 @@ def test_codex_relay_ci_uses_allowlisted_runner_and_blocks_gate():
     assert "CODEX_ACCESS_TOKEN" not in jobs["full"]
     assert "PACKAGE_INDEX: https://pypi-proxy.cloud.databricks.com/simple" in relay
     assert "NPM_REGISTRY: https://npm-proxy.cloud.databricks.com" in relay
-    assert "steps: *live-steps" in relay
+    assert LIVE_STEPS_USE in relay and "- *budget-check" in relay
     assert "continue-on-error:" not in relay
     needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
     assert needs is not None
@@ -372,45 +1129,95 @@ def test_copilot_seat_ci_is_its_own_non_blocking_lane(monkeypatch):
 def test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage(monkeypatch):
     monkeypatch.setenv("UG_INTEGRATION_AGENTS", "claude,codex,copilot")
     jobs = _integration_jobs()
+    # The Claude legs and the Copilot legs are separate jobs, so neither
+    # instantiates the other agent's skipped twins.
     job = jobs["anthropic-mps"]
-    assert not re.search(r"(?m)^    needs:", job)
-    assert "UCODE_TEST_WORKSPACE: https://dbc-1bb9e8f5-bf3a.staging.cloud.databricks.com" in job
-    assert "DATABRICKS_CLIENT_ID: 39206fba-a07b-4954-b8f9-4a1c9c069bba" in job
-    assert "DATABRICKS_CLIENT_SECRET: ${{ secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET }}" in job
-    assert "DATABRICKS_BEARER:" not in job
-    assert "os: [ubuntu-22.04, windows-latest]" in job
-    assert "agent: [claude, copilot]" in job
-    assert "fail-fast: false" in job
-    assert "group: databricks-protected-runner-group" in job
-    assert (
-        "labels: ${{ matrix.os == 'windows-latest' && 'windows-server-latest' "
-        "|| 'linux-ubuntu-latest' }}"
-    ) in job
-    assert "PACKAGE_INDEX: https://pypi-proxy.cloud.databricks.com/simple" in job
-    assert "NPM_REGISTRY: https://npm-proxy.cloud.databricks.com" in job
-    assert "steps: *live-steps" in job
-    assert "continue-on-error: ${{ matrix.agent == 'copilot' }}" in job
-    assert (
-        "timeout-minutes: ${{ matrix.agent == 'copilot' && 30 || "
-        "matrix.os == 'windows-latest' && 85 || 40 }}"
-    ) in job
-    assert "AGENT: ${{ matrix.agent }}" in job
-    assert "ARTIFACT_NAME: integration-anthropic-mps-${{ matrix.agent }}-${{ matrix.os }}" in job
+    copilot = jobs["anthropic-mps-copilot"]
+    for lane in (job, copilot):
+        assert not re.search(r"(?m)^    needs:", lane)
+        assert (
+            "UCODE_TEST_WORKSPACE: https://dbc-1bb9e8f5-bf3a.staging.cloud.databricks.com" in lane
+        )
+        assert "DATABRICKS_CLIENT_ID: 39206fba-a07b-4954-b8f9-4a1c9c069bba" in lane
+        assert "DATABRICKS_CLIENT_SECRET: ${{ secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET }}" in lane
+        assert "DATABRICKS_BEARER:" not in lane
+        assert "fail-fast: false" in lane
+        assert "group: databricks-protected-runner-group" in lane
+        assert (
+            "labels: ${{ matrix.os == 'windows-latest' && 'windows-server-latest' "
+            "|| 'linux-ubuntu-latest' }}"
+        ) in lane
+        assert "PACKAGE_INDEX: https://pypi-proxy.cloud.databricks.com/simple" in lane
+        assert "NPM_REGISTRY: https://npm-proxy.cloud.databricks.com" in lane
+        assert LIVE_STEPS_USE in lane and "- *budget-check" in lane
+        assert not re.search(r"(?m)^    continue-on-error:", lane)
+    # Claude shards balance across three Windows runners; Copilot runs one leg per OS.
+    assert "timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 40 }}" in job
+    assert 'shard: "1/3"' in job and 'shard: "3/3"' in job
+    assert "Install Claude Desktop" not in job
+    assert "timeout-minutes: 30" in copilot
+    assert "os: [ubuntu-22.04, windows-latest]" in copilot
+    assert "TEST_MARKER: anthropic_mps and copilot" in copilot
     selected = set()
-    for agent in ("claude", "copilot"):
-        cases = _collect_integration_cases(_ci_marker_expression(job, agent))
+    for lane, agent in ((job, "claude"), (copilot, "copilot")):
+        cases = _collect_integration_cases(_ci_marker_expression(lane, agent))
         assert not selected & cases
         selected |= cases
-    assert selected == _collect_integration_cases("anthropic_mps")
-    assert '--npm-registry "$NPM_REGISTRY"' in jobs["smoke"]
-    for job_name, agent in (("full", "claude"), ("managed", "claude"), ("copilot", "copilot")):
+    assert selected == _collect_integration_cases("anthropic_mps and not advisory")
+    assert LIVE_STEPS_USE in jobs["smoke"]
+    assert '--npm-registry "$NPM_REGISTRY"' in LIVE_STEPS.read_text()
+    for job_name, agent in (
+        ("full", "claude"),
+        ("managed", "claude"),
+        ("copilot", "copilot"),
+    ):
         assert not selected & _collect_integration_cases(
-            _ci_marker_expression(jobs[job_name], agent)
+            _ci_marker_expression(_job_text(job_name), agent)
         )
-    needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
-    assert needs is not None
-    required = {name.strip() for name in needs.group(1).split(",")}
-    assert "anthropic-mps" in required
+    assert {"anthropic-mps", "anthropic-mps-copilot"} <= _cujs_needs()
+
+
+def test_staging_usage_and_provider_quota_are_collected_without_inference():
+    jobs = _integration_jobs()
+    staging = jobs["anthropic-mps"]
+    assert "UG_MODEL_LEDGER: staging" in staging
+    assert LIVE_STEPS_USE in staging
+    assert "UG_MODEL_LEDGER:" not in _integration_jobs()["anthropic-mps-copilot"]
+    steps = LIVE_STEPS.read_text()
+    assert "name: Record staging model usage" in steps
+    assert "--lane staging" in steps
+    desktop = jobs["cowork-inference-staging"]
+    assert "name: Inspect staging provider rate limits" in desktop
+    assert "scripts/managed_quota_diagnostics.py --provider-only" in desktop
+    assert "name: Record staging Desktop model usage" in desktop
+    assert "--lane staging-desktop" in desktop
+    assert "configuration.json" in desktop
+    assert desktop.index("name: Record staging Desktop model usage") < desktop.index(
+        "name: Upload Cowork evidence"
+    )
+
+
+def test_staging_windows_node_toolcache_is_restored_before_setup():
+    jobs = _integration_jobs()
+    staging = jobs["anthropic-mps"]
+    assert (
+        "UG_CACHE_PINNED_NODE: ${{ inputs.ref == '' && matrix.os == 'windows-latest' }}" in staging
+    )
+    assert "UG_CACHE_PINNED_NODE:" not in _integration_jobs()["anthropic-mps-copilot"]
+    assert LIVE_STEPS_USE in staging
+    live_steps = LIVE_STEPS.read_text()
+    restore = live_steps.index("name: Restore pinned Node toolcache")
+    setup = live_steps.index("node: 'true'", restore)
+    save = live_steps.index("name: Save pinned Node toolcache", setup)
+    assert restore < setup < save
+    segment = live_steps[restore:save]
+    assert "node-version: 22.19.0" in segment
+    assert "actions/cache/restore@" in segment
+    assert "if: ${{ env.UG_CACHE_PINNED_NODE == 'true' }}" in segment
+    assert live_steps.count("path: ${{ runner.tool_cache }}/node/22.19.0") == 2
+    assert live_steps.count("key: node-toolcache-${{ runner.os }}-${{ runner.arch }}-22.19.0") == 2
+    assert "actions/cache/save@" in live_steps[save:]
+    assert "steps.node-toolcache.outputs.cache-hit != 'true'" in live_steps[save:]
 
 
 def test_anthropic_mps_fixtures_use_the_same_service():
@@ -431,7 +1238,38 @@ def test_smoke_and_full_journeys_run_every_agent_and_os_in_parallel():
     jobs = _integration_jobs()
     assert "concurrency:" not in jobs["smoke"]
     assert "concurrency:" not in jobs["full"]
-    assert "max-parallel: 4" in jobs["full"]
+    assert "max-parallel:" not in jobs["full"]
+    assert "needs: workspace" in jobs["full"]
+    assert "not smoke" in _ci_marker_expression(jobs["full"], "claude")
+    assert "not smoke" in _ci_marker_expression(jobs["full"], "codex")
+    assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in jobs["full"]
+    assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in jobs["full"]
+    assert "E2E_ADMIN_SP_CLIENT_ID" not in jobs["full"]
+
+
+def test_full_codex_windows_runs_all_its_balanced_shards_at_once():
+    jobs = _integration_jobs()
+    job = jobs["full-codex-windows"]
+    # All three shards run concurrently, which needs managed-workspace GPT-6 Sol/Luna
+    # ITPM >= 1M (replayed 3-shard Luna peak: 492,113 tokens per 60 s).
+    assert "max-parallel: 3" in job
+    assert "fail-fast: false" in job
+    assert "concurrency:" not in job
+    assert "needs: workspace" in job
+    assert "continue-on-error:" not in job
+    assert LIVE_STEPS_USE in job
+    assert _ci_marker_expression(job, "codex") == _ci_marker_expression(jobs["full"], "codex")
+    full_legs = jobs["full"].split("          - os: ")[1:]
+    windows_codex = [
+        leg for leg in full_legs if leg.startswith("windows-latest\n            agent: codex\n")
+    ]
+    assert len(windows_codex) == 1
+    assert windows_codex[0].startswith(
+        "windows-latest\n            agent: codex\n            smart_routing: true\n"
+    )
+    for gate in ("cujs", "live-shard-times"):
+        needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs[gate]).group(1)
+        assert "full-codex-windows" in {name.strip() for name in needs.split(",")}
 
 
 def test_full_claude_lane_includes_both_desktop_journeys():
@@ -441,7 +1279,8 @@ def test_full_claude_lane_includes_both_desktop_journeys():
         "test_ug_configure_claude_desktop.py::test_ug_configure_claude_desktop_profile_lifecycle",
         "test_ug_configure_claude_desktop.py::test_ug_configure_claude_desktop_subscription_relay",
     } <= cases
-    assert "os: [ubuntu-22.04, windows-latest]" in full
+    for platform in ("ubuntu-22.04", "windows-latest"):
+        assert f"- os: {platform}\n            agent: claude" in full
     assert "CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}" in full
 
 
@@ -455,39 +1294,27 @@ def test_full_claude_lane_includes_both_desktop_journeys():
         ("full", "codex", True, "test_smart_router_skill_turns_codex_subagent_routing_back_on"),
         ("managed", "claude", False, "test_ug_configure_managed_claude"),
         ("managed", "codex", False, "test_ug_configure_managed_codex"),
-        ("managed", "codex", True, "test_smart_router_skill_turns_codex_subagent_routing_back_on"),
-        ("soft-fail", "claude", False, None),
+        (
+            "managed-smart",
+            "codex",
+            True,
+            "test_smart_router_skill_turns_codex_subagent_routing_back_on",
+        ),
     ],
 )
-def test_soft_fail_ci_selectors_preserve_coverage(job_name, agent, smart_routing, retained_test):
-    job = _integration_jobs()[job_name]
+def test_required_lane_selectors_preserve_coverage(job_name, agent, smart_routing, retained_test):
+    job = _job_text(job_name)
+    # Required lanes get the runner's central advisory exclusion.
     cases = _collect_integration_cases(
         _ci_marker_expression(job, agent, smart_routing=smart_routing)
     )
-    if retained_test is not None:
-        assert any(f"::{retained_test}" in case for case in cases), cases
-        assert not any(f"::{toggle}[" in case for case in cases for toggle in CLAUDE_TOGGLE_TESTS)
-        return
-    assert cases == {
-        f"test_ug_smart_routing_hooks.py::{toggle}[{variant}]"
-        for toggle in CLAUDE_TOGGLE_TESTS
-        for variant in (
-            "routing-only",
-            "orchestration",
-            "managed-default",
-            "subagent_only_v0",
-            "subagent_only_v1",
-            "subagent_orch_v0",
-        )
-    } | {
-        "test_ug_smart_routing_hooks.py::test_smart_router_routes_claude_subagent_at_launch"
-        "[subagent_only_v0-glm]"
-    }
+    assert any(f"::{retained_test}" in case for case in cases), cases
+    assert not any(f"::{toggle}[" in case for case in cases for toggle in CLAUDE_TOGGLE_TESTS)
 
 
 def _discover_cujs(root, output):
     plan = _workflow_job("dedicated-cuj-plan", "dedicated-cuj")
-    script = textwrap.dedent(plan.split("        run: |\n", 1)[1])
+    script = textwrap.dedent(plan.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
     result = subprocess.run(
         ["bash", "-c", script],
         cwd=root,
@@ -530,8 +1357,10 @@ def test_latest_harness_is_scheduled_and_opt_in():
     for package in ("@anthropic-ai/claude-code", "@openai/codex"):
         assert f"npm view {package}@latest version" in workflow
     assert "-m harness_latest" in workflow
-    assert "harness_latest and managed_fixture" in workflow
     assert "harness_latest and not managed_fixture" in workflow
+    # The managed suite names `advisory` so the quarantined Smart Router toggles
+    # stay in the latest-agent run.
+    assert "harness_latest and (managed_fixture or advisory)" in workflow
     assert '-m "$TEST_MARKER"' in workflow
     assert "-k " not in workflow
     assert "continue-on-error:" not in workflow
@@ -657,15 +1486,28 @@ def test_every_cuj_file_is_discovered_with_a_unique_check_name(tmp_path):
     entries, stderr = _discover_cujs(root, tmp_path / "github-output")
 
     assert entries is not None, stderr
-    assert [entry["test"] for entry in entries] == sorted(
-        path.name for path in (root / "tests/e2e_cuj").glob("test_*.py")
+    files = sorted(path.name for path in (root / "tests/e2e_cuj").glob("test_*.py"))
+    assert sorted({entry["test"] for entry in entries}) == files
+    assert len({entry["name"] for entry in entries}) == len(files), (
+        f"Duplicate CUJ_NAME values: {[entry['name'] for entry in entries]}"
     )
-    names = [entry["name"] for entry in entries]
-    assert len(set(names)) == len(names), f"Duplicate CUJ_NAME values: {names}"
     for entry in entries:
         number = re.fullmatch(r"test_cuj(\d+)_[a-z0-9_]+\.py", entry["test"])
         assert number, f"Name CUJ files test_cuj<N>_<topic>.py: {entry['test']}"
         assert entry["name"].startswith(f"CUJ {number.group(1)} · "), entry
+    # A file recorded with several shards expands to that many matrix entries, 1/N through N/N.
+    recorded = json.loads((root / "tests/live_test_times.json").read_text())
+    for path in files:
+        shards = recorded.get(f"cuj-{path}", {}).get("Linux", {}).get("shards", 1)
+        legs = [entry for entry in entries if entry["test"] == path]
+        assert len(legs) == shards
+        for entry in legs:
+            if shards > 1:
+                index, _, total = entry["shard"].partition("/")
+                assert (int(index), int(total)) == (legs.index(entry) + 1, shards)
+                assert entry["shard_index"] == legs.index(entry) + 1
+            else:
+                assert "shard" not in entry and "shard_index" not in entry
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="dedicated-cuj-plan runs on Linux")
@@ -686,35 +1528,36 @@ FORK_GUARD = (
     "github.event.pull_request.head.repo.full_name == github.repository"
 )
 # Fork PRs get no secrets or OIDC token, so jobs that need either must skip them.
+# A job whose whole condition requires a manual dispatch never runs on a PR.
+DISPATCH_ONLY = "github.event_name == 'workflow_dispatch' &&"
 SKIPPED_ON_FORK_PRS = {
     "anthropic-mps",
+    "anthropic-mps-copilot",
     "codex-relay",
     "cowork-inference-windows",
     "cowork-inference-macos",
+    "cowork-build-wheels",
+    "cowork-inference-staging",
     "workspace",
     "smoke",
     "headless-windows",
     "full",
-    "soft-fail",
+    "full-codex-windows",
     "opencode",
     "copilot",
     "copilot-seat",
     "antigravity",
     "vscode",
     "managed",
+    "managed-smart",
     "managed-opencode",
     "codex-desktop-macos",
     "codex-desktop-windows",
     "dedicated-cuj-plan",
     "dedicated-cuj",
+    "live-shard-times",
     "cujs",
 }
-
-
-def _integration_jobs():
-    workflow = (Path(__file__).parent.parent / ".github/workflows/integration.yml").read_text()
-    body = workflow.split("\njobs:\n", 1)[1]
-    return dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", body))
 
 
 def _skips_fork_prs(jobs, name):
@@ -722,10 +1565,13 @@ def _skips_fork_prs(jobs, name):
     condition = re.search(r"(?m)^    if: (.*)$", job)
     if condition and FORK_GUARD in condition.group(1):
         return True
+    if condition and DISPATCH_ONLY in condition.group(1) and "||" not in condition.group(1):
+        return True
     needs = re.search(r"(?m)^    needs: \[?([a-z0-9-, ]+)\]?$", job)
     for need in [need.strip() for need in needs.group(1).split(",")] if needs else []:
-        requires_success = (
-            condition is None or f"needs.{need}.result == 'success'" in condition.group(1)
+        expression = condition.group(1) if condition else ""
+        requires_success = f"needs.{need}.result == 'success'" in expression or not re.search(
+            r"\b(?:always|cancelled|failure|success)\(\)", expression
         )
         if requires_success and _skips_fork_prs(jobs, need):
             return True
@@ -733,14 +1579,18 @@ def _skips_fork_prs(jobs, name):
 
 
 def test_integration_jobs_that_run_on_fork_pull_requests_need_no_credentials():
+    # The integration suite must keep the fork guards: the workflow may not gain
+    # a job that runs fork PR code with credentials.
     jobs = _integration_jobs()
     skipped = {name for name in jobs if _skips_fork_prs(jobs, name)}
-
-    assert skipped == SKIPPED_ON_FORK_PRS
+    assert skipped <= SKIPPED_ON_FORK_PRS
     for name in set(jobs) - skipped:
-        assert "secrets." not in jobs[name] and "id-token: write" not in jobs[name], (
-            f"{name} runs on fork PRs, which get no secrets or OIDC token"
-        )
+        assert (
+            "secrets." not in jobs[name]
+            and "secrets: inherit" not in jobs[name]
+            and "id-token: write" not in jobs[name]
+        ), f"{name} runs on fork PRs, which get no secrets or OIDC token"
+    assert skipped == SKIPPED_ON_FORK_PRS
 
 
 MEMBER_ONLY = 'contains(fromJSON(\'["MEMBER", "OWNER"]\'), github.event.comment.author_association)'
@@ -781,8 +1631,11 @@ def test_fork_integration_runs_only_authorized_pr_heads():
     assert "group: fork-integration-${{ github.event.issue.number }}" in integration
     assert "uses: ./.github/workflows/integration.yml" in integration
     assert "ref: ${{ needs.authorize.outputs.sha }}" in integration
+    # The one integration call runs every lane, so its own result (cancelled or
+    # skipped included) is the whole reported status.
     assert "needs.authorize.result == 'success'" in report
     assert "needs: [authorize, security-gate, integration]" in report
+    assert "RESULT: ${{ needs.integration.result }}" in report
     assert "SCAN_RESULT: ${{ needs.security-gate.result }}" in report
     assert "repos/$GITHUB_REPOSITORY/statuses/$SHA" in report
     assert "concurrency:" not in workflow.split("\njobs:\n", 1)[0], (
@@ -872,8 +1725,240 @@ def test_no_workflow_uses_pull_request_target():
     assert [path.name for path in workflows if "pull_request_target" in path.read_text()] == []
 
 
-def test_security_scan_runs_before_every_job_that_runs_pr_code():
-    # A finding skips every test job, which fails the required test and e2e checks.
+def _requires_gate_success(header):
+    condition = re.search(r"(?m)^    if: (.*)$", header)
+    if not condition:
+        return False
+    expression = condition[1].strip().removeprefix("${{").removesuffix("}}").strip()
+    terms = []
+    depth = 0
+    quoted = False
+    start = 0
+    index = 0
+    while index < len(expression):
+        char = expression[index]
+        if char == "'":
+            quoted = not quoted
+        elif not quoted:
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth < 0:
+                    return False
+            elif depth == 0 and expression[index : index + 2] in ("&&", "||"):
+                if expression[index : index + 2] == "||":
+                    return False
+                terms.append(expression[start:index].strip())
+                index += 1
+                start = index + 1
+        index += 1
+    terms.append(expression[start:].strip())
+    return not quoted and depth == 0 and "needs.security-gate.result == 'success'" in terms
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        (
+            "github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.security-gate.result == 'success' && !cancelled()",
+            True,
+        ),
+        ("needs.security-gate.result == 'success' || true", False),
+        ("always() || needs.security-gate.result == 'success'", False),
+        ("success() || needs.security-gate.result == 'success'", False),
+        ("needs.security-gate.result == 'success' && success() || true", False),
+        ("(needs.security-gate.result == 'success' || true) && success()", False),
+        ("(needs.security-gate.result == 'success' && success()) || true", False),
+    ],
+)
+def test_gate_success_condition_requires_a_top_level_guard(expression, expected):
+    assert _requires_gate_success(f"    if: ${{{{ {expression} }}}}\n") is expected
+
+
+def test_pr_jobs_with_credentials_require_a_successful_security_gate():
+    workflows = Path(__file__).parent.parent / ".github/workflows"
+    credential = re.compile(
+        r"secrets\s*[.\[]|(?m:^\s*secrets:)|(?m:^\s*environment:)|"
+        r"(?m:^\s*id-token:\s*write\b)|"
+        r"\b(?:DATABRICKS_CLIENT_ID|DATABRICKS_CLIENT_SECRET|DATABRICKS_BEARER|"
+        r"[A-Z0-9_]*SP_CLIENT_(?:ID|SECRET))\b"
+    )
+    # The secret-bearing integration workflow runs PR code only through these two callers.
+    callers = {
+        path.name
+        for path in workflows.glob("*.yml")
+        if "uses: ./.github/workflows/integration.yml" in path.read_text()
+    }
+    assert callers == {"ci.yml", "fork-integration.yml"}
+    for workflow in callers:
+        text = _workflow(workflow)
+        header, body = text.split("\njobs:\n", 1)
+        assert not credential.search(header), f"{workflow}: workflow-wide credentials"
+        jobs = dict(
+            re.findall(r"(?ms)^  ([A-Za-z0-9_-]+):\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", body)
+        )
+        for name, job in jobs.items():
+            if name == "security-gate":
+                assert not credential.search(job), (workflow, name)
+                continue
+            has_pr_token = workflow == "ci.yml" and "github.token" in job
+            has_pr_write = workflow == "ci.yml" and re.search(
+                r"(?m)^\s+[a-z][a-z-]*:\s*write\b", job
+            )
+            if (
+                not credential.search(job)
+                and not has_pr_token
+                and not has_pr_write
+                and "uses: ./.github/workflows/" not in job
+            ):
+                continue
+            needs = re.search(r"(?m)^    needs: \[?([a-z0-9-, ]+)\]?$", job)
+            assert needs and "security-gate" in needs[1].split(", "), (workflow, name)
+            # GitHub's implicit success() is overridden by these status functions.
+            job_header = job.split("\n    steps:", 1)[0]
+            if (
+                re.search(r"\b(?:always|failure|cancelled|success)\s*\(", job_header)
+                or "needs.security-gate.result" in job_header
+            ):
+                assert _requires_gate_success(job_header), (workflow, name)
+
+    ci = _workflow("ci.yml").split("\njobs:\n", 1)[1]
+    jobs = dict(re.findall(r"(?ms)^  ([A-Za-z0-9_-]+):\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", ci))
+    for name, job in jobs.items():
+        if name == "security-gate":
+            continue
+        needs = re.search(r"(?m)^    needs: \[?([a-z0-9-, ]+)\]?$", job)
+        assert needs and "security-gate" in needs[1].split(", "), name
+    for name in ("unit-test-times", "e2e"):
+        assert _requires_gate_success(jobs[name]), name
+    for name in (
+        "checks",
+        "unit-linux",
+        "unit-windows",
+        "windows-provisioning",
+        "vscode-extension",
+    ):
+        job = re.sub(
+            r"(?m)^[ \t]*(?:DATABRICKS_CLIENT_ID|DATABRICKS_CLIENT_SECRET|DATABRICKS_BEARER|"
+            r"[A-Z0-9_]*SP_CLIENT_(?:ID|SECRET)): ''$",
+            "",
+            jobs[name],
+        )
+        assert not credential.search(job), name
+
+
+def test_credential_contract_rejects_replacing_an_empty_budget_secret(monkeypatch):
+    workflow = _workflow
+
+    def injected(name):
+        text = workflow(name)
+        if name == "ci.yml":
+            text = text.replace(
+                "DATABRICKS_BEARER: ''", "DATABRICKS_BEARER: ${{ secrets.TOKEN }}", 1
+            )
+        return text
+
+    monkeypatch.setitem(
+        test_pr_jobs_with_credentials_require_a_successful_security_gate.__globals__,
+        "_workflow",
+        injected,
+    )
+    with pytest.raises(AssertionError, match="checks"):
+        test_pr_jobs_with_credentials_require_a_successful_security_gate()
+
+
+@pytest.mark.parametrize(
+    "prerequisites",
+    [
+        "",
+        "    needs: security-gate\n    if: ${{ success() || true }}\n",
+        "    needs: security-gate\n    if: ${{ needs.security-gate.result == 'success' || true }}\n",
+        "    needs: security-gate\n    if: ${{ always() || needs.security-gate.result == 'success' }}\n",
+        "    needs: security-gate\n    if: ${{ needs.security-gate.result == 'success' && success() || true }}\n",
+        "    needs: security-gate\n    if: ${{ (needs.security-gate.result == 'success' || true) && success() }}\n",
+    ],
+)
+def test_credential_contract_rejects_a_new_ungated_job(monkeypatch, prerequisites):
+    workflow = _workflow
+    ci = workflow("ci.yml") + (
+        "\n  accidental-secret:\n    runs-on: ubuntu-latest\n"
+        + prerequisites
+        + "    env:\n      TOKEN: ${{ secrets.CI_TOKEN }}\n"
+    )
+    monkeypatch.setitem(
+        globals(), "_workflow", lambda name: ci if name == "ci.yml" else workflow(name)
+    )
+    with pytest.raises(AssertionError, match="accidental-secret"):
+        test_pr_jobs_with_credentials_require_a_successful_security_gate()
+
+
+@pytest.mark.parametrize(
+    ("job_name", "credential"),
+    [
+        ("deploy_prod", "    env:\n      TOKEN: ${{ secrets.CI_TOKEN }}\n"),
+        ("Deploy", "    permissions:\n      id-token: write\n"),
+        ("oidc-bypass", "    permissions:\n      id-token: write\n"),
+        ("github-token-bypass", "    env:\n      GH_TOKEN: ${{ github.token }}\n"),
+        ("write-permission-bypass", "    permissions:\n      contents: write\n"),
+    ],
+)
+def test_credential_contract_rejects_write_or_token_bypasses(monkeypatch, job_name, credential):
+    workflow = _workflow
+    ci = workflow("ci.yml") + (
+        f"\n  {job_name}:\n    runs-on: ubuntu-latest\n"
+        "    needs: security-gate\n    if: ${{ always() }}\n" + credential
+    )
+    monkeypatch.setitem(
+        globals(), "_workflow", lambda name: ci if name == "ci.yml" else workflow(name)
+    )
+    with pytest.raises(AssertionError, match=job_name):
+        test_pr_jobs_with_credentials_require_a_successful_security_gate()
+
+
+def test_gate_contract_rejects_an_audit_condition_that_bypasses_the_gate(monkeypatch):
+    workflow = _workflow
+    ci = workflow("ci.yml").replace(
+        "if: ${{ !cancelled() && needs.security-gate.result == 'success' }}",
+        "if: ${{ !cancelled() && needs.security-gate.result == 'success' || true }}",
+        1,
+    )
+    monkeypatch.setitem(
+        globals(), "_workflow", lambda name: ci if name == "ci.yml" else workflow(name)
+    )
+    with pytest.raises(AssertionError, match="unit-test-times"):
+        test_pr_jobs_with_credentials_require_a_successful_security_gate()
+
+
+def test_credential_contract_rejects_secrets_in_the_gate(monkeypatch):
+    workflow = _workflow
+    ci = workflow("ci.yml").replace(
+        "    uses: ./.github/workflows/security-gate.yml\n",
+        "    uses: ./.github/workflows/security-gate.yml\n    secrets: inherit\n",
+        1,
+    )
+    monkeypatch.setitem(
+        globals(), "_workflow", lambda name: ci if name == "ci.yml" else workflow(name)
+    )
+    with pytest.raises(AssertionError, match="security-gate"):
+        test_pr_jobs_with_credentials_require_a_successful_security_gate()
+
+
+def test_publisher_contract_rejects_a_new_ungated_job(monkeypatch):
+    workflow = _workflow
+    publish = (
+        workflow("publish-skills-test.yml") + "\n  accidental-job:\n    runs-on: ubuntu-latest\n"
+    )
+    monkeypatch.setitem(
+        globals(),
+        "_workflow",
+        lambda name: publish if name == "publish-skills-test.yml" else workflow(name),
+    )
+    with pytest.raises(AssertionError, match="accidental-job"):
+        test_security_scan_provenance_and_gate()
+
+
+def test_security_scan_provenance_and_gate():
     gate_job = (
         "  security-gate:\n    name: Security Gate\n    permissions:\n"
         "      actions: read\n    uses: ./.github/workflows/security-gate.yml\n"
@@ -882,28 +1967,33 @@ def test_security_scan_runs_before_every_job_that_runs_pr_code():
     publish = _workflow("publish-skills-test.yml")
     scan = _workflow("security-scan.yml")
     gate = _workflow("security-gate.yml")
-
-    for workflow in (ci, publish):
-        assert gate_job in workflow
-        jobs = dict(
-            re.findall(
-                r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)",
-                workflow.split("\njobs:\n", 1)[1],
-            )
+    assert gate_job in ci and gate_job in publish
+    jobs = dict(
+        re.findall(
+            r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)",
+            publish.split("\njobs:\n", 1)[1],
         )
-        gated = {"security-gate"}
-        while True:
-            previous = gated.copy()
-            for name, job in jobs.items():
-                needs = re.search(r"(?m)^    needs: \[?([a-z0-9-, ]+)\]?$", job)
-                if needs and {need.strip() for need in needs[1].split(",")} <= gated:
-                    gated.add(name)
-            if gated == previous:
-                break
-        assert set(jobs) == gated, f"Jobs without a gate dependency: {set(jobs) - gated}"
+    )
+    gated = {"security-gate"}
+    while True:
+        previous = gated.copy()
+        for name, job in jobs.items():
+            needs = re.search(r"(?m)^    needs: \[?([a-z0-9-, ]+)\]?$", job)
+            header = job.split("\n    steps:", 1)[0]
+            overrides_success = re.search(r"\b(?:always|failure|cancelled|success)\s*\(", header)
+            if (
+                overrides_success or "needs.security-gate.result" in header
+            ) and not _requires_gate_success(header):
+                continue
+            if needs and {need.strip() for need in needs[1].split(",")} <= gated:
+                gated.add(name)
+        if gated == previous:
+            break
+    assert set(jobs) == gated, f"Publisher jobs without a successful gate: {set(jobs) - gated}"
     assert "workflow_run:\n    workflows: [CI]\n    types: [requested]" in scan
     assert "workflow_call:" not in scan
     assert "group: security-scan-${{ github.event.workflow_run.id }}" in scan
+    assert "cancel-in-progress: true" in scan
     assert "run-name: 'Security Scan for CI run ${{ github.event.workflow_run.id }}'" in scan
     assert "run-name: 'CI #${{ github.event.pull_request.number || github.run_id }}'" in ci
     assert 'origin "$POLICY_SHA"' in scan and "${{ github.workflow_sha }}" in scan
@@ -928,13 +2018,13 @@ def test_security_scan_runs_before_every_job_that_runs_pr_code():
         ([[{}]], True, 1),
         ([[{"status": "in_progress", "conclusion": None}], [{}]], True, 2),
         ([[], [{}]], True, 2),
-        ([[]], False, 11),
-        ([[{"status": "queued", "conclusion": None}]], False, 11),
-        ([[{"created_at": "2026-11-12T00:00:00Z"}]], False, 11),
-        ([[{"display_title": "Security Scan #8"}]], False, 11),
-        ([[{"event": "pull_request"}]], False, 11),
-        ([[{"event": "workflow_dispatch"}]], False, 11),
-        ([[{"path": ".github/workflows/other.yml"}]], False, 11),
+        ([[]], False, 27),
+        ([[{"status": "queued", "conclusion": None}]], False, 27),
+        ([[{"created_at": "2026-11-12T00:00:00Z"}]], False, 27),
+        ([[{"display_title": "Security Scan #8"}]], False, 27),
+        ([[{"event": "pull_request"}]], False, 27),
+        ([[{"event": "workflow_dispatch"}]], False, 27),
+        ([[{"path": ".github/workflows/other.yml"}]], False, 27),
         ([[{"id": 2, "conclusion": "failure"}, {}]], False, 1),
         ([[{"conclusion": "failure"}, {"id": 2}]], True, 1),
     ]
@@ -956,26 +2046,71 @@ def test_security_gate_waits_for_the_current_scan(monkeypatch, responses, accept
     assert calls == polls
 
 
+@pytest.mark.parametrize(
+    ("context", "trusted"),
+    [
+        *[
+            ({"AUTHOR_ASSOCIATION": association}, True)
+            for association in ("OWNER", "MEMBER", "COLLABORATOR")
+        ],
+        *[
+            ({"AUTHOR_ASSOCIATION": association}, False)
+            for association in ("CONTRIBUTOR", "NONE", "FIRST_TIME_CONTRIBUTOR", "")
+        ],
+        (
+            {
+                "PR_AUTHOR": "dependabot[bot]",
+                "PR_AUTHOR_TYPE": "Bot",
+                "PR_HEAD_REPO": "databricks/unity-gateway",
+            },
+            True,
+        ),
+        ({"PR_AUTHOR": "dependabot[bot]", "PR_AUTHOR_TYPE": "Bot"}, False),
+        ({"PR_AUTHOR": "dependabot[bot]", "PR_HEAD_REPO": "databricks/unity-gateway"}, False),
+        ({"PR_LABELS": json.dumps([f"skip-scan:{HEAD}"])}, False),
+        ({"EVENT_NAME": "issue_comment", "AUTHOR_ASSOCIATION": "MEMBER"}, False),
+    ],
+)
+def test_security_gate_skips_only_trusted_pr_authors(monkeypatch, capsys, context, trusted):
+    observed = {}
+    code, calls = _run_security_gate(monkeypatch, [[]], context=context, observed=observed)
+    assert (code == 0) == trusted
+    assert calls == (0 if trusted else 27)
+    if trusted:
+        assert not observed["fetches"] and not observed["sleeps"]
+        assert "trusted author (author_association=" in capsys.readouterr().out
+
+
 def _run_security_gate(
     monkeypatch,
     responses,
     *,
     authenticated=True,
+    context=None,
     updated="2026-11-13T00:00:00Z",
     pr="7",
     sha=HEAD,
     request_change=None,
     api_error=None,
+    api_errors=None,
+    observed=None,
+    first_scan_page_matches=False,
 ):
-    script = textwrap.dedent(_workflow("security-gate.yml").split("        run: |\n", 1)[1])
-    script = script.removeprefix("python3 - <<'PY'\n").removesuffix("PY\n")
+    body = _workflow("security-gate.yml").split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
+    script = textwrap.dedent(body).removeprefix("python3 - <<'PY'\n").removesuffix("PY")
     for key, value in {
+        "EVENT_NAME": "pull_request",
+        "AUTHOR_ASSOCIATION": "CONTRIBUTOR",
+        "PR_AUTHOR": "contributor",
+        "PR_AUTHOR_TYPE": "User",
+        "PR_HEAD_REPO": "external/fork",
         "REPO": "databricks/unity-gateway",
         "PR_NUMBER": pr,
         "HEAD_SHA": sha,
         "PR_UPDATED_AT": updated,
         "GH_TOKEN": "test-token" if authenticated else "",
         "GITHUB_API_URL": "https://api.github.com",
+        **(context or {}),
     }.items():
         monkeypatch.setenv(key, value)
     scan = {
@@ -999,12 +2134,16 @@ def _run_security_gate(
         "created_at": "2026-11-13T00:00:00Z",
     } | (request_change or {})
     calls = {"request": 0, "scan": 0}
+    fetches = []
 
     def pages(which, index):
-        changes = responses[min(index, len(responses) - 1)]
+        changes = responses() if callable(responses) else responses[min(index, len(responses) - 1)]
         runs = [request] if which == "request" else [scan | change for change in changes]
+        first_page = (
+            scan if which == "scan" and first_scan_page_matches else scan | {"path": "other.yml"}
+        )
         return [
-            {"workflow_runs": [scan | {"path": "other.yml"}] * 100},
+            {"workflow_runs": [first_page] * 100},
             {"workflow_runs": runs},
         ]
 
@@ -1024,8 +2163,11 @@ def _run_security_gate(
             "Bearer test-token" if authenticated else None
         )
         assert timeout == 30
+        fetches.append(request.full_url)
         if api_error:
             raise api_error
+        if api_errors and len(fetches) in api_errors:
+            raise api_errors[len(fetches)]
         endpoint, page = request.full_url.rsplit("&page=", 1)
         assert endpoint.startswith("https://api.github.com/")
         which = endpoint_kind(endpoint.removeprefix("https://api.github.com/"))
@@ -1033,10 +2175,20 @@ def _run_security_gate(
             calls[which] += 1
         return io.StringIO(json.dumps(pages(which, calls[which] - 1)[int(page) - 1]))
 
+    slept = []
     monkeypatch.setattr(urllib.request, "urlopen", fetch)
-    monkeypatch.setattr("time.sleep", lambda _: None)
+    monkeypatch.setattr("time.sleep", slept.append)
+    monkeypatch.setattr("time.time", lambda: 1794602000 + sum(slept))
     with pytest.raises(SystemExit) as result:
         exec(compile(script, "security-gate.yml", "exec"), {})
+    if not api_errors and not api_error:
+        assert slept == ([10] * 12 + [30] * 6 + [60] + [120] * 7)[: len(slept)]
+    assert sum(slept) <= 20 * 60
+    if max(calls.values()) == 27:
+        assert sum(slept) == 20 * 60
+    assert len(fetches) <= 56
+    if observed is not None:
+        observed.update(sleeps=slept, fetches=fetches)
     return result.value.code, max(calls.values())
 
 
@@ -1052,7 +2204,7 @@ def _run_security_gate(
 )
 def test_security_gate_rejects_a_scan_for_another_request(monkeypatch, change):
     code, calls = _run_security_gate(monkeypatch, [[{}]], request_change=change)
-    assert code != 0 and calls == 11
+    assert code != 0 and calls == 27
 
 
 @pytest.mark.parametrize("matches_commit", [True, False])
@@ -1061,9 +2213,11 @@ def test_security_gate_comment_requires_existing_scan_of_authorized_commit(
 ):
     # Comments arrive after the scan: reuse it without a PR-event freshness cutoff.
     sha = HEAD if matches_commit else "a" * 40
-    code, calls = _run_security_gate(monkeypatch, [[{}]], updated="", sha=sha)
+    code, calls = _run_security_gate(
+        monkeypatch, [[{}]], updated="", sha=sha, context={"EVENT_NAME": "issue_comment"}
+    )
     assert (code == 0) == matches_commit
-    assert calls == (1 if matches_commit else 11)
+    assert calls == (1 if matches_commit else 27)
 
 
 @pytest.mark.parametrize(("pr", "sha"), [("", HEAD), ("0", HEAD), ("7", ""), ("7", "main")])
@@ -1078,12 +2232,40 @@ def test_security_gate_supports_anonymous_and_authenticated_requests(monkeypatch
     assert code == 0
 
 
+def test_security_gate_logs_each_scan_observation(monkeypatch, capsys):
+    code, _ = _run_security_gate(monkeypatch, [[{"status": "queued", "conclusion": None}], [{}]])
+    assert code == 0
+    output = capsys.readouterr().out
+    assert "Scan poll: queued" in output and "Scan poll: completed" in output
+
+
+def test_security_gate_waits_through_anonymous_server_error_without_quota_headers(monkeypatch):
+    error = urllib.error.HTTPError("https://api.github.com", 503, "failure", {}, None)
+    observed = {}
+    code, _ = _run_security_gate(
+        monkeypatch, [[{}]], authenticated=False, api_errors={1: error}, observed=observed
+    )
+    assert code == 0 and observed["sleeps"] == [10]
+
+
+def test_security_gate_explains_anonymous_primary_rate_limit(monkeypatch):
+    error = urllib.error.HTTPError(
+        "https://api.github.com",
+        403,
+        "rate limited",
+        {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1794605000"},
+        None,
+    )
+    code, _ = _run_security_gate(monkeypatch, [[{}]], authenticated=False, api_error=error)
+    assert "60 requests/hour per IP" in str(code)
+
+
 @pytest.mark.parametrize(
     "error",
     [
         *[
             urllib.error.HTTPError("https://api.github.com", status, "failure", {}, None)
-            for status in (403, 404, 503)
+            for status in (403, 404)
         ],
         urllib.error.URLError("unreachable"),
         TimeoutError("timed out"),
@@ -1095,18 +2277,238 @@ def test_security_gate_api_errors_block_ci(monkeypatch, error):
     assert "tests remain blocked" in code and "re-run failed CI jobs" in code
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [ConnectionResetError("body-secret"), http.client.IncompleteRead(b"body-secret", 1)],
+)
+def test_security_gate_fails_closed_when_forbidden_body_read_fails(monkeypatch, capsys, failure):
+    class BrokenBody(io.BytesIO):
+        def read(self, size=-1):
+            raise failure
+
+    error = urllib.error.HTTPError(
+        "https://api.github.com", 403, "forbidden", {"X-Private": "header-secret"}, BrokenBody()
+    )
+    observed = {}
+    code, _ = _run_security_gate(monkeypatch, [[{}]], api_error=error, observed=observed)
+    captured = capsys.readouterr()
+    output = str(code) + captured.out + captured.err
+    assert str(code).startswith("::error::")
+    assert "tests remain blocked" in code
+    assert not observed["sleeps"] and len(observed["fetches"]) == 1
+    assert all(secret not in output for secret in ("test-token", "header-secret", "body-secret"))
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+@pytest.mark.parametrize("failure_call", [1, 3, 4])
+def test_security_gate_waits_through_transient_server_error(monkeypatch, status, failure_call):
+    error = urllib.error.HTTPError("https://api.github.com", status, "failure", {}, None)
+    observed = {}
+    code, _ = _run_security_gate(
+        monkeypatch, [[{}]], api_errors={failure_call: error}, observed=observed
+    )
+    assert code == 0
+    assert observed["sleeps"] == [10]
+
+
+@pytest.mark.parametrize("status", [500, 503, 504])
+def test_security_gate_persistent_server_errors_still_fail_closed(monkeypatch, status):
+    error = urllib.error.HTTPError("https://api.github.com", status, "failure", {}, None)
+    observed = {}
+    code, _ = _run_security_gate(monkeypatch, [[{}]], api_error=error, observed=observed)
+    assert str(code).startswith("::error::")
+    assert "did not complete" in code
+    assert f"HTTP {status}" in code
+    assert sum(observed["sleeps"]) == 20 * 60
+    assert len(observed["fetches"]) == 27
+
+
 @pytest.mark.parametrize("status", [403, 429])
-def test_security_gate_explains_rate_limits(monkeypatch, status):
+@pytest.mark.parametrize("failure_call", [1, 3, 4])
+@pytest.mark.parametrize(("reset", "wait"), [(1794602003, 10), (1794602050, 51)])
+def test_security_gate_waits_through_rate_limits(monkeypatch, status, failure_call, reset, wait):
     error = urllib.error.HTTPError(
         "https://api.github.com",
         status,
         "rate limited",
-        {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1794602022"},
+        {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(reset)},
         None,
     )
-    code, _ = _run_security_gate(monkeypatch, [[{}]], api_error=error)
-    assert "rate limit reached; tests remain blocked" in code
-    assert "Re-run failed CI jobs" in code and "1794602022" in code
+    observed = {}
+    code, _ = _run_security_gate(
+        monkeypatch,
+        [[{}]],
+        authenticated=False,
+        api_errors={failure_call: error},
+        observed=observed,
+    )
+    assert code == 0
+    assert observed["sleeps"] == [wait]
+
+
+@pytest.mark.parametrize("reset", [None, "1794605000"])
+def test_security_gate_waits_through_a_secondary_limit_without_retry_headers(monkeypatch, reset):
+    headers = {"X-RateLimit-Remaining": "42"}
+    if reset:
+        headers["X-RateLimit-Reset"] = reset
+    error = urllib.error.HTTPError(
+        "https://api.github.com",
+        403,
+        "forbidden",
+        headers,
+        io.BytesIO(b'{"message":"You have exceeded a secondary rate limit."}'),
+    )
+    observed = {}
+    code, _ = _run_security_gate(
+        monkeypatch, [[{}]], authenticated=False, api_errors={1: error}, observed=observed
+    )
+    assert code == 0
+    assert observed["sleeps"] == [60]
+
+
+@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize(("retry_after", "wait"), [(3, 10), (45, 45)])
+def test_security_gate_honors_retry_after_without_a_reset_header(
+    monkeypatch, status, retry_after, wait
+):
+    error = urllib.error.HTTPError(
+        "https://api.github.com", status, "rate limited", {"Retry-After": str(retry_after)}, None
+    )
+    observed = {}
+    code, _ = _run_security_gate(monkeypatch, [[{}]], api_errors={1: error}, observed=observed)
+    assert code == 0
+    assert observed["sleeps"] == [wait]
+
+
+@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize(
+    ("reset", "retry_after", "wait"),
+    [(1794602003, 45, 45), (1794602050, 3, 10), (1794602050, 50, 50)],
+)
+def test_security_gate_waits_for_both_rate_limit_headers(
+    monkeypatch, status, reset, retry_after, wait
+):
+    error = urllib.error.HTTPError(
+        "https://api.github.com",
+        status,
+        "rate limited",
+        {
+            "X-RateLimit-Remaining": "0",
+            "X-RateLimit-Reset": str(reset),
+            "Retry-After": str(retry_after),
+        },
+        None,
+    )
+    observed = {}
+    code, _ = _run_security_gate(monkeypatch, [[{}]], api_errors={1: error}, observed=observed)
+    assert code == 0
+    assert observed["sleeps"] == [wait]
+
+
+@pytest.mark.parametrize("status", [429, 403])
+def test_security_gate_waits_at_least_one_minute_without_rate_limit_headers(monkeypatch, status):
+    body = io.BytesIO(b'{"message":"You have exceeded a secondary rate limit."}')
+    error = urllib.error.HTTPError("https://api.github.com", status, "rate limited", {}, body)
+    observed = {}
+    code, _ = _run_security_gate(monkeypatch, [[{}]], api_errors={1: error}, observed=observed)
+    assert code == 0
+    assert observed["sleeps"] == [60]
+
+
+def test_security_gate_ignores_primary_reset_when_secondary_retry_after_is_present(monkeypatch):
+    error = urllib.error.HTTPError(
+        "https://api.github.com",
+        403,
+        "forbidden",
+        {"X-RateLimit-Remaining": "42", "X-RateLimit-Reset": "1794605000", "Retry-After": "60"},
+        io.BytesIO(b'{"message":"You have exceeded a secondary rate limit."}'),
+    )
+    observed = {}
+    code, _ = _run_security_gate(monkeypatch, [[{}]], api_errors={1: error}, observed=observed)
+    assert code == 0
+    assert observed["sleeps"] == [60]
+
+
+def test_security_gate_backs_off_repeated_secondary_limits_within_budget(monkeypatch):
+    errors = {
+        call: urllib.error.HTTPError("https://api.github.com", 429, "rate limited", {}, None)
+        for call in range(1, 6)
+    }
+    observed = {}
+    code, _ = _run_security_gate(monkeypatch, [[{}]], api_errors=errors, observed=observed)
+    assert "did not complete within 20 minutes" in code
+    assert observed["sleeps"] == [60, 120, 240, 480, 300]
+    assert len(observed["fetches"]) == 5
+
+
+def test_security_gate_reserves_its_final_poll_after_repeated_rate_limits(monkeypatch):
+    errors = {
+        call: urllib.error.HTTPError(
+            "https://api.github.com",
+            429,
+            "rate limited",
+            {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(1794602000 + call)},
+            None,
+        )
+        for call in range(1, 27)
+    }
+
+    def responses():
+        return [{}] if time.time() >= 1794602100 else [{"status": "in_progress"}]
+
+    observed = {}
+    code, _ = _run_security_gate(monkeypatch, responses, api_errors=errors, observed=observed)
+    assert code == 0
+    assert sum(observed["sleeps"]) == 20 * 60
+
+
+def test_security_gate_does_not_trust_a_partial_rate_limited_scan_listing(monkeypatch):
+    error = urllib.error.HTTPError(
+        "https://api.github.com", 429, "rate limited", {"X-RateLimit-Reset": "1794602003"}, None
+    )
+    code, _ = _run_security_gate(
+        monkeypatch,
+        [[{"id": 2, "conclusion": "failure"}]],
+        api_errors={4: error},
+        first_scan_page_matches=True,
+    )
+    assert code == 1
+
+
+@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize("reset", [1794602003, 1794604000])
+def test_security_gate_rate_limit_persists_until_the_existing_deadline(monkeypatch, status, reset):
+    error = urllib.error.HTTPError(
+        "https://api.github.com",
+        status,
+        "rate limited",
+        {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(reset)},
+        None,
+    )
+    observed = {}
+    code, _ = _run_security_gate(monkeypatch, [[{}]], api_error=error, observed=observed)
+    assert f"HTTP {status}" in code
+    assert str(reset) in code
+    if reset == 1794604000:
+        assert "outlasts the 20-minute wait" in code
+        assert not observed["sleeps"]
+        assert len(observed["fetches"]) == 1
+    else:
+        assert "did not complete within 20 minutes" in code
+        assert sum(observed["sleeps"]) == 20 * 60
+        assert len(observed["fetches"]) == 27
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_security_gate_fails_immediately_when_retry_after_exceeds_budget(monkeypatch, status):
+    error = urllib.error.HTTPError(
+        "https://api.github.com", status, "rate limited", {"Retry-After": "1201"}, None
+    )
+    observed = {}
+    code, _ = _run_security_gate(monkeypatch, [[{}]], api_error=error, observed=observed)
+    assert "outlasts the 20-minute wait" in code
+    assert f"HTTP {status}" in code and "1794603201" in code
+    assert not observed["sleeps"] and len(observed["fetches"]) == 1
 
 
 def test_security_gate_supports_required_workflow_events():
@@ -1115,6 +2517,14 @@ def test_security_gate_supports_required_workflow_events():
     assert "  workflow_call:\n" in trigger
     assert "  pull_request:\n  merge_group:\n" in trigger
     assert "secrets:" not in workflow and "cancel-in-progress:" not in workflow
+    for variable, expression in {
+        "EVENT_NAME": "github.event_name",
+        "AUTHOR_ASSOCIATION": "github.event.pull_request.author_association",
+        "PR_AUTHOR": "github.event.pull_request.user.login",
+        "PR_AUTHOR_TYPE": "github.event.pull_request.user.type",
+        "PR_HEAD_REPO": "github.event.pull_request.head.repo.full_name",
+    }.items():
+        assert f"          {variable}: ${{{{ {expression} }}}}" in workflow
 
 
 @pytest.mark.parametrize(
@@ -1134,7 +2544,8 @@ def test_security_gate_runner_and_token_respect_event_trust(event_name, head_rep
     workflow = _workflow("security-gate.yml")
     runner = re.search(r"runs-on: >-\n(.*?)\n    timeout-minutes:", workflow, re.S)[1]
     token = re.search(r"GH_TOKEN: (.*)", workflow)[1]
-    condition = re.search(r"        if: (.*)", workflow)[1]
+    wait_step = workflow.split("      - name: Wait for the shared Security Scan\n", 1)[1]
+    condition = re.search(r"        if: (.*)", wait_step)[1]
     github = SimpleNamespace(
         event_name=event_name,
         repository="databricks/unity-gateway",
@@ -1246,21 +2657,38 @@ def test_ug_review_accepts_member_comments_and_in_repo_labels_with_trusted_check
 
 
 def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
-    workflow = (Path(__file__).parent.parent / ".github/workflows/integration.yml").read_text()
-    checkouts = re.findall(r"(?m)^      - uses: actions/checkout@.*\n((?:        .*\n)*)", workflow)
-    caches = re.findall(r"(?m)^      - uses: astral-sh/setup-uv@.*\n((?:        .*\n)*)", workflow)
+    # The workflow and the shared live-steps action must pin the ref, keep
+    # checkout credentials out of PR hands, and skip the cache for pinned refs.
+    checkouts = []
+    caches = []
+    for source, step_indent, field_indent in (
+        (WORKFLOW.read_text(), "      ", "        "),
+        (LIVE_STEPS.read_text(), "    ", "      "),
+    ):
+        checkouts += re.findall(
+            rf"(?m)^{step_indent}- uses: actions/checkout@.*\n((?:{field_indent}.*\n)*)", source
+        )
+        caches += re.findall(
+            rf"(?m)^{step_indent}- uses: .*setup-test-tools\n((?:{field_indent}.*\n)*)",
+            source,
+        )
 
     assert checkouts and caches
     for block in checkouts:
         assert "ref: ${{ inputs.ref || github.sha }}" in block, block
         assert "persist-credentials: false" in block, block
     for block in caches:
-        assert "enable-cache: ${{ inputs.ref == '' }}" in block, block
+        # `enable-cache: false` touches no cache at all, so it is fork-safe too;
+        # any enabled uv cache must be gated to non-fork runs.
+        if "uv: 'true'" not in block:
+            continue
+        assert (
+            "uv-enable-cache: ${{ inputs.ref == '' }}" in block or "uv-enable-cache: false" in block
+        ), block
 
 
 def test_windows_integration_ci_uses_shared_claude_version():
-    workflow = Path(__file__).parent.parent / ".github/workflows/integration.yml"
-    contents = workflow.read_text()
+    contents = WORKFLOW.read_text()
 
     assert "  CLAUDE_VERSION: ${{ inputs.claude_version || '2.1.290' }}" in contents
     assert contents.count('"--claude-version", $env:CLAUDE_VERSION,') == 2
@@ -1277,13 +2705,20 @@ def test_windows_integration_ci_uses_shared_claude_version():
         "workspace",
         "smoke",
         "full",
+        "full-codex-windows",
         "codex-relay",
+        "anthropic-mps-copilot",
         "antigravity",
+        "opencode",
+        "copilot",
+        "vscode",
         "managed",
+        "managed-opencode",
         "codex-desktop-macos",
         "codex-desktop-windows",
         "dedicated-cuj-plan",
         "dedicated-cuj",
+        "live-shard-times",
     ],
 )
 @pytest.mark.parametrize("job_result", ["success", "failure", "cancelled", "skipped"])
@@ -1303,13 +2738,20 @@ def test_integration_ci_gate_requires_every_job(failed_job, job_result):
             "workspace",
             "smoke",
             "full",
+            "full-codex-windows",
             "codex-relay",
+            "anthropic-mps-copilot",
             "antigravity",
+            "opencode",
+            "copilot",
+            "vscode",
             "managed",
+            "managed-opencode",
             "codex-desktop-macos",
             "codex-desktop-windows",
             "dedicated-cuj-plan",
             "dedicated-cuj",
+            "live-shard-times",
         )
     }
     results[failed_job]["result"] = job_result
@@ -1508,6 +2950,19 @@ def test_live_suites_use_fresh_id_for_random_ids():
     assert not offenders, f"Use fresh_id() from integration/utils/evidence.py: {offenders}"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="CI parses these on Linux runners")
+def test_cowork_shell_scripts_parse():
+    # The ${VAR:?message} word re-parses quotes, so an apostrophe in it breaks the whole script;
+    # bash -n keeps that from reaching a macOS lane.
+    scripts = sorted((Path(__file__).parent.parent / "scripts/cowork-inference").rglob("*.sh"))
+    assert scripts
+    for path in scripts:
+        result = subprocess.run(
+            ["bash", "-n", str(path)], capture_output=True, text=True, timeout=10
+        )
+        assert result.returncode == 0, f"{path}: {result.stderr}"
+
+
 @pytest.mark.parametrize("job_name", ["cowork-inference-windows", "cowork-inference-macos"])
 def test_cowork_ci_permissions_and_required_gate(job_name):
     jobs = _integration_jobs()
@@ -1521,7 +2976,13 @@ def test_cowork_ci_permissions_and_required_gate(job_name):
         "github.event.pull_request.head.repo.full_name == github.repository) }}"
     )
     assert "id-token:" not in job
-    assert "continue-on-error:" not in job
+    # The lane stays required: the job itself is never softened, and only the
+    # quarantine flags may keep one quarantined assert step from failing it
+    # (docs/flaky-test-quarantine.md).
+    assert not re.search(r"(?m)^    continue-on-error:", job)
+    softened = re.findall(r"(?m)^        continue-on-error: (.+)$", job)
+    assert softened
+    assert all(s.startswith("${{ steps.quarantine.outputs.") for s in softened)
     needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
     assert needs is not None
     assert job_name in {name.strip() for name in needs.group(1).split(",")}
@@ -1566,16 +3027,36 @@ def test_cowork_ci_covers_each_claude_model_source(job_name):
 @pytest.mark.parametrize("job_name", ["cowork-inference-windows", "cowork-inference-macos"])
 def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     job = _integration_jobs()[job_name]
+    configure = job.index("      - name: Configure ")
+    assert job.index("databricks-cli-version: 1.17.0") < configure
     step = job.split("      - name: Assert Cowork MCP web search\n", 1)[1].split(
         "      - name: ", 1
     )[0]
-    assert (
-        "        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' }}\n" in step
+    check_condition = (
+        " && contains(matrix.source.checks, 'mcp')" if job_name.endswith("macos") else ""
     )
+    assert (
+        "        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success'"
+        + check_condition
+        + " }}\n"
+    ) in step
     # `ug mcp add` and the connector proxy authenticate against the e2e workspace.
-    assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in step
-    assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in step
-    assert ("-Capability mcp" in step) or ("--capability mcp" in step)
+    if job_name.endswith("macos"):
+        inference = job.split("      - name: Configure and assert Cowork inference", 1)[1].split(
+            "      - name: ", 1
+        )[0]
+        assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in inference
+        assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in inference
+        assert "--capability inference-file" in job
+        # The inference step folds in the file check; MCP web search runs in its
+        # own step with the lane's workspace credentials.
+        assert "--capability mcp\n" in step
+        assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in step
+        assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in step
+    else:
+        assert "UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}" in step
+        assert "DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}" in step
+        assert "-Capability mcp" in step
     # The PAT minted for Desktop's connectors is revoked even when the job fails.
     revoke = job.split("      - name: Revoke the Desktop PAT\n", 1)[1].split("      - name: ", 1)[0]
     assert "        if: always()\n" in revoke
@@ -1585,50 +3066,128 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
     assert "      UG_COWORK_MCP: true\n" in job
 
 
-def test_staging_anthropic_mps_lane_runs_cowork_only_on_windows_claude():
+@pytest.mark.parametrize(
+    ("job_name", "ids"),
+    [
+        (
+            "cowork-inference-windows",
+            [
+                "inference=cowork::windows::${{ matrix.source.id }}::inference",
+                "file=cowork::windows::${{ matrix.source.id }}::file",
+                "skill=cowork::windows::${{ matrix.source.id }}::skill",
+                "mcp=cowork::windows::${{ matrix.source.id }}::mcp",
+                "routing=cowork::windows::${{ matrix.source.id }}::routing",
+            ],
+        ),
+        (
+            "cowork-inference-macos",
+            [
+                "file=cowork::macos::${{ matrix.source.id }}::file",
+                "skill=cowork::macos::${{ matrix.source.id }}::skill",
+                "mcp=cowork::macos::${{ matrix.source.id }}::mcp",
+                "routing-on=cowork::macos::${{ matrix.source.id }}::routing-on",
+                "routing-off=cowork::macos::${{ matrix.source.id }}::routing-off",
+            ],
+        ),
+        (
+            "cowork-inference-staging",
+            ["quarantined=cowork::staging::anthropic::${{ matrix.check.id }}"],
+        ),
+    ],
+)
+def test_cowork_lanes_quarantine_only_their_assert_steps(job_name, ids):
+    """The Cowork lanes are UI automation, not pytest, so the plugin cannot skip them:
+    the check step maps their cowork:: ids onto flags that soften exactly the assert
+    steps, never the setup, cleanup or evidence steps
+    (docs/flaky-test-quarantine.md)."""
+    job = _integration_jobs()[job_name]
+    for pair in ids:
+        assert pair in job, pair
+    # The first Cowork job defines the shared step; the others reference it.
+    check = re.search(r"(?m)^      - [&*]cowork-quarantine-check$", job)
+    assert check is not None, job_name
+    assert job.index("- *quarantine-download\n") < check.start(), job_name
+    first_assert = re.search(r"(?m)^      - name: (?:Configure and assert|Assert) Cowork", job)
+    assert first_assert is not None, job_name
+    assert check.end() < first_assert.start(), job_name
+    softened = re.findall(
+        r"(?m)^        continue-on-error: \$\{\{ steps\.quarantine\.outputs\.", job
+    )
+    assert len(softened) == len(
+        re.findall(r"(?m)^      - name: (?:Configure and assert|Assert) Cowork", job)
+    ), job_name
+    for step in re.split(r"(?m)^      - ", job)[1:]:
+        if re.search(r"(?m)^        continue-on-error: \$\{\{ steps\.quarantine\.outputs\.", step):
+            assert re.match(r"name: (?:Configure and assert|Assert) Cowork", step.split("\n", 1)[0])
+
+
+def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners():
     jobs = _integration_jobs()
-    job = jobs["anthropic-mps"]
-    assert (
-        "      UG_COWORK_DESKTOP: ${{ github.event_name != 'merge_group' && "
-        "matrix.os == 'windows-latest' && matrix.agent == 'claude' }}\n"
-    ) in job
+    job = jobs["cowork-inference-staging"]
+    assert "UCODE_TEST_WORKSPACE: https://dbc-1bb9e8f5-bf3a.staging.cloud.databricks.com" in job
+    assert "DATABRICKS_CLIENT_ID: 39206fba-a07b-4954-b8f9-4a1c9c069bba" in job
+    assert "DATABRICKS_CLIENT_SECRET: ${{ secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET }}" in job
+    assert "DATABRICKS_BEARER:" not in job
+    # Staging rejects GitHub-hosted runners, so the Desktop tasks stay on the protected group.
+    assert "group: databricks-protected-runner-group" in job
+    assert "labels: windows-server-latest" in job
     assert "      UG_COWORK_PROVIDER: main.ucode.dont_delete_ci_company_anthropic_mps\n" in job
     assert "      UG_COWORK_MODEL: claude-haiku-4-5-20251001\n" in job
     assert "      UG_COWORK_RELAY: false\n" in job
-    # The shared live steps reach every live job; only this lane opts in.
-    opted_in = [name for name, body in jobs.items() if "\n      UG_COWORK_DESKTOP:" in body]
-    assert opted_in == ["anthropic-mps"]
-    workflow = (Path(__file__).parent.parent / ".github/workflows/integration.yml").read_text()
-    live_steps = workflow.split("    steps: &live-steps\n", 1)[1].split("\n\n", 1)[0]
-    desktop = live_steps.split("      - name: Install Claude Desktop\n", 1)[1]
-    gates = re.findall(r"(?m)^        if: (.*)$", desktop)
-    # Every Desktop step is skipped unless the lane opts in through the install step.
-    assert gates[0] == "${{ !cancelled() && env.UG_COWORK_DESKTOP == 'true' }}"
-    assert all("steps.desktop-" in gate for gate in gates[1:])
-    assert len(gates) == desktop.count("      - name: ") + 1
-    assert "DATABRICKS_BEARER_COMMAND=" in desktop
-    assert "name: cowork-inference-anthropic\n" in desktop
-    # The staging lane runs the same MCP web search; its PAT is minted with the bearer command.
     assert "      UG_COWORK_MCP: true\n" in job
-    mcp = desktop.split("      - name: Assert Cowork MCP web search\n", 1)[1].split(
+    # The lane runs beside the CLI shards instead of after the first shard's cases.
+    assert not re.search(r"(?m)^    needs:", job)
+    assert "github.event_name != 'merge_group'" in job
+    assert f"({FORK_GUARD})" in job
+    # The three legs run side by side: the provider service reports no configured rate
+    # limits and already serves the lane's concurrent Claude shards (#1824).
+    assert "fail-fast: false" in job
+    assert "Cowork desktop tasks · Staging Anthropic MPS · ${{ matrix.check.name }}" in job
+    assert "UG_COWORK_TASK: ${{ matrix.check.task }}" in job
+    # The Databricks CLI is on PATH before the checks: Desktop's credential helper and
+    # the connector proxy resolve the PAT profile through `databricks auth profiles`, and
+    # this lane has no DATABRICKS_BEARER to short-circuit that resolution with. Configure's
+    # own winget bootstrap only fixes the configure process, never the later steps.
+    assert job.index("databricks-cli-version: 1.17.0") < job.index(
+        "name: Assert Cowork inference through Windows UI Automation"
+    )
+    # Every leg completes gateway onboarding; the skill leg also runs inference so its
+    # plugin commands can reuse the resulting Cowork account directory.
+    inference = job.split(
+        "      - name: Assert Cowork inference through Windows UI Automation\n", 1
+    )[1].split("      - name: ", 1)[0]
+    assert (
+        "        if: ${{ !cancelled() && steps.desktop-configure.outcome == 'success' }}\n"
+        in inference
+    )
+    task = job.split("      - name: Assert Cowork ${{ matrix.check.task_name }}\n", 1)[1].split(
         "      - name: ", 1
     )[0]
     assert (
-        "        if: ${{ !cancelled() && steps.desktop-inference.outcome == 'success' }}\n" in mcp
+        "        if: ${{ !cancelled() && steps.desktop-inference.outcome == 'success' }}\n" in task
     )
-    assert "-Capability mcp" in mcp
-    revoke = desktop.split("      - name: Revoke the Desktop PAT\n", 1)[1].split(
-        "      - name: ", 1
-    )[0]
+    assert '-Capability "$env:UG_COWORK_TASK"' in task
+    assert task.count("test-task.ps1") == 1
+    # Every Cowork check stays a matrix leg; dropping one must fail here.
+    assert sorted(re.findall(r"(?m)^ +task: (\S+)$", job)) == ["file", "mcp", "skill"]
+    # The staging lane's PAT is minted through the rerunnable bearer command.
+    assert "DATABRICKS_BEARER_COMMAND=" in job
+    revoke = job.split("      - name: Revoke the Desktop PAT\n", 1)[1].split("      - name: ", 1)[0]
     assert (
         "        if: ${{ always() && steps.desktop-dependencies.outcome == 'success' }}\n" in revoke
     )
     assert "desktop-pat.py revoke" in revoke
-    assert "${{ runner.temp }}/cowork-inference/mcp/\n" in desktop
+    assert "name: cowork-inference-staging-${{ matrix.check.id }}\n" in job
+    assert "${{ runner.temp }}/cowork-inference/mcp/\n" in job
+    # The CLI lane no longer carries the Desktop steps; they are out of the shared live steps.
+    workflow = (Path(__file__).parent.parent / ".github/workflows/integration.yml").read_text()
+    assert "UG_COWORK_DESKTOP" not in workflow
+    live_steps = LIVE_STEPS.read_text()
+    assert "Install Claude Desktop" not in live_steps
     opted_in = [name for name, body in jobs.items() if "\n      UG_COWORK_MCP:" in body]
     assert sorted(opted_in) == [
-        "anthropic-mps",
         "cowork-inference-macos",
+        "cowork-inference-staging",
         "cowork-inference-windows",
     ]
 
@@ -1645,14 +3204,21 @@ def test_staging_anthropic_mps_lane_runs_cowork_only_on_windows_claude():
         ("merge_group", "skipped", True),
     ],
 )
-def test_required_e2e_enforces_integration_result(event, integration_result, passes):
+@pytest.mark.parametrize("gate_result", ["success", "failure", "skipped", "cancelled"])
+def test_required_e2e_enforces_integration_result(
+    tmp_path, event, integration_result, passes, gate_result
+):
     required = _workflow("ci.yml").split("\n  required-e2e:\n", 1)[1]
-    script = required.split("        run: ", 1)[1].strip()
+    script = textwrap.dedent(required.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
     result = subprocess.run(
         ["/bin/bash", "-c", script],
         env={
             **os.environ,
             "EVENT_NAME": event,
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_ENV": str(tmp_path / "env"),
+            "BUDGET_PYTHON": sys.executable,
+            "GATE_RESULT": gate_result,
             "RESULT": "success",
             "INTEGRATION_RESULT": integration_result,
         },
@@ -1661,30 +3227,38 @@ def test_required_e2e_enforces_integration_result(event, integration_result, pas
         timeout=10,
         check=False,
     )
-    assert (result.returncode == 0) is passes, result.stderr
+    assert (result.returncode == 0) is (passes and gate_result == "success"), result.stderr
 
 
-def test_vscode_lane_pins_vscode_and_copilot_and_is_non_blocking():
+def test_vscode_lane_pins_vscode_and_copilot_and_blocks_the_gate():
+    # The VS Code lane's runner setup and the version plumbing it shares with
+    # every live lane live in the action.
     workflow = WORKFLOW.read_text()
+    action = LIVE_STEPS.read_text()
     jobs = _integration_jobs()
     job = jobs["vscode"]
     assert "  VSCODE_VERSION: ${{ inputs.vscode_version || '1.147.0' }}" in workflow
     assert (
         'vscode) args=(--copilot-version "$COPILOT_VERSION" --vscode-version "$VSCODE_VERSION") ;;'
-        in workflow
+        in action
     )
-    assert "runs-on: ${{ matrix.os }}" in job
-    assert "os: [ubuntu-22.04, windows-latest]" in job
-    assert "continue-on-error: true" in job
+    # The Windows leg's pass rate keeps it in the advisory workflow, not here.
+    assert "runs-on: ubuntu-22.04" in job
+    assert "matrix" not in job
     assert "AGENT: vscode" in job
     assert "TEST_MARKER: live and vscode" in job
     assert (
-        "      - name: Install a virtual display for VS Code\n"
-        "        if: ${{ env.AGENT == 'vscode' && runner.os == 'Linux' }}\n"
-        "        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb"
-    ) in workflow
-    gate_needs = re.search(r"(?m)^    needs: \[(.*)\]$", jobs["cujs"]).group(1)
-    assert "vscode" not in [need.strip() for need in gate_needs.split(",")]
+        "    - name: Install a virtual display for VS Code\n"
+        "      if: ${{ env.AGENT == 'vscode' && runner.os == 'Linux' }}\n"
+        "      shell: bash\n"
+        "      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb"
+    ) in action
+    assert "vscode" in _cujs_needs()
+    windows = _advisory_jobs()["vscode-windows"]
+    assert "runs-on: windows-latest" in windows
+    assert "AGENT: vscode" in windows
+    assert "TEST_MARKER: live and vscode" in windows
+    assert "needs: workspace" in windows
 
 
 def test_latest_harness_drives_the_newest_vscode_and_copilot():
@@ -1705,31 +3279,54 @@ def test_latest_harness_drives_the_newest_vscode_and_copilot():
 
 @pytest.mark.skipif(sys.platform == "win32", reason="required-tests runs on Linux")
 @pytest.mark.parametrize(
-    ("lint", "unit", "vscode", "passes"),
+    "failing",
     [
-        ("success", "success", "success", True),
-        ("failure", "success", "success", False),
-        ("skipped", "success", "success", False),
-        ("cancelled", "success", "success", False),
-        ("success", "failure", "success", False),
-        ("success", "success", "failure", False),
+        None,
+        "GATE_RESULT",
+        "LINT_RESULT",
+        "RESULT",
+        "WINDOWS_RESULT",
+        "PROVISIONING_RESULT",
+        "VSCODE_EXTENSION_RESULT",
     ],
 )
-def test_required_tests_enforces_lint_result(lint, unit, vscode, passes):
+@pytest.mark.parametrize("bad", ["failure", "skipped", "cancelled"])
+def test_required_tests_enforces_lint_result(tmp_path, failing, bad):
     required = (
         _workflow("ci.yml").split("\n  required-tests:\n", 1)[1].split("\n  required-e2e:\n")[0]
     )
-    assert "    needs: [lint, test, vscode-extension]\n" in required
-    script = required.split("        run: |", 1)[1]
+    assert (
+        "    needs: [security-gate, checks, unit-linux, unit-windows, unit-test-times, "
+        "windows-provisioning, vscode-extension]\n" in required
+    )
+    script = required.split("        run: |", 1)[1].split("\n      - ", 1)[0]
+    names = [
+        "GATE_RESULT",
+        "LINT_RESULT",
+        "RESULT",
+        "WINDOWS_RESULT",
+        "PROVISIONING_RESULT",
+        "VSCODE_EXTENSION_RESULT",
+    ]
+    env = {
+        **os.environ,
+        **dict.fromkeys(names, "success"),
+        "COVERAGE_RESULT": "success",
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_ENV": str(tmp_path / "env"),
+        "BUDGET_PYTHON": sys.executable,
+    }
+    if failing:
+        env[failing] = bad
     result = subprocess.run(
         ["/bin/bash", "-c", textwrap.dedent(script)],
-        env={**os.environ, "LINT_RESULT": lint, "RESULT": unit, "VSCODE_EXTENSION_RESULT": vscode},
+        env=env,
         capture_output=True,
         text=True,
         timeout=10,
         check=False,
     )
-    assert (result.returncode == 0) is passes, result.stderr
+    assert (result.returncode == 0) is (failing is None), result.stderr
 
 
 def test_integration_requires_a_passing_security_gate():
@@ -1740,3 +3337,1644 @@ def test_integration_requires_a_passing_security_gate():
     condition = re.search(r"(?m)^    if: (.*)$", integration).group(1)
     assert "needs.security-gate.result == 'success'" in condition
     assert "security-gate" in re.search(r"(?m)^    needs: (.*)$", integration).group(1)
+
+
+@pytest.mark.parametrize(
+    ("args", "workspace", "workers"),
+    [
+        # The unit CI job passes only --ignore=tests/test_e2e.py, which pytest keeps out of args.
+        ([], "", None),
+        (["tests/test_cli.py"], "", None),
+        (["tests/test_e2e.py"], "", 0),
+        (["tests/test_e2e.py::TestUnityGateway"], "", 0),
+        ([], "https://workspace.example", 0),
+    ],
+)
+def test_live_runs_stay_serial_under_xdist(monkeypatch, args, workspace, workers):
+    from types import SimpleNamespace
+
+    from tests import conftest
+
+    monkeypatch.setenv("UCODE_TEST_WORKSPACE", workspace)
+    assert conftest.pytest_xdist_auto_num_workers(SimpleNamespace(args=args)) == workers
+
+
+@pytest.mark.parametrize(
+    ("args", "parallel"),
+    [
+        # Deselect every live test: the hook decides the worker count before collection.
+        (["tests/test_e2e.py", "-k", "no_such_test"], False),
+        (["tests/test_jsonc.py"], True),
+    ],
+)
+def test_pytest_discovers_the_serial_live_hook(args, parallel):
+    # The child run must not inherit this CI shard or overwrite its coverage report.
+    skip = {"UCODE_TEST_WORKSPACE", "UG_TEST_SHARD", "UG_TEST_SHARD_REPORT", "PYTEST_ADDOPTS"}
+    # Two workers: enough to show the hook left unit runs parallel without starting one child
+    # worker per CPU inside every parent xdist worker.
+    env = {key: value for key, value in os.environ.items() if key not in skip}
+    env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = "2"
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *args],
+        cwd=Path(__file__).parent.parent,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode in (0, 5), result.stdout + result.stderr
+    assert ("workers [" in result.stdout) is parallel, result.stdout
+
+
+def test_unit_shards_run_every_test_exactly_once():
+    from tests import shard
+
+    files = [f"tests/test_{name}.py" for name in "abcdefgh"]
+    slow = {"tests/test_a.py::test_0": 9.0, "tests/test_a.py::test_1": 3.0}
+    times = {"files": {"tests/test_a.py": [40.0, 100], "tests/test_b.py": [0.5, 10]}, "slow": slow}
+    nodeids = [
+        f"{path}::test_{index}" for path in files for index in range(100 if "_a" in path else 10)
+    ]
+    for total in (1, 3, 20, 40):
+        plan = shard.plan(files, total, times)
+        assert plan == shard.plan(list(files), total, times)  # identical on every shard
+        owners = [
+            [
+                index
+                for index, owned in enumerate(shard.owned_tests(units, nodeids, set(slow)))
+                if owned
+            ]
+            for units in plan
+        ]
+        assert sorted(index for owned in owners for index in owned) == list(range(len(nodeids)))
+    # Slow tests are units of their own; the rest of a slow file spreads across shards.
+    plan = shard.plan(files, 8, times)
+    assert sum(("test", "tests/test_a.py::test_0") in units for units in plan) == 1
+    owners = {
+        index for index, units in enumerate(plan) for unit in units if unit[1] == "tests/test_a.py"
+    }
+    # 40 s less 12 s of slow tests leaves 28 s: seven 4-second chunks on seven shards.
+    assert len(owners) == 7
+    assert shard.test_files() == sorted(
+        f"tests/{path.name}"
+        for path in Path(shard.TESTS).glob("test_*.py")
+        if path.name != "test_e2e.py"
+    )
+
+
+def test_unit_shard_loads_stay_balanced():
+    from tests import shard
+
+    for system, total in (("Linux", 24), ("Windows", 64)):
+        times = shard.load_times(system)
+        assert all(seconds >= shard.SLOW_SECONDS for seconds in times["slow"].values())
+        plan = shard.plan(shard.test_files(), total, times)
+        units = sorted(unit for owned in plan for unit in owned)
+        assert len(units) == len(set(units))
+        weights = []
+        for owned in plan:
+            load = 0.0
+            for unit in owned:
+                if unit[0] == "test":
+                    load += times["slow"][unit[1]]
+                else:
+                    slow = sum(v for k, v in times["slow"].items() if shard.file_of(k) == unit[1])
+                    load += max(times["files"].get(unit[1], [1.0])[0] - slow, 0.0) / unit[3]
+            weights.append(load)
+        assert max(weights) - min(weights) <= max(times["slow"].values()), weights
+
+
+@pytest.mark.parametrize("spec", ["0/4", "5/4", "x/4"])
+def test_unit_shard_spec_rejects_bad_values(spec):
+    from tests import shard
+
+    with pytest.raises(ValueError):
+        shard.parse(spec)
+
+
+def _write_unit_shard_artifact(root, system, *, first_file_cases, first_file_collected):
+    """Write one downloaded shard artifact that owns every unit file whole.
+
+    The report claims the first file collected ``first_file_collected`` tests while its JUnit
+    holds exactly ``first_file_cases``, so a defect under test can make the two disagree.
+    """
+    from tests import shard
+
+    files = shard.test_files()
+    directory = root / f"unit-shard-{system}-1"
+    directory.mkdir(parents=True)
+    collected = {}
+    cases = []
+    for path in files:
+        module = Path(path).stem
+        if path == files[0]:
+            file_cases, count = first_file_cases, first_file_collected
+        else:
+            file_cases = [
+                (f"tests.{module}", "test_0", 0.1),
+                (f"tests.{module}", "test_1", 0.1),
+            ]
+            count = 2
+        cases += file_cases
+        collected[path] = count
+    junit = (
+        "<testsuite>"
+        + "".join(
+            f'<testcase classname="{classname}" name="{name}" time="{seconds}"/>'
+            for classname, name, seconds in cases
+        )
+        + "</testsuite>"
+    )
+    (directory / "junit.xml").write_text(junit, encoding="utf-8")
+    (directory / "shard-report.json").write_text(
+        json.dumps(
+            {
+                "shard": "1/1",
+                "units": [["chunk", path, 1, 1] for path in files],
+                "collected": collected,
+                "selected": sum(collected.values()),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _audit_unit_shards(tmp_path):
+    """Run scripts/unit_test_times.py over tmp_path's shard artifacts; return the result."""
+    script = Path(__file__).parent.parent / "scripts" / "unit_test_times.py"
+    output = tmp_path / "unit_test_times.json"
+    result = subprocess.run(
+        [sys.executable, str(script), str(tmp_path / "shards"), str(output)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    return result, output
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_unit_test_times_accepts_a_complete_shard_run(tmp_path, retry):
+    """Each case counts once per shard, including retried class-qualified tests."""
+    from tests import shard
+
+    files = shard.test_files()
+    first = Path(files[0])
+    slow = round(shard.SLOW_SECONDS + 1, 2)
+    # Every file collects two tests; the first file also holds a class-based slow test, to
+    # prove the audit rebuilds its full nodeid from the JUnit classname.
+    cases = [
+        (f"tests.{first.stem}", "test_0", 0.1),
+        (f"tests.{first.stem}", "test_1", 0.1),
+        (f"tests.{first.stem}.TestRebuild", "test_slow", slow),
+    ]
+    if retry:
+        cases.append(cases[-1])
+    for system in ("Linux", "Windows"):
+        _write_unit_shard_artifact(
+            tmp_path / "shards", system, first_file_cases=cases, first_file_collected=3
+        )
+    result, output = _audit_unit_shards(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    times = json.loads(output.read_text(encoding="utf-8"))
+    assert sorted(times) == ["Linux", "Windows"]
+    for system in ("Linux", "Windows"):
+        assert sorted(times[system]["files"]) == files
+        assert times[system]["slow"][f"{files[0]}::TestRebuild::test_slow"] == slow * (
+            2 if retry else 1
+        )
+
+
+@pytest.mark.parametrize(
+    "defect",
+    ["a test ran twice", "a test never ran", "an OS never reported"],
+)
+def test_unit_test_times_rejects_incomplete_shard_runs(defect, tmp_path):
+    """A duplicated test hiding a lost test, or a missing OS fails the coverage audit.
+
+    A repeated test cannot hide a missing case even when the raw JUnit count matches collection.
+    """
+    from tests import shard
+
+    files = shard.test_files()
+    first = Path(files[0])
+    if defect == "a test ran twice":
+        cases = [
+            (f"tests.{first.stem}", "test_0", 0.1),
+            (f"tests.{first.stem}", "test_0", 0.1),
+        ]
+        collected = 2
+    else:
+        cases = [(f"tests.{first.stem}", "test_0", 0.1)]
+        collected = 2
+    _write_unit_shard_artifact(
+        tmp_path / "shards", "Linux", first_file_cases=cases, first_file_collected=collected
+    )
+    if defect != "an OS never reported":
+        _write_unit_shard_artifact(
+            tmp_path / "shards",
+            "Windows",
+            first_file_cases=cases,
+            first_file_collected=collected,
+        )
+    result, _ = _audit_unit_shards(tmp_path)
+    # SystemExit reports its message on stderr, where CI's job log shows it.
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "::error::Unit shards did not cover the suite" in result.stderr
+    if defect == "a test ran twice":
+        assert f"Linux: {files[0]} ran 1 of 2 tests" in result.stderr
+    elif defect == "a test never ran":
+        assert f"Linux: {files[0]} ran 1 of 2 tests" in result.stderr
+    else:
+        assert "Windows: no unit shard artifacts" in result.stderr
+
+
+WINDOWS_SHARD_TEST_LOAD_BUDGET_SECONDS = 190
+
+LIVE_SHARD_LANES = (
+    # (job, lane, agent, matrix os) for the integration lanes CI splits by test file and case.
+    ("full", "full-claude", "claude", "windows-latest"),
+    ("full", "full-claude", "claude", "ubuntu-22.04"),
+    ("full-codex-windows", "full-codex", "codex", "windows-latest"),
+    ("full", "full-codex", "codex", "ubuntu-22.04"),
+    ("anthropic-mps", "anthropic-mps-claude", "claude", "windows-latest"),
+    ("managed-smart", "managed-smart", "codex", "ubuntu-22.04"),
+)
+
+
+def _times_os(os_value):
+    """The live_test_times.json system key for a workflow matrix ``os`` value."""
+    return "Windows" if os_value == "windows-latest" else "Linux"
+
+
+@pytest.mark.parametrize(("job_name", "lane", "agent", "os_value"), LIVE_SHARD_LANES)
+def test_live_shards_run_every_case_exactly_once(job_name, lane, agent, os_value):
+    from tests import live_shard, shard
+
+    system = _times_os(os_value)
+    jobs = _integration_jobs()
+    times = live_shard.lane_times(lane, system)
+    cases = sorted(_collect_integration_cases(_ci_marker_expression(jobs[job_name], agent)))
+    assert cases
+    files = sorted({shard.file_of(case) for case in cases})
+    owners = []
+    for index in range(1, times["shards"] + 1):
+        units = live_shard.units_for(lane, f"{index}/{times['shards']}", files, system)
+        owned = shard.owned_tests(units, cases, set(times["slow"]))
+        owners.append([case for case, mine in zip(cases, owned, strict=True) if mine])
+    # Every case of the lane runs in exactly one shard, whatever files CI collects on the lane.
+    assert sorted(case for owned in owners for case in owned) == cases
+
+
+@pytest.mark.parametrize(("lane", "os_value"), [(entry[1], entry[3]) for entry in LIVE_SHARD_LANES])
+def test_live_shard_loads_stay_balanced(lane, os_value):
+    from tests import live_shard, shard
+
+    system = _times_os(os_value)
+    times = live_shard.lane_times(lane, system)
+    assert times["files"], "record fresh times from the live-test-times artifact"
+    files = sorted(times["files"])
+    total = times["shards"]
+    plan = [
+        live_shard.units_for(lane, f"{index}/{total}", files, system)
+        for index in range(1, total + 1)
+    ]
+    units = sorted(unit for owned in plan for unit in owned)
+    assert len(units) == len(set(units))
+    weights = []
+    for owned in plan:
+        load = 0.0
+        for unit in owned:
+            if unit[0] == "test":
+                load += times["slow"][unit[1]]
+            else:
+                slow = sum(v for k, v in times["slow"].items() if shard.file_of(k) == unit[1])
+                load += max(times["files"].get(unit[1], [1.0])[0] - slow, 0.0) / unit[3]
+        weights.append(load)
+    assert max(weights) - min(weights) <= max(times["slow"].values()), weights
+    if (lane, system) == ("full-claude", "Windows"):
+        # Reserve 80 seconds of the 4.5-minute target for measured Windows setup.
+        assert max(weights) <= WINDOWS_SHARD_TEST_LOAD_BUDGET_SECONDS, weights
+
+
+@pytest.mark.parametrize(("job_name", "lane", "agent", "os_value"), LIVE_SHARD_LANES)
+def test_live_shard_matrix_matches_the_recorded_shard_count(job_name, lane, agent, os_value):
+    from tests import live_shard
+
+    jobs = _integration_jobs()
+    total = live_shard.lane_times(lane, _times_os(os_value))["shards"]
+    matrix = (
+        jobs[job_name]
+        if job_name == "managed-smart"
+        else "\n".join(
+            leg
+            for leg in jobs[job_name].split("          - os: ")[1:]
+            if leg.startswith(f"{os_value}\n")
+            and (job_name == "anthropic-mps" or f"            agent: {agent}\n" in leg)
+            and "            smart_routing: true\n" not in leg
+        )
+    )
+    legs = re.findall(r'(?m)^            shard: "(\d+)/(\d+)"$', matrix)
+    assert legs, (job_name, os_value)
+    assert sorted(legs, key=lambda leg: int(leg[0])) == [
+        (str(index), str(total)) for index in range(1, total + 1)
+    ]
+    # Sharded lanes feed the spec to the shared runner step; every leg uploads its own artifact.
+    assert "LIVE_SHARD: ${{ matrix.shard || '' }}" in jobs[job_name]
+    if job_name == "full":
+        assert "LIVE_SHARD_LANE: full-${{ matrix.agent }}" in jobs[job_name]
+    else:
+        assert f"LIVE_SHARD_LANE: {lane}" in jobs[job_name]
+    assert "${{ matrix.shard && '-shard' || '' }}${{ matrix.shard_index || '' }}" in jobs[job_name]
+
+
+LAUNCH_SHARD_LANE = "launch-opencode"
+
+
+def test_e2e_launch_shards_own_every_recorded_case_once():
+    """The recorded weights partition the lane: every case in exactly one shard.
+
+    The live catalog parametrizes the per-model cases, so the suite cannot be collected
+    offline; the in-CI proof is each shard leg's `tests.live_shard verify` step plus the
+    `All agent tests` proof, and this pins the committed plan they rely on.
+    """
+    from tests import live_shard
+
+    times = live_shard.lane_times(LAUNCH_SHARD_LANE, "Windows")
+    assert times["files"], "record fresh times from the live-test-times artifact"
+    files = sorted(times["files"])
+    recorded = sorted(times["slow"])
+    assert recorded, "the launch lane's cases are all slower than the chunk threshold"
+    owners = []
+    for index in range(1, times["shards"] + 1):
+        units = live_shard.units_for(
+            LAUNCH_SHARD_LANE, f"{index}/{times['shards']}", files, "Windows"
+        )
+        assert units, "every shard owns part of the lane"
+        owners.append(units)
+    units = [unit for owned in owners for unit in owned]
+    assert len(units) == len(set(units))
+    owned_cases = sorted(unit[1] for unit in units if unit[0] == "test")
+    assert owned_cases == recorded
+    # The cases too fast to schedule individually share the file's chunks; each chunk index
+    # is owned exactly once.
+    chunks = sorted((unit[1], unit[2], unit[3]) for unit in units if unit[0] == "chunk")
+    total_chunks = {unit[2] for unit in chunks}
+    assert len(total_chunks) == 1
+    (count,) = total_chunks
+    assert [unit[1] for unit in chunks] == list(range(1, count + 1))
+
+
+def test_e2e_launch_shard_loads_stay_balanced():
+    from tests import live_shard, shard
+
+    lane = LAUNCH_SHARD_LANE
+    times = live_shard.lane_times(lane, "Windows")
+    files = sorted(times["files"])
+    total = times["shards"]
+    plan = [
+        live_shard.units_for(lane, f"{index}/{total}", files, "Windows")
+        for index in range(1, total + 1)
+    ]
+    units = sorted(unit for owned in plan for unit in owned)
+    assert len(units) == len(set(units))
+    weights = []
+    for owned in plan:
+        load = 0.0
+        for unit in owned:
+            if unit[0] == "test":
+                load += times["slow"][unit[1]]
+            else:
+                slow = sum(v for k, v in times["slow"].items() if shard.file_of(k) == unit[1])
+                load += max(times["files"].get(unit[1], [1.0])[0] - slow, 0.0) / unit[3]
+        weights.append(load)
+    assert max(weights) - min(weights) <= max(times["slow"].values()), weights
+    # The three sampled runs spend up to 67 seconds outside these test cases.
+    assert max(weights) <= WINDOWS_SHARD_TEST_LOAD_BUDGET_SECONDS, weights
+
+
+def test_e2e_launch_shard_matrix_matches_the_recorded_shard_count():
+    from tests import live_shard
+
+    job = _workflow("ci.yml").split("\n  e2e-shards:\n", 1)[1].split("\n  e2e:\n", 1)[0]
+    total = live_shard.lane_times(LAUNCH_SHARD_LANE, "Windows")["shards"]
+    legs = re.findall(r"(?m)^            shard: (\d+)/(\d+)$", job)
+    assert sorted(legs, key=lambda leg: int(leg[0])) == [
+        (str(index), str(total)) for index in range(1, total + 1)
+    ]
+    # Only the Windows OpenCode leg splits; the plain single leg no longer runs.
+    assert "os: windows-latest\n            group: opencode\n            shard: ''" in job
+    # The shard legs target the lane's class directly and feed the spec to the conftest hook.
+    assert "UG_E2E_SHARD: ${{ matrix.shard || '' }}" in job
+    assert "UG_E2E_SHARD_LANE: ${{ matrix.shard_lane || '' }}" in job
+    assert f"shard_lane: {LAUNCH_SHARD_LANE}" in job
+    assert "target: tests/test_e2e.py::TestOpencodeLaunch" in job
+    # Each leg proves it ran exactly its slice and uploads the evidence `All agent tests`
+    # proves and records fresh times from.
+    assert (
+        'uv run --no-sync python -m tests.live_shard verify "$RUNNER_TEMP/e2e-shard-report.json" '
+        '"$RUNNER_TEMP/junit.xml"' in job
+    )
+    assert (
+        "name: e2e-launch-${{ matrix.group }}-${{ matrix.os }}-shard${{ matrix.shard_index }}"
+        in job
+    )
+
+
+LAUNCH_CLASS = "tests/test_e2e.py::TestOpencodeLaunch"
+
+
+def _launch_shard_evidence(tmp_path, owned, cases):
+    junit = tmp_path / "junit.xml"
+    body = "".join(
+        f'<testcase classname="tests.test_e2e.TestOpencodeLaunch" name="{name}" time="1.0"/>'
+        for name in cases
+    )
+    junit.write_text(JUNIT_CASE.format(count=len(cases), cases=body))
+    report = {
+        "lane": LAUNCH_SHARD_LANE,
+        "os": "Windows",
+        "shard": "1/2",
+        "units": [],
+        "files": {"tests/test_e2e.py": 12},
+        "expected": {"tests/test_e2e.py": len(owned)},
+        "owned": [f"{LAUNCH_CLASS}::{name}" for name in owned],
+        "marker_deselected": {},
+    }
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    return str(path), str(junit)
+
+
+def test_live_shard_verify_accepts_the_owned_slice_and_ignores_reruns(tmp_path):
+    from tests import live_shard
+
+    live_shard.verify_shard(*_launch_shard_evidence(tmp_path, ["a", "b[x-y.z]"], ["a", "b[x-y.z]"]))
+    # A rerun records the case again; it still counts once.
+    live_shard.verify_shard(*_launch_shard_evidence(tmp_path, ["a", "b"], ["a", "a", "b"]))
+
+
+@pytest.mark.parametrize(
+    ("owned", "cases", "message"),
+    [
+        (["a", "b"], ["a"], f"did not run owned case {LAUNCH_CLASS}::b"),
+        (["a", "b"], ["a", "b", "c"], f"ran case it does not own {LAUNCH_CLASS}::c"),
+        # Same count, different cases: a leg that swapped in another shard's cases.
+        (["a", "b"], ["c", "d"], f"did not run owned case {LAUNCH_CLASS}::a"),
+        ([], ["a"], f"ran case it does not own {LAUNCH_CLASS}::a"),
+    ],
+)
+def test_live_shard_verify_rejects_wrong_slices(tmp_path, owned, cases, message):
+    from tests import live_shard
+
+    with pytest.raises(SystemExit, match=re.escape(message)):
+        live_shard.verify_shard(*_launch_shard_evidence(tmp_path, owned, cases))
+
+
+def test_cuj_shards_run_every_case_exactly_once():
+    from tests import live_shard, shard
+
+    test = "test_cuj4_smart_routing.py"
+    lane = f"cuj-{test}"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--confcutdir=tests/e2e_cuj",
+            f"tests/e2e_cuj/{test}",
+            "--collect-only",
+            "-q",
+        ],
+        cwd=Path(__file__).parent.parent,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    cases = sorted(line for line in result.stdout.splitlines() if line.startswith("test_"))
+    assert cases
+    times = live_shard.lane_times(lane, "Linux")
+    owners = []
+    for index in range(1, times["shards"] + 1):
+        units = live_shard.units_for(lane, f"{index}/{times['shards']}", [test], "Linux")
+        owned = shard.owned_tests(units, cases, set(times["slow"]))
+        owners.append([case for case, mine in zip(cases, owned, strict=True) if mine])
+    assert sorted(case for owned in owners for case in owned) == cases
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the CUJ lanes run on Linux")
+def test_cuj_shards_deselect_through_a_real_pytest_run(tmp_path):
+    # Drive the real collection hooks: each shard keeps only its cases, writes its report, and
+    # the shards together keep every case exactly once.
+    skip = {"UCODE_TEST_WORKSPACE", "UG_TEST_SHARD", "UG_TEST_SHARD_REPORT", "PYTEST_ADDOPTS"}
+    from tests import live_shard
+
+    total = live_shard.lane_times("cuj-test_cuj4_smart_routing.py", "Linux")["shards"]
+    shards = []
+    for index in range(1, total + 1):
+        report = tmp_path / f"shard-{index}.json"
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-p",
+                "no:cacheprovider",
+                "--confcutdir=tests/e2e_cuj",
+                "tests/e2e_cuj/test_cuj4_smart_routing.py",
+                "--collect-only",
+                "-q",
+            ],
+            cwd=Path(__file__).parent.parent,
+            env={
+                **{key: value for key, value in os.environ.items() if key not in skip},
+                "UG_LIVE_SHARD": f"{index}/{total}",
+                "UG_LIVE_SHARD_LANE": "cuj-test_cuj4_smart_routing.py",
+                "UG_LIVE_SHARD_REPORT": str(report),
+            },
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        kept = {line for line in result.stdout.splitlines() if line.startswith("test_")}
+        assert kept
+        written = json.loads(report.read_text())
+        assert written["shard"] == f"{index}/{total}"
+        assert written["expected"]["test_cuj4_smart_routing.py"] == len(kept)
+        shards.append(kept)
+    assert len(set().union(*shards)) == sum(len(kept) for kept in shards)
+    baseline = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "--confcutdir=tests/e2e_cuj",
+            "tests/e2e_cuj/test_cuj4_smart_routing.py",
+            "--collect-only",
+            "-q",
+        ],
+        cwd=Path(__file__).parent.parent,
+        env={key: value for key, value in os.environ.items() if key not in skip},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert set().union(*shards) == {
+        line for line in baseline.stdout.splitlines() if line.startswith("test_")
+    }
+
+
+def test_run_integration_accepts_both_shard_flags():
+    # The flags left the mutually exclusive group once (argparse: "not allowed with argument"),
+    # which failed every Full journeys - Claude - Windows shard in 28 s.
+    spec = importlib.util.spec_from_file_location(
+        "run_integration", Path(__file__).parent.parent / "scripts/run_integration.py"
+    )
+    run_integration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run_integration)
+    base = [
+        "--claude-version",
+        "2.1.290",
+        "--python",
+        "3.12",
+        "--ug-version",
+        "checkout",
+        "--workspace",
+        "https://example.databricks.com",
+        "--profile",
+        "ci",
+    ]
+    args = run_integration.arguments(base + ["--test-shard", "1/4", "--shard-lane", "full-claude"])
+    assert args.test_shard == "1/4" and args.shard_lane == "full-claude"
+    with pytest.raises(SystemExit):
+        run_integration.arguments(base + ["--test-shard", "1/4"])
+
+
+def test_live_shard_coverage_gate_downloads_every_shard_artifact():
+    job = _workflow_job("live-shard-times", "cujs")
+    for pattern in (
+        "integration-full-*-windows-latest-shard*",
+        "integration-full-*-ubuntu-22.04*shard*",
+        "integration-anthropic-mps-claude-windows-latest-shard*",
+        "e2e-cujs-*shard*",
+        "integration-managed-codex-smart-routing-shard*",
+    ):
+        assert f"pattern: {pattern}" in job
+    assert "python3 scripts/live_shard_times.py" in job
+    # CI's launch shards are proven by `All agent tests`, the job that waits for them.
+    assert "e2e-launch-" not in job
+    agents = _workflow("ci.yml").split("\n  e2e:\n", 1)[1].split("\n  integration:\n", 1)[0]
+    assert "needs: [security-gate, e2e-shards]" in agents
+    assert "pattern: e2e-launch-*" in agents
+    assert "python3 scripts/live_shard_times.py --launch" in agents
+    gate = _workflow_job("cujs", "codex-desktop-macos")
+    assert "live-shard-times" in re.search(r"(?m)^    needs: \[([^\]]+)\]$", gate).group(1)
+
+
+JUNIT_CASE = (
+    '<?xml version="1.0" encoding="utf-8"?><testsuite name="x" tests="{count}">{cases}</testsuite>'
+)
+
+
+def _fake_shard(root, name, report, cases):
+    directory = root / name
+    directory.mkdir(parents=True)
+    (directory / "shard-report.json").write_text(json.dumps(report), encoding="utf-8")
+    body = "".join(
+        f'<testcase classname="{classname}" name="{case}" time="{seconds}"/>'
+        for classname, case, seconds in cases
+    )
+    (directory / "junit.xml").write_text(JUNIT_CASE.format(count=len(cases), cases=body))
+
+
+def _fake_lane_artifacts(root, lane, system, total):
+    """One case per shard: disjoint units, agreeing collected files, no marker drops."""
+    for index in range(1, total + 1):
+        _fake_shard(
+            root,
+            f"{lane}-{system}-shard{index}",
+            {
+                "lane": lane,
+                "os": system,
+                "shard": f"{index}/{total}",
+                "units": [["test", f"test_x.py::c{index}"]],
+                "files": {"test_x.py": total},
+                "expected": {"test_x.py": 1},
+                "marker_deselected": {},
+            },
+            [("test_x", f"c{index}", "3.0")],
+        )
+
+
+def test_live_shard_times_verifies_coverage_and_records(tmp_path):
+    from tests import live_shard
+
+    lanes = {
+        (lane, system): shards
+        for (lane, system), shards in live_shard.expected_shards().items()
+        if not lane.startswith(live_shard.LAUNCH_LANE_PREFIX)
+    }
+    for (lane, system), total in sorted(lanes.items()):
+        _fake_lane_artifacts(tmp_path, lane, system, total)
+    recorded = tmp_path / "recorded.json"
+    result = subprocess.run(
+        [sys.executable, "scripts/live_shard_times.py", str(tmp_path), str(recorded)],
+        cwd=Path(__file__).parent.parent,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    output = json.loads(recorded.read_text())
+    assert set(output) == {lane for lane, _ in lanes}
+    assert all(output[lane][system]["shards"] == total for (lane, system), total in lanes.items())
+
+    def fake_record(total):
+        return {
+            "shards": total,
+            "files": {"test_x.py": [round(3.0 * total, 2), total]},
+            "slow": {f"test_x.py::c{index}": 3.0 for index in range(1, total + 1)},
+        }
+
+    assert output["full-claude"] == {
+        system: fake_record(lanes[("full-claude", system)]) for system in ("Linux", "Windows")
+    }
+    # A shard that never uploaded its artifact fails the proof for its whole lane.
+    shutil.rmtree(tmp_path / f"full-claude-Windows-shard{lanes[('full-claude', 'Windows')]}")
+    result = subprocess.run(
+        [sys.executable, "scripts/live_shard_times.py", str(tmp_path), str(recorded)],
+        cwd=Path(__file__).parent.parent,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert "full-claude/Windows: shard set is" in result.stderr + result.stdout
+
+
+def _run_live_shard_times(*args):
+    return subprocess.run(
+        [sys.executable, "scripts/live_shard_times.py", *map(str, args)],
+        cwd=Path(__file__).parent.parent,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_live_shard_times_counts_an_integration_retry_once(tmp_path):
+    from tests import live_shard
+
+    shards = tmp_path / "shards"
+    for (lane, system), total in live_shard.expected_shards().items():
+        if not lane.startswith(live_shard.LAUNCH_LANE_PREFIX):
+            _fake_lane_artifacts(shards, lane, system, total)
+    junit = shards / "full-claude-Windows-shard1" / "junit.xml"
+    case = '<testcase classname="test_x" name="c1" time="3.0"/>'
+    junit.write_text(JUNIT_CASE.format(count=2, cases=case * 2))
+    result = _run_live_shard_times(shards, tmp_path / "recorded.json")
+    assert result.returncode == 0, result.stdout + result.stderr
+    recorded = json.loads((tmp_path / "recorded.json").read_text())
+    assert recorded["full-claude"]["Windows"]["slow"]["test_x.py::c1"] == 6.0
+    # The same case in a different shard still fails coverage.
+    junit = shards / "full-claude-Windows-shard2" / "junit.xml"
+    junit.write_text(JUNIT_CASE.format(count=1, cases=case))
+    result = _run_live_shard_times(shards, tmp_path / "recorded.json")
+    assert result.returncode != 0
+    assert "case test_x.py::c1 ran 2 times" in result.stdout + result.stderr
+
+
+def test_live_shard_times_launch_proves_only_the_ci_launch_lanes(tmp_path):
+    """`--launch` proves CI's launch lanes, which Integration's coverage no longer expects."""
+    from tests import live_shard
+
+    launch = {
+        (lane, system): shards
+        for (lane, system), shards in live_shard.expected_shards().items()
+        if lane.startswith(live_shard.LAUNCH_LANE_PREFIX)
+    }
+    assert (LAUNCH_SHARD_LANE, "Windows") in launch
+    for (lane, system), total in sorted(launch.items()):
+        _fake_lane_artifacts(tmp_path / "shards", lane, system, total)
+    recorded = tmp_path / "recorded.json"
+    result = _run_live_shard_times("--launch", tmp_path / "shards", recorded)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert set(json.loads(recorded.read_text())) == {lane for lane, _ in launch}
+    # Without --launch the same artifacts miss every Integration lane.
+    result = _run_live_shard_times(tmp_path / "shards", recorded)
+    assert result.returncode != 0
+    assert "full-claude/Windows: no shard artifacts downloaded" in result.stdout + result.stderr
+
+
+def test_live_shard_times_counts_a_rerun_once_but_not_a_case_in_two_shards(tmp_path):
+    from tests import live_shard
+
+    lane, system = LAUNCH_SHARD_LANE, "Windows"
+    total = live_shard.lane_times(lane, system)["shards"]
+    for index in range(1, total + 1):
+        _fake_shard(
+            tmp_path,
+            f"{lane}-shard{index}",
+            {
+                "lane": lane,
+                "os": system,
+                "shard": f"{index}/{total}",
+                "units": [["test", f"tests/test_e2e.py::T::c{index}"]],
+                "files": {"tests/test_e2e.py": total},
+                "expected": {"tests/test_e2e.py": 1},
+                "marker_deselected": {},
+            },
+            # pytest-rerunfailures writes a rerun as a second testcase with the same name.
+            [("tests.test_e2e.T", f"c{index}", "5.0")] * (2 if index == 1 else 1),
+        )
+    recorded = tmp_path / "recorded.json"
+    result = _run_live_shard_times("--launch", tmp_path, recorded)
+    assert result.returncode == 0, result.stdout + result.stderr
+    slow = json.loads(recorded.read_text())[lane][system]["slow"]
+    assert slow == {
+        f"tests/test_e2e.py::T::c{index}": 10.0 if index == 1 else 5.0
+        for index in range(1, total + 1)
+    }
+    # The second shard running the first shard's case still fails the proof.
+    junit = tmp_path / f"{lane}-shard2" / "junit.xml"
+    junit.write_text(
+        JUNIT_CASE.format(
+            count=1,
+            cases='<testcase classname="tests.test_e2e.T" name="c1" time="5.0"/>',
+        )
+    )
+    result = _run_live_shard_times("--launch", tmp_path, recorded)
+    assert result.returncode != 0
+    assert "case tests/test_e2e.py::T::c1 ran 2 times" in result.stdout + result.stderr
+
+
+def test_checks_run_exactly_the_just_lint_commands():
+    """`Checks` runs ruff and ty without just; the commands must not drift from `just lint`."""
+    justfile = (Path(__file__).parent.parent / "justfile").read_text()
+    checks = _workflow("ci.yml").split("\n  checks:\n", 1)[1].split("\n  unit-linux:\n", 1)[0]
+    for recipe, command in (
+        ("ruff-check", "ruff check src/ tests/"),
+        ("ruff-format-check", "ruff format --check src/ tests/"),
+        ("ty", "ty check src/"),
+    ):
+        assert f"{recipe}:\n    uv run {command}\n" in justfile, recipe
+        assert f'"$VENV_BIN/{command.split()[0]}" {command.split(" ", 1)[1]}' in checks, recipe
+    assert "lint: ruff-check ruff-format-check ty\n" in justfile
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="required-tests runs on Linux")
+@pytest.mark.parametrize("coverage", ["success", "skipped", "failure"])
+def test_required_tests_requires_unit_shard_coverage(tmp_path, coverage):
+    required = (
+        _workflow("ci.yml").split("\n  required-tests:\n", 1)[1].split("\n  required-e2e:\n")[0]
+    )
+    script = required.split("        run: |", 1)[1].split("\n      - ", 1)[0]
+    names = [
+        "GATE_RESULT",
+        "LINT_RESULT",
+        "RESULT",
+        "WINDOWS_RESULT",
+        "PROVISIONING_RESULT",
+        "VSCODE_EXTENSION_RESULT",
+    ]
+    env = {
+        **os.environ,
+        **dict.fromkeys(names, "success"),
+        "COVERAGE_RESULT": coverage,
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_ENV": str(tmp_path / "env"),
+        "BUDGET_PYTHON": sys.executable,
+    }
+    result = subprocess.run(
+        ["/bin/bash", "-c", textwrap.dedent(script)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert (result.returncode == 0) is (coverage == "success"), result.stderr
+
+
+def test_desktop_and_basic_lanes_run_independently():
+    jobs = _integration_jobs()
+    assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-macos"])
+    assert not re.search(r"(?m)^    needs:", jobs["codex-desktop-windows"])
+    for name in ("codex-desktop-macos", "codex-desktop-windows", "managed-smart"):
+        assert "    if: ${{ !cancelled() && " in jobs[name]
+    assert "      max-parallel: 1\n" not in jobs["managed"]
+
+
+def test_ci_runs_every_integration_lane_after_security_gate():
+    workflow = _workflow("ci.yml")
+    jobs = dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", workflow))
+    required = jobs["integration"]
+    assert "needs.security-gate.result == 'success'" in required
+    assert "github.event_name != 'merge_group'" in required
+    assert "secrets: inherit" in required
+    assert "uses: ./.github/workflows/integration.yml" in required
+    assert re.search(r"needs: \[?security-gate\b", required)
+    assert "needs: [security-gate, e2e, integration]" in jobs["required-e2e"]
+
+
+def test_integration_suite_holds_exactly_its_lanes():
+    """Every lane runs in the one reusable workflow, so a PR run instantiates no
+    mode-skipped twin rows and `e2e` waits on all of them.
+    """
+    expected = {
+        "installation",
+        "installation-windows",
+        "cowork-inference-windows",
+        "cowork-inference-macos",
+        "cowork-build-wheels",
+        "cowork-inference-staging",
+        "workspace",
+        "smoke",
+        "headless-windows",
+        "full",
+        "full-codex-windows",
+        "codex-relay",
+        "anthropic-mps",
+        "anthropic-mps-copilot",
+        "antigravity",
+        "opencode",
+        "copilot",
+        "vscode",
+        "managed",
+        "managed-smart",
+        "managed-opencode",
+        "dedicated-cuj-plan",
+        "dedicated-cuj",
+        "live-shard-times",
+        "cujs",
+        "codex-desktop-macos",
+        "codex-desktop-windows",
+    }
+    integration = _integration_jobs()
+    assert set(integration) == expected
+    # Nothing is mode-gated: no job can appear as a skipped twin.
+    assert "inputs.mode" not in WORKFLOW.read_text()
+    # The suite stays dispatchable, so every lane remains manually runnable.
+    assert "workflow_dispatch:" in WORKFLOW.read_text()
+    # The shared live steps are the one definition the workflow references.
+    live = [name for name, job in integration.items() if LIVE_STEPS_USE in job]
+    assert live and LIVE_STEPS.is_file()
+    # Fork guards keep their parenthesized form.
+    for name, job in integration.items():
+        condition = re.search(r"(?m)^    if: (.*)$", job)
+        if condition and FORK_GUARD in condition.group(1):
+            assert condition.group(1) == f"${{{{ {FORK_GUARD} }}}}" or (
+                f"({FORK_GUARD})" in condition.group(1)
+            ), name
+    assert _cujs_needs() == expected - {"cujs"}
+
+
+def test_promoted_lanes_start_alongside_their_required_siblings():
+    """The lanes promoted from the advisory workflow start in the same parallel
+    wave as their established siblings, not serially after them.
+
+    Each promoted lane's `needs` and `if` must equal its sibling's, with no
+    max-parallel or per-lane concurrency to hold it back.
+    """
+    jobs = _integration_jobs()
+    siblings = {
+        "anthropic-mps-copilot": "anthropic-mps",
+        "opencode": "full",
+        "copilot": "full",
+        "vscode": "full",
+        "managed-opencode": "managed",
+    }
+    for promoted, sibling in siblings.items():
+        lane, model = jobs[promoted], jobs[sibling]
+        assert _job_key(lane, "needs") == _job_key(model, "needs"), promoted
+        assert _job_key(lane, "if") == _job_key(model, "if"), promoted
+        assert "max-parallel:" not in lane, promoted
+        assert "concurrency:" not in lane, promoted
+
+
+def test_advisory_workflow_runs_the_flaky_tail_every_six_hours():
+    """The two flakiest lanes live outside the required suite entirely.
+
+    The advisory workflow runs the quarantined Claude Smart Router toggle
+    journeys and the VS Code Windows leg on the default branch every six hours,
+    never on PRs, and no required workflow calls or needs it: a red advisory run
+    costs nothing on a PR while the failures stay visible on the schedule.
+    """
+    source = ADVISORY_WORKFLOW.read_text()
+    trigger = source.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+    assert "cron: '0 */6 * * *'" in trigger
+    assert "workflow_dispatch:" in trigger
+    assert "pull_request" not in trigger and "push:" not in trigger
+    advisory = _advisory_jobs()
+    assert set(advisory) == {"workspace", "claude-smart-router-toggles", "vscode-windows"}
+    for name, job in advisory.items():
+        assert LIVE_STEPS_USE in job or name == "workspace", name
+        assert not re.search(r"(?m)^    continue-on-error:", job), name
+
+
+def test_no_pr_triggered_workflow_selects_the_flaky_tail():
+    """The flaky tail never runs on PRs.
+
+    Every workflow with a pull_request, pull_request_target, merge_group or
+    issue_comment trigger, and everything those reach through local reusable
+    calls, must deselect advisory-marked cases and run no Windows VS Code leg:
+    only the scheduled advisory workflow selects them.
+    """
+    workflows = {}
+    for path in (Path(__file__).parent.parent / ".github/workflows").glob("*.yml"):
+        source = path.read_text()
+        if "\non:\n" not in source:
+            # security-scan.yml reacts to finished CI runs; it runs no PR code.
+            continue
+        header = source.split("\njobs:\n", 1)[0]
+        trigger = header.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        workflows[path.name] = {
+            "pr": any(
+                event in trigger
+                for event in ("pull_request", "pull_request_target", "merge_group", "issue_comment")
+            ),
+            "calls": set(
+                re.findall(r"(?m)^    uses: \./\.github/workflows/([a-z0-9-]+\.yml)", source)
+            ),
+            "source": source,
+        }
+    assert workflows
+
+    # Forward closure: everything a PR-triggered workflow reaches through local
+    # reusable calls also runs on those PR events.
+    pr_reaching = {name for name, entry in workflows.items() if entry["pr"]}
+    queue = list(pr_reaching)
+    while queue:
+        for call in workflows[queue.pop()]["calls"]:
+            if call in workflows and call not in pr_reaching:
+                pr_reaching.add(call)
+                queue.append(call)
+    # The PR callers and everything they reach, including the integration suite.
+    assert {"ci.yml", "fork-integration.yml", "integration.yml"} <= pr_reaching
+    # The advisory workflow has no PR-ish trigger and no caller; main's ci.yml
+    # once called it, so its reusable call must not come back.
+    assert workflows["integration-advisory.yml"]["pr"] is False
+    assert "integration-advisory.yml" not in pr_reaching
+    for caller in ("ci.yml", "fork-integration.yml", "integration.yml"):
+        assert caller in workflows, caller
+        assert (
+            "uses: ./.github/workflows/integration-advisory.yml" not in workflows[caller]["source"]
+        ), caller
+    # The advisory exclusion is central, not per-selector: the runner applies it
+    # to every -m expression that does not name the marker, so no PR-reaching
+    # workflow may select the quarantined cases by naming it (test_advisory_cases_
+    # stay_in_the_scheduled_advisory_workflow proves the composition).
+    for name in sorted(pr_reaching):
+        source = workflows[name]["source"]
+        for marker in re.findall(r"(?m)^      TEST_MARKER: (.+)$", source) + re.findall(
+            r"-- -m \"([^\"]+)\"", source
+        ):
+            assert not re.search(r"\badvisory\b", marker), (name, marker)
+    for name in sorted(pr_reaching):
+        for job_id, job in _jobs(name).items():
+            if "AGENT: vscode" not in job and "live and vscode" not in job:
+                continue
+            # The name template may still compare against windows-latest; only a
+            # Windows runner or matrix entry would actually run the leg.
+            assert not re.search(r"(?m)^        os: .*windows-latest", job), (name, job_id)
+            assert not re.search(r"(?m)^    runs-on: windows-latest", job), (name, job_id)
+
+
+def test_live_composite_action_is_checked_out_after_budget_clock_starts():
+    for name, job in _integration_jobs().items():
+        if LIVE_STEPS_USE not in job:
+            continue
+        assert (
+            job.index("- *budget-start")
+            < job.index("- uses: actions/checkout@")
+            < job.index(LIVE_STEPS_USE)
+        ), name
+        assert "ref: ${{ inputs.ref || github.sha }}" in job, name
+        assert "persist-credentials: false" in job
+        assert "fetch-depth: 0" in job
+        # A pinned fork ref must not supply the step definitions: the action is
+        # checked out from the workflow revision right before it runs.
+        before = job[: job.index(LIVE_STEPS_USE)].rstrip().rsplit("\n      - ", 1)[1]
+        assert before.startswith(("&live-steps-checkout", "*live-steps-checkout")), name
+    # The scheduled advisory lanes carry no budget clock; they still check the
+    # revision out twice before running the shared steps.
+    for name, job in _advisory_jobs().items():
+        if LIVE_STEPS_USE not in job:
+            continue
+        # The first lane defines the trusted-checkout anchor; later ones alias it.
+        trusted = re.search(r"(?m)^      - [&*]live-steps-checkout$", job)
+        assert trusted is not None, name
+        assert (
+            job.index("- uses: actions/checkout@") < trusted.start() < job.index(LIVE_STEPS_USE)
+        ), name
+        assert "ref: ${{ github.sha }}" in job
+        assert "persist-credentials: false" in job
+        assert "fetch-depth: 0" in job
+    for path in (WORKFLOW, ADVISORY_WORKFLOW):
+        checkout = path.read_text().split("- &live-steps-checkout\n", 1)[1]
+        checkout = checkout.split("\n      - ", 1)[0]
+        assert "uses: actions/checkout@" in checkout
+        assert "ref: ${{ github.sha }}" in checkout
+        assert "path: .ug-ci-trusted" in checkout
+        assert "sparse-checkout: .github/actions" in checkout
+        assert "persist-credentials: false" in checkout
+
+
+def test_integration_dispatch_pins_every_tool_version():
+    # The workflow's input defaults and env fallbacks must agree; a version bump
+    # must land in both or a lane silently tests an old release.
+    pins = {}
+    source = WORKFLOW.read_text()
+    triggers, rest = source.split("\npermissions:\n", 1)
+    env = rest.split("\nenv:\n", 1)[1].split("\njobs:\n", 1)[0]
+    for name, default in re.findall(
+        r"(?m)^      ([a-z_]+):\n(?:        .*\n)*?        default: (.*)$", triggers
+    ):
+        pins.setdefault(name, set()).add(default.strip("'"))
+    for name, default in re.findall(r"inputs\.([a-z_]+) \|\| '([^']*)' }}", env):
+        pins.setdefault(name, set()).add(default)
+    assert {"claude_version", "codex_version", "copilot_version", "opencode_version"} <= set(pins)
+    assert {name: values for name, values in pins.items() if len(values) > 1} == {}
+    # The scheduled advisory workflow pins the same versions the dispatch
+    # defaults select, so a lane never silently tests an old release.
+    advisory_env = ADVISORY_WORKFLOW.read_text().split("\nenv:\n", 1)[1].split("\njobs:\n", 1)[0]
+    advisory_pins = {}
+    for name, raw in re.findall(r"(?m)^  ([A-Z_]+): (.+)$", advisory_env):
+        quoted = re.fullmatch(r"'([^']*)'", raw)
+        advisory_pins[name] = quoted.group(1) if quoted else raw
+    for env_name, input_name in (
+        ("CLAUDE_VERSION", "claude_version"),
+        ("COPILOT_VERSION", "copilot_version"),
+        ("VSCODE_VERSION", "vscode_version"),
+        ("ENTRY_POINT", "entry_point"),
+        ("UG_VERSION", "ug_version"),
+        ("PACKAGE_INDEX", "default_index"),
+    ):
+        assert advisory_pins[env_name] in pins[input_name], (env_name, pins[input_name])
+    for env_name in ("NPM_REGISTRY", "EXPECTED_WORKSPACE"):
+        match = re.search(rf"(?m)^  {env_name}: (.+)$", env)
+        assert match is not None
+        assert advisory_pins[env_name] == match.group(1), env_name
+
+
+def test_manual_integration_dispatch_keeps_every_lane_input():
+    workflow = WORKFLOW.read_text()
+    # One dispatch runs every lane.
+    for name in (
+        "ug_version",
+        "entry_point",
+        "claude_version",
+        "codex_version",
+        "opencode_version",
+        "copilot_version",
+        "vscode_version",
+        "dependency",
+        "default_index",
+    ):
+        assert (
+            f"      {name}:\n"
+            in workflow.split("  workflow_dispatch:\n", 1)[1].split("\npermissions:", 1)[0]
+        )
+
+
+def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
+    job = _integration_jobs()["cowork-inference-macos"]
+    assert "        check: [file, skill, mcp]\n" not in job
+    # One leg per model source runs every check of that source sequentially,
+    # named after the source per the #1906 plain-name convention.
+    assert "name: Cowork desktop tasks · macOS · ${{ matrix.source.name }}\n" in job
+    expected_checks = {
+        "databricks": "[file, skill, mcp, routing-on, routing-off]",
+        "anthropic": "[file, skill, mcp]",
+        "anthropic-relay": "[file, skill, mcp]",
+        "databricks-gpt": "[file]",
+        "databricks-oss": "[file]",
+    }
+    for source_id, checks in expected_checks.items():
+        marker = f"id: {source_id}\n"
+        entry = job.split(marker, 1)[1]
+        assert entry.split("checks: ", 1)[1].startswith(checks + "\n")
+    inference = job.index("      - name: Configure and assert Cowork inference")
+    # Every source folds the file check into its onboarding Desktop session, so
+    # the inference step always runs the combined journey on a 38-minute clock,
+    # and each source's job ceiling covers the sum of its own step ceilings.
+    check_ceilings = {"file": 19, "skill": 19, "mcp": 19, "routing-on": 38, "routing-off": 38}
+    source_blocks = re.split(r"(?m)^          - id: ", job.split("    steps:", 1)[0])[1:]
+    assert len(source_blocks) == len(expected_checks)
+    for block in source_blocks:
+        checks = block.split("checks: [", 1)[1].split("]", 1)[0].split(", ")
+        assert "file" in checks
+        timeout = int(re.search(r"timeout: (\d+)", block).group(1))
+        assert timeout >= 38 + sum(check_ceilings[check] for check in checks)
+    inference_step = job.split("      - name: Configure and assert Cowork inference", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "timeout-minutes: 38" in inference_step
+    assert "--capability inference-file\n" in inference_step
+    assert (
+        "UG_COWORK_ROUTING_BOOTSTRAP: ${{ contains(matrix.source.checks, 'routing-on') || "
+        "contains(matrix.source.checks, 'routing-off') }}"
+    ) in inference_step
+    for capability, name in (
+        ("file", "file read"),
+        ("skill", "skill execution"),
+        ("mcp", "MCP web search"),
+    ):
+        start = job.index(f"      - name: Assert Cowork {name}\n")
+        assert inference < start
+        step = job[start:].split("      - name: ", 2)[1]
+        assert (
+            "        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && "
+            f"contains(matrix.source.checks, '{capability}') }}}}\n"
+        ) in step
+        if capability == "file":
+            assert "macos-cowork-evidence/file/result.json" in step
+        else:
+            assert f"--capability {capability}\n" in step
+        assert "timeout-minutes: 19" in step
+    for direction, capability in (("on", "routing-on"), ("off", "routing-off")):
+        step = job.split(f"      - name: Assert Cowork global Smart Routing {direction}\n", 1)[
+            1
+        ].split("      - name: ", 1)[0]
+        assert "steps.cowork-inference.outcome == 'success'" in step
+        assert f"contains(matrix.source.checks, '{capability}')" in step
+        assert f"--capability {capability}\n" in step
+        assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in step
+        assert "timeout-minutes: 38" in step
+    # The off check starts from routing enabled, as its standalone leg did.
+    off = job.split("      - name: Assert Cowork global Smart Routing off\n", 1)[1]
+    assert "cowork-smart-routing on\n" in off.split("      - name: ", 1)[0]
+    # The MCP check runs last so the desktop policy it applies cannot color
+    # another check's evidence; the restore step cleans it after Desktop exits.
+    routing_off_end = job.index("      - name: Assert Cowork global Smart Routing off\n")
+    mcp_start = job.index("      - name: Assert Cowork MCP web search\n")
+    assert routing_off_end < mcp_start
+    # A failing check does not hide the others: every check step runs after
+    # an earlier sibling failure and still fails the job on its own result.
+    assert job.count("if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success'") == 5
+    # Exactly one probe run per capability: the folded onboarding+file journey,
+    # then one terminal session per remaining check.
+    for capability in ("inference-file", "skill", "mcp", "routing-on", "routing-off"):
+        assert job.count(f"--capability {capability}\n") == 1
+    # The artifact name is pinned by test_cowork_ci_covers_each_claude_model_source.
+    restore = job.split("      - name: Restore Cowork MCP policy\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "contains(matrix.source.checks, 'mcp')" in restore
+    assert "steps.cowork-stop.outcome" in restore
+    assert restore.index("steps.cowork-stop.outcome") < restore.index("desktop-policy.py restore")
+    assert "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.name }}\n" in job
+    # Each source's job ceiling covers the sum of its own check steps.
+    assert "timeout-minutes: ${{ matrix.source.timeout }}\n" in job
+
+
+def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
+    job = _integration_jobs()["cowork-inference-macos"]
+    cli_restore = job.index("      - name: Restore pinned Claude CLI\n")
+    cli_install = job.index("      - name: Install pinned Claude CLI\n")
+    cli_save = job.index("      - name: Save pinned Claude CLI\n")
+    runtime_restore = job.index("      - name: Restore desktop runtime dependencies\n")
+    runtime_install = job.index("      - name: Install desktop runtime dependencies\n")
+    runtime_save = job.index("      - name: Save desktop runtime dependencies\n")
+    checkout_install = job.index("      - name: Install UG checkout\n")
+    inference = job.index("      - name: Configure and assert Cowork inference")
+    assert cli_restore < cli_install < cli_save < inference
+    assert runtime_restore < runtime_install < runtime_save < checkout_install < inference
+    checkout_step = job.split("      - name: Install UG checkout\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert (
+        "COWORK_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-cache.outputs.cache-hit }}"
+        in checkout_step
+    )
+    for name in ("Restore pinned Claude CLI", "Restore desktop runtime dependencies"):
+        step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
+        assert "inputs.ref == ''" in step
+        assert "actions/cache/restore@" in step
+    for name in ("Save pinned Claude CLI", "Save desktop runtime dependencies"):
+        step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
+        assert "github.event_name == 'schedule'" in step
+        assert "github.ref == 'refs/heads/main'" in step
+        assert "inputs.ref == ''" in step
+        assert "actions/cache/save@" in step
+    assert "hashFiles('pyproject.toml', 'uv.lock')" in job
+    assert "steps.python.outputs.python-version" in job
+    assert "runner.os" in job and "runner.arch" in job
+    # The cached venv must hold exactly the locked dependency set, so a restored
+    # venv matches what an uncached run installs from the same uv.lock.
+    runtime_install_step = job.split("      - name: Install desktop runtime dependencies\n", 1)[
+        1
+    ].split("      - name: ", 1)[0]
+    assert (
+        '"$RUNNER_TEMP/macos-desktop-runtime/bin/uv" export '
+        "--frozen --no-dev --no-emit-project --no-hashes "
+        '-o "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
+    )
+    assert '-r "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
+    # A restored runtime must also support an isolated checkout build without DNS.
+    wheels = _integration_jobs()["cowork-build-wheels"]
+    assert "group: databricks-protected-runner-group" in wheels
+    assert "--only-binary=:all:" in wheels
+    assert "--platform macosx_10_13_x86_64 --python-version 3.12" in wheels
+    assert "needs: [cowork-build-wheels]" in job
+    restore_wheels = job.split("      - name: Restore build dependency wheels\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert (
+        "name: cowork-macos-build-wheels" in wheels
+        and "name: cowork-macos-build-wheels" in restore_wheels
+    )
+    assert "path: ${{ runner.temp }}/macos-desktop-runtime/build-wheels" in restore_wheels
+    assert job.index("Restore build dependency wheels") < runtime_save
+    project = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
+    for requirement in project["build-system"]["requires"]:
+        assert requirement in wheels
+    installer = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-dependencies.sh"
+    ).read_text()
+    assert '--no-index --find-links "$runtime/build-wheels" --no-deps .' in installer
+    assert "--no-build-isolation" not in installer
+    assert job.count("key: cowork-runtime-v3-") == 2
+    desktop = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-desktop.sh"
+    ).read_text()
+    assert "/usr/bin/codesign --verify --deep --strict" in desktop
+    assert "/usr/sbin/spctl --assess" in desktop
+
+
+def test_macos_cowork_setup_reuses_exact_trusted_caches():
+    job = _integration_jobs()["cowork-inference-macos"]
+    assert job.index("Restore pinned Node") < job.index("Discard partial Node")
+    assert job.index("Discard partial Node") < job.index("node: 'true'")
+    assert "steps.cowork-node-cache.outputs.cache-matched-key != ''" in job
+    assert "key: cowork-node-${{ runner.os }}-${{ runner.arch }}-22.19.0" in job
+    assert "${{ runner.tool_cache }}/node/22.19.0" in job
+    node_save = job.split("      - name: Save pinned Node\n", 1)[1].split("      - name: ", 1)[0]
+    assert "github.event_name == 'schedule'" in node_save
+    assert "github.ref == 'refs/heads/main'" in node_save
+    assert "inputs.ref == ''" in node_save
+    assert job.count("pip install --disable-pip-version-check uv==0.13.5") == 1
+    assert job.index("Restore legacy desktop runtime") < job.index(
+        "Install desktop runtime dependencies"
+    )
+    assert "steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true'" in job
+    assert (
+        "LEGACY_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-legacy-cache.outputs.cache-hit }}"
+        in job
+    )
+    assert job.index("Discard partial desktop runtime") < job.index(
+        "Restore legacy desktop runtime"
+    )
+    assert job.index("Discard partial legacy runtime") < job.index(
+        "Install desktop runtime dependencies"
+    )
+    assert "steps.cowork-runtime-cache.outputs.cache-matched-key != ''" in job
+    assert "steps.cowork-runtime-legacy-cache.outputs.cache-matched-key != ''" in job
+    assert job.index("Restore verified Claude app") < job.index("Discard partial Claude app")
+    assert job.index("Discard partial Claude app") < job.index("Restore pinned Claude archive")
+    archive_restore = job.split("      - name: Restore pinned Claude archive\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "actions/cache/restore@" in archive_restore
+    archive_save = job.split("      - name: Save pinned Claude archive\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "actions/cache/save@" in archive_save
+    assert "github.event_name == 'schedule'" in archive_save
+    assert "github.ref == 'refs/heads/main'" in archive_save
+    assert "inputs.ref == ''" in archive_save
+    assert job.index("Install and verify Claude Desktop") < job.index("Save pinned Claude archive")
+    assert "steps.cowork-app-cache.outputs.cache-matched-key != ''" in job
+    assert "steps.cowork-app-cache.outputs.cache-hit != 'true'" in job
+    assert job.index("Install and verify Claude Desktop") < job.index("Save verified Claude app")
+    app_save = job.split("      - name: Save verified Claude app\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "github.event_name == 'schedule'" in app_save
+    assert "github.ref == 'refs/heads/main'" in app_save
+    assert "inputs.ref == ''" in app_save
+    assert "env.CLAUDE_DESKTOP_MACOS_SHA256" in app_save
+    assert "hashFiles('scripts/cowork-inference/macos/install-desktop.sh')" in app_save
+    dependencies = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-dependencies.sh"
+    ).read_text()
+    assert "--require-hashes" in dependencies
+    assert "pip install --disable-pip-version-check uv==0.13.5" not in dependencies
+
+
+def test_macos_cowork_reinstalls_an_unverifiable_app_cache():
+    installer = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-desktop.sh"
+    ).read_text()
+    cache_branch, rest = installer.split('if [ "${COWORK_VERIFIED_APP_CACHE_HIT:-}"', 1)[1].split(
+        "\nelse\n", 1
+    )
+    assert "&&" in cache_branch
+    assert (
+        "/usr/bin/codesign --verify --deep --strict /Applications/Claude.app; then" in cache_branch
+    )
+    reinstall, verify = rest.split("\nfi\n", 1)
+    assert (
+        reinstall.index("shasum -a 256 --check")
+        < reinstall.index("rm -rf /Applications/Claude.app")
+        < reinstall.index("/usr/bin/ditto -x -k")
+    )
+    for check in (
+        "/usr/bin/codesign --verify --deep --strict",
+        "TeamIdentifier=Q6L2SF6YDW",
+        "/usr/sbin/spctl --assess",
+        'test "$(cat "$evidence/version.txt")" = 4.23118.0',
+    ):
+        assert check in verify
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "DATABRICKS_CLIENT_SECRET",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "UG_CUJ_SP_CLIENT_SECRET",
+        "UG_BUDGET_CUJ_SP_CLIENT_SECRET",
+        "UG_BENCH_CLIENT_SECRET",
+        "SLACK_WEBHOOK",
+        "UG_COWORK_PAT",
+        "UG_INTEGRATION_ISSUER_BEARER",
+        "CODEX_OAUTH_TOKEN",
+        "E2E_ADMIN_SP_CLIENT_SECRET",
+        "UG_ANTHROPIC_MPS_CLIENT_SECRET",
+        "UG_CLI_REVIEW_BOT_SP_CLIENT_SECRET",
+        "SLACK_WEBHOOK_UG_CODING_AGENTS_POD",
+    ],
+)
+def test_session_artifacts_redact_workflow_credentials(tmp_path, monkeypatch, name):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    monkeypatch.setenv(name, "outer-fixture-credential")
+    session.env[name] = "session-fixture-credential"
+
+    session.record(
+        "evidence.json", {"message": "outer-fixture-credential session-fixture-credential"}
+    )
+    assert json.loads((session.artifacts / "evidence.json").read_text()) == {
+        "message": "<redacted> <redacted>"
+    }
+
+
+def test_session_artifacts_redact_overlapping_and_json_escaped_credentials(tmp_path, monkeypatch):
+    root, project = tmp_path / "session", tmp_path / "project"
+    root.mkdir()
+    project.mkdir()
+    session = UserSession(root, project, Path(sys.executable), tmp_path / "artifacts")
+    monkeypatch.setenv("DATABRICKS_BEARER", "abc")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", 'abc"long\\value')
+    session.record("evidence.json", {"message": 'abc"long\\value abc'})
+    assert json.loads((session.artifacts / "evidence.json").read_text()) == {
+        "message": "<redacted> <redacted>"
+    }
+
+
+def test_staging_cowork_reuses_only_trusted_setup_and_keeps_checkout_fresh():
+    job = _integration_jobs()["cowork-inference-staging"]
+    for name in (
+        "Restore staging desktop runtime dependencies",
+        "Restore staging pinned Claude CLI",
+        "Save staging desktop runtime dependencies",
+        "Save staging pinned Claude CLI",
+    ):
+        step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
+        assert "inputs.ref == ''" in step
+        # The restore/save split matters: plain actions/cache adds an implicit post-job
+        # save, which on PRs would persist whatever the leg resolved.
+        action = "actions/cache/restore@" if name.startswith("Restore") else "actions/cache/save@"
+        assert f"uses: {action}" in step
+    # Save steps are pinned to the exact trusted-main condition; an OR'ed pull_request
+    # arm would let a PR save a cache every later PR restores.
+    for name in ("Save staging desktop runtime dependencies", "Save staging pinned Claude CLI"):
+        step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
+        cache_id = "staging-runtime-cache" if "runtime" in name else "staging-cli-cache"
+        condition = step.split("        if: ", 1)[1].split("\n", 1)[0]
+        assert condition == (
+            "${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' "
+            "&& inputs.ref == '' && steps." + cache_id + ".outputs.cache-hit != 'true' }}"
+        )
+    # Restore and save must share one key and one path, or main saves a cache PRs never
+    # restore, or restore to the wrong place.
+    cache_facts = {}
+    for name in (
+        ("Restore staging desktop runtime dependencies", "runtime"),
+        ("Save staging desktop runtime dependencies", "runtime"),
+        ("Restore staging pinned Claude CLI", "cli"),
+        ("Save staging pinned Claude CLI", "cli"),
+    ):
+        step = job.split(f"      - name: {name[0]}\n", 1)[1].split("      - name: ", 1)[0]
+        cache_facts.setdefault(name[1], []).append(
+            (
+                step.split("key: ", 1)[1].split("\n", 1)[0],
+                step.split("path: ", 1)[1].split("\n", 1)[0],
+            )
+        )
+    for facts in cache_facts.values():
+        assert len(set(facts)) == 1
+    runtime = job.split("      - name: Restore staging desktop runtime dependencies\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "hashFiles('pyproject.toml', 'uv.lock')" in runtime
+    # The cached venv must match uv.lock, not a fresh resolution of the pyproject ranges.
+    install = job.split("      - name: Install staging desktop runtime dependencies\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "uv export --frozen" in install
+    # The pinned CLI version has one source: the workflow's repo-level CLAUDE_VERSION.
+    # Reject any hardcoded spec or cache directory, not just this version's literal.
+    assert not re.search(r"claude-code@\d", job)
+    assert not re.search(r"cowork-claude-\d", job)
+    assert "cowork-claude-${{ env.CLAUDE_VERSION }}" in job
+    dependencies = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/install-dependencies.ps1"
+    ).read_text()
+    assert not re.search(r"claude-code@\d", dependencies)
+    assert not re.search(r"cowork-claude-\d", dependencies)
+    # An unset CLAUDE_VERSION must fail loudly, not let npm resolve latest.
+    assert "CLAUDE_VERSION is required" in dependencies
+    assert "$env:CLAUDE_VERSION" in dependencies
+    assert "--no-deps" in dependencies
+    # The splatted arg list must stay an array: a bare if unrolls @('--no-deps') to a
+    # string, and splatting a string passes its characters, so pip sees '-'.
+    assert "$pipArgs = @(if ($CachedDependencies)" in dependencies
+    assert job.index("name: Save staging desktop runtime dependencies") < job.index(
+        "name: Install Claude Desktop and the checkout"
+    )
+    setup = job.split("      - name: Install Claude Desktop and the checkout\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "Start-Job" in setup
+    assert "install-dependencies.ps1 -CachedDependencies" in setup
+    assert "Receive-Job" in setup
+    assert "download-desktop.ps1" in setup
+
+
+def test_staging_cowork_onboards_each_leg_without_repeating_inference():
+    job = _integration_jobs()["cowork-inference-staging"]
+    assert "if ($env:UG_COWORK_TASK -ne 'skill') { $inferenceArgs += '-OnboardingOnly' }" in job
+    inference = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/test-inference.ps1"
+    ).read_text()
+    assert "[switch]$OnboardingOnly" in inference
+    assert "if ($OnboardingOnly) {" in inference
+    assert inference.index("$report.coworkActivated = $true") < inference.index(
+        "if ($OnboardingOnly) {"
+    )
+    assert inference.index("if ($OnboardingOnly) {") < inference.index(
+        "$report.responseAsserted = $true"
+    )
+    # Onboarding-only legs must let Desktop persist the completed first-launch flow
+    # before the finally block force-kills it; test-task cannot clear a welcome screen.
+    branches = inference.split("if ($OnboardingOnly) {", 1)[1]
+    onboarding, full_inference = branches.split("} else {", 1)
+    assert "Write your prompt to Claude" in onboarding
+    assert "$report.onboardingCompleted = $true" in onboarding
+    full_inference = full_inference.split("\n} catch {", 1)[0]
+    assert "Test-CoworkVmReady" in full_inference
+    assert "if ($report.responseAsserted -and $report.vmReady) { break }" in full_inference
+    assert "if (-not $report.vmReady) { throw" in full_inference
+
+
+def test_macos_cowork_evidence_upload_runs_after_probe_failure():
+    upload = _integration_jobs()["cowork-inference-macos"].split(
+        "      - name: Upload Cowork inference evidence\n", 1
+    )[1]
+    assert "if: always()" in upload.split("      - *budget-check", 1)[0]
+    assert "path: ${{ runner.temp }}/macos-cowork-evidence/" in upload
+
+
+def test_cowork_tasks_enable_expected_response_model_checks():
+    jobs = _integration_jobs()
+    for name in ("cowork-inference-windows", "cowork-inference-macos"):
+        assert "UG_COWORK_VERIFY_MODEL: ${{ matrix.source.model }}" in jobs[name]
+        routing_name = (
+            "Assert Cowork global Smart Routing on"
+            if name.endswith("macos")
+            else "Assert Cowork Smart Routing on then off"
+        )
+        routing = jobs[name].split(f"      - name: {routing_name}\n", 1)[1]
+        assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in routing
+    assert "UG_COWORK_VERIFY_MODEL: claude-haiku-4-5-20251001" in jobs["cowork-inference-staging"]
+    macos = jobs["cowork-inference-macos"]
+    # The hosted GPT and OSS sources keep their file-read-only coverage.
+    for model in ("system.ai.gpt-6-luna", "system.ai.glm-5-3-flash"):
+        entry = macos[: macos.index("    env:")].split("model: " + model, 1)[1]
+        assert entry.split("checks: ", 1)[1].startswith("[file]\n")
+
+
+def test_all_cowork_desktop_lanes_install_update_policy_before_launch():
+    root = Path(__file__).parent.parent
+    windows = (root / "scripts/cowork-inference/install-desktop.ps1").read_text()
+    macos = (root / "scripts/cowork-inference/macos/install-desktop.sh").read_text()
+    assert windows.index("update-policy.py") < windows.index("Add-AppxPackage -Path")
+    policy_call = windows[windows.index("update-policy.py") :]
+    assert policy_call.splitlines()[1].strip().startswith("if ($LASTEXITCODE -ne 0)")
+    assert 'GITHUB_ACTIONS="$GITHUB_ACTIONS"' in macos
+    cache_end = macos.index("\nfi\n", macos.index("COWORK_VERIFIED_APP_CACHE_HIT"))
+    assert cache_end < macos.index("update-policy.py")
+    covered = set()
+    for name, job in _integration_jobs().items():
+        if "scripts/cowork-inference/test-inference.ps1" in job:
+            assert job.index("download-desktop.ps1") < job.index("test-inference.ps1")
+            covered.add(name)
+        if "scripts/cowork-inference/macos/terminal.py" in job:
+            assert job.index("macos/install-desktop.sh") < job.index("macos/terminal.py")
+            covered.add(name)
+    assert covered == {
+        "cowork-inference-windows",
+        "cowork-inference-staging",
+        "cowork-inference-macos",
+    }
+
+
+def test_unit_timing_audit_detects_materially_stale_weights():
+    from scripts.unit_test_times import stale_file_weights
+
+    recorded = {
+        "tests/test_stale.py": [0.01, 90],
+        "tests/test_normal.py": [5.0, 50],
+        "tests/test_small_change.py": [1.0, 20],
+    }
+    measured = {
+        "tests/test_stale.py": [50.39, 135],
+        "tests/test_normal.py": [50.0, 50],
+        "tests/test_small_change.py": [2.0, 22],
+        "tests/test_new.py": [40.0, 40],
+    }
+    assert stale_file_weights(recorded, measured) == {"tests/test_stale.py": (90, 135)}
+
+
+def test_unit_test_times_warns_on_materially_stale_weights(tmp_path):
+    """Case-count drift only skews shard balancing, so it warns without failing the job."""
+    from tests import shard
+
+    files = shard.test_files()
+    first = Path(files[0])
+    count = (
+        max(shard.load_times(system)["files"][files[0]][1] for system in ("Linux", "Windows")) + 11
+    )
+    cases = [(f"tests.{first.stem}", f"test_{i}", 0.1) for i in range(count)]
+    for system in ("Linux", "Windows"):
+        _write_unit_shard_artifact(
+            tmp_path / "shards", system, first_file_cases=cases, first_file_collected=count
+        )
+    result, output = _audit_unit_shards(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "::warning::Unit test weights are stale" in result.stdout
+    assert f"{files[0]}: recorded" in result.stdout
+    assert f"measured {count}" in result.stdout
+    assert output.is_file()

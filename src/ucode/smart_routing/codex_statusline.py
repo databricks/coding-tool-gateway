@@ -3,16 +3,30 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
+import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TextIO
 
-from ucode.smart_routing.session_env import SESSION_ENV_VAR, session_routing_enabled
+from ucode.smart_routing import codex_savings
+from ucode.smart_routing.session_env import (
+    AUTO_MODEL,
+    SESSION_ENV_VAR,
+    auto_state_path,
+    read_validation_result,
+    session_routing_enabled,
+    validation_dismissed_path,
+    validation_result_path,
+    validation_warning,
+)
 
 SERVER_NAME = "ug-smart-router-statusline"
 TOOL_NAME = "statusline"
 RESOURCE_URI = "ui://ug-smart-router/footer"
+LOGS_DETAILS_HINT = "($smart-router logs for details)"
+VALIDATION_PENDING_SECONDS = 11
 STATE_META_KEY = "com.openai/codex-statusline-state"
 TOOL = {
     "name": TOOL_NAME,
@@ -59,43 +73,123 @@ def _text(value: str, color: str) -> dict:
     return {"type": "text", "props": {"color": color}, "children": [value]}
 
 
-def _router_indicator(label: str) -> dict:
+def _router_indicator(
+    label: str | None, background: str = "#808080", notes: list[str] | None = None
+) -> dict:
     if label == "UNKNOWN":
         return _text("smart router UNKNOWN", "yellow")
-    badge = {
-        "type": "row",
-        "props": {"gap": 0, "background": "green" if label == "ON" else "#808080"},
-        "children": [
+    children = [_text("smart router", "primary")]
+    if label is not None:
+        children.append(
             {
-                "type": "text",
-                "props": {"color": "black", "weight": "bold"},
-                "children": [f" {label} "],
+                "type": "row",
+                "props": {"gap": 0, "background": background},
+                "children": [
+                    {
+                        "type": "text",
+                        "props": {"color": "black", "weight": "bold"},
+                        "children": [f" {label} "],
+                    }
+                ],
             }
-        ],
-    }
-    return {
-        "type": "row",
-        "props": {"gap": 1},
-        "children": [_text("smart router", "primary"), badge],
-    }
+        )
+    children += [_text(note, "yellow") for note in notes or []]
+    return {"type": "row", "props": {"gap": 1}, "children": children}
+
+
+def _validation_pending(result: dict[str, Any] | None, result_path: Path) -> bool:
+    if result is None or result.get("pending") is not True:
+        return False
+    try:
+        age = time.time() - result_path.stat().st_mtime
+    except OSError:
+        return False
+    return age < VALIDATION_PENDING_SECONDS
+
+
+def _validation_indicator(path: Path, enabled: bool) -> tuple[dict, bool]:
+    """Return the routing indicator and whether its snapshot permits savings."""
+    result = read_validation_result(path)
+    if _validation_pending(result, validation_result_path(path)):
+        return _router_indicator(None), False
+    warning = validation_warning(result)
+    shown = None if validation_dismissed_path(path).exists() else warning
+    if warning is not None and result is not None and result.get("routing_disabled") is True:
+        return (
+            _router_indicator("ERROR", "yellow", [*([shown] if shown else []), LOGS_DETAILS_HINT]),
+            False,
+        )
+    indicator = _router_indicator("ON", "green") if enabled else _router_indicator("OFF")
+    return indicator, enabled and warning is None
+
+
+def _savings_indicator(controls: Path, thread_id: object) -> dict | None:
+    if codex_savings.enabled(controls) is not True:
+        return None
+    try:
+        estimate = json.loads(codex_savings.footer_path(controls).read_text(encoding="utf-8"))
+        if not isinstance(estimate, dict):
+            return None
+        expires = estimate.get("expires_at")
+        if (
+            estimate.get("thread_id") != thread_id
+            or not isinstance(expires, (int, float))
+            or not math.isfinite(expires)
+            or expires <= time.time()
+        ):
+            return None
+        segment = estimate["savings"]
+        if (
+            not isinstance(segment, dict)
+            or type(segment.get("saved")) is not bool
+            or not all(isinstance(segment.get(k), str) for k in ("amount", "percent"))
+        ):
+            return None
+        saving = segment["saved"]
+        label = "est. saved" if saving else "est. extra cost"
+        return _text(
+            f"{label} {segment['amount']} ({segment['percent']} vs main model)",
+            "green" if saving else "yellow",
+        )
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError):
+        return None
 
 
 def render(state: dict[str, Any]) -> dict:
     controls = os.environ.get(SESSION_ENV_VAR)
+    enabled = False
+    savings_allowed = False
     try:
         if not controls:
             raise ValueError("No session controls")
-        enabled = session_routing_enabled(Path(controls), retry=False)
-        label = "ON" if enabled else "OFF"
+        path = Path(controls)
+        enabled = session_routing_enabled(path, retry=False)
+        indicator, savings_allowed = _validation_indicator(path, enabled)
     except (OSError, UnicodeError, ValueError):
-        label = "UNKNOWN"
+        indicator = _router_indicator("UNKNOWN")
 
     thread = _object(_object(state).get("thread"))
     model = _object(thread.get("model"))
     model_name = model.get("display_name") or model.get("id") or "Codex"
-    if model.get("reasoning_level"):
+    auto_active = False
+    if controls and enabled:
+        try:
+            auto_state = json.loads(auto_state_path(Path(controls)).read_text())
+            if isinstance(auto_state, dict):
+                auto_active = True
+                main = model.get("id")
+                if main == AUTO_MODEL:
+                    main = auto_state.get("model")
+                model_name = f"Auto ({main})" if isinstance(main, str) and main else "Auto"
+        except (OSError, ValueError):
+            pass
+    if model.get("reasoning_level") and not auto_active:
         model_name += " " + model["reasoning_level"]
-    children = [_router_indicator(label), _text(model_name, "status-model")]
+    children = [indicator, _text(model_name, "status-model")]
+    if controls and savings_allowed:
+        estimate = _savings_indicator(Path(controls), thread.get("id"))
+        if estimate is not None:
+            children.insert(1, estimate)
     cwd = _object(thread.get("workspace")).get("cwd")
     if cwd:
         path = PureWindowsPath(cwd) if "\\" in cwd else PurePosixPath(cwd)

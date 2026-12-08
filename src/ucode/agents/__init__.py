@@ -20,6 +20,7 @@ from pathlib import Path
 from ucode import metrics
 from ucode.config_io import ToolSpec, is_dry_run
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, AGENT_COPILOT
+from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
     AnthropicModelCatalog,
     get_databricks_token,
@@ -471,7 +472,7 @@ def resolve_provider_models(
     """
     if not provider:
         return None, None, False
-    token = get_databricks_token(state["workspace"], state.get("profile"))
+    token = get_databricks_token(state["workspace"], state_cli_profile(state))
     service, error = resolve_provider_service(tool, provider, state["workspace"], token)
     if error or service is None:
         return None, error, False
@@ -520,7 +521,7 @@ def resolve_gemini_provider_model(
     control-plane lookup (the launch/configure paths hold one).
     """
     if service is None:
-        token = get_databricks_token(state["workspace"], state.get("profile"))
+        token = get_databricks_token(state["workspace"], state_cli_profile(state))
         service, error = resolve_provider_service(tool, provider, state["workspace"], token)
         if error or service is None:
             return None, error or f"Model provider service '{provider}' was not found."
@@ -572,17 +573,32 @@ def refuse_user_scope_over_managed_files(tools: list[str]) -> None:
         return
     for tool in tools:
         if tool == AGENT_CLAUDE:
-            display, path = "Claude Code", claude.managed_settings_path()
+            display = "Claude Code"
+            managed_paths = [claude.managed_settings_path()]
         elif tool == AGENT_CODEX:
-            display, path = "Codex", codex.codex_managed_config_path()
+            display = "Codex"
+            primary = codex.codex_managed_config_path()
+            managed_paths = [primary]
+            if primary is not None:
+                from ucode import managed_files as _managed_files
+
+                if (
+                    _managed_files.current_os()
+                    in (_managed_files.OS.LINUX, _managed_files.OS.MACOS)
+                    and _managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH != primary
+                    and codex._requirements_locks_provider()
+                ):
+                    managed_paths.append(_managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH)
         else:
             continue
-        if path is not None and path.exists():
-            raise RuntimeError(
-                f"`ug configure --user` can't be used while {display} managed settings exist at "
-                f"{path}; they take precedence over user settings. Run `ug configure` without "
-                "--user, run `ug revert` if ug wrote them, or ask your administrator to remove them."
-            )
+        for path in managed_paths:
+            if path is not None and path.exists():
+                raise RuntimeError(
+                    f"`ug configure --user` can't be used while {display} managed settings exist "
+                    f"at {path}; they take precedence over user settings. Run `ug configure` "
+                    "without --user, run `ug revert` if ug wrote them, or ask your administrator "
+                    "to remove them."
+                )
 
 
 def refuse_user_scope_over_managed_config(workspace: str | None, managed: dict | None) -> None:
@@ -600,7 +616,9 @@ def refuse_user_scope_over_managed_config(workspace: str | None, managed: dict |
     )
 
 
-@metrics.timed(metrics.AGENT_CONFIGURATION_DURATION_MS, label_args={"tool": "agent"})
+@metrics.timed(
+    metrics.AGENT_CONFIGURATION_DURATION_MS, label_args={"tool": "agent"}, interactive_wait=False
+)
 def configure_tool(
     tool: str,
     state: dict,
@@ -868,7 +886,13 @@ def _configure_one(
             tool, state, None, provider=provider, provider_models=provider_models, relayed=relayed
         )
     if tool == "codex":
-        return configure_tool("codex", state)
+        return configure_tool(
+            "codex",
+            state,
+            relayed=codex.use_model_service_relay(
+                state, configuring=True, selected_model=None, selected_only=False
+            ).relayed,
+        )
     state, model = resolve_launch_model(tool, state, None)
     if tool == AGENT_CLAUDE:
         # `ug configure` writes the managed model keys a plain launch would. A static list that

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import os
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +23,164 @@ from ucode.ui import normalize_workspace_url
 
 # Live suites have their own configuration and must be selected explicitly.
 collect_ignore = ["integration", "e2e_cuj", "native_claude", "connector_behavior"]
+
+
+def pytest_collection_modifyitems(config, items):
+    """Under UG_TEST_SHARD=<index>/<total>, keep only this CI shard's files and chunks."""
+    spec = os.environ.get("UG_TEST_SHARD")
+    if not spec:
+        _keep_launch_lane_shard(config, items)
+        return
+    from tests import shard
+
+    units = shard.units_for(spec)
+    slow = set(shard.load_times()["slow"])
+    owned = shard.owned_tests(units, [item.nodeid for item in items], slow)
+    keep = [item for item, mine in zip(items, owned, strict=True) if mine]
+    drop = [item for item, mine in zip(items, owned, strict=True) if not mine]
+    position = {}
+    for item in items:
+        path = shard.file_of(item.nodeid)
+        position[path] = position.get(path, -1) + 1
+    config.hook.pytest_deselected(items=drop)
+    items[:] = keep
+    report = os.environ.get("UG_TEST_SHARD_REPORT")
+    # Every xdist worker collects the same files; one report per shard is enough.
+    if report and getattr(config, "workerinput", {}).get("workerid", "gw0") == "gw0":
+        with open(report, "w", encoding="utf-8") as output:
+            json.dump(
+                {
+                    "shard": spec,
+                    "units": [list(unit) for unit in units],
+                    "collected": dict(
+                        sorted((path, index + 1) for path, index in position.items())
+                    ),
+                    "selected": len(keep),
+                },
+                output,
+            )
+
+
+# CI runs a slow Windows launch-test leg (tests/test_e2e.py) as several time-balanced
+# shards (tests/live_shard.py); each shard keeps only its cases so the shards together
+# run the lane's cases exactly once.
+_launch_shard_report: dict = {}
+
+
+def _keep_launch_lane_shard(config, items) -> None:
+    """Under UG_E2E_SHARD=<index>/<total>, keep only this shard of UG_E2E_SHARD_LANE."""
+    spec = os.environ.get("UG_E2E_SHARD")
+    if not spec:
+        return
+    from tests import live_shard
+
+    keep, drop, report = live_shard.plan_items(os.environ["UG_E2E_SHARD_LANE"], spec, list(items))
+    config.hook.pytest_deselected(items=drop)
+    items[:] = keep
+    # The leg's verify step compares these identities, not just per-file counts.
+    _launch_shard_report.update(report, owned=sorted(item.nodeid for item in keep))
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if _launch_shard_report and os.environ.get("UG_E2E_SHARD_REPORT"):
+        from tests import live_shard
+
+        live_shard.write_report(os.environ["UG_E2E_SHARD_REPORT"], _launch_shard_report, {})
+        # Without a workspace, the recorded live plan can own none of the placeholder cases.
+        if (
+            exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED
+            and not os.environ.get("UCODE_TEST_WORKSPACE", "").strip()
+            and _launch_shard_report["files"]
+            and not _launch_shard_report["owned"]
+            and not session.config.option.keyword
+            and not session.config.option.markexpr
+        ):
+            print("No workspace configured; this launch shard owns no collected cases.")
+            session.exitstatus = pytest.ExitCode.OK
+
+
+def pytest_xdist_auto_num_workers(config):
+    """Keep the live E2E suite serial: its shards share one workspace's model quota."""
+    if os.environ.get("UCODE_TEST_WORKSPACE") or any(
+        os.path.basename(arg.split("::")[0]) == "test_e2e.py" for arg in config.args
+    ):
+        return 0
+    return None
+
+
+@pytest.fixture
+def isolated_databricks_bearer(monkeypatch):
+    # Seed first so the shared undo stack records initial absence as well as an inherited value.
+    monkeypatch.setenv("DATABRICKS_BEARER", "")
+    monkeypatch.delenv("DATABRICKS_BEARER")
+    yield
+    # Product code writes directly to os.environ, outside monkeypatch's tracking.
+    os.environ.pop("DATABRICKS_BEARER", None)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_product_selectors(monkeypatch, request):
+    if request.node.path.name == "test_e2e.py":
+        return
+    for name in (
+        "ANTHROPIC_DEFAULT_MODEL",
+        "ANTHROPIC_MODEL",
+        "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+        "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY",
+        "ENABLE_CUSTOM_OAUTH_FROM_CLI",
+        "ENABLE_PROMPT_CACHING_1H",
+        "ENABLE_SMART_ROUTER_AUTO_MODE",
+        "ENABLE_SMART_ROUTER_ORCHESTRATOR",
+        "ENABLE_SMART_ROUTING_SAVINGS",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY",
+        "ENABLE_SMART_ROUTING_V2",
+        "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI",
+        "ENABLE_TOOL_SEARCH",
+        "ISAAC_LAUNCH_MODE",
+        "ISAAC_SMART_ROUTER_FEEDBACK",
+        "OAUTH_TOKEN",
+        "OTEL_BLRP_SCHEDULE_DELAY",
+        "OTEL_METRIC_EXPORT_INTERVAL",
+        "OTEL_RESOURCE_ATTRIBUTES",
+        "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING",
+        "SMART_ROUTER_CONFIG_VERSION",
+        "SMART_ROUTER_NAME",
+        "UCODE_AGENT_LABELS_DIR",
+        "UCODE_CLAUDE_PTY_DEBUG",
+        "UCODE_CLAUDE_V2_SOCKET",
+        "UCODE_CLAUDE_WEB_SEARCH_PROVIDER",
+        "UCODE_DEBUG",
+        "UCODE_MANAGED_CONFIG_STUB",
+        "UCODE_RELAYED_PROXY_DIAGNOSTICS",
+        "UCODE_RELAYED_PROXY_DIAGNOSTICS_FILE",
+        "UCODE_RUNTIME_WRAPPER_PID",
+        "UCODE_SESSION_ENV_FILE",
+        "UCODE_SKILL_USAGE_REPORT",
+        "UCODE_SMART_ROUTER_PYTHON",
+        "UCODE_WEB_SEARCH_MODEL",
+        "UG_AUTO_UPGRADE_AGENT",
+        "UG_CLAUDE_GPT_CACHE_BOUNDARY_BASE_URL",
+        "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH",
+        "UG_CODEX_CALLER_OWNS_APP_SERVER",
+        "UG_CODEX_MODEL_PROVIDER_SERVICE",
+        "UG_CODEX_MODEL_SERVICE_PARENT_SCHEMA",
+        "UG_CODEX_REQUEST_TAGS",
+        "UG_CODEX_SMART_ROUTER_RECIPE",
+        "UG_ENABLE_METRICS_EXPORT",
+        "UG_HEADERS",
+        "UG_LAUNCH_WRITE_OS_SETTINGS",
+        "UG_NO_POOLED_HTTP",
+        "UG_ROUTE_VALIDATION",
+        "UG_SKIP_OS_SETTINGS",
+        "UG_TEST_METRICS_DIAGNOSTICS",
+        "UG_TLS_TRUST_STORE",
+        "UG_VSCODE_CODE",
+        "UG_WORKSPACE",
+        "UG_WORKSPACE_ID",
+    ):
+        # Track absence too: product code can set these without going through monkeypatch.
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
 
 
 @pytest.fixture(autouse=True)
@@ -41,6 +203,61 @@ def _reset_selected_workspace(monkeypatch):
     monkeypatch.setattr(workspace_mod, "_active_workspace_id", None)
     monkeypatch.setattr(workspace_mod, "_pinned", False)
     monkeypatch.setattr(workspace_mod, "_host_types", {})
+
+
+def _clear_proxy_env(monkeypatch):
+    for name in (
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _reset_pooled_client(monkeypatch):
+    """Drop the cached process-wide client so the next request builds a fresh one."""
+    import ucode.databricks as databricks_mod
+
+    monkeypatch.setattr(databricks_mod, "_HTTP_CLIENT", None)
+    monkeypatch.setattr(databricks_mod, "_HTTP_CLIENT_PID", os.getpid())
+
+
+def _force_pooled(monkeypatch):
+    """Pin the dispatch to the pooled client for tests that stub `_get_http_client`."""
+    import ucode.databricks as databricks_mod
+
+    monkeypatch.setattr(databricks_mod, "_use_pooled_client", lambda: True)
+
+
+def _stub_tls_apply(monkeypatch):
+    """Keep the real tls.apply out of tests that build a client: it would inject truststore
+    into `ssl` for the whole process (conftest extracts it afterwards, but loopback tests only
+    talk to plain-HTTP servers and never need the OS store)."""
+    import ucode.databricks as databricks_mod
+
+    monkeypatch.setattr(databricks_mod.tls, "apply", lambda *args, **kwargs: "os")
+
+
+@pytest.fixture
+def fresh_pooled_client(monkeypatch):
+    """A loopback test gets its own pooled client: clear the proxy env so the dispatch picks
+    the pooled path, pin it, build a fresh client, and close it afterwards so its connections
+    don't outlive the test (monkeypatch restores the previously cached one)."""
+    _clear_proxy_env(monkeypatch)
+    _force_pooled(monkeypatch)
+    _stub_tls_apply(monkeypatch)
+    _reset_pooled_client(monkeypatch)
+    yield
+    import ucode.databricks as databricks_mod
+
+    client = databricks_mod._HTTP_CLIENT
+    if client is not None:
+        client.close()
 
 
 def _extract_truststore() -> None:
@@ -95,6 +312,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setattr(config_io_mod, "APP_DIR", state_dir)
     monkeypatch.setattr(config_io_mod, "_dry_run", False)
     monkeypatch.setattr(claude_mod, "_explicit_configure", False)
+    monkeypatch.setattr(codex_mod, "_explicit_configure", False)
     monkeypatch.setattr(codex_mod, "_otel_service_path", lambda: state_dir / "otel.service")
     monkeypatch.setattr(desktop_mod, "APP_DIR", state_dir)
     # Bound from APP_DIR at import; creating a log also prunes old ones in that directory.
@@ -202,7 +420,21 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
         "PUBLISHED_AGENT_CONFIG_MARKER_PATH",
         tmp_path / "etc" / "agents-state.json",
     )
+    monkeypatch.setattr(
+        managed_files_mod,
+        "CODEX_SYSTEM_REQUIREMENTS_PATH",
+        tmp_path / "etc" / "codex" / "requirements.toml",
+    )
+    monkeypatch.setattr(
+        managed_files_mod,
+        "CODEX_SYSTEM_CONFIG_PATH",
+        tmp_path / "etc" / "codex" / "config.toml",
+    )
+
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)
+    monkeypatch.setattr(codex_mod, "codex_system_config_path", lambda: None)
+    monkeypatch.setattr(codex_mod, "_explicit_configure", False)
+    monkeypatch.setattr(codex_mod, "_warned_published_agent_config_headers", False)
     monkeypatch.setattr(claude_mod, "_managed_settings_path", lambda: None)
     # Launch seeds Claude's feature cache in `.claude.json`; never touch the developer's copy.
     monkeypatch.setattr(claude_mod, "CLAUDE_CODE_CONFIG_PATH", tmp_path / ".claude.json")
@@ -251,6 +483,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.delenv("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", raising=False)
     monkeypatch.delenv("UCODE_SESSION_ENV_FILE", raising=False)
     monkeypatch.delenv("UCODE_SMART_ROUTER_PYTHON", raising=False)
+    monkeypatch.delenv("ISAAC_LAUNCH_MODE", raising=False)
     # `ug --header` exports this to the agent, so an outer session's value would leak into launches.
     monkeypatch.delenv("UG_HEADERS", raising=False)
     # The routing hooks copy harness headers from these, so the developer's own values would leak.
@@ -268,6 +501,8 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.delenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", raising=False)
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
     monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
+    # Savings stays off unless a test explicitly enables it.
+    monkeypatch.delenv("ENABLE_SMART_ROUTING_SAVINGS", raising=False)
     # On Windows, resolve_command swaps a bare program name for whatever `shutil.which`
     # finds on the developer's PATH (e.g. a real `codex.CMD`). Rebind only the compatibility
     # helper's `shutil` so argv stays host-independent; helper tests patch `which` explicitly.
@@ -347,6 +582,161 @@ def metric_observations(recorder, name):
     return [(value, labels) for _, metric, value, labels in recorder.pending if metric == name]
 
 
+def write_fake_executable(directory: Path, name: str, python_body: str) -> str:
+    """Write a python-backed fake CLI (a `.cmd` shim on Windows) and return the path to invoke."""
+    script = directory / f"{name}.py"
+    script.write_text("import json, os, sys\nfrom pathlib import Path\n" + python_body)
+    if os.name == "nt":
+        shim = directory / f"{name}.cmd"
+        shim.write_text(f'@"{sys.executable}" "{script}" %*\r\n')
+        return str(shim)
+    wrapper = directory / name
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+    wrapper.chmod(0o755)
+    return str(wrapper)
+
+
+# A raw CodingAgentConfig enabling only Claude and carrying no budget tiers, so a policy read
+# triggers no recommendModel call and leaves every other agent self-manageable.
+CLAUDE_ONLY_CODING_AGENT_CONFIG = {
+    "spec_version": 1,
+    "retrieved_time": "2026-09-09T22:00:00Z",
+    "default_agent": "CODING_AGENT_CLAUDE_CODE",
+    "enabled_agents": [
+        {
+            "agent": "CODING_AGENT_CLAUDE_CODE",
+            "config": {
+                "models": {"model_services": ["system.ai.claude-sonnet-4-6"]},
+                "default_models": {"default_model": "system.ai.claude-sonnet-4-6"},
+            },
+        }
+    ],
+}
+
+
+def write_fake_databricks_cli(
+    directory: Path, script: str, *, argv_log: Path | None = None
+) -> None:
+    """Write a fake `databricks` CLI: answer `--version` for discovery, log each argv when
+    asked, then run the caller's script (falling off its end exits 0)."""
+    body = (
+        'if sys.argv[1:] == ["--version"]:\n    print("Databricks CLI v1.20.0")\n    sys.exit(0)\n'
+    )
+    if argv_log is not None:
+        body += (
+            f"with Path({str(argv_log)!r}).open('a') as fh:\n"
+            "    fh.write(' '.join(sys.argv[1:]) + '\\n')\n"
+        )
+    write_fake_executable(directory, "databricks", body + script)
+
+
+def isolate_cli_env(monkeypatch, directory: Path) -> None:
+    """Make only `directory` visible on PATH with no ambient bearer, so the fake CLI is used."""
+    monkeypatch.setenv("PATH", str(directory))
+    monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+    monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+
+
+def install_fake_databricks_cli(monkeypatch, tmp_path: Path, script: str) -> Path:
+    """A PATH-isolated fake `databricks` CLI logging each invocation's argv; returns the log."""
+    log = tmp_path / "argv.log"
+    write_fake_databricks_cli(tmp_path, f"{script}\nsys.exit(1)\n", argv_log=log)
+    isolate_cli_env(monkeypatch, tmp_path)
+    return log
+
+
+# A launch state's custom-OAuth profile, as a `--client-id` configure derives and saves it.
+CUSTOM_OAUTH_PROFILE = "ug-oauth-ws.example.com-isaac"
+
+
+def custom_oauth_launch_state(workspace: str, **overrides) -> dict:
+    """A launch state as a `--client-id` configure leaves it: the machine's credentials live
+    only in the custom-OAuth CLI profile, while the workspace's own profile stays unset."""
+    state = {
+        "workspace": workspace,
+        "custom_oauth": {
+            "client_id": "isaac",
+            "redirect_url": "http://localhost:8020",
+            "scopes": ["offline_access", "all-apis"],
+            "profile": CUSTOM_OAUTH_PROFILE,
+        },
+    }
+    state.update(overrides)
+    return state
+
+
+def install_profile_token_cli(monkeypatch, tmp_path: Path, profile: str) -> Path:
+    """A PATH-isolated fake `databricks` CLI whose `auth token` serves only ``profile``; every
+    other profile fails like the machine's credential-less default one. Returns the argv log."""
+    script = (
+        "if sys.argv[1:3] == ['auth', 'token']:\n"
+        "    if '--profile' in sys.argv and sys.argv[sys.argv.index('--profile') + 1] =="
+        f" {profile!r}:\n"
+        '        print(json.dumps({"access_token": "custom-token"}))\n'
+        "        sys.exit(0)\n"
+        "    print('error: cache: no cached credentials', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+    )
+    return install_fake_databricks_cli(monkeypatch, tmp_path, script)
+
+
+def install_reauth_recovery_cli(monkeypatch, tmp_path: Path) -> tuple[Path, Path]:
+    """A PATH-isolated fake `databricks` CLI whose `auth token` fails until
+    `auth login --no-browser` signs in; returns (argv log, sign-in marker)."""
+    signed_in = tmp_path / "signed-in"
+    script = (
+        "if sys.argv[1:3] == ['auth', 'login'] and '--help' in sys.argv:\n"
+        "    print('      --no-browser   Do not open a browser')\n"
+        "    sys.exit(0)\n"
+        "if sys.argv[1:3] == ['auth', 'login']:\n"
+        f"    Path({str(signed_in)!r}).touch()\n"
+        "    sys.exit(0)\n"
+        "if sys.argv[1:3] == ['auth', 'token']:\n"
+        f"    if Path({str(signed_in)!r}).exists():\n"
+        "        print(json.dumps({'access_token': 'reauthorized-token'}))\n"
+        "        sys.exit(0)\n"
+        "    print('error: cache: no cached credentials', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+    )
+    log = install_fake_databricks_cli(monkeypatch, tmp_path, script)
+    return log, signed_in
+
+
+@contextlib.contextmanager
+def loopback_json_server(monkeypatch, payload):
+    """Serve `payload` as a JSON GET response from a real loopback HTTP server, recording
+    each request's (path, Authorization header); yields (origin, requests)."""
+    requests: list[tuple[str, str | None]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            requests.append((self.path, self.headers.get("Authorization")))
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    # The loopback host must bypass any ambient proxy.
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
 @pytest.fixture
 def metrics_recorder(monkeypatch):
     from unittest.mock import Mock
@@ -363,3 +753,21 @@ def metrics_recorder(monkeypatch):
     runtime.wake.set()
     if runtime.thread:
         runtime.thread.join(timeout=2)
+
+
+def assert_poll_hold_hook(group: dict) -> None:
+    """The one ucode PreToolUse settings hook: the subagent poll hold.
+
+    Routing itself stays in the native mod, so this is the only ucode entry a
+    routed launch adds to ``PreToolUse``, and its timeout must cover the hold
+    ceiling without ever gating the call on a timeout.
+    """
+    from ucode.smart_routing import claude_poll_hold
+
+    assert group["matcher"] == claude_poll_hold.POLL_TOOL_MATCHER
+    assert len(group["hooks"]) == 1
+    handler = group["hooks"][0]
+    assert handler["command"].endswith(f"claude-router-hook {claude_poll_hold.HOLD_EVENT}")
+    assert f"-P -m {claude_poll_hold.__name__} " in handler["command"]
+    assert handler["timeout"] == claude_poll_hold.HOOK_TIMEOUT_SECONDS
+    assert claude_poll_hold.MAX_HOLD_SECONDS < handler["timeout"]

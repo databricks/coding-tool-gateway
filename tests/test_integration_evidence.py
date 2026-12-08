@@ -6,6 +6,7 @@ import os
 import re
 import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,15 +17,35 @@ from tests.integration.utils.evidence import (
     SubagentCalculation,
     assert_no_terminal_api_error,
     assistant_answer_contains,
+    claude_telemetry_debug_summary,
     tool_outputs,
 )
 from tests.integration.utils.harness import UserSession
 from tests.integration.utils.terminal import (
+    TerminalProcess,
     claude_workspace_trust_dialog_shown,
     codex_command_approval_pending,
     codex_session_footer_shown,
     codex_trust_dialog_shown,
 )
+
+
+def test_claude_telemetry_debug_summary_records_only_bounded_signals(tmp_path):
+    debug_file = tmp_path / "debug.log"
+    debug_file.write_text(
+        "prompt secret-session-bearer\n"
+        "[DEBUG] OpenTelemetry trace export failed HTTP status 503 token=secret-session-bearer\n"
+        "[DEBUG] OTel exporter sent spans HTTP 200\n"
+    )
+
+    assert claude_telemetry_debug_summary(debug_file) == {
+        "debug_file_present": True,
+        "debug_bytes": debug_file.stat().st_size,
+        "tail_truncated": False,
+        "telemetry_lines": 2,
+        "telemetry_failure_lines": 1,
+        "telemetry_http_statuses": {"503": 1, "200": 1},
+    }
 
 
 def test_antigravity_native_log_evidence_is_bounded_and_redacted(tmp_path):
@@ -68,6 +89,34 @@ def test_antigravity_native_log_evidence_without_logs(tmp_path):
         "files_omitted": 0,
         "logs": [],
     }
+
+
+def test_antigravity_terminal_cleanup_saves_logs_without_masking_failure(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    session = UserSession(
+        tmp_path / "session", project, Path(sys.executable), tmp_path / "artifacts"
+    )
+    log_dir = session.home / antigravity.STATE_DIRECTORY / "log"
+    log_dir.mkdir(parents=True)
+    (log_dir / "cli-1.log").write_text("native diagnostic\n")
+    child = SimpleNamespace(kill=lambda: None, send=lambda _: None, exitstatus=0, signalstatus=None)
+    monkeypatch.setattr("tests.integration.utils.terminal.spawn_pty", lambda *_: child)
+
+    with TerminalProcess(session, "antigravity", ["ug", "antigravity"], "tui"):
+        pass
+    assert (
+        json.loads((session.artifacts / "antigravity-logs.json").read_text())["logs"][0]["tail"]
+        == "native diagnostic\n"
+    )
+
+    def fail_to_read(_session):
+        raise OSError("native log unavailable")
+
+    monkeypatch.setattr(antigravity, "requested_urls", fail_to_read)
+    with pytest.raises(RuntimeError, match="original task failure"):
+        with TerminalProcess(session, "antigravity", ["ug", "antigravity"], "failed-tui"):
+            raise RuntimeError("original task failure")
 
 
 def test_antigravity_native_log_evidence_keeps_recent_files_by_modification_time(tmp_path):
@@ -241,6 +290,80 @@ _CODEX_0_156_READY = (
 )
 def test_codex_session_footer_accepts_the_warning_badge(change, shown):
     screen = _CODEX_0_156_READY.replace(*change) if change else _CODEX_0_156_READY
+    assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
+
+
+# Prompt/footer excerpt captured with Codex 0.174.0 in harness job 145450350822.
+_CODEX_0_174_READY = (
+    "› Ask Codex to do anything\n"
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n"
+    "  smart router ON · Auto (system.ai.gpt-6-1-sol) · project with spaces\n"
+    "  ← for agents · ? for shortcuts                                                                                   ⚠ 1 warning · f2 to view"
+)
+
+
+@pytest.mark.parametrize(
+    ("change", "shown"),
+    [
+        (None, True),
+        (("project with spaces", "other project"), False),
+        (("  smart router ON · Auto (system.ai.gpt-6-1-sol) · project with spaces\n", ""), False),
+        (("─", "-"), True),
+        (("─", "━"), True),
+        (("  smart router ON", "Waiting for startup\n  smart router ON"), False),
+        (("\n  smart router ON", "\n──\n  smart router ON"), True),
+        (("project with spaces", "other project with spaces"), False),
+        (("› Ask Codex to do anything", "› 1. Trust and continue"), False),
+        (("› Ask Codex to do anything", "Ask Codex to do anything"), False),
+        (("  smart router ON", "Approve filesystem access?\n  smart router ON"), False),
+        (("  smart router ON", "Warning: hooks need review\n  smart router ON"), False),
+    ],
+)
+def test_codex_session_footer_accepts_the_captured_prompt_separator(change, shown):
+    screen = _CODEX_0_174_READY.replace(*change) if change else _CODEX_0_174_READY
+    assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
+
+
+@pytest.mark.parametrize(
+    ("decoration", "shown"),
+    [
+        ("", True),
+        ("\n", True),
+        ("---\n", True),
+        ("  ===\n\n+---+\n|   |\n+---+\n\n", True),
+        ("\n┌──┐\n│  │\n└──┘\n\n", True),
+        ("\n" * 7, False),
+        ("──\n" * 7, False),
+        ("--- warning ---\n", False),
+        ("---\n1. Allow\n", False),
+    ],
+)
+def test_codex_session_footer_requires_nearby_status_across_only_decoration(decoration, shown):
+    screen = (
+        f"› Ask Codex to do anything\n{decoration}  GPT-6-Sol default · /tmp/project with spaces\n"
+    )
+    assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
+
+
+@pytest.mark.parametrize(
+    ("footer", "shown"),
+    [
+        ("smart router ON · Auto (system.ai.gpt-6-1-sol) · project with spaces", True),
+        ("gpt-6.1-sol · project with spaces", True),
+        ("smart router ON · Auto (system.ai.gpt-6-1-sol) · other project", False),
+        ("← for agents · ? for shortcuts", False),
+        ("", False),
+    ],
+)
+def test_codex_session_footer_accepts_0_174_input_dividers(footer, shown):
+    screen = (
+        ">_ OpenAI Codex (v0.174.0)\n\n"
+        "────────────────────────────────────────────────────────────\n"
+        "› Ask Codex to do anything\n"
+        "────────────────────────────────────────────────────────────\n"
+        f"  {footer}\n"
+        "  ← for agents · ? for shortcuts                 ⚠ 1 warning · f2 to view"
+    )
     assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
 
 
@@ -536,6 +659,78 @@ def test_codex_routing_requires_the_assignment_child_model(tmp_path, assignment_
             evidence.assert_subagent_routed(session, "codex", task, child_ids={"assignment-child"})
     else:
         evidence.assert_subagent_routed(session, "codex", task, child_ids={"assignment-child"})
+
+
+def test_codex_routing_file_read_must_use_selected_child_turn(tmp_path):
+    task = FileTask(SimpleNamespace(cwd=tmp_path))
+    parent = [
+        {"type": "session_meta", "payload": {"id": "parent", "source": "cli"}},
+        {"type": "turn_context", "payload": {"turn_id": "parent-turn", "model": "parent-model"}},
+    ]
+    child = [
+        {
+            "type": "session_meta",
+            "payload": {
+                "id": "child",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "parent"}}},
+            },
+        },
+        {"type": "turn_context", "payload": {"turn_id": "child-turn", "model": "routed-model"}},
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "turn_id": "child-turn",
+                "item": {
+                    "type": "CommandExecution",
+                    "status": "completed",
+                    "exit_code": 0,
+                    "command": ["cat", task.filename],
+                    "aggregated_output": task.value + "\n",
+                },
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "child-turn",
+                "last_agent_message": "done",
+            },
+        },
+    ]
+    session = _transcript_session(tmp_path, "codex", {"parent.jsonl": parent, "child.jsonl": child})
+    directory = tmp_path / ".ucode"
+    directory.mkdir(exist_ok=True)
+    decision = {
+        "decision_id": "decision",
+        "session_id": "parent",
+        "requested_model": "routed-model",
+        "router_model": "routed-model",
+    }
+    path = directory / "codex-smart-routing-decisions.jsonl"
+    path.write_text(json.dumps(decision) + "\n")
+    with pytest.raises(AssertionError, match="file_read_evidence requires a Codex FileTask"):
+        evidence.assert_subagent_routed(
+            session, "codex", SubagentCalculation("1+1", "2"), file_read_evidence=True
+        )
+    evidence.assert_subagent_routed(
+        session, "codex", task, child_ids={"child"}, file_read_evidence=True
+    )
+    child[2]["payload"]["item"]["aggregated_output"] = "wrong value"
+    _transcript_session(tmp_path, "codex", {"child.jsonl": child})
+    with pytest.raises(AssertionError, match="No routed native child"):
+        evidence.assert_subagent_routed(
+            session, "codex", task, child_ids={"child"}, file_read_evidence=True
+        )
+    child[2]["payload"]["item"]["aggregated_output"] = task.value + "\n"
+    _transcript_session(tmp_path, "codex", {"child.jsonl": child})
+    decision["requested_model"] = "wrong-model"
+    path.write_text(json.dumps(decision) + "\n")
+    with pytest.raises(AssertionError, match="No routed native child"):
+        evidence.assert_subagent_routed(
+            session, "codex", task, child_ids={"child"}, file_read_evidence=True
+        )
 
 
 def _claude_child_handback(value):
@@ -1138,6 +1333,44 @@ def test_completed_task_models_excludes_child_only_and_conflicting_child_evidenc
     assert evidence.completed_task_models(session, agent, "value") == expected
 
 
+def test_codex_completed_models_without_echo_and_file_read_share_turn():
+    records = [
+        {"type": "turn_context", "payload": {"turn_id": "child", "model": "routed"}},
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "turn_id": "child",
+                "item": {
+                    "type": "CommandExecution",
+                    "status": "completed",
+                    "exit_code": 0,
+                    "command": ["cat", "input.txt"],
+                    "aggregated_output": "99127e\n",
+                },
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {"type": "task_complete", "turn_id": "child", "last_agent_message": "99127"},
+        },
+    ]
+    assert codex.completed_task_models(records, None) == {"routed"}
+    assert codex.completed_file_read_turns(records, "input.txt", "99127e") == {"child"}
+    assert not codex.completed_file_read_turns(records, "wrong.txt", "99127e")
+    assert not codex.completed_file_read_turns(records, "input.txt", "99127")
+    records[1]["payload"]["item"]["aggregated_output"] = "/project\n99127e\n"
+    assert codex.completed_file_read_turns(records, "input.txt", "99127e") == {"child"}
+    records[1]["payload"]["item"]["aggregated_output"] = "/project\n99127ee\n"
+    assert not codex.completed_file_read_turns(records, "input.txt", "99127e")
+    records[1]["payload"]["item"]["aggregated_output"] = "99127e\n"
+    records[-1]["payload"]["turn_id"] = "other"
+    assert not codex.completed_file_read_turns(records, "input.txt", "99127e")
+    del records[1]["payload"]["turn_id"]
+    del records[-1]["payload"]["turn_id"]
+    assert not codex.completed_file_read_turns(records, "input.txt", "99127e")
+
+
 def test_codex_completed_task_models_requires_context_in_same_session(tmp_path):
     context, completion = completed_records("codex", "model")
     session = _transcript_session(
@@ -1409,3 +1642,49 @@ def test_native_smart_router_evidence_requires_correlated_completed_result(actio
         codex.completed_smart_router_results(records, action)
     item["tool"] = "unrelated"
     assert codex.completed_smart_router_results(records, action) == []
+
+
+def _codex_turn(output, answer):
+    return [
+        {
+            "type": "response_item",
+            "payload": {"type": "function_call_output", "output": f"Output:\n{output}\n"},
+        },
+        {
+            "type": "event_msg",
+            "payload": {"type": "task_complete", "last_agent_message": answer},
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("output", "answer", "wrong"),
+    [("VALUE", "VALUF", "VALUF"), ("VALUE", "VALUE", None), ("other", "nothing", None)],
+)
+def test_wrong_final_answer_needs_a_finished_turn_that_read_the_value(
+    monkeypatch, output, answer, wrong
+):
+    task = FileTask.__new__(FileTask)
+    task.value = "VALUE"
+    records = _codex_turn(output, answer)
+    monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"s.jsonl": records})
+    assert task.wrong_final_answer(None, "codex") == wrong
+    assert task.wrong_final_answer(None, "claude") is None
+
+
+def test_wrong_final_answer_ignores_a_child_session(monkeypatch):
+    task = FileTask.__new__(FileTask)
+    task.value = "VALUE"
+    child = [
+        {"type": "session_meta", "payload": {"source": {"subagent": {}}}},
+        *_codex_turn("VALUE", "a summary"),
+    ]
+    monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"child.jsonl": child})
+    assert task.wrong_final_answer(None, "codex") is None
+
+
+def test_codex_routing_slugs_follow_the_mapper_contract():
+    offered = ["system.ai.gpt-6-sol", "system.ai.gpt-6-1-sol", "system.ai.gpt-6-luna"]
+    assert codex.routing_native_slugs(offered) == {"gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna"}
+    # Non-GPT gateway models keep their id: ug's mapper leaves them unchanged.
+    assert codex.routing_native_slugs(["system.ai.glm-5-2"]) == {"system.ai.glm-5-2"}

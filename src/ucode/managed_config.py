@@ -34,11 +34,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import NamedTuple, cast
+from typing import Literal, NamedTuple, cast
 
 import ucode.config_io as config_io
 from ucode.constants import MDM_OS_ENV, MDM_OS_NONE
+from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
+    fetch_databricks_token_without_reauth,
     fetch_managed_coding_agent_configs,
     fetch_model_recommendation,
     get_databricks_token,
@@ -47,6 +49,7 @@ from ucode.managed_files import (
     OS,
     SKIP_OS_SETTINGS_ENV,
     UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
+    config_scope,
     current_os,
     machine_wide_only,
     managed_file_fingerprint,
@@ -75,6 +78,7 @@ NO_MANAGED_CONFIG_MESSAGE = "No coding-agent config has been set up by your work
 _MDM_OS_NAMES = {OS.MACOS: "Mac", OS.WINDOWS: "Windows", OS.LINUX: "Linux"}
 # None outside `ug configure`; otherwise what this configure saves (`MDM_OS_NONE` clears it).
 _requested_mdm_os: str | None = None
+_mdm_requested = False
 # `MDM_OS` as this process inherited it, used when nothing is saved.
 _inherited_mdm_os: str | None = None
 
@@ -479,6 +483,10 @@ class ManagedPolicyInstallDenied(RuntimeError):
     """``ug configure`` could not install, replace, or remove the machine policy (e.g. no sudo)."""
 
 
+class ManagedPolicySpecIncompatible(RuntimeError):
+    """The workspace policy requires a newer ug; no policy can be installed."""
+
+
 class ManagedConfigResult(NamedTuple):
     """The launch-path refresh outcome: the ``manifest`` to apply (None when absent or dropped) and
     ``feature_disabled``, True when the coding-agent-configs feature is off server-side."""
@@ -720,7 +728,7 @@ def _is_permission_denied(reason: str) -> bool:
     return "http 403" in lowered or "permission_denied" in lowered
 
 
-def _is_unsupported_spec(reason: str) -> bool:
+def is_unsupported_spec_reason(reason: str) -> bool:
     """True when the read failed because the config's ``spec_version`` is newer than this build.
 
     Unlike a transient read failure, this is proof a policy exists, so it is surfaced even with no
@@ -797,7 +805,8 @@ def request_mdm_os(enabled: bool | None) -> None:
     Only the machine-wide managed settings hold ``mdm_os``, so a run that can't install them
     (``--user``, ``UG_SKIP_OS_SETTINGS``) ignores ``--mdm`` and leaves the saved value alone.
     """
-    global _requested_mdm_os
+    global _requested_mdm_os, _mdm_requested
+    _mdm_requested = bool(enabled)
     if enabled is None or not _machine_policy_installable():
         if enabled:
             print_warning(
@@ -810,9 +819,19 @@ def request_mdm_os(enabled: bool | None) -> None:
     _apply_mdm_os_env()
 
 
+def mdm_os_requested() -> bool:
+    """Whether this configure explicitly requested MDM provisioning."""
+    return _mdm_requested and config_scope() != "user"
+
+
 def saved_mdm_os() -> str | None:
-    """The ``mdm_os`` saved by ``ug configure --mdm`` in machine-wide managed settings, or None."""
-    if not _machine_policy_installable():
+    """The ``mdm_os`` saved by ``ug configure --mdm`` in machine-wide managed settings, or None.
+
+    Read even when machine-wide settings are skipped (``UG_SKIP_OS_SETTINGS``, ``--user``, or a
+    managed run's marker): MDM machines launch through aliases that set ``UG_SKIP_OS_SETTINGS``,
+    and the mark describes the machine, not the run.
+    """
+    if not _machine_policy_supported():
         return None
     value = config_io.read_json_safe(MANAGED_CONFIG_PATH).get("mdm_os")
     return value if isinstance(value, str) and value else None
@@ -1041,13 +1060,38 @@ def _record_refresh(
         print_warning(f"Could not save the workspace policy refresh record: {exc}")
 
 
-def refresh_managed_config(state: dict, *, force_refresh: bool = False) -> ManagedConfigResult:
+def _policy_read_token(host: str, state: dict, *, allow_reauth: bool) -> str:
+    """Re-auth only when ``allow_reauth`` is set; otherwise fail fast to the saved policy."""
+    profile = state_cli_profile(state)
+    if allow_reauth:
+        return get_databricks_token(host, profile)
+    return fetch_databricks_token_without_reauth(host, profile)
+
+
+def _managed_policy_source(workspace: str) -> Literal["published", "user", "machine"]:
+    """Choose the same persisted policy source for launch and absence checks."""
+    if published_agent_config_used() and not machine_wide_only():
+        return "published"
+    if not _machine_policy_installable() and _installed_config(workspace) is None:
+        return "user"
+    return "machine"
+
+
+def refresh_managed_config(
+    state: dict,
+    *,
+    force_refresh: bool = False,
+    fail_on_incompatible_spec: bool = False,
+    allow_reauth: bool = False,
+) -> ManagedConfigResult:
     """Read the workspace policy; a launch replays what ``ug configure`` saved.
 
     A launch reads the control plane only when nothing is saved for the workspace yet; it never
     refreshes on a timer, so an admin's edit reaches a machine with the next ``ug configure``.
-    ``force_refresh`` (explicit configuration) always reads fresh. The installed policy changes
-    only when the workspace or configuration changes; unchanged reads update only refresh metadata.
+    ``force_refresh`` (explicit configuration) always reads fresh, and ``allow_reauth`` (bare
+    ``ug`` and ``ug agents add/remove/list``) lets an unsaved read re-authenticate. The installed
+    policy changes only when the
+    workspace or configuration changes; unchanged reads update only refresh metadata.
     Only explicit configuration writes the machine policy. Launches are read-only regardless of
     privilege, terminal attachment, or cached sudo access.
 
@@ -1063,7 +1107,8 @@ def refresh_managed_config(state: dict, *, force_refresh: bool = False) -> Manag
     workspace = selected if force_refresh else managed_launch_workspace(selected)
     if not workspace:
         return ManagedConfigResult(None, False)
-    if published_agent_config_used() and not machine_wide_only():
+    source = _managed_policy_source(workspace)
+    if source == "published":
         # The managed run fetched the policy and saved a copy; per-user runs read that copy, so the
         # per-user settings follow the same policy as the machine-wide files, with no request.
         saved = load_managed_state(workspace)
@@ -1075,20 +1120,31 @@ def refresh_managed_config(state: dict, *, force_refresh: bool = False) -> Manag
             )
         return ManagedConfigResult(saved, False)
     host = split_workspace_key(workspace)[0]
-    if not _machine_policy_installable() and _installed_config(workspace) is None:
-        return _refresh_user_cache(state, workspace, force_refresh=force_refresh)
+    may_reauth = allow_reauth or force_refresh or fail_on_incompatible_spec
+    if source == "user":
+        return _refresh_user_cache(
+            state,
+            workspace,
+            force_refresh=force_refresh,
+            fail_on_incompatible_spec=fail_on_incompatible_spec,
+            allow_reauth=may_reauth,
+        )
     if config_io.is_dry_run() and not force_refresh:
         return ManagedConfigResult(load_managed_state(workspace), False)
     if not force_refresh:
         cached = _saved_result(workspace)
         if cached is not None:
+            if fail_on_incompatible_spec:
+                _reject_incompatible_spec_on_cached_read(host, state_cli_profile(state))
             return cached
     try:
-        token = get_databricks_token(host, state.get("profile"))
+        token = _policy_read_token(host, state, allow_reauth=may_reauth)
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)
     if reason is not None:
+        if fail_on_incompatible_spec and is_unsupported_spec_reason(reason):
+            raise ManagedPolicySpecIncompatible(reason)
         if not _is_feature_disabled(reason):
             fallback = _persisted_fallback(workspace, reason, refused=_is_permission_denied(reason))
             return ManagedConfigResult(fallback, False)
@@ -1189,23 +1245,48 @@ def _can_install_policy(explicit_configure: bool) -> bool:
     return _machine_policy_installable() and explicit_configure
 
 
-def _refresh_user_cache(state: dict, workspace: str, *, force_refresh: bool) -> ManagedConfigResult:
+def _reject_incompatible_spec_on_cached_read(host: str, profile: str | None) -> None:
+    """Check a cached explicit configure against the current spec without installing policy.
+
+    Only explicit configure reaches this check, so it keeps the full fetch with re-auth."""
+    try:
+        token = get_databricks_token(host, profile)
+    except RuntimeError:
+        return  # An unavailable read keeps the existing cached-policy fallback.
+    _, reason = get_managed_config(host, token)
+    if reason is not None and is_unsupported_spec_reason(reason):
+        raise ManagedPolicySpecIncompatible(reason)
+
+
+def _refresh_user_cache(
+    state: dict,
+    workspace: str,
+    *,
+    force_refresh: bool,
+    fail_on_incompatible_spec: bool = False,
+    allow_reauth: bool,
+) -> ManagedConfigResult:
     """Cache policy per user when machine installation is unavailable.
 
     A launch replays the saved read and only reads the control plane when none is saved,
     ``ug configure`` always reads fresh, a failed read falls back to the last saved config for this
     workspace, and no-config or ``FEATURE_DISABLED`` replaces it.
     """
+    host = split_workspace_key(workspace)[0]
     if not force_refresh:
         cached = _saved_user_result(workspace)
         if cached is not None:
+            if fail_on_incompatible_spec:
+                _reject_incompatible_spec_on_cached_read(host, state_cli_profile(state))
             return cached
     try:
-        token = get_databricks_token(split_workspace_key(workspace)[0], state.get("profile"))
+        token = _policy_read_token(host, state, allow_reauth=allow_reauth)
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
-    raw, reason = get_managed_config(split_workspace_key(workspace)[0], token)
+    raw, reason = get_managed_config(host, token)
     if reason is not None:
+        if fail_on_incompatible_spec and is_unsupported_spec_reason(reason):
+            raise ManagedPolicySpecIncompatible(reason)
         if _is_feature_disabled(reason):
             _save_user_cache(workspace, {}, outcome=_OUTCOME_FEATURE_DISABLED)
             return ManagedConfigResult(None, True)
@@ -1268,6 +1349,21 @@ def _saved_user_result(workspace: str) -> ManagedConfigResult | None:
     return None
 
 
+def managed_config_absence_confirmed(workspace: str) -> bool:
+    """Whether a successful read found no config or the feature disabled in this workspace.
+
+    A failed first read also returns ``None`` to the launch, but must never remove MCP
+    registrations left by an earlier managed setup.
+    """
+    source = _managed_policy_source(workspace)
+    if source == "published":
+        # The marker is written only for a published policy. A missing saved copy means the file
+        # is gone or unreadable, not that the administrator removed the policy.
+        return False
+    result = _saved_user_result(workspace) if source == "user" else _saved_result(workspace)
+    return result is not None and result.manifest is None
+
+
 def _is_feature_disabled(reason: str) -> bool:
     return "feature_disabled" in reason.lower()
 
@@ -1285,7 +1381,7 @@ def _persisted_fallback(workspace: str, reason: str, *, refused: bool = False) -
     # policy to fall back to — treat it the same as having no file at all.
     persisted = load_managed_state(workspace)
     if not persisted:
-        if _is_unsupported_spec(reason):
+        if is_unsupported_spec_reason(reason):
             print_warning(reason)
         return None
     summary = _summarize_read_failure(reason)

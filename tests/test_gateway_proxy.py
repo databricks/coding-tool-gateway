@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json
 import os
@@ -15,7 +16,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-from ucode import gateway_proxy
+from ucode import databricks, gateway_proxy
 
 
 def _make_jwt(exp: float | None) -> str:
@@ -899,7 +900,14 @@ class TestRelayedOssRouting:
 
 
 class TestRelayedModelServiceRouting:
-    def test_relay_backed_model_service_keeps_oauth_and_swap_without_mps(self):
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "my_catalog.my_schema.claude_seat_fallback",
+            "my_catalog.my_schema.relayed_mps.claude-haiku-4-5",
+        ],
+    )
+    def test_relay_backed_model_service_keeps_oauth_and_swap_without_mps(self, model):
         # A UC model service that routes to a relayed provider: the OAuth stays in
         # Authorization, the swap header carries the Databricks token, and the MPS header
         # is dropped so the service's own routing chooses the destination.
@@ -910,11 +918,11 @@ class TestRelayedModelServiceRouting:
             _FakeCache(),
             _Collect(),
             headers=TestRelayedOssRouting._CLIENT_HEADERS,
-            body=b'{"model": "my_catalog.my_schema.claude_seat_fallback"}',
+            body=json.dumps({"model": model}).encode(),
             routes_to_subscription_relay=lambda model, token: asked.append((model, token)) or True,
         )._handle()
         sent = client.sent_headers[0]
-        assert asked == [("my_catalog.my_schema.claude_seat_fallback", "tok1")]
+        assert asked == [(model, "tok1")]
         assert sent["Authorization"] == "Bearer anthropic-oauth"
         assert sent[gateway_proxy.AI_GATEWAY_TOKEN_HEADER] == "Bearer tok1"
         assert "Databricks-Model-Provider-Service" not in sent
@@ -973,12 +981,37 @@ class TestClaudeRelayProxyWiring:
 
 
 class TestCodexRelayProxy:
-    def test_relays_chatgpt_login_to_codex_upstream(self, monkeypatch):
+    @pytest.mark.parametrize("source", ["model-service", "saved-provider", "pinned-provider"])
+    def test_codex_proxy_credentials(self, monkeypatch, source):
+        pinned = source == "pinned-provider"
+        saved = source == "saved-provider"
         cache = Mock(token="tok1")
         cache.token_snapshot.return_value = ("tok1", 1)
         monkeypatch.setattr(gateway_proxy, "TokenCache", lambda *_a, **_k: cache)
+
+        def lookup(workspace, token, name, *, use_cache):
+            assert use_cache
+            assert (workspace, token) == ("https://w", "tok1")
+            return (
+                databricks.RelayLookup.RELAYED
+                if name == "cat.s.seat"
+                else databricks.RelayLookup.NOT_RELAYED
+            )
+
+        monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", lookup)
         server, _cache, upstream = gateway_proxy.start_relay_proxy(
-            "https://w", lambda _f: "t", 0, agent="codex"
+            "https://w",
+            lambda _f: "t",
+            0,
+            agent="codex",
+            routes_to_subscription_relay=(
+                None
+                if pinned
+                else lambda model, token: (
+                    lookup("https://w", token, model, use_cache=True)
+                    is databricks.RelayLookup.RELAYED
+                )
+            ),
         )
         server.server_close()
         upstream.close()
@@ -986,25 +1019,48 @@ class TestCodexRelayProxy:
         url = upstream.build_request("POST", "v1/responses").url
         assert str(url) == "https://w/ai-gateway/codex/v1/responses"
 
-        client = _FakeClient([_FakeResp(200, b"ok")])
-        h = object.__new__(server.RequestHandlerClass)
-        h.client = client  # the bound class keeps the real cache, token header, and handler
-        h.wfile, h.request_version, h._headers_buffer = _Collect(), "HTTP/1.1", []
-        body = b'{"model": "claude-opus-4-1"}'  # not rerouted: no Anthropic hybrid logic
-        h.headers = {
-            "Authorization": "Bearer chatgpt-token",
-            "ChatGPT-Account-ID": "acct",
-            "Databricks-Model-Provider-Service": "cat.s.mps",
-            "Content-Length": str(len(body)),
-        }
-        h.rfile = io.BytesIO(body)
-        h.path, h.command, h.requestline = "/v1/responses", "POST", "POST /v1/responses HTTP/1.1"
-        h._handle()
-        sent = client.sent_headers[0]
-        assert sent["Authorization"] == "Bearer chatgpt-token"
-        assert sent["ChatGPT-Account-ID"] == "acct"
-        assert sent[gateway_proxy.AI_GATEWAY_TOKEN_HEADER] == "Bearer tok1"
-        assert sent["Databricks-Model-Provider-Service"] == "cat.s.mps"
+        # Switch models within one running proxy, including returning to the saved native model.
+        provider_headers = {"seat", "mps"} if pinned or saved else set()
+        stored_headers = {"seat", "mps"} if pinned else set()
+        seat_headers = {"seat", "mps"} if pinned else {"seat"}
+        requests = [
+            ("gpt-5.2", provider_headers),
+            ("cat.s.seat", seat_headers),
+            ("cat.s.foundry", stored_headers),
+            ("system.ai.gpt-5.2", stored_headers),
+            ("databricks-gpt", stored_headers),
+            (None, provider_headers),
+            ("gpt-5.2", provider_headers),
+        ]
+        client = _FakeClient([_FakeResp(200, b"ok") for _ in requests])
+        for model, expected in requests:
+            seat = "seat" in expected
+            h = object.__new__(server.RequestHandlerClass)
+            h.client = client  # the bound class keeps the real cache, token header, and handler
+            h.wfile, h.request_version, h._headers_buffer = _Collect(), "HTTP/1.1", []
+            body = json.dumps({"model": model}).encode()
+            h.headers = {
+                "Authorization": "Bearer chatgpt-token",
+                "ChatGPT-Account-ID": "acct",
+                **({"Databricks-Model-Provider-Service": "cat.s.mps"} if saved or pinned else {}),
+                "Content-Length": str(len(body)),
+            }
+            h.rfile = io.BytesIO(body)
+            h.path, h.command, h.requestline = (
+                "/v1/responses",
+                "POST",
+                "POST /v1/responses HTTP/1.1",
+            )
+            h._handle()
+            sent = client.sent_headers[-1]
+            assert sent["Authorization"] == ("Bearer chatgpt-token" if seat else "Bearer tok1")
+            assert sent.get("ChatGPT-Account-ID") == ("acct" if seat else None)
+            assert sent.get(gateway_proxy.AI_GATEWAY_TOKEN_HEADER) == (
+                "Bearer tok1" if seat else None
+            )
+            assert sent.get("Databricks-Model-Provider-Service") == (
+                "cat.s.mps" if "mps" in expected else None
+            )
 
 
 class TestProxyMetrics:
@@ -1063,7 +1119,9 @@ class TestProxyMetrics:
             attempts.append(request)
             if retry and len(attempts) == 1:
                 return httpx.Response(401, content=b"rejected")
-            raise httpx.ConnectError("upstream unavailable", request=request)
+            # A read failure happens after the request was sent, so it is never retried
+            # (connect failures get the bounded retry covered by TestUpstreamConnectRetry).
+            raise httpx.ReadError("upstream unavailable", request=request)
 
         output = _Collect()
         with httpx.Client(
@@ -1125,3 +1183,315 @@ class TestProxyMetrics:
             )
             == 1
         )
+
+
+class _SlowUpstream:
+    """A loopback gateway that waits `delay_s` before answering with `status`/`body`."""
+
+    def __init__(self, delay_s: float, status: int = 200, body: bytes = b'data: {"ok": 1}\n\n'):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        outer = self
+        self.requests = 0
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                return
+
+            def do_POST(self):
+                outer.requests += 1
+                self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+                time.sleep(delay_s)
+                self.send_response(status)
+                self.send_header(
+                    "Content-Type", "text/event-stream" if status == 200 else "application/json"
+                )
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _proxy_to(upstream: _SlowUpstream, **kwargs):
+    server, cache, client = gateway_proxy.start_gateway_auth_proxy(
+        upstream.url,
+        lambda _force: "tok",
+        session_secret="secret",
+        added_headers={},
+        sign_in_hint="sign in",
+        allowed_path_prefixes=("/ai-gateway/gemini/",),
+        **kwargs,
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, cache, client
+
+
+_STREAM_PATH = "/ai-gateway/gemini/v1beta/models/m:streamGenerateContent?alt=sse"
+
+
+def _post(server, path=_STREAM_PATH):
+    conn = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10)
+    body = b"{}"
+    conn.sendall(
+        f"POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer secret\r\n"
+        f"Content-Length: {len(body)}\r\n\r\n".encode()
+        + body
+    )
+    started = time.monotonic()
+    first = conn.recv(65536)
+    headers_after = time.monotonic() - started
+    rest = bytearray(first)
+    while chunk := conn.recv(65536):
+        rest += chunk
+    conn.close()
+    return headers_after, bytes(rest)
+
+
+class TestEarlyStreamHeaders:
+    def _run(self, upstream, **kwargs):
+        server, cache, client = _proxy_to(upstream, **kwargs)
+        try:
+            return _post(server)
+        finally:
+            server.shutdown()
+            server.server_close()
+            cache.stop()
+            client.close()
+            upstream.close()
+
+    def test_slow_upstream_gets_early_200_and_keepalives_then_the_stream(self):
+        upstream = _SlowUpstream(delay_s=1.2)
+        headers_after, raw = self._run(upstream, early_headers_after_s=0.3, early_keepalive_s=0.2)
+        assert headers_after < 0.9
+        assert raw.startswith(b"HTTP/1.")
+        assert b" 200 " in raw.split(b"\r\n", 1)[0]
+        assert b"text/event-stream" in raw
+        assert b": keepalive" in raw
+        assert raw.endswith(b'data: {"ok": 1}\n\n')
+        assert upstream.requests == 1
+
+    def test_connect_retry_preserves_early_keepalives_and_sends_one_post(self, monkeypatch):
+        upstream = _SlowUpstream(delay_s=0)
+        server, cache, client = _proxy_to(
+            upstream, early_headers_after_s=0.02, early_keepalive_s=0.02
+        )
+        open_stream = client.stream
+        connections = []
+
+        @contextlib.contextmanager
+        def flaky_stream(*args, **kwargs):
+            connections.append(1)
+            if len(connections) == 1:
+                raise httpx.ConnectError("TLS interrupted")
+            with open_stream(*args, **kwargs) as response:
+                yield response
+
+        monkeypatch.setattr(client, "stream", flaky_stream)
+        try:
+            _, raw = _post(server)
+        finally:
+            server.shutdown()
+            server.server_close()
+            cache.stop()
+            client.close()
+            upstream.close()
+        assert raw.count(b"HTTP/1.0 200") == 1
+        assert b": keepalive" in raw
+        assert raw.endswith(b'data: {"ok": 1}\n\n')
+        assert upstream.requests == 1
+        assert len(connections) == 2
+
+    def test_early_path_is_visible_in_proxy_diagnostics(self, monkeypatch, capsys):
+        monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
+        monkeypatch.delenv("UCODE_RELAYED_PROXY_DIAGNOSTICS_FILE", raising=False)
+        upstream = _SlowUpstream(delay_s=1.0)
+        self._run(upstream, early_headers_after_s=0.2, early_keepalive_s=0.2)
+        events = [
+            json.loads(line.removeprefix("[ucode-relay] "))
+            for line in capsys.readouterr().err.splitlines()
+            if line.startswith("[ucode-relay] ")
+        ]
+        names = [event["event"] for event in events]
+        assert names.count("early_stream_headers_sent") == 1
+        keepalives = [e["count"] for e in events if e["event"] == "early_stream_keepalive_sent"]
+        assert keepalives and keepalives == list(range(1, len(keepalives) + 1))
+
+    def test_fast_upstream_logs_no_early_event(self, monkeypatch, capsys):
+        monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
+        upstream = _SlowUpstream(delay_s=0)
+        self._run(upstream, early_headers_after_s=5.0)
+        assert "early_stream" not in capsys.readouterr().err
+
+    def test_upstream_error_after_early_headers_is_an_in_stream_error(self):
+        body = json.dumps(
+            {"error": {"code": 429, "message": "slow down", "status": "RESOURCE_EXHAUSTED"}}
+        ).encode()
+        upstream = _SlowUpstream(delay_s=1.0, status=429, body=body)
+        _, raw = self._run(upstream, early_headers_after_s=0.3, early_keepalive_s=0.2)
+        assert b" 200 " in raw.split(b"\r\n", 1)[0]
+        assert b'data: {"error": {"code": 429, "message": "slow down"' in raw
+
+    def test_fast_upstream_keeps_its_real_status(self):
+        body = b'{"error": {"code": 429, "message": "slow down"}}'
+        upstream = _SlowUpstream(delay_s=0, status=429, body=body)
+        _, raw = self._run(upstream, early_headers_after_s=5.0)
+        assert b" 429 " in raw.split(b"\r\n", 1)[0]
+        assert b": keepalive" not in raw
+
+    def test_disabled_by_default_waits_for_upstream_headers(self):
+        upstream = _SlowUpstream(delay_s=0.8)
+        headers_after, raw = self._run(upstream)
+        assert headers_after >= 0.7
+        assert b": keepalive" not in raw
+
+    def test_only_sse_stream_requests_are_eligible(self):
+        upstream = _SlowUpstream(delay_s=0.8)
+        server, cache, client = _proxy_to(
+            upstream, early_headers_after_s=0.2, early_keepalive_s=0.2
+        )
+        try:
+            headers_after, raw = _post(
+                server, "/ai-gateway/gemini/v1beta/models/m:streamGenerateContent"
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            cache.stop()
+            client.close()
+            upstream.close()
+        assert headers_after >= 0.7
+        assert b": keepalive" not in raw
+
+
+class TestUpstreamConnectRetry:
+    class _ConnectErrorStream:
+        """Stream context manager whose __enter__ fails to establish the connection."""
+
+        def __init__(self, error):
+            self._error = error
+
+        def __enter__(self):
+            raise self._error
+
+        def __exit__(self, *_a):
+            return False
+
+    class _FlakyClient:
+        def __init__(self, errors, response):
+            self._errors = list(errors)
+            self._response = response
+            self.stream_calls = 0
+            self.sent_headers = []
+
+        def stream(self, _method, _url, headers, content, extensions=None):
+            self.stream_calls += 1
+            self.sent_headers.append(headers)
+            if self._errors:
+                return TestUpstreamConnectRetry._ConnectErrorStream(self._errors.pop(0))
+            return self._response
+
+    def _run(self, client, monkeypatch):
+        sleeps: list[float] = []
+        monkeypatch.setattr(gateway_proxy.time, "sleep", sleeps.append)
+        output = _Collect()
+        _handle_handler(client, _FakeCache(), output)._handle()
+        return output, sleeps
+
+    @pytest.mark.parametrize(
+        "error", [httpx.ConnectError("TLS failed"), httpx.ConnectTimeout("connect timeout")]
+    )
+    def test_connect_failure_is_retried_then_relayed(self, monkeypatch, error):
+        client = self._FlakyClient([error], _FakeResp(200, b"answer"))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 2
+        assert sleeps == [0.5]
+        assert b"200 OK" in output.data
+        assert output.data.endswith(b"answer")
+        assert client.sent_headers[0] == client.sent_headers[1]
+
+    def test_connect_failures_are_capped_at_three_attempts(self, monkeypatch):
+        error = httpx.ConnectError("SSL UNEXPECTED_EOF_WHILE_READING")
+        client = self._FlakyClient([error, error, error], _FakeResp(200, b"answer"))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 3
+        assert sleeps == [0.5, 1.0]
+        assert bytes(output.data).startswith(b"HTTP/1.0 502 ")
+        assert b"gateway proxy upstream error" in output.data
+
+    def test_post_send_failure_is_not_retried(self, monkeypatch):
+        class InterruptedResponse(_FakeResp):
+            def iter_raw(self, _n=None):
+                yield b"partial"
+                raise httpx.ReadError("stream interrupted")
+
+        client = self._FlakyClient([], InterruptedResponse(200))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 1
+        assert sleeps == []
+        assert output.data.endswith(b"partial")
+
+    @pytest.mark.parametrize(
+        "error", [httpx.WriteError("write interrupted"), httpx.ReadTimeout("headers timed out")]
+    )
+    def test_failure_after_connect_is_not_retried(self, monkeypatch, error):
+        client = self._FlakyClient([error], _FakeResp(200, b"answer"))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 1
+        assert sleeps == []
+        assert bytes(output.data).startswith(b"HTTP/1.0 502 ")
+
+    def test_connect_error_from_response_body_is_not_retried(self, monkeypatch):
+        class InterruptedResponse(_FakeResp):
+            def iter_raw(self, _n=None):
+                yield b"partial"
+                raise httpx.ConnectError("raised after headers")
+
+        client = self._FlakyClient([], InterruptedResponse(200))
+        output, sleeps = self._run(client, monkeypatch)
+        assert client.stream_calls == 1
+        assert sleeps == []
+        assert output.data.endswith(b"partial")
+
+    def test_connect_retry_after_auth_refresh_keeps_the_refreshed_token(self, monkeypatch):
+        sleeps = []
+        monkeypatch.setattr(gateway_proxy.time, "sleep", sleeps.append)
+        client = _FakeClient(
+            [
+                _FakeResp(401, b"expired"),
+                self._ConnectErrorStream(httpx.ConnectError("TLS interrupted")),
+                _FakeResp(200, b"answer"),
+            ]
+        )
+        cache = _FakeCache()
+        output = _Collect()
+        _handle_handler(client, cache, output)._handle()
+        assert cache.refreshed == 1
+        assert client.sent_tokens == ["Bearer tok1", "Bearer tok2", "Bearer tok2"]
+        assert sleeps == [0.5]
+        assert output.data.endswith(b"answer")
+
+    def test_connect_retry_diagnostics_do_not_include_error_details(self, monkeypatch, capsys):
+        monkeypatch.setenv(gateway_proxy._DIAGNOSTICS_ENV, "1")
+        monkeypatch.delenv(gateway_proxy._DIAGNOSTICS_FILE_ENV, raising=False)
+        client = self._FlakyClient(
+            [httpx.ConnectError("private-detail")], _FakeResp(200, b"answer")
+        )
+        output, _ = self._run(client, monkeypatch)
+        logged = capsys.readouterr().err
+        retries = [
+            json.loads(line.removeprefix("[ucode-relay] "))
+            for line in logged.splitlines()
+            if line.startswith("[ucode-relay] {") and '"upstream_connect_retry"' in line
+        ]
+        assert len(retries) == 1
+        assert retries[0]["error_type"] == "ConnectError"
+        assert retries[0]["attempt"] == 1
+        assert "private-detail" not in logged and "tok1" not in logged
+        assert output.data.endswith(b"answer")
