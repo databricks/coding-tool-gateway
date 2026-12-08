@@ -382,12 +382,15 @@ and resumed agents keep their existing behavior.
 Before authenticating, each hook checks that Desktop still selects the matching Gateway
 profile and workspace ID. A stale plugin left behind by a failed workspace refresh stays inactive.
 Routing reads the current profile's models, display names and source headers on each hook. Changed
-models or provider headers get a new validation result before orchestration resumes; label-only edits
-reuse validation. Restart Desktop after changing its profile so the picker and hooks use the same configuration.
+models or provider headers are revalidated by the native main-turn status hook before orchestration
+resumes; label-only edits reuse validation. Prompt/compaction hooks never authenticate, and a failed
+status authentication waits for startup, routing, or explicit on to retry. Restart Desktop after
+changing its profile so the picker and hooks use the same configuration.
 Session controls keep the generated plugin identity across those edits, so an explicit session off
 survives. A profile with no models temporarily suspends requested routing without authentication.
 Native recipe attribution remains off until models return and validation succeeds; routing then
-recovers automatically unless explicitly turned off. Repeated empty-profile hooks do not rewrite
+recovers automatically unless explicitly turned off. Inherited workspace preferences remain inherited.
+Repeated empty-profile hooks do not rewrite
 controls. Off responds, and on is refused while the profile is empty.
 Rejected refreshed validation writes off to that same controls path.
 

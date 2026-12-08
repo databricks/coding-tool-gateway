@@ -1,5 +1,5 @@
 - date: 2026-12-08
-- test: `tests/test_cowork_routing.py::test_profile_edit_revalidates_orchestration_once`, `tests/test_cowork_routing.py::test_label_edit_reuses_validation`
+- test: `tests/test_cowork_routing.py::test_profile_edit_revalidates_before_next_orchestration`, `tests/test_cowork_routing.py::test_label_edit_reuses_validation`
 - kind: caught regression
 - PR: #2235
 
