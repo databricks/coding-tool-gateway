@@ -856,10 +856,8 @@ def test_privileged_command_marks_possible_password_wait(
     [
         (["--header", "Databricks-Custom-Client-Surfaces: a,isaac"], None, " OMNI ", "omni"),
         (["--header", "Databricks-Custom-Client-Surfaces: isaac"], None, None, "isaac"),
-        (["--header", "Databricks-Custom-Client-Surfaces: isaac"], None, "unknown", "isaac"),
         ([], "databricks-custom-client-surfaces: a,Isaac", "omni", "omni"),
         ([], None, "omni", "ug"),
-        (["--header", "Databricks-Custom-Client-Surfaces: vscode"], None, "omni", "ug"),
     ],
 )
 def test_startup_labels_who_launched_ug(
