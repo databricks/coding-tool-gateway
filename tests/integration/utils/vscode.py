@@ -739,7 +739,10 @@ def read_only_tool_confirmation(text: str, project: PurePath) -> bool:
         tool_input = json.loads(rest.rsplit(" Allow Once", 1)[0])
     except ValueError:
         return False
-    paths = [value for value in _strings(tool_input) if _is_absolute(value)]
+    values = _strings(tool_input)
+    if any(".." in re.split(r"[\\/]", value) for value in values):
+        return False
+    paths = [value for value in values if _is_absolute(value)]
     return bool(paths) and all(_is_under(value, project) for value in paths)
 
 

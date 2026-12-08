@@ -370,6 +370,26 @@ def _read(path: str) -> str:
         (_read("/home/runner/.config/gh/hosts.yml"), "/tmp/project", False),
         (_read("~/.config/gh/hosts.yml"), "/tmp/project", False),
         (_read("/tmp/project/../secrets.txt"), "/tmp/project", False),
+        (
+            "Read file Input "
+            + json.dumps(
+                {
+                    "path": "/tmp/project/input.txt",
+                    "other": "../../home/runner/.config/gh/hosts.yml",
+                }
+            )
+            + " Allow Once Skip",
+            "/tmp/project",
+            False,
+        ),
+        (
+            "Read file Input "
+            + json.dumps({"path": r"C:\tmp\project\input.txt", "other": r"..\..\x"})
+            + " Allow Once Skip",
+            r"C:\tmp\project",
+            False,
+        ),
+        (_read("/tmp/project/a..b.txt"), "/tmp/project", True),
         (_read("/tmp/project-other/input.txt"), "/tmp/project", False),
         (_read(r"C:\Users\r\.config\gh\hosts.yml"), r"C:\Users\r\project", False),
         ('Read input.txt Input { "path": "input.txt" } Allow Once Skip', "/tmp/project", False),
