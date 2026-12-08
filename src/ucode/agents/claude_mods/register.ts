@@ -2183,10 +2183,11 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
           attemptedPane = true;
           const pane = await $.ui.open({
             id: SAVINGS_PANE, title: 'Usage', focus: true, closeOnEscape: true, placement: 'full',
-            // Bound the viewport; native scrolling retains long histories and wrapped rows.
+            // Reserve room for the first response when opened empty; native scrolling
+            // retains long histories and wrapped rows within the bounded viewport.
             rows: Math.min(USAGE_PANE_MAX_ROWS,
-              USAGE_PANE_FIXED_ROWS + USAGE_PANE_MODEL_ROWS * (usage?.models.length ?? 0)
-                + 5 * (usage?.requests?.length ?? 0) + 4),
+              USAGE_PANE_FIXED_ROWS + USAGE_PANE_MODEL_ROWS * (usage?.models.length ?? 1)
+                + 5 * (usage?.requests?.length ?? 1) + 4),
           });
           // Even an unplaced or superseded pane can reject its close. Keep tracking
           // it so a later OFF or session change can close it without exposing stale usage.
