@@ -247,7 +247,10 @@ try {
     $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence -RoutingEnabled (-not $RoutingDisabled) -RoutingParentModel $RoutingParentModel
     $task.startedAfter = $started.ToUniversalTime().ToString('o')
     $task | ConvertTo-Json | Set-Content -LiteralPath $taskPath
-    Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' | Out-Null
+    $launchStartedAt = [DateTime]::UtcNow
+    $launchedProcess = Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' -PassThru
+    try { $null = $launchedProcess.Handle }
+    catch { $report.launchHandleError = $_.Exception.GetType().Name }
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
         $process = Get-Process -Name Claude -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
@@ -339,6 +342,9 @@ try {
         $timeoutAt = $taskDeadline
     }
 } finally {
+    if ($launchStartedAt) {
+        Set-CoworkLaunchEvidence -Report $report -Process $launchedProcess -StartedAt $launchStartedAt
+    }
     try {
         Save-UI 'final-ui'
         if ($script:window) {
