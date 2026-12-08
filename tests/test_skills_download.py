@@ -676,6 +676,25 @@ class TestReconcileManagedSkills:
         assert (tmp_path / present / "triage/SKILL.md").exists()
         assert not (tmp_path / absent / "triage").exists()
 
+    def test_selected_download_skips_a_developers_own_skill_with_the_same_name(
+        self, tmp_path, monkeypatch
+    ):
+        own = tmp_path / ".claude/skills/triage/SKILL.md"
+        own.parent.mkdir(parents=True)
+        own.write_bytes(b"mine")
+        monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: ([ref("triage")], None))
+        monkeypatch.setattr(
+            sd, "fetch_skill_bundle", lambda *a: pytest.fail("a developer's skill must be kept")
+        )
+
+        written, _ = sd.reconcile_managed_skills(
+            {"skills": {"unity_catalog_location": "main.default"}}, ["claude", "codex"]
+        )
+
+        assert written == []
+        assert own.read_bytes() == b"mine"
+        assert not (tmp_path / ".agents/skills/triage").exists()
+
     def test_selected_download_keeps_other_root_copy_and_removal_covers_both(
         self, tmp_path, monkeypatch
     ):

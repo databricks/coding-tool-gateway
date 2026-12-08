@@ -4606,7 +4606,7 @@ def _configure_managed_skills(
 
     Mirrors :func:`_configure_managed_mcp_servers`: runs during ``ug configure`` after the enabled
     agents are configured, so a workspace-published skill reaches ``.claude/skills`` and
-    ``.agents/skills`` (both agents) without the developer downloading it. ``selected_tools`` limits
+    ``.agents/skills`` without the developer downloading it. ``selected_tools`` limits
     new downloads to the directories those agents read. ``managed`` is None when
     the current workspace has no config: the reconcile then removes any managed skills a prior
     workspace left behind. Best-effort: a failure warns and leaves the rest of configure intact.

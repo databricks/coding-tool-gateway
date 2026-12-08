@@ -475,12 +475,14 @@ def reconcile_managed_skills(
     selected_roots = None if selected_tools is None else _selected_skill_roots(selected_tools)
     groups: dict[tuple[Path, ...], list[SkillRef]] = {}
     for ref in refs:
-        if selected_roots is None:
-            targets = () if existing_skill_on_disk(roots, ref.bundle_name) else tuple(roots)
+        present = [root for root in roots if (root / ref.bundle_name).exists()]
+        owned = claimed.get(ref.fqn, set())
+        if selected_roots is None or any(
+            str(root / ref.bundle_name) not in owned for root in present
+        ):
+            targets = () if present else tuple(roots)
         else:
-            targets = tuple(
-                root for root in selected_roots if not (root / ref.bundle_name).exists()
-            )
+            targets = tuple(root for root in selected_roots if root not in present)
         if targets:
             groups.setdefault(targets, []).append(ref)
     installed: list[SkillRef] = []

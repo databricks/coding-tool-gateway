@@ -1495,18 +1495,24 @@ def reconcile_managed_mcp_servers(
         if not workspace:
             return []
         profile, clients, working = state.get("profile"), [], []
+    delivery_key = state_workspace_key(state) or workspace
+    use_pat = bool(state.get("use_pat"))
     if register_agents is not None:
-        existing = {
-            (name, client)
-            for server in previous
-            if (name := _server_name(server))
-            for client in _mcp_server_clients(server)
-        }
+        existing = (
+            {
+                (name, client)
+                for server in previous
+                if (name := _server_name(server))
+                for client in _mcp_server_clients(server)
+            }
+            if delivery_workspace in (None, delivery_key)
+            else set()
+        )
         existing.update(
             (name, agent)
             for agent, module in _MANAGED_FILE_AGENTS.items()
             if agent in configured
-            for name in module.read_managed_mcp_urls()
+            for name in module.read_managed_mcp_urls(delivery_key)
         )
         working = _servers_without_clients(
             working,
@@ -1518,8 +1524,6 @@ def reconcile_managed_mcp_servers(
                 if client not in register_agents and (name, client) not in existing
             },
         )
-    delivery_key = state_workspace_key(state) or workspace
-    use_pat = bool(state.get("use_pat"))
 
     oauth_clients = (
         {

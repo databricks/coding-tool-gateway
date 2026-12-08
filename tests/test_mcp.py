@@ -4203,6 +4203,63 @@ class TestResolveManagedMcpServers:
 
 
 class TestReconcileManagedMcpServers:
+    @staticmethod
+    def _reconcile_for_selected(monkeypatch, workspace, working, register_agents):
+        changes = []
+        monkeypatch.setattr(mcp, "load_state", lambda: {"workspace": workspace, "profile": None})
+        monkeypatch.setattr(mcp, "save_state", lambda state: None)
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "codex"])
+        monkeypatch.setattr(mcp, "configured_mcp_clients", lambda *args: ["claude", "codex"])
+        monkeypatch.setattr(
+            mcp, "setup_mcp_clients", lambda *args, **kwargs: (workspace, None, ["claude", "codex"])
+        )
+        monkeypatch.setattr(mcp, "_resolve_managed_mcp_servers", lambda *args: working)
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        monkeypatch.setattr(mcp, "_managed_connection_login_requirements", lambda *args: {})
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mcp, "machine_wide_only", lambda: False)
+        monkeypatch.setattr(mcp, "_MANAGED_FILE_AGENTS", {})
+        monkeypatch.setattr(
+            mcp,
+            "apply_mcp_server_changes",
+            lambda previous, current, *args, **kwargs: changes.append((previous, current)),
+        )
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["tool"]}},
+            {"claude", "codex"},
+            register_agents=register_agents,
+        )
+        return changes
+
+    def test_selected_registration_keeps_existing_skips_new_and_drops_unpublished(
+        self, monkeypatch
+    ):
+        from ucode import state as state_mod
+
+        workspace = "https://current.example.com"
+        both = ["claude", "codex"]
+        kept = {"name": "kept", "url": f"{workspace}/kept", "clients": both}
+        dropped = {"name": "dropped", "url": f"{workspace}/dropped", "clients": both}
+        new = {"name": "new", "url": f"{workspace}/new", "clients": both}
+        state_mod.save_user_mcp_delivery(workspace, [kept, dropped])
+
+        changes = self._reconcile_for_selected(monkeypatch, workspace, [kept, new], {"claude"})
+
+        assert changes == [([kept, dropped], [kept, {**new, "clients": ["claude"]}])]
+
+    def test_selected_registration_ignores_previous_workspace_entries(self, monkeypatch):
+        from ucode import state as state_mod
+
+        old, workspace = "https://old.example.com", "https://current.example.com"
+        both = ["claude", "codex"]
+        source = {"name": "shared", "url": f"{old}/mcp", "clients": both}
+        destination = {"name": "shared", "url": f"{workspace}/mcp", "clients": both}
+        state_mod.save_user_mcp_delivery(old, [source])
+
+        changes = self._reconcile_for_selected(monkeypatch, workspace, [destination], {"codex"})
+
+        assert changes == [([source], [{**destination, "clients": ["codex"]}])]
+
     def test_other_agent_launch_ignores_codex_machine_conflict(self, tmp_path, monkeypatch):
         from ucode import state as state_mod
 
