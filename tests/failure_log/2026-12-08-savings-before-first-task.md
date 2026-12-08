@@ -1,7 +1,7 @@
 - date: 2026-12-08
 - test: `tests/native_claude/mod_tests/savings.test.ts` - `/smart-router usage opens before the first task and updates after it completes`
 - kind: caught regression
-- PR: pending
+- PR: #2237
 
 A fresh Claude session with savings enabled returned an unavailable-estimate message
 instead of opening the usage pane. Reproduced in Claude 2.1.337's native component
