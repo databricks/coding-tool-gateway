@@ -1,11 +1,17 @@
 """Package-probe diagnostics expose fixed phases, never arbitrary stderr."""
 
+import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-from ucode.agents.desktop.claude import _desktop_package_probe_phase
+from ucode.agents.desktop.claude import (
+    _DESKTOP_PACKAGE_PROBE_PHASES,
+    _desktop_package_probe_diagnostics,
+    _desktop_package_probe_timeout,
+)
 
 
 @pytest.mark.parametrize(
@@ -28,7 +34,7 @@ from ucode.agents.desktop.claude import _desktop_package_probe_phase
     ],
 )
 def test_probe_phase_is_bounded_and_uses_last_observed_marker(stderr, expected):
-    assert _desktop_package_probe_phase(stderr) == expected
+    assert _desktop_package_probe_diagnostics(stderr)[0] == expected
 
 
 def test_probe_phase_survives_real_subprocess_timeout():
@@ -47,4 +53,29 @@ def test_probe_phase_survives_real_subprocess_timeout():
             timeout=5,
             check=False,
         )
-    assert _desktop_package_probe_phase(captured.value.stderr) == "query-manifest"
+    error = _desktop_package_probe_timeout(captured.value.stderr)
+    assert "reading the Claude package manifest" in str(error)
+    assert "Desktop package probe phase: query-manifest" in str(error)
+
+
+def test_non_timeout_error_keeps_real_error_ahead_of_diagnostic_markers():
+    stderr = "UG_DESKTOP_PROBE_PHASE=query-manifest\n" * 30 + "Appx service unavailable"
+    phase, detail = _desktop_package_probe_diagnostics(stderr)
+    assert phase == "query-manifest"
+    assert detail == "Appx service unavailable"
+    assert (
+        _desktop_package_probe_diagnostics("UG_DESKTOP_PROBE_PHASE=private-value")[1]
+        == "No error details returned"
+    )
+    assert len(_desktop_package_probe_diagnostics("x" * 600)[1]) == 500
+
+
+@pytest.mark.parametrize("phase", _DESKTOP_PACKAGE_PROBE_PHASES)
+def test_every_timeout_phase_reaches_windows_artifact_capture(phase):
+    source = (Path(__file__).parents[1] / "scripts/cowork-inference/diagnostics.ps1").read_text()
+    pattern = re.search(r"\$Line -notmatch '([^']+)'", source)
+    assert pattern is not None
+    error = _desktop_package_probe_timeout(f"UG_DESKTOP_PROBE_PHASE={phase}\n")
+    captured = re.search(pattern[1], str(error))
+    assert captured is not None
+    assert captured[1] == phase
