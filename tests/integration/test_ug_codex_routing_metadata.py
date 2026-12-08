@@ -290,7 +290,7 @@ def test_codex_routing_toggle_without_children_and_repeated_state(
         (controls,) = tmp_path.glob("ug-session-env-*/env.json")
         before = controls.stat().st_mtime_ns
         session.env["UCODE_SESSION_ENV_FILE"] = str(controls)
-        result = session.run("codex", "--enable-smart-routing")
+        result = session.run("smart-router", "on", "--agent", "codex")
         assert "already on" in result.stdout
         assert controls.stat().st_mtime_ns == before
         tui.submit(f"Reply with only {marker}. Use no tools.")

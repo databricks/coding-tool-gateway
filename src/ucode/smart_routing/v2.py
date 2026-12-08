@@ -1582,6 +1582,11 @@ def launch_codex(
         "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
     )
     session_env_path = _prepare_smart_router_session("codex")
+    if not smart_routing_enabled(None, default=False, agent=AGENT_CODEX):
+        # An interposer launch that starts with routing off must record that in the
+        # session file: `session_routing_enabled` treats an empty file as on, and the
+        # launch environment carries no routing keys to fall back to.
+        config_io.atomic_write_json(session_env_path, dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
     auto_picker = (

@@ -316,8 +316,8 @@ HTTP evidence and no router request. It never seeds Auto aliases in shared setti
 
 CUJ7 includes independent Claude and Codex saved-provider smart-routing journeys. Its existing
 before/after checks require no published CodingAgentConfig. Each journey configures its agent
-with the shared Bedrock Runtime or OpenAI provider, then launches the real TUI with only
-`--enable-smart-routing`. A routed native child reads a hidden local file; both child and parent
+with the shared Bedrock Runtime or OpenAI provider, then launches the real TUI with routing on (the workspace default
+or `ug smart-router on --agent <agent>`). A routed native child reads a hidden local file; both child and parent
 must return its value. Recorded requests require the saved provider header on routing and
 inference, successful paired responses, and a selected offered model applied to the child.
 These fixtures have small catalogs. The allow-all Bedrock startup and oversized-catalog cases

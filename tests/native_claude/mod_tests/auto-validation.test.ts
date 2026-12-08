@@ -123,7 +123,7 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
     return { value };
   });
   on('process.run', async ($, e) => {
-    if (e.argv.includes('--disable-smart-routing')) {
+    if (e.argv.includes('smart-router') && e.argv.includes('off')) {
       native.offAttempts++;
       await native.beforeOff?.();
       if (native.offError) return {value:{exitCode:1, stderr:native.offError, stdout:''}};
@@ -140,7 +140,7 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
         ENABLE_SMART_ROUTING_V2:'0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY:'0', ENABLE_SMART_ROUTER_ORCHESTRATOR:'0',
       });
     }
-    if (e.argv.includes('--enable-smart-routing')) files['/session/env.json'] = '{}';
+    if (e.argv.includes('smart-router') && e.argv.includes('on')) files['/session/env.json'] = '{}';
     if (e.argv[1] === 'feedback') feedbackCommands.push([...e.argv]);
     if (e.argv[1] === VALIDATE[1]) {
       validator.runs++;

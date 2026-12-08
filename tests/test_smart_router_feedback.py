@@ -12,7 +12,16 @@ from typer.testing import CliRunner
 
 from ucode import cli
 from ucode.constants import SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
+from ucode.smart_routing import (
+    config as smart_routing_config,
+)
+from ucode.smart_routing import (
+    feedback,
+    route_validation,
+    session_env,
+    session_log,
+    v2,
+)
 from ucode.smart_routing.codex_feedback import (
     TOOL_NAME,
     TOOL_SPEC,
@@ -61,7 +70,7 @@ def inline_feedback(tmp_path, monkeypatch):
 
 
 def off(reason=None, *, agent="codex", feedback_collected=False):
-    args = [agent, "--disable-smart-routing"]
+    args = ["smart-router", "off", "--agent", agent]
     if reason is not None:
         args.extend(["--smart-router-feedback", reason])
     if feedback_collected:
@@ -148,7 +157,7 @@ def test_codex_cli_on_and_repeated_off_need_no_marker(inline_feedback, monkeypat
     assert repeated.exit_code == 0, repeated.output
     assert "already off" in repeated.output
 
-    result = runner.invoke(cli.app, ["codex", "--enable-smart-routing"])
+    result = runner.invoke(cli.app, ["smart-router", "on", "--agent", "codex"])
     assert result.exit_code == 0, result.output
     assert "Smart Router is on for this session" in " ".join(result.output.split())
     assert session_env.session_routing_enabled(controls)
@@ -198,7 +207,7 @@ def test_native_off_after_reenable_identifies_current_task(
     if reenable == "native":
         assert "is on" in native_call(native_router, "on")["message"]
     else:
-        assert runner.invoke(cli.app, [reenable, "--enable-smart-routing"]).exit_code == 0
+        assert runner.invoke(cli.app, ["smart-router", "on", "--agent", reenable]).exit_code == 0
     assert session_env.session_routing_enabled(controls)
     assert not native_router.pending_feedback
     next_task = str(uuid4())
@@ -231,12 +240,47 @@ def test_turning_on_needs_no_feedback(inline_feedback):
     controls, run, popen, _ = inline_feedback
     controls.write_text(json.dumps(dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")))
 
-    result = runner.invoke(cli.app, ["codex", "--enable-smart-routing"])
+    result = runner.invoke(cli.app, ["smart-router", "on", "--agent", "codex"])
 
     assert result.exit_code == 0
     assert json.loads(controls.read_text()) == {}
     run.assert_not_called()
     popen.assert_not_called()
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_cli_on_writes_version_keys_when_launch_left_routing_off(
+    inline_feedback, monkeypatch, agent
+):
+    """A launch that starts with routing off turns it on through the default version's keys."""
+    controls, run, popen, _ = inline_feedback
+    monkeypatch.delenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", raising=False)
+    controls.write_text(json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
+
+    result = runner.invoke(cli.app, ["smart-router", "on", "--agent", agent])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(controls.read_text()) == smart_routing_config.enabled_session_keys(agent)
+    assert session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+    popen.assert_not_called()
+
+
+def test_native_on_writes_version_keys_when_launch_left_routing_off(inline_feedback, monkeypatch):
+    controls, *_ = inline_feedback
+    # The router snapshots the launch environment at construction; a session that
+    # launched with routing off carries no routing keys there.
+    monkeypatch.delenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", raising=False)
+    controls.write_text(json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
+    router = CodexSmartRouter(controls)
+    router.before_tui({"id": "start", "method": "thread/start", "params": {}})
+    router.observe({"id": "start", "result": {"thread": {"id": SESSION_ID}}})
+
+    result = native_call(router, "on")
+
+    assert "is on" in result["message"], result
+    assert json.loads(controls.read_text()) == smart_routing_config.enabled_session_keys("codex")
+    assert session_env.session_routing_enabled(controls)
 
 
 @pytest.mark.parametrize("failure", ["missing_isaac", "bad_inspection", "timeout"])
@@ -560,14 +604,14 @@ def test_native_invalid_calls_return_errors_without_mutation(
 def test_codex_skill_falls_back_to_exact_cli_toggles_without_the_native_tool():
     text = (Path(__file__).parents[1] / "skills/smart-router/SKILL.md").read_text()
     commands = [
-        '"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing',
-        '"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing',
+        '"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router on --agent codex',
+        '"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router off --agent codex',
     ]
     assert "ug_smart_router" in text
     for command in commands:
         assert f"`{command}`" in text
         assert f"Bash({command})" in text
-    assert "-m ucode.cli codex --disable-smart-routing --" not in text
+    assert "-m ucode.cli smart-router off --agent codex --" not in text
     assert "sandbox_permissions" not in text
 
 

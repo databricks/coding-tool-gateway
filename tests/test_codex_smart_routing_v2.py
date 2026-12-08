@@ -1378,6 +1378,62 @@ def test_app_server_that_never_becomes_ready_is_terminated(monkeypatch):
     assert processes[0].terminated
 
 
+@pytest.mark.parametrize(
+    ("routing_env", "expected"),
+    [
+        ({}, dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")),
+        ({"ENABLE_SMART_ROUTING_V2": "1"}, {}),
+    ],
+    ids=["off", "routed"],
+)
+def test_interposer_launch_records_the_initial_routing_state(
+    tmp_path, monkeypatch, routing_env, expected
+):
+    monkeypatch.setattr(codex, "agent_version", lambda binary: "0.171.0")
+    monkeypatch.setattr(codex, "ug_version", lambda: "test")
+    monkeypatch.setattr(v2, "launch_token", lambda state, workspace, **kwargs: "token")
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: False)
+    for key in v2.SMART_ROUTING_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    for key, value in routing_env.items():
+        monkeypatch.setenv(key, value)
+    session_path = tmp_path / "env.json"
+    session_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: session_path)
+    monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
+    # The launch's cleanup removes the session directory, so capture the seeded write.
+    seed_writes = []
+    real_write = v2.config_io.atomic_write_json
+
+    def capture(path, payload, **kwargs):
+        if path == session_path:
+            seed_writes.append(payload)
+        return real_write(path, payload, **kwargs)
+
+    monkeypatch.setattr(v2.config_io, "atomic_write_json", capture)
+
+    class Child:
+        def __init__(self, argv, **kwargs):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+        def terminate(self):
+            pass
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
+    with pytest.raises(RuntimeError, match="did not become ready"):
+        v2.launch_codex(
+            {"workspace": "https://workspace.example", "codex_models": ["test-model"]},
+            [],
+            binary="codex",
+            start_model="test-model",
+            render_overlay=codex.render_overlay,
+        )
+    assert seed_writes == ([expected] if expected else [])
+
+
 def test_interposer_startup_failure_is_propagated(monkeypatch):
     async def fail_to_serve(*args, **kwargs):
         raise OSError("bind failed")

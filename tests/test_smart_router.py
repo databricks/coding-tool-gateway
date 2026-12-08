@@ -131,13 +131,16 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
     other_ug.write_text("#!/bin/sh\necho 'wrong ug installation' >&2\nexit 97\n")
     other_ug.chmod(0o755)
     monkeypatch.setenv("PATH", str(shadow) + os.pathsep + os.environ.get("PATH", ""))
+    # The toggle CLI inherits the routed launch environment, so turning routing on
+    # clears the session controls instead of writing the version's keys.
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
 
     session_path = v2._prepare_smart_router_session(agent)
     skill = config_io.APP_DIR.parent / f".{agent}/skills/{SMART_ROUTER_SKILL}/SKILL.md"
-    commands = re.findall(r"`([^`\n]*--(?:enable|disable)-smart-routing)`", skill.read_text())
+    commands = re.findall(r"`([^`\n]*smart-router (?:on|off) --agent [^`\n]*)`", skill.read_text())
 
-    for action in ("disable", "enable"):
-        command = next(cmd for cmd in commands if f" {agent} --{action}-" in cmd)
+    for action in ("off", "on"):
+        command = next(cmd for cmd in commands if f" {action} --agent {agent}" in cmd)
         result = subprocess.run(
             ["/bin/sh", "-c", command],
             cwd=tmp_path,
@@ -148,8 +151,8 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
             timeout=20,
         )
         assert result.returncode == 0, result.stdout + result.stderr
-        assert f"Smart Router is {'off' if action == 'disable' else 'on'}" in result.stdout
-        expected = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if action == "disable" else {}
+        assert f"Smart Router is {'off' if action == 'off' else 'on'}" in result.stdout
+        expected = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if action == "off" else {}
         assert json.loads(session_path.read_text()) == expected
 
 
@@ -190,8 +193,8 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
     with monkeypatch.context() as denied:
         # Model a sandbox-denied read while leaving the actual controls available for comparison.
         denied.setattr(session_env, "_read", Mock(side_effect=PermissionError("sandbox denied")))
-        for flag in ("--disable-smart-routing", "--enable-smart-routing"):
-            result = runner.invoke(cli.app, ["codex", flag], env=env)
+        for action in ("off", "on"):
+            result = runner.invoke(cli.app, ["smart-router", action, "--agent", "codex"], env=env)
             assert result.exit_code == 1
             assert "Request native command approval" in " ".join(result.output.split())
             assert "Smart Router is" not in result.output
@@ -216,15 +219,11 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
             return original(*args, **kwargs)
 
         denied.setattr(target, attribute, fail_session_write)
-        for flag in ("--disable-smart-routing", "--enable-smart-routing"):
-            current = (
-                {}
-                if flag == "--disable-smart-routing"
-                else dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")
-            )
+        for action in ("off", "on"):
+            current = {} if action == "off" else dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")
             session_file.write_text(json.dumps(current))
             before = session_file.read_bytes()
-            result = runner.invoke(cli.app, ["codex", flag], env=env)
+            result = runner.invoke(cli.app, ["smart-router", action, "--agent", "codex"], env=env)
             assert result.exit_code == 1
             output = " ".join(result.output.split())
             assert "writing Smart Router session controls" in output
@@ -237,11 +236,15 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
             assert not list(session_file.parent.glob(".env.json.*.tmp"))
 
     session_file.write_text("{}")
-    assert runner.invoke(cli.app, ["codex", "--disable-smart-routing"], env=env).exit_code == 0
+    assert (
+        runner.invoke(cli.app, ["smart-router", "off", "--agent", "codex"], env=env).exit_code == 0
+    )
     assert runner.invoke(cli.app, hook_args, input=payload, env=env).exit_code == 0
     route.assert_not_called()
 
-    assert runner.invoke(cli.app, ["codex", "--enable-smart-routing"], env=env).exit_code == 0
+    assert (
+        runner.invoke(cli.app, ["smart-router", "on", "--agent", "codex"], env=env).exit_code == 0
+    )
     assert runner.invoke(cli.app, hook_args, input=payload, env=env).exit_code == 0
     route.assert_called_once()
 
@@ -263,7 +266,7 @@ def test_omni_launches_turn_routing_off_without_a_reason(tmp_path, launch_mode, 
         "ISAAC_SMART_ROUTER_FEEDBACK": "1",
         "ISAAC_LAUNCH_MODE": launch_mode,
     }
-    args = ["claude", "--disable-smart-routing"]
+    args = ["smart-router", "off", "--agent", "claude"]
     if reason is not None:
         args += ["--smart-router-feedback", reason]
 
@@ -281,13 +284,8 @@ def test_session_controls_reply_with_the_session_state(tmp_path, agent):
     env = {session_env.SESSION_ENV_VAR: str(session_file)}
     replies = []
 
-    for flag in (
-        "--disable-smart-routing",
-        "--disable-smart-routing",
-        "--enable-smart-routing",
-        "--enable-smart-routing",
-    ):
-        result = runner.invoke(cli.app, [agent, flag], env=env)
+    for action in ("off", "off", "on", "on"):
+        result = runner.invoke(cli.app, ["smart-router", action, "--agent", agent], env=env)
         assert result.exit_code == 0, result.output
         replies.append(" ".join(result.output.split()))
 

@@ -1783,7 +1783,7 @@ The managed-launch cases in `test_cli.py` exercise Codex 0.156, 0.164, 0.170, an
 0.171.0-alpha.12 through the real version gate. Declining, failed/manual or automatic
 updates, EOF followed by update failure, and an update that leaves the version old
 all warn and launch unrouted with routing environment controls disabled. Upgrading
-to stable 0.171.0 allows routing. `--disable-smart-routing` allows an ordinary launch
+to stable 0.171.0 allows routing. A routing-off launch allows an ordinary one
 without invoking the updater. Every case checks launch-scoped environment restoration.
 `test_codex_routing.py` checks that long Unicode assignments reach the router and hook
 unchanged while audits contain their hash and length, and bound each reason to 1,000
@@ -1990,12 +1990,12 @@ one prompt under the `_claude_only` version and checks that the orchestrator hoo
 same workflow both times. These are component checks; no ug test yet runs the pair in a live
 Claude TUI or Codex session.
 `test_enabled_version_routes` checks which agents the version chosen by
-`--enable-smart-routing` or workspace smart routing routes, and
+workspace smart routing (or the on-toggle) routes, and
 `test_warns_once_and_launches_unrouted_when_version_leaves_codex_unrouted` in `test_cli.py`
 checks the one-line Codex warning (its flag wording, and its workspace wording for the
 managed default), that those launches
 skip the routed launch path (no Smart Router skills or hooks) and the hook-review note, and that
-Claude, routing versions, `--disable-smart-routing`, plain launches, and native subcommands do
+Claude, routing versions, a routing-off launch, plain launches, and native subcommands do
 not warn. The live Codex managed-default journey also requires the workspace warning text.
 Claude smart routing supports Model Provider Services by default; Codex provider launches
 remain unsupported. `test_cli.py` checks Claude's default provider routing and that a saved
@@ -2599,7 +2599,7 @@ verify that neither a sudo capability probe nor a prompting worker is started.
 | Fresh provider/parent validation and mixed Bedrock filtering | Not covered after removing the duplicate model-discovery suites |
 | TUI initial prompt supplied on the launch command line | Not yet covered; headless prompt arguments are covered |
 | Follow-up turns and conversation resume | Not covered; reopen proves startup, not conversation resume |
-| Claude/Codex interactive smart routing | First-prompt routing through `first_prompt_and_subagent_no_orch_v0` is covered by the `managed_fixture` banner journeys and CUJ4's preset journeys. CUJ4's managed journeys verify that `smart_routing.enabled` alone leaves Claude's first prompt unrouted and turns on Smart Router Orchestrator for Claude, and that Codex's managed default stays unrouted and unorchestrated; the Claude managed-default skill-toggle cases and a Codex launch-only opt-out case cover those paths; `--enable-smart-routing` has component coverage only. The live subagent-only journeys spawn native children and invoke the installed Smart Router skill to verify routing at launch, off, and off -> on in separate Claude/Codex sessions. The scheduled harness-latest workflow repeats CUJ4, routing hooks, skill toggles, and banners with both latest agents. Plugin-refresh survival and native daemon/background dispatch remain deferred. |
+| Claude/Codex interactive smart routing | First-prompt routing through `first_prompt_and_subagent_no_orch_v0` is covered by the `managed_fixture` banner journeys and CUJ4's preset journeys. CUJ4's managed journeys verify that `smart_routing.enabled` alone leaves Claude's first prompt unrouted and turns on Smart Router Orchestrator for Claude, and that Codex's managed default stays unrouted and unorchestrated; the Claude managed-default skill-toggle cases and a Codex launch-only opt-out case cover those paths; the `/smart-router on` session toggle has component coverage only. The live subagent-only journeys spawn native children and invoke the installed Smart Router skill to verify routing at launch, off, and off -> on in separate Claude/Codex sessions. The scheduled harness-latest workflow repeats CUJ4, routing hooks, skill toggles, and banners with both latest agents. Plugin-refresh survival and native daemon/background dispatch remain deferred. |
 | Codex orchestration owner contract | Offline checks cover the hook-delivered hash-bound owner contract and the `subagent_orch_v2` alias of the V1 flag set. No live child-brief delivery, quality, equivalence, or savings result is established. |
 | Full allow/deny tool-permission matrix | Not covered; onboarding/trust uses actual TUI choices |
 | Desktop Codex app, Isaac itself, auto-upgrades | Not covered by command forwarding or pinned-version tests. Codex desktop's shared-config catalog pointer (repeat configure and a user-owned pointer) is covered by `integration/test_ug_configure_codex_desktop.py`; GUI inference, local skill execution and MCP web-search invocation on macOS and Windows by `integration/test_ug_codex_desktop_macos.py` and `integration/test_ug_codex_desktop_windows.py`; UC skill downloads through the desktop, connector browser sign-in, desktop tracing and Linux GUI are not |

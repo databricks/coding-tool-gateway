@@ -236,6 +236,10 @@ class StreamingWire(Wire):
 
 @pytest.fixture
 def running_interposer(tmp_path, monkeypatch):
+    # The interposer runs inside a routed launch: its environment carries the
+    # routing keys, so a session toggle that turns routing on clears the controls.
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+
     @asynccontextmanager
     async def run(
         *,

@@ -639,7 +639,7 @@ also supports Claude. `subagent_auto_savings_v0` adds the savings estimate for b
 Claude and Codex; `subagent_auto_savings_v0_claude_only` enables it for Claude only.
 The version derives
 `ENABLE_SMART_ROUTER_AUTO_MODE` internally; setting that flag directly does not enable Auto.
-Managed smart routing and `--enable-smart-routing` select `subagent_orch_v0_blind_subagent_model` when no known version is set; Auto and savings are off.
+Managed smart routing and the session on-toggle select `subagent_orch_v0_blind_subagent_model` when no known version is set; Auto and savings are off.
 
 With the Auto version and managed Claude smart routing, configure keeps
 `replaceBuiltInOptions=true` on the UG-owned static catalog and serves Auto from
@@ -665,7 +665,7 @@ routing are enabled. `ug revert` also removes them, including aliases restored f
 backups. Cleanup preserves unrelated settings and resolves a saved Auto selection
 to a permitted real model when possible. Both commands respect their configuration
 scope. An installed row does not activate the Auto mod by itself.
-`--disable-smart-routing`, an explicit `--model`, a budget recommendation and resume
+A session with routing off, an explicit `--model`, a budget recommendation and resume
 retain their precedence. Other versions keep their existing Smart Router controls.
 
 The native `/model` picker includes **Auto**:
@@ -708,7 +708,7 @@ controls. Launches do not edit managed files or install a custom status-line scr
 
 The Auto flow applies only to opted-in interactive subagent-routing launches. First-prompt-routing presets, headless runs,
 provider launches without routing support, and Isaac's feedback-gated controls
-retain their existing flows. `--disable-smart-routing` launches without the Auto routing mod. The configured row
+retain their existing flows. A launch with routing off runs without the Auto routing mod. The configured row
 is supplied by routed UG launches; a saved alias outside that flow maps to its
 configured real model without enabling routing.
 The Auto flow hides the old `/smart-router` command. The Smart Router band and
@@ -734,7 +734,7 @@ is enabled, ug warns and falls back to subagent routing because the first-prompt
 wrapper requires a Unix terminal.
 The generated shell hooks expect Git Bash; PowerShell-only setups are not covered.
 
-`--enable-smart-routing` and a workspace config with `smart_routing.enabled` turn routing on
+A workspace config with `smart_routing.enabled` and the session on-toggle turn routing on
 through `SMART_ROUTER_CONFIG_VERSION`: they keep a known version and otherwise select
 `subagent_orch_v0_blind_subagent_model`. That routes subagents, enables Smart Router Orchestrator
 for Claude and Codex, and hides subagent model details in the main TUI. Auto and savings estimates are off. Saved Model Provider Services
@@ -743,7 +743,7 @@ provider's own model catalog and sends its provider header to routing and infere
 Routing requests offer at most 128 models; oversized catalogs prioritize current Claude family
 targets or numbered GPT targets for Codex before filling the remaining positions.
 Like any version, the preset overrides individually set routing env vars.
-`--disable-smart-routing` turns routing off for the launch, including over a workspace config.
+`ug smart-router off` turns routing off for the session, including over a workspace config.
 
 In the Auto flow, an explicit ordinary `--model` starts with routing off. In other
 smart-routing launches, an explicit `--model`, from `ug claude --model` or a launcher
@@ -766,8 +766,7 @@ versions, including 0.171.0 prereleases, UG offers its usual upgrade prompt and
 checks the result before enabling routing. When routing comes from the workspace's
 managed default, declining or failing the upgrade warns and launches Codex without
 smart routing. An update that leaves Codex below the routing minimum takes the same
-fallback. Explicit routing requests remain blocked until the upgrade succeeds or
-the user passes `--disable-smart-routing`.
+fallback. Explicit routing requests remain blocked until the upgrade succeeds.
 `UG_AUTO_UPGRADE_AGENT=1` runs that upgrade without asking. The stable floor provides
 native delegation and status-line provider support. Ordinary launches retain the
 0.156.0 minimum; routing CI pins 0.171.0.
@@ -778,7 +777,7 @@ protocol. On a known older Codex it warns on stderr and runs without smart routi
 An inconclusive Codex version probe is retried once with a longer timeout. If the
 version is still unknown, managed routing warns and launches without routing;
 explicit routing requests stop and ask you to check `codex --version`. Neither case
-offers or runs an update. `--disable-smart-routing` also bypasses this routing version check.
+offers or runs an update. A launch with routing off skips this routing version check.
 
 For a routed launch, UG's `-c` overrides take precedence over saved values for
 `features.multi_agent_v2.non_code_mode_only` (set to `false`),
@@ -900,7 +899,7 @@ includes in each child brief.
 `subagent_orch_v0_claude_only` keeps Claude's `subagent_orch_v0` flags (`0`, `1`, `1`)
 and sets all routing flags to `"0"` for Codex, including the runtime flag. Codex uses its
 ordinary launch and managed default model, without routing or orchestration.
-`--enable-smart-routing` and workspace smart routing keep this version, so Codex stays
+Workspace smart routing keeps this version, so Codex stays
 unrouted: ug warns and launches it like a plain `ug codex`, without the Smart Router skills
 or routing hooks.
 `subagent_orch_v0_blind_subagent_model` routes exactly like `subagent_orch_v0` but sets
@@ -920,8 +919,8 @@ Router footer. Both use accepted token usage and cached endpoint prices. All oth
 presets set savings to `"0"`, overriding an
 inherited `"1"`. Without a selector, `ENABLE_SMART_ROUTING_SAVINGS=1` works with
 legacy routing flags (`ENABLE_SMART_ROUTING_V2=1` or
-`ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`). `--enable-smart-routing` and managed routing
-select a preset, so choose one of the savings presets to include the estimate.
+`ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`). Managed routing selects a
+preset, so choose one of the savings presets to include the estimate.
 
 Each Claude launch has its own controls and price files, removed on normal exit.
 Usage totals persist per workspace and native session for `ug claude --resume`.
@@ -952,8 +951,8 @@ Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_aut
 `subagent_orch_v1`, `subagent_orch_v2`, `subagent_orch_v0_blind_subagent_model`, and
 `subagent_orch_savings_v0_blind_subagent_model` versions also activate
 the bundled `smart-router-orchestrator` skill.
-`--enable-smart-routing` and workspace smart routing
-select `subagent_orch_v0_blind_subagent_model`, which installs both skills for Claude and Codex. An explicit
+Workspace smart routing selects
+`subagent_orch_v0_blind_subagent_model`, which installs both skills for Claude and Codex. An explicit
 Claude-only version still leaves Codex unrouted. For example:
 
 ```bash
@@ -976,8 +975,7 @@ unset or empty, the routing, orchestrator, and savings flags retain their legacy
 including first-prompt routing through `ENABLE_SMART_ROUTING_V2=1`. The Auto flag is
 derived only from its config version and cannot enable Auto independently. Unknown versions are ignored:
 no preset is applied, the inherited environment is unchanged, and commands continue normally.
-`--disable-smart-routing` and session on/off controls apply after expansion;
-`--enable-smart-routing` and workspace smart routing keep a known version.
+Session on/off controls apply after expansion; workspace smart routing keeps a known version.
 Ordinary launches keep routing and orchestration off unless enabled explicitly or by workspace policy.
 
 Version names require an explicit suffix. Future revisions use new `_v1`, `_v2`,
