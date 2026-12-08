@@ -455,20 +455,23 @@ token, SessionStart validation, UserPromptSubmit context, and a native stream/sp
 The module labels recorded activity with the selected model and task under server review;
 it preserves every other reviewed argument. Native spawning retains role instructions.
 Routing uses the validated Desktop profile inventory and preserves other specialized/resumed agents.
-Each hook reads the current active profile's models, display names and source headers; profile
-changes use a new validation cache key. Restart Desktop after profile changes to update the native picker.
+Each hook reads the current active profile's models, display names and source headers; routing-input
+changes use a new validation cache key, while label-only edits reuse it. Restart Desktop after profile
+changes to update the native picker.
 Session controls keep the generated plugin identity across those edits, so an explicit session off
-survives. An empty live profile disables routing and writes the session control off without
-authentication; prompt/compaction context stays disabled, status reports and persists off, off
-responds, and on is refused as not runnable.
+survives. An empty live profile suspends requested routing without authentication, keeping native
+recipe attribution off while retaining automatic recovery when models return and validation succeeds.
+Explicit off cancels recovery. Already-disabled sessions do not gain suspension files, and repeated
+empty-profile hooks do not rewrite them. Off responds; on is refused while the profile is empty.
 Rejected refreshed validation writes off to that same controls path.
 Hook failures retain normal delegation; hooks check the saved preference before making requests.
 The runtime also checks the selected Desktop profile's workspace URL and selector headers
 before authentication, so a retained plugin cannot route another workspace's assignments.
 CLI controls do not authenticate routing or call the shared route validator. Desktop validates
-the candidate list at session start. Prompt and compaction hooks require a cached successful
-verdict before enabling orchestration. Missing or rejected verdicts return disabled context
-without validation requests; startup authentication or cache-write failures allow later routing retries.
+the candidate list at session start. Prompt and compaction hooks require a successful verdict before
+enabling orchestration. Changed routing inputs revalidate once when needed. Ordinary missing startup
+verdicts and rejected verdicts return disabled context without validation requests. Authentication or
+cache-write failures allow later routing retries.
 Routing needs no downloaded skills or connectors. This control does not enable CLI routing or MDM.
 Enabled Cowork plugins include their own `smart-router` skill and native on/off commands.
 Session toggles write only hashed, workspace/config/session-scoped `.cowork.json` controls,

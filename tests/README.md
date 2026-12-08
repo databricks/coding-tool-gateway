@@ -26,10 +26,13 @@ Retained-hook cases cover changed hosts, workspace IDs, selected profiles and mi
 plus failed MCP/skill refreshes, requiring no authentication for stale bindings. Active-profile
 refresh covers model additions/removals, display names, changed provider source and revalidation
 with the changed inventory/provider. The same component path keeps an explicit session off across
-model/provider/label edits by retaining the generated controls identity while validation changes.
+model/provider/label edits by retaining the generated controls identity, without authenticating or routing.
 Rejected refreshed validation writes off to that same generated controls identity.
-Empty live profiles write the session control off, keep prompt/compaction context disabled,
-report status off, accept off, refuse on as not runnable, and do not authenticate or route. Startup
+Empty live profiles suspend routing and attribution, keep prompt/compaction context disabled,
+accept off, refuse on while unavailable, and do not authenticate or route. Recovery tests restore
+models without losing explicit off, reject repeated control writes, and avoid new controls for
+already-disabled sessions. Changed routing inputs revalidate once on prompt/compaction; label-only
+edits and cache hits avoid authentication and validation requests. Startup
 auth/cache failures suppress orchestration until successful validation and still permit retries.
 The delayed-HTTP case reuses the request recorder to correlate prompt, offered models,
 HTTP 200 response and decision identity; its upstream is controlled, not a live gateway.

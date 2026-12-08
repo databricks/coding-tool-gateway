@@ -381,13 +381,14 @@ CLI's Smart Router offers them. A profile larger than the router's 128-candidate
 and resumed agents keep their existing behavior.
 Before authenticating, each hook checks that Desktop still selects the matching Gateway
 profile and workspace ID. A stale plugin left behind by a failed workspace refresh stays inactive.
-Routing reads the current profile's models, display names and source headers on each hook; a changed profile
-gets a new validation result. Restart Desktop after changing its profile so the picker and hooks
-use the same configuration.
+Routing reads the current profile's models, display names and source headers on each hook. Changed
+models or provider headers get a new validation result before orchestration resumes; label-only edits
+reuse validation. Restart Desktop after changing its profile so the picker and hooks use the same configuration.
 Session controls keep the generated plugin identity across those edits, so an explicit session off
-survives. A profile with no models disables routing and writes the session control off without
-authentication; prompt/compaction context stays disabled, status reports and persists off, off
-responds, and on is refused as not runnable.
+survives. A profile with no models temporarily suspends requested routing without authentication.
+Native recipe attribution remains off until models return and validation succeeds; routing then
+recovers automatically unless explicitly turned off. Repeated empty-profile hooks do not rewrite
+controls. Off responds, and on is refused while the profile is empty.
 Rejected refreshed validation writes off to that same controls path.
 
 As with the CLI's default `subagent_orch_savings_v0_blind_subagent_model` version, enabling routing also turns on Smart Router
