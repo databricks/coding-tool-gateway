@@ -1110,7 +1110,10 @@ def test_copilot_seat_ci_is_its_own_non_blocking_lane(monkeypatch):
     jobs = _integration_jobs()
     seat = jobs["copilot-seat"]
     assert "COPILOT_SEAT_GITHUB_TOKEN: ${{ secrets.COPILOT_SEAT_GITHUB_TOKEN }}" in seat
-    assert not [name for name in jobs if name != "copilot-seat" and "COPILOT_SEAT" in jobs[name]]
+    # Other jobs may clear the token before their budget steps, but only the seat lane reads it.
+    assert not [
+        name for name in jobs if name != "copilot-seat" and "secrets.COPILOT_SEAT" in jobs[name]
+    ]
     assert "continue-on-error: true" in seat
     assert LIVE_STEPS_USE in seat
     seat_cases = _collect_integration_cases(_ci_marker_expression(seat, "copilot"))
