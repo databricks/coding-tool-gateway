@@ -473,6 +473,11 @@ user override. `ug configure`, full-discovery launches, and provider-mode cache 
 replace it when discovery selects a model. If discovery selects no model, UG keeps
 the saved value. Eligible warm launches reuse it through the seven-day gateway cache.
 
+Migration: older versions documented `web_search_model` as an override. If you
+set it by hand, the next `ug configure` or full-discovery launch that selects a
+model replaces it with UG's automatic choice. Empty or failed discovery that
+selects no replacement keeps the saved value.
+
 Claude's generated `web_search` server uses the same saved custom OAuth CLI
 profile as its harness, when configured. It stores the profile name, not an
 access token, and refreshes credentials for search requests. This does not
