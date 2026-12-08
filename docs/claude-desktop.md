@@ -385,8 +385,10 @@ Routing reads the current profile's models, display names and source headers on 
 gets a new validation result. Restart Desktop after changing its profile so the picker and hooks
 use the same configuration.
 Session controls keep the generated plugin identity across those edits, so an explicit session off
-survives. A profile with no models disables routing without authentication; prompt/compaction context
-stays disabled and the off command still responds.
+survives. A profile with no models disables routing and writes the session control off without
+authentication; prompt/compaction context stays disabled, status reports and persists off, off
+responds, and on is refused as not runnable.
+Rejected refreshed validation writes off to that same controls path.
 
 As with the CLI's default `subagent_orch_savings_v0_blind_subagent_model` version, enabling routing also turns on Smart Router
 Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and

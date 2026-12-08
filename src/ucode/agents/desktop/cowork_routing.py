@@ -190,6 +190,14 @@ def _enabled(config: dict, payload: dict, controls_config: dict | None = None) -
 def _orchestrator_output(payload: dict, config: dict, controls_config: dict | None = None) -> dict:
     """Honor saved controls and the session verdict without validating again."""
     context = orchestrator.DISABLED_CONTEXT
+    if not config.get("models"):
+        _disable_session_controls(config, payload, controls_config)
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": payload["hook_event_name"],
+                "additionalContext": context,
+            }
+        }
     path = _validation_path(config, payload)
     verdict = config_io.read_json_safe(path) if path is not None else {}
     if (
@@ -215,6 +223,17 @@ def session_controls_lock() -> AbstractContextManager[None]:
     return claude_config.locked(config_io.APP_DIR / "cowork-routing-sessions.lock")
 
 
+def _disable_session_controls(
+    config: dict, payload: dict, controls_config: dict | None = None
+) -> Path | None:
+    path = _controls_path(controls_config or config, payload)
+    if path is None:
+        return None
+    with session_controls_lock():
+        config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
+    return path
+
+
 def _control_output(config: dict, payload: dict, controls_config: dict | None = None) -> dict:
     path = _controls_path(controls_config or config, payload)
     if path is None or payload.get("agent_id"):
@@ -223,8 +242,7 @@ def _control_output(config: dict, payload: dict, controls_config: dict | None = 
     if action not in {"on", "off", "status"}:
         return {}
     if not config.get("models"):
-        with session_controls_lock():
-            config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
+        _disable_session_controls(config, payload, controls_config)
         return {
             "enabled": False,
             "controls_path": str(path),
@@ -232,7 +250,7 @@ def _control_output(config: dict, payload: dict, controls_config: dict | None = 
             "text": (
                 "Smart Router is not runnable because the Desktop profile has no models."
                 if action == "on"
-                else "Smart Router is off because the Desktop profile has no models."
+                else "Smart Router is disabled because the Desktop profile has no models."
             ),
         }
     if action == "on":
@@ -242,11 +260,13 @@ def _control_output(config: dict, payload: dict, controls_config: dict | None = 
         validation = _validation_path(config, payload)
         if validation is not None:
             validation.unlink(missing_ok=True)
-        if not _validated(config, payload, token):
+        if not _validated(config, payload, token, controls_config):
             with session_controls_lock():
                 config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
             return {
                 "enabled": False,
+                "controls_path": str(path),
+                "router_name": config["router_name"],
                 "text": "Smart Router could not validate this session's model list.",
             }
     with session_controls_lock():
@@ -292,7 +312,9 @@ def _validation_path(config: dict, payload: dict) -> Path | None:
     return directory / f"{key}.json"
 
 
-def _validated(config: dict, payload: dict, token: str) -> bool:
+def _validated(
+    config: dict, payload: dict, token: str, controls_config: dict | None = None
+) -> bool:
     path = _validation_path(config, payload)
     if path is None:
         return False
@@ -309,7 +331,7 @@ def _validated(config: dict, payload: dict, token: str) -> bool:
         _prune_cache(path.parent)
         if verdict.get("routing_disabled"):
             session_log.append_route_validation(COWORK_HARNESS, payload["session_id"], verdict)
-            controls = _controls_path(config, payload)
+            controls = _controls_path(controls_config or config, payload)
             if controls is not None:
                 config_io.atomic_write_json(controls, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
     return verdict.get("routing_disabled") is False
@@ -370,6 +392,7 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
     if not payload.get("agent_id") and (event == "UserPromptSubmit" or compacted):
         return _orchestrator_output(payload, config, controls_config)
     if not config.get("models"):
+        _disable_session_controls(config, payload, controls_config)
         if event == "SessionStart":
             return {
                 "systemMessage": (
@@ -390,7 +413,7 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
     if config["use_pat"]:
         ensure_pat_bearer(config["profile"])
     token = get_databricks_token(config["workspace"], config["profile"])
-    if not _validated(config, payload, token):
+    if not _validated(config, payload, token, controls_config):
         return (
             {
                 "systemMessage": "Cowork Smart Routing could not validate this model list. Continuing with normal delegation."

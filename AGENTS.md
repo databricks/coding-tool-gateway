@@ -458,8 +458,10 @@ Routing uses the validated Desktop profile inventory and preserves other special
 Each hook reads the current active profile's models, display names and source headers; profile
 changes use a new validation cache key. Restart Desktop after profile changes to update the native picker.
 Session controls keep the generated plugin identity across those edits, so an explicit session off
-survives. An empty live profile disables routing without authentication; prompt/compaction context
-stays disabled and the off command still responds.
+survives. An empty live profile disables routing and writes the session control off without
+authentication; prompt/compaction context stays disabled, status reports and persists off, off
+responds, and on is refused as not runnable.
+Rejected refreshed validation writes off to that same controls path.
 Hook failures retain normal delegation; hooks check the saved preference before making requests.
 The runtime also checks the selected Desktop profile's workspace URL and selector headers
 before authentication, so a retained plugin cannot route another workspace's assignments.
