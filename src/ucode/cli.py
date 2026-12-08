@@ -5630,6 +5630,7 @@ def default(
             os.environ[UG_HEADERS_ENV_VAR] = merged
         else:
             os.environ.pop(UG_HEADERS_ENV_VAR, None)
+    metrics.set_launch_origin()
     if ctx.invoked_subcommand != "revert":
         set_config_scope(load_config_scope())
     ctx.call_on_close(export_mdm_os())

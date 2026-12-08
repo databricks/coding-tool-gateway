@@ -1682,7 +1682,8 @@ external discovery and the Claude CLI; they do not establish live search coverag
 `TestResolveWebSearchModel` in `test_agent_claude.py` checks malformed saved model entries,
 including blank/non-string names, whitespace normalization, and an entirely invalid list.
 
-`test_metrics.py` covers interactive prompt labels on nested configuration/dependency timings
+`test_metrics.py` covers launch-origin attribution on startup and component timings, including
+effective header precedence and early observations, and interactive prompt labels on nested configuration/dependency timings
 and startup handoff/finish, non-interactive input, terminal/nonterminal sudo, and unmarked
 root/dry-run sudo paths. `test_interactive_picker.py` drives the real Questionary checkbox
 with space/Enter input and checks startup/configuration wait labels, nonterminal input,

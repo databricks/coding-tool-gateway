@@ -87,9 +87,12 @@ def main() -> None:
         metrics.record(
             metrics.CLI_IMPORT_DURATION_MS, (time.perf_counter() - import_started) * 1000
         )
+        if is_mcp_proxy:
+            metrics.set_launch_origin()
         command_main()
     except BaseException as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         raise
     finally:
+        metrics.set_launch_origin()
         metrics.finish()
