@@ -124,11 +124,19 @@ function Convert-CoworkUiControl {
     return $row
 }
 
-function Save-CoworkFolderActivation {
-    param([string]$OutputPath, [ValidateSet('button-before', 'button-after', 'choice-before', 'choice-after')][string]$Phase, $Control)
+$script:CoworkCheckoutCommit = $null
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
     try {
-        if (-not ('CoworkForegroundWindow' -as [type])) {
-            Add-Type -ErrorAction Stop @'
+        $git = (Get-Command git -CommandType Application -ErrorAction Stop).Source
+        $checkoutCommit = & $git -C $PSScriptRoot rev-parse HEAD
+        if ($LASTEXITCODE -ne 0 -or $checkoutCommit -notmatch '^[0-9a-f]{40}$') { throw 'Checkout revision unavailable' }
+        $script:CoworkCheckoutCommit = $checkoutCommit
+    } catch { Write-Warning "Folder activation checkout identity unavailable: $($_.Exception.GetType().FullName)" }
+}
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and -not ('CoworkForegroundWindow' -as [type])) {
+    try {
+        # Compile before UI interaction so first-capture latency cannot settle a race.
+        Add-Type -ErrorAction Stop @'
 using System;
 using System.Runtime.InteropServices;
 public static class CoworkForegroundWindow {
@@ -138,14 +146,20 @@ public static class CoworkForegroundWindow {
     public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 }
 '@
-        }
+    } catch { Write-Warning "Folder activation initialization failed: $($_.Exception.GetType().FullName)" }
+}
+
+function Save-CoworkFolderActivation {
+    param([string]$OutputPath, [ValidateSet('button-before', 'button-after', 'choice-before', 'choice-after')][string]$Phase, $Control)
+    try {
         $row = [ordered]@{
             at = [DateTime]::UtcNow.ToString('o')
             phase = $Phase
             runId = $env:GITHUB_RUN_ID
             runAttempt = $env:GITHUB_RUN_ATTEMPT
             job = $env:GITHUB_JOB
-            commit = $env:GITHUB_SHA
+            commit = $script:CoworkCheckoutCommit
+            eventCommit = $env:GITHUB_SHA
         }
         $foreground = [CoworkForegroundWindow]::GetForegroundWindow()
         $foregroundProcess = [uint32]0

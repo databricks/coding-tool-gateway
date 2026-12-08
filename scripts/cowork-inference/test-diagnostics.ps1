@@ -21,6 +21,9 @@ if ($readyIndex -lt 0 -or $approvalIndex -le $readyIndex) {
 }
 . "$PSScriptRoot/diagnostics.ps1"
 if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    if (-not ('CoworkForegroundWindow' -as [type])) {
+        throw 'The foreground helper must be compiled before the first UI observation'
+    }
     Add-Type -AssemblyName System.Windows.Forms, UIAutomationClient, UIAutomationTypes
     $activationPath = [IO.Path]::GetTempFileName()
     $form = [Windows.Forms.Form]::new()
@@ -45,7 +48,7 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
             $records[0].patterns -notcontains 'InvokePatternIdentifiers.Pattern' -or -not $records[0].at) {
             throw 'Native folder activation metadata must survive a controlled failure'
         }
-        $allowed = @('at', 'phase', 'runId', 'runAttempt', 'job', 'commit', 'foregroundHandle', 'foregroundProcess',
+        $allowed = @('at', 'phase', 'runId', 'runAttempt', 'job', 'commit', 'eventCommit', 'foregroundHandle', 'foregroundProcess',
             'controlProcess', 'controlType', 'enabled', 'offscreen', 'focused', 'patterns', 'controlReadError')
         if (@($records | ForEach-Object { $_.PSObject.Properties.Name } | Where-Object { $_ -notin $allowed }).Count -or
             (Get-Content -LiteralPath $activationPath -Raw).Contains($button.Text)) {
@@ -65,6 +68,25 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
             $captureOutput[0].Message.Contains($activationPath)) {
             throw 'Artifact write failures must emit only a metadata warning, independent of caller error preferences'
         }
+        $identityPath = [IO.Path]::GetTempFileName()
+        try {
+            $powershell = (Get-Process -Id $PID).Path
+            & $powershell -NoProfile -NonInteractive -Command {
+                param($Diagnostics, $Output)
+                $ErrorActionPreference = 'Stop'
+                $env:GITHUB_SHA = 'different-event-revision'
+                . $Diagnostics
+                Save-CoworkFolderActivation -OutputPath $Output -Phase button-before -Control $null
+            } "$PSScriptRoot/diagnostics.ps1" $identityPath
+            if ($LASTEXITCODE -ne 0) { throw 'Checkout identity child check failed' }
+            $identity = Get-Content -LiteralPath $identityPath | ConvertFrom-Json
+            $git = (Get-Command git -CommandType Application -ErrorAction Stop).Source
+            $expectedCommit = & $git -C $PSScriptRoot rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $identity.commit -cne $expectedCommit -or
+                $identity.eventCommit -cne 'different-event-revision' -or $identity.commit -ceq $identity.eventCommit) {
+                throw 'Folder evidence must identify the real checkout independently of the event revision'
+            }
+        } finally { Remove-Item -LiteralPath $identityPath -Force }
     } finally {
         $form.Dispose()
         Remove-Item -LiteralPath $activationPath -Force
