@@ -1975,8 +1975,9 @@ also check that relayed and CLI-authenticated off-start sessions reuse an availa
 without an extra token fetch, while fetching a token when discovery needs one. If that optional
 routing setup fails, they check the plain launch fallback preserves its authentication mode.
 `test_claude_launch_auth.py` counts startup token acquisitions and local SDK OIDC discovery
-requests across routing states, OAuth modes, relay, and token-free launches, and checks relay
-refreshes bypass the startup cache. These component checks do not establish a live workspace launch.
+requests across routing states, OAuth modes, relay, and token-free launches. It checks SDK OAuth
+supplies the relay and plain/fallback launches, and that relay refreshes bypass the startup cache.
+These component checks do not establish a live workspace launch.
 
 `test_smart_routing_config.py` checks unset, disabled, enabled, and conflicting routing,
 orchestration, display, and savings flags against the supported presets for both agents. It uses the named

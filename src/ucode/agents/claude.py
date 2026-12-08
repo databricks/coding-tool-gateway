@@ -1729,6 +1729,16 @@ CLAUDE_RELAY_DETECTION_KEY = "claude_relay_detection"
 _RELAY_DETECTION_REUSE_S = 24 * 60 * 60
 
 
+def _acquire_launch_token(state: dict, workspace: str, *, force_refresh: bool = False) -> str:
+    if isinstance(state.get("custom_oauth"), dict):
+        if force_refresh:
+            return launch_token(state, workspace, force_refresh=True)
+        return launch_token(state, workspace)
+    if force_refresh:
+        return get_databricks_token(workspace, state_cli_profile(state), force_refresh=True)
+    return get_databricks_token(workspace, state_cli_profile(state))
+
+
 def startup_token_provider(state: dict) -> Callable[[], str]:
     """Lazily acquire one token for this launch's settled workspace and identity."""
     workspace = state.get("workspace")
@@ -1740,9 +1750,7 @@ def startup_token_provider(state: dict) -> Callable[[], str]:
     def token() -> str:
         if not isinstance(workspace, str) or not workspace:
             raise RuntimeError("workspace metadata is unavailable")
-        if token_state.get("custom_oauth"):
-            return launch_token(token_state, workspace)
-        return get_databricks_token(workspace, token_state["profile"])
+        return _acquire_launch_token(token_state, workspace)
 
     return token
 
@@ -3424,7 +3432,6 @@ def _relayed_proxy(
     if not isinstance(port, int):
         raise RuntimeError("Relayed proxy port was not configured; re-run `ug claude`.")
 
-    profile = state_cli_profile(state)
     initial = True
 
     def token_provider(force_refresh: bool) -> str:
@@ -3433,7 +3440,7 @@ def _relayed_proxy(
             initial = False
             return startup_token()
         initial = False
-        return get_databricks_token(workspace, profile, force_refresh=force_refresh)
+        return _acquire_launch_token(state, workspace, force_refresh=force_refresh)
 
     # Only relayed launches need the proxy (and its `httpx` import).
     from ucode import gateway_proxy
@@ -3562,11 +3569,8 @@ def launch(
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
     startup_token = options.claude_startup_token or startup_token_provider(state)
     options = replace(options, claude_startup_token=startup_token)
-    sdk_oauth = isinstance(state.get("custom_oauth"), dict) and not custom_oauth_cli_enabled(
-        state.get("custom_oauth")
-    )
     relay = (
-        _relayed_proxy(state, startup_token=None if sdk_oauth else startup_token)
+        _relayed_proxy(state, startup_token=startup_token)
         if state.get("claude_relayed")
         else nullcontext()
     )
@@ -3721,11 +3725,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         and (not relayed or options.launch_smart_routing)
         and not custom_oauth_cli_enabled(state.get("custom_oauth"))
     ):
-        custom_oauth = state.get("custom_oauth")
-        if isinstance(custom_oauth, dict):
-            os.environ["OAUTH_TOKEN"] = get_databricks_token(workspace, state_cli_profile(state))
-        else:
-            os.environ["OAUTH_TOKEN"] = startup_token()
+        os.environ["OAUTH_TOKEN"] = startup_token()
     settings_override = None
     launch_args = list(tool_args)
     if start_model := pinned_model or session_model:

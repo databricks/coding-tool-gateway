@@ -5258,11 +5258,8 @@ def _launch_tool(
         if tool == AGENT_CLAUDE and not provider and not parent_schema:
             # A static model list (no provider) can still name a model service that routes to a
             # subscription relay; that launch must swap credentials like a relayed provider.
-            sdk_oauth = isinstance(
-                state.get("custom_oauth"), dict
-            ) and not custom_oauth_cli_enabled(state.get("custom_oauth"))
             relayed = claude_agent.static_models_need_subscription_relay(
-                state, startup_token=None if sdk_oauth else claude_startup_token
+                state, startup_token=claude_startup_token
             )
         # Managed defaults choose models without limiting the selected source's catalog.
         should_fetch_claude_picker_catalog = (

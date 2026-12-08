@@ -4074,6 +4074,13 @@ class TestClaudeLaunch:
             "get_databricks_token",
             lambda ws, profile, force_refresh=False: f"tok:{ws}:{profile}:{force_refresh}",
         )
+        monkeypatch.setattr(
+            claude,
+            "launch_token",
+            lambda state, ws, force_refresh=False: (
+                f"tok:{ws}:{claude.state_cli_profile(state)}:{force_refresh}"
+            ),
+        )
         monkeypatch.setattr(claude.subprocess, "Popen", Process)
 
         with pytest.raises(SystemExit) as exc:
@@ -4132,25 +4139,25 @@ class TestClaudeLaunch:
         assert "ANTHROPIC_DEFAULT_MODEL" not in os.environ
         assert calls == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "--debug"]]
 
-    def test_launch_token_fetches_with_the_launch_profile(self, tmp_path, monkeypatch):
-        # Custom OAuth configured, but the launch runs without its CLI toggle (env unset): the
-        # launch token still comes from the saved custom-OAuth profile, not the default one.
-        log = install_profile_token_cli(monkeypatch, tmp_path, CUSTOM_OAUTH_PROFILE)
+    def test_plain_custom_sdk_launch_uses_custom_identity(self, monkeypatch):
         calls: list[list[str]] = []
+        monkeypatch.delenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", raising=False)
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.delenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, raising=False)
         monkeypatch.delenv("ANTHROPIC_DEFAULT_MODEL", raising=False)
         monkeypatch.delenv("OAUTH_TOKEN", raising=False)
+        token = Mock(return_value="sdk-token")
+        monkeypatch.setattr(claude, "launch_token", token)
         monkeypatch.setattr(
             claude, "exec_or_spawn", lambda argv: _capture_claude_launch(calls, argv)
         )
 
         claude.launch(custom_oauth_launch_state(WS), ["--debug"], options=LaunchOptions())
 
-        assert os.environ["OAUTH_TOKEN"] == "custom-token"
-        assert log.read_text().splitlines() == [
-            f"auth token --host {WS} --profile {CUSTOM_OAUTH_PROFILE} --output json"
-        ]
+        assert os.environ["OAUTH_TOKEN"] == "sdk-token"
+        assert token.call_args.args[0]["custom_oauth"]["profile"] == CUSTOM_OAUTH_PROFILE
+        assert token.call_args.args[1] == WS
+        assert token.call_count == 1
 
     def test_windows_launch_preserves_prompt_as_literal_argv(self, monkeypatch, tmp_path):
         native_binary = tmp_path / "Claude Code" / "claude.exe"
