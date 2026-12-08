@@ -22,6 +22,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -33,13 +34,14 @@ REQUIRED_CHECKS = ("test", "e2e")
 FORK_INTEGRATION_CONTEXT = "Fork integration"
 
 LABEL_OPT_IN = "babysit"
+TRUSTED_ASSOCIATIONS = ("MEMBER", "OWNER")
 LABEL_NEEDS_HUMAN = "babysit:needs-human"
 LABEL_READY = "ready-to-approve"
 LABEL_FACTORY_APPROVAL = "ci-factory-approval"
 
 STATE_MARKER = "pr-babysitter:state"
 STATE_RE = re.compile(r"<!--\s*pr-babysitter:state\s+(\{.*?\})\s*-->", re.DOTALL)
-LOCK_RE = re.compile(r"<!--\s*pr-babysitter:lock state=(held|free) at=(\S+)\s*-->")
+LOCK_RE = re.compile(r"<!--\s*pr-babysitter:lock state=(held|free) at=(\S+)(?: token=(\S+))?\s*-->")
 MAX_EVENTS = 200
 
 
@@ -74,6 +76,10 @@ def _ts(value: str | None) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+class StateError(Exception):
+    """A state comment exists but cannot be parsed (for example, it was edited by hand)."""
+
+
 def extract_state(comments: list[dict], trusted: set[str] | frozenset[str]) -> dict | None:
     """Find the babysitter's state comment; returns {id, events} or None."""
     for item in comments:
@@ -81,8 +87,11 @@ def extract_state(comments: list[dict], trusted: set[str] | frozenset[str]) -> d
             continue
         match = STATE_RE.search(item.get("body") or "")
         if match:
-            raw = json.loads(match.group(1)).get("events", [])
-            events = [{**e, "at": _ts(e["at"])} for e in raw]
+            try:
+                raw = json.loads(match.group(1)).get("events", [])
+                events = [{**e, "at": _ts(e["at"]), "kind": e["kind"]} for e in raw]
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
+                raise StateError(f"malformed state comment {item.get('id')}: {error}") from error
             return {"id": item.get("id"), "events": sorted(events, key=lambda e: e["at"])}
     return None
 
@@ -152,10 +161,10 @@ def lock_is_held(body: str | None, now: datetime, ttl: timedelta) -> bool:
     return bool(match and match.group(1) == "held" and now - _ts(match.group(2)) < ttl)
 
 
-def render_lock(state: str, now: datetime) -> str:
-    return (
-        f"PR babysitter cycle lock.\n<!-- pr-babysitter:lock state={state} at={now.isoformat()} -->"
-    )
+def render_lock(state: str, now: datetime, token: str = "") -> str:
+    suffix = f" token={token}" if token else ""
+    stamp = f"state={state} at={now.isoformat()}{suffix}"
+    return f"PR babysitter cycle lock.\n<!-- pr-babysitter:lock {stamp} -->"
 
 
 def _entry(pr: dict, action: str, reason: str, **extra: object) -> dict:
@@ -209,6 +218,13 @@ def decide(
         return _entry(pr, "skip", "needs-human")
     if pr["base"] != "main":
         return _entry(pr, "skip", "base is not main")
+    if pr["cross_repo"]:
+        return _entry(pr, "skip", "fork PR (babysitter only runs same-repo branches)")
+    if pr["author_association"] not in TRUSTED_ASSOCIATIONS:
+        # /integration-test runs PR code with CI secrets; only members' own branches qualify.
+        return _entry(pr, "skip", "author is not a MEMBER or OWNER")
+    if pr.get("state_error"):
+        return _entry(pr, "skip", f"{pr['state_error']}; fix or delete that comment")
 
     # 1. acknowledgement (combines with the action chosen below; lifetime, not reset)
     needs_ack = not any(e["kind"] == "ack" for e in pr["events"])
@@ -228,6 +244,14 @@ def decide(
         if len(_matching(events, "dispatch", task=task)) >= cap:
             return escalate(f"{reason}; {task} attempt cap ({cap}) reached")
         return out("fix", reason, task=task, **extra)
+
+    def head_age() -> timedelta | None:
+        """Time since the head was pushed: first check start, else first sighting by a cycle."""
+        started = pr["head_started_at"]
+        if started is None:
+            seen = _matching(pr["events"], "seen", sha=head)
+            started = min((e["at"] for e in seen), default=None)
+        return None if started is None else now - started
 
     def requests(cmd: str) -> list[dict]:
         return _matching(events, "requested", cmd=cmd, sha=head)
@@ -254,8 +278,12 @@ def decide(
 
     # 4. required checks: never started, or failed
     missing = [n for n in REQUIRED_CHECKS if n not in pr["checks"]]
-    if missing and now - pr["head_committed_at"] > caps.missing_checks:
-        return escalate(f"required check(s) {missing} never started on the head")
+    if missing:
+        age = head_age()
+        if age is None:
+            return out("wait", "first sighting of this head; recording it", record_seen=True)
+        if age > caps.missing_checks:
+            return escalate(f"required check(s) {missing} never started on the head")
     failed = [n for n in REQUIRED_CHECKS if pr["checks"].get(n) == "failure"]
     if failed:
         preexisting = [n for n in failed if n in main_failing]
@@ -308,8 +336,9 @@ def decide(
     state = pr["fork_integration"]
     integration_requests = requests("integration-test")
     if state is None or state in ("failure", "error"):
-        if state is None and now - pr["head_committed_at"] < caps.settle:
-            return out("wait", "head just pushed; letting it settle")
+        age = head_age()
+        if state is None and (age is None or age < caps.settle):
+            return out("wait", "head just pushed; letting it settle", record_seen=age is None)
         if pending("integration-test"):
             return out("wait", "integration test requested; waiting for its status")
         if len(integration_requests) >= caps.integration_requests_per_sha:
@@ -406,7 +435,10 @@ def normalize_pr(node: dict) -> dict:
     for ctx in contexts:
         if ctx["__typename"] == "CheckRun":
             name, state = ctx["name"], _check_state(ctx)
-            started = _ts(ctx.get("startedAt"))
+            # A queued attempt has no start time yet and must win over the older finished one.
+            started = (
+                _ts(ctx["startedAt"]) if ctx.get("startedAt") else datetime.max.replace(tzinfo=UTC)
+            )
             if name in latest and started < latest[name]:
                 continue
             latest[name] = started
@@ -440,7 +472,15 @@ def normalize_pr(node: dict) -> dict:
         "is_draft": node["isDraft"],
         "base": node["baseRefName"],
         "head_sha": node["headRefOid"],
-        "head_committed_at": _ts(commit_node.get("committedDate")),
+        "head_started_at": min(
+            (
+                _ts(c["startedAt"])
+                for c in contexts
+                if c["__typename"] == "CheckRun" and c.get("startedAt")
+            ),
+            default=None,
+        ),
+        "author_association": node["authorAssociation"],
         "cross_repo": node["isCrossRepository"],
         "maintainer_can_modify": node["maintainerCanModify"],
         "mergeable": node["mergeable"],
@@ -477,6 +517,7 @@ def normalize_pr(node: dict) -> dict:
         "fork_integration": fork_integration,
         "events": [],
         "state_comment_id": None,
+        "state_error": None,
     }
 
 
@@ -485,7 +526,7 @@ def normalize_pr(node: dict) -> dict:
 # --------------------------------------------------------------------------------------------
 
 PR_FIELDS = """
-        number url title state isDraft baseRefName headRefOid mergeable
+        number url title state isDraft baseRefName headRefOid mergeable authorAssociation
         isCrossRepository maintainerCanModify
         author { login }
         labels(first: 50) { nodes { name } }
@@ -494,7 +535,9 @@ PR_FIELDS = """
         reviews(last: 60) { nodes { state submittedAt author { login } commit { oid } } }
         comments(last: 100) { nodes { databaseId author { login } body } }
         timelineItems(last: 30, itemTypes: [UNLABELED_EVENT]) { nodes { ... on UnlabeledEvent { createdAt label { name } } } }
-        commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: 100) { nodes {
+        commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: 100) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
           __typename
           ... on CheckRun { name status conclusion startedAt detailsUrl }
           ... on StatusContext { context state }
@@ -519,9 +562,28 @@ MAIN_HISTORY_QUERY = """
 query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { target { ... on Commit { history(first: 5) { nodes {
-      statusCheckRollup { contexts(first: 100) { nodes {
-        __typename ... on CheckRun { name status conclusion startedAt } } } }
+      oid
+      statusCheckRollup { contexts(first: 100) {
+        pageInfo { hasNextPage endCursor }
+        nodes { __typename ... on CheckRun { name status conclusion startedAt } } } }
     } } } } }
+  }
+}
+"""
+
+# A head can carry far more than 100 check contexts (the unit-test shards alone are 48), so the
+# required `test` and `e2e` runs may sit on a later page.
+CONTEXTS_PAGE_QUERY = """
+query($owner: String!, $name: String!, $oid: GitObjectID!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) { ... on Commit { statusCheckRollup { contexts(first: 100, after: $cursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        __typename
+        ... on CheckRun { name status conclusion startedAt detailsUrl }
+        ... on StatusContext { context state }
+      }
+    } } } }
   }
 }
 """
@@ -552,15 +614,34 @@ def graphql(query: str, **variables: str | None) -> dict:
     raise AssertionError("unreachable")
 
 
+def complete_contexts(repo: str, oid: str, rollup: dict | None) -> list[dict]:
+    """All check contexts of a commit, following pagination past the first 100."""
+    if not rollup:
+        return []
+    contexts = rollup["contexts"]
+    nodes = list(contexts["nodes"])
+    owner, name = repo.split("/")
+    page = contexts["pageInfo"]
+    for _ in range(50):
+        if not page["hasNextPage"]:
+            break
+        data = graphql(
+            CONTEXTS_PAGE_QUERY, owner=owner, name=name, oid=oid, cursor=page["endCursor"]
+        )
+        page_contexts = data["repository"]["object"]["statusCheckRollup"]["contexts"]
+        nodes += page_contexts["nodes"]
+        page = page_contexts["pageInfo"]
+    return nodes
+
+
 def fetch_main_failing_checks(repo: str) -> set[str]:
     owner, name = repo.split("/")
     repository = graphql(MAIN_HISTORY_QUERY, owner=owner, name=name)["repository"]
     commits = []
     for commit in repository["defaultBranchRef"]["target"]["history"]["nodes"]:
-        rollup = commit["statusCheckRollup"] or {}
         runs = [
             c
-            for c in (rollup.get("contexts") or {}).get("nodes", [])
+            for c in complete_contexts(repo, commit["oid"], commit["statusCheckRollup"])
             if c["__typename"] == "CheckRun"
         ]
         commits.append({"checks": runs})
@@ -574,7 +655,15 @@ def fetch_candidate_prs(repo: str, label: str = LABEL_OPT_IN) -> list[dict]:
     cursor = None
     for _ in range(100):
         page = graphql(PR_SEARCH_QUERY, q=search, cursor=cursor)["search"]
-        nodes += [n for n in page["nodes"] if n]
+        for node in page["nodes"]:
+            if not node:
+                continue
+            commit = node["commits"]["nodes"][0]["commit"]
+            if commit["statusCheckRollup"]:
+                commit["statusCheckRollup"]["contexts"]["nodes"] = complete_contexts(
+                    repo, commit["oid"], commit["statusCheckRollup"]
+                )
+            nodes.append(node)
         if not page["pageInfo"]["hasNextPage"]:
             return [normalize_pr(n) for n in nodes]
         cursor = page["pageInfo"]["endCursor"]
@@ -592,9 +681,13 @@ def find_state_comment(repo: str, number: int, trusted: set[str]) -> dict | None
 
 
 def attach_state(repo: str, pr: dict, trusted: set[str]) -> None:
-    state = extract_state(pr["comments"], trusted) or find_state_comment(
-        repo, pr["number"], trusted
-    )
+    try:
+        state = extract_state(pr["comments"], trusted) or find_state_comment(
+            repo, pr["number"], trusted
+        )
+    except StateError as error:
+        pr["state_error"] = str(error)
+        return
     if state:
         pr["events"], pr["state_comment_id"] = state["events"], state["id"]
 
@@ -654,6 +747,9 @@ def apply_entry(repo: str, entry: dict, now: datetime, trusted: set[str]) -> lis
     done = []
     number = entry["number"]
     sha = entry["head_sha"]
+    if entry.get("record_seen"):
+        append_event(repo, number, make_event("seen", now, sha=sha), trusted)
+        done.append("seen")
     if entry.get("post_ack"):
         append_event(repo, number, make_event("ack", now), trusted)
         comment(
@@ -711,11 +807,15 @@ def summary_issue_number(repo: str) -> int:
     return int(url.rsplit("/", 1)[1])
 
 
-def post_daily_summary(repo: str, plan: list[dict], now: datetime) -> str:
+def post_daily_summary(repo: str, plan: list[dict], now: datetime, trusted: set[str]) -> str:
     date = now.strftime("%Y-%m-%d")
     number = summary_issue_number(repo)
     existing = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "comments"))
-    if any(f"pr-babysitter:daily date={date}" in c["body"] for c in existing["comments"]):
+    if any(
+        f"pr-babysitter:daily date={date}" in c["body"]
+        and (c.get("author") or {}).get("login") in trusted
+        for c in existing["comments"]
+    ):
         return "already posted today"
     gh(
         "issue",
@@ -730,31 +830,38 @@ def post_daily_summary(repo: str, plan: list[dict], now: datetime) -> str:
     return f"commented on #{number}"
 
 
-def set_lock(repo: str, acquire: bool, now: datetime, trusted: set[str]) -> bool:
-    """Acquire or release the cycle lock; returns False if another cycle holds it."""
-    number = summary_issue_number(repo)
+def _lock_comment(repo: str, number: int, trusted: set[str]) -> dict | None:
     out = gh(
         "api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100",
         "--jq", ".[] | {id, author: .user.login, body}",
     )  # fmt: skip
     mine = [json.loads(line) for line in out.splitlines() if line.strip()]
-    existing = next((c for c in mine if c["author"] in trusted and LOCK_RE.search(c["body"])), None)
+    return next((c for c in mine if c["author"] in trusted and LOCK_RE.search(c["body"])), None)
+
+
+def set_lock(repo: str, acquire: bool, now: datetime, trusted: set[str]) -> bool:
+    """Acquire or release the cycle lock; returns False if another cycle holds it.
+
+    Best effort, not atomic: after writing, it re-reads the comment and gives up if another
+    cycle's token won the race. Schedule overlap `skip` is the primary guard.
+    """
+    number = summary_issue_number(repo)
+    existing = _lock_comment(repo, number, trusted)
     if acquire and existing and lock_is_held(existing["body"], now, DEFAULT_CAPS.lock_ttl):
         return False
-    body = render_lock("held" if acquire else "free", now)
+    token = uuid.uuid4().hex[:12] if acquire else ""
+    body = render_lock("held" if acquire else "free", now, token)
     if existing:
-        gh(
-            "api",
-            "-X",
-            "PATCH",
-            f"repos/{repo}/issues/comments/{existing['id']}",
-            "-F",
-            "body=@-",
-            input_text=body,
-        )
+        path = f"repos/{repo}/issues/comments/{existing['id']}"
+        gh("api", "-X", "PATCH", path, "-F", "body=@-", input_text=body)
     else:
         gh("issue", "comment", str(number), "--repo", repo, "--body-file", "-", input_text=body)
-    return True
+    if not acquire:
+        return True
+    time.sleep(3)
+    check = _lock_comment(repo, number, trusted)
+    match = LOCK_RE.search(check["body"]) if check else None
+    return bool(match and match.group(3) == token)
 
 
 def pr_head(repo: str, number: int) -> str:
@@ -802,7 +909,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     repo = args.repo
     now = datetime.now(UTC)
-    trusted = {"rohita5l", gh("api", "user", "-q", ".login").strip()}
+    # Only the identity running this cycle is trusted for state and lock comments.
+    trusted = {gh("api", "user", "-q", ".login").strip()}
 
     if args.command == "mark":
         if args.kind == "dispatch" and not args.task:
@@ -856,9 +964,13 @@ def main(argv: list[str] | None = None) -> int:
     applied = {}
     if args.apply:
         for entry in plan:
-            applied[entry["number"]] = (
-                apply_entry(repo, entry, now, trusted) if entry["action"] != "skip" else []
-            )
+            if entry["action"] == "skip":
+                applied[entry["number"]] = []
+                continue
+            try:
+                applied[entry["number"]] = apply_entry(repo, entry, now, trusted)
+            except RuntimeError as error:  # one failing gh call must not abort the other PRs
+                applied[entry["number"]] = {"error": str(error)}
     result = {
         "dry_run": not args.apply,
         "main_failing_checks": sorted(main_failing),
@@ -867,7 +979,7 @@ def main(argv: list[str] | None = None) -> int:
         "applied": applied,
     }
     if args.apply and args.daily_summary:
-        result["daily_summary"] = post_daily_summary(repo, plan, now)
+        result["daily_summary"] = post_daily_summary(repo, plan, now, trusted)
     print(json.dumps(result, indent=2, default=str))
     return 0
 

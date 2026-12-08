@@ -50,6 +50,17 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
 - A decline-only review fix (all threads resolved, nothing pushed) re-posts `/ug-review` once on
   the same head. A same-head re-run re-evaluates the label: `ug-review.yml` adds
   `ready-to-approve` on an approve recommendation and removes it otherwise.
+- Scope: same-repo branches by MEMBER or OWNER authors only. Fork PRs and other authors are
+  skipped, because `/integration-test` runs PR code with CI secrets and the babysitter re-posts
+  it on every new head.
+- Trust: only comments by the identity running the cycle (`gh api user`) count as state, lock,
+  or daily-summary comments; no login is hard-coded. A state comment that cannot be parsed
+  makes that one PR skip (with the reason in the plan) instead of failing the scan.
+- Push time: a head's age is the earliest check start on it; if there are no checks yet, the
+  first cycle to see the head records a `seen` event and waits. Commit dates are not used.
+- The cycle lock is best effort (re-read after write, 30 minute TTL); overlap `skip` on the
+  schedule is the primary guard. A failing `gh` call during `--apply` is recorded under
+  `applied` for that PR and does not abort the others.
 - Only a MEMBER or OWNER may trigger `/integration-test` (and `/ug-review` on PRs they do not
   own); `rohita5l` qualifies.
 - Pending required checks do not delay `/ug-review` or `/integration-test`; only the final

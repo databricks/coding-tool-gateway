@@ -10,8 +10,8 @@ Nothing is remembered between cycles; all state is on GitHub. Per PR, one commen
 `rohita5l` holds a hidden JSON event log (`<!-- pr-babysitter:state {...} -->`, edited in place)
 that `scan.py` reads and writes. Never edit it by hand.
 
-Opt-in only: a PR is in scope when it is open, not a draft, based on `main`, and carries the
-`babysit` label. Removing the label stops the babysitter on that PR. The global stop is pausing
+Opt-in only: a PR is in scope when it is open, not a draft, based on `main`, from a same-repo
+branch by a MEMBER or OWNER, and carries the `babysit` label. Removing the label stops the babysitter on that PR. The global stop is pausing
 or deleting the Omnigent scheduled task. No fixer sessions are spawned: you do the fixes
 yourself, one after another, inside this cycle.
 
@@ -109,5 +109,5 @@ The daily summary is a comment on the single open issue titled `PR babysitter da
 ## 6. Finish
 
 Release the lock: `python3 factory/pr-babysitter/scan.py lock release`. Report counts per
-action, what `--apply` did, which fixes you made (PR, task, outcome), which PRs are merge-ready,
+action, what `--apply` did (including any per-PR `error` under `applied`), which fixes you made (PR, task, outcome), which PRs are merge-ready,
 and anything escalated.

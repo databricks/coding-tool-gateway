@@ -43,7 +43,9 @@ def make_pr(**overrides) -> dict:
         "is_draft": False,
         "base": "main",
         "head_sha": HEAD,
-        "head_committed_at": ago(120),
+        "head_started_at": ago(120),
+        "author_association": "MEMBER",
+        "state_error": None,
         "cross_repo": False,
         "maintainer_can_modify": False,
         "mergeable": "MERGEABLE",
@@ -92,6 +94,10 @@ class TestSkips:
             ({"labels": {"ready-to-approve"}}, "not opted in"),
             ({"labels": {"babysit", "babysit:needs-human"}}, "needs-human"),
             ({"base": "release"}, "base is not main"),
+            ({"cross_repo": True}, "fork PR"),
+            ({"author_association": "CONTRIBUTOR"}, "not a MEMBER or OWNER"),
+            ({"author_association": "NONE"}, "not a MEMBER or OWNER"),
+            ({"state_error": "malformed state comment 5: boom"}, "malformed state comment"),
         ],
     )
     def test_skipped(self, overrides, reason):
@@ -135,14 +141,9 @@ class TestConflict:
         )
         assert run(pr)["action"] == "fix"
 
-    def test_fork_without_maintainer_edits_escalates(self):
-        entry = run(make_pr(mergeable="CONFLICTING", cross_repo=True))
-        assert entry["action"] == "escalate"
-        assert "fork" in entry["reason"]
-
-    def test_fork_with_maintainer_edits_is_fixable(self):
+    def test_fork_pr_is_never_touched_even_with_maintainer_edits(self):
         pr = make_pr(mergeable="CONFLICTING", cross_repo=True, maintainer_can_modify=True)
-        assert run(pr)["action"] == "fix"
+        assert run(pr)["action"] == "skip"
 
 
 class TestCapReset:
@@ -271,11 +272,24 @@ class TestFailedChecks:
 
 class TestMissingChecks:
     def test_checks_never_started_escalate_after_30_minutes(self):
-        pr = make_pr(checks={"e2e": "success"}, head_committed_at=ago(31))
+        pr = make_pr(checks={"e2e": "success"}, head_started_at=ago(31))
         assert run(pr)["action"] == "escalate"
 
     def test_checks_not_yet_started_wait(self):
-        pr = make_pr(checks={}, head_committed_at=ago(10))
+        pr = make_pr(checks={}, head_started_at=ago(10))
+        assert run(pr)["action"] == "wait"
+
+    def test_unknown_push_time_records_a_sighting_instead_of_escalating(self):
+        entry = run(make_pr(checks={}, head_started_at=None))
+        assert (entry["action"], entry["record_seen"]) == ("wait", True)
+
+    def test_sighting_older_than_30_minutes_escalates(self):
+        events = [acked(), ev("seen", 40, sha=HEAD)]
+        pr = make_pr(checks={}, head_started_at=None, events=events)
+        assert run(pr)["action"] == "escalate"
+
+    def test_old_commit_date_is_irrelevant(self):
+        pr = make_pr(checks={}, head_started_at=ago(1))
         assert run(pr)["action"] == "wait"
 
 
@@ -395,7 +409,7 @@ class TestForkIntegration:
         assert run(make_pr(fork_integration=None))["action"] == "comment-integration-test"
 
     def test_fresh_head_settles_first(self):
-        pr = make_pr(fork_integration=None, head_committed_at=ago(2))
+        pr = make_pr(fork_integration=None, head_started_at=ago(2))
         assert run(pr)["action"] == "wait"
 
     def test_recent_request_waits(self):
@@ -414,6 +428,18 @@ class TestForkIntegration:
 
     def test_pending_waits(self):
         assert run(make_pr(fork_integration="pending"))["action"] == "wait"
+
+    def test_unknown_push_time_waits_and_records_a_sighting(self):
+        entry = run(make_pr(fork_integration=None, head_started_at=None))
+        assert (entry["action"], entry["record_seen"]) == ("wait", True)
+
+    def test_known_sighting_allows_the_request(self):
+        pr = make_pr(
+            fork_integration=None,
+            head_started_at=None,
+            events=[acked(), ev("seen", 20, sha=HEAD)],
+        )
+        assert run(pr)["action"] == "comment-integration-test"
 
     def test_failure_retries_once_then_escalates(self):
         first = [acked(), requested("integration-test", 90)]
@@ -469,6 +495,17 @@ class TestStateComment:
         assert len(state["events"]) == scan.MAX_EVENTS
 
 
+class TestMalformedState:
+    @pytest.mark.parametrize(
+        "payload",
+        ['{"events":[{"kind":"ack"}]}', '{"events":[{"at":"2026-12-08T10:00:00Z"}]}', "{not json}"],
+    )
+    def test_malformed_state_raises_a_state_error(self, payload):
+        body = f"<!-- pr-babysitter:state {payload} -->"
+        with pytest.raises(scan.StateError):
+            scan.extract_state([{"id": 1, "author": ME, "body": body}], {ME})
+
+
 class TestCycleLock:
     def test_recent_held_lock_blocks(self):
         assert scan.lock_is_held(scan.render_lock("held", ago(10)), NOW, timedelta(minutes=30))
@@ -478,6 +515,10 @@ class TestCycleLock:
 
     def test_released_lock_does_not_block(self):
         assert not scan.lock_is_held(scan.render_lock("free", ago(1)), NOW, timedelta(minutes=30))
+
+    def test_lock_token_roundtrip(self):
+        match = scan.LOCK_RE.search(scan.render_lock("held", NOW, "abc123"))
+        assert match.group(3) == "abc123"
 
     def test_no_lock(self):
         assert not scan.lock_is_held(None, NOW, timedelta(minutes=30))
@@ -542,6 +583,7 @@ class TestNormalize:
             "baseRefName": "main",
             "headRefOid": HEAD,
             "mergeable": "MERGEABLE",
+            "authorAssociation": "MEMBER",
             "isCrossRepository": False,
             "maintainerCanModify": False,
             "author": {"login": "alice"},
@@ -597,6 +639,26 @@ class TestNormalize:
         assert pr["checks"]["test"] == "success"
         assert pr["failed_runs"] == {}
 
+    def test_queued_rerun_supersedes_the_old_failed_attempt(self):
+        queued = self._check(None, None)
+        queued["status"] = "QUEUED"
+        failed = self._check(
+            "FAILURE", "2026-12-08T10:00:00Z", url="https://x/actions/runs/9/job/1"
+        )
+        for contexts in ([failed, queued], [queued, failed]):
+            pr = scan.normalize_pr(self._node(contexts))
+            assert pr["checks"]["test"] == "pending"
+            assert pr["failed_runs"] == {}
+
+    def test_head_start_is_the_earliest_check_start(self):
+        contexts = [
+            self._check("SUCCESS", "2026-12-08T11:00:00Z"),
+            self._check("SUCCESS", "2026-12-08T10:30:00Z", name="e2e"),
+        ]
+        pr = scan.normalize_pr(self._node(contexts))
+        assert pr["head_started_at"] == datetime(2026, 12, 8, 10, 30, tzinfo=UTC)
+        assert scan.normalize_pr(self._node([]))["head_started_at"] is None
+
     def test_reset_is_latest_needs_human_removal(self):
         unlabeled = [
             ("babysit:needs-human", "2026-12-07T10:00:00Z"),
@@ -605,3 +667,26 @@ class TestNormalize:
         ]
         pr = scan.normalize_pr(self._node([], unlabeled))
         assert pr["reset_at"] == datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
+
+
+class TestContextPagination:
+    def test_contexts_beyond_the_first_page_are_fetched(self, monkeypatch):
+        later = [{"__typename": "CheckRun", "name": "test"}]
+        calls = []
+
+        def fake_graphql(query, **variables):
+            calls.append(variables["cursor"])
+            contexts = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": later}
+            return {"repository": {"object": {"statusCheckRollup": {"contexts": contexts}}}}
+
+        monkeypatch.setattr(scan, "graphql", fake_graphql)
+        first = [{"__typename": "CheckRun", "name": "shard"}]
+        rollup = {
+            "contexts": {"pageInfo": {"hasNextPage": True, "endCursor": "c1"}, "nodes": first}
+        }
+        nodes = scan.complete_contexts("o/r", "abc", rollup)
+        assert [n["name"] for n in nodes] == ["shard", "test"]
+        assert calls == ["c1"]
+
+    def test_no_rollup_means_no_contexts(self):
+        assert scan.complete_contexts("o/r", "abc", None) == []

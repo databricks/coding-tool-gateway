@@ -5,7 +5,7 @@
 
 ## Babysit PR to get merged
 
-Optional: add the `babysit` label and the PR babysitter works the PR toward merge-ready. Remove the label to stop it.
+Optional, for maintainers' same-repo branches only (fork PRs and non-member authors are ignored, because `/integration-test` runs PR code with CI secrets): add the `babysit` label and the PR babysitter works the PR toward merge-ready. Remove the label to stop it.
 
 - Resolves merge conflicts with `main`.
 - Addresses `/ug-review` comments and resolves the threads.
