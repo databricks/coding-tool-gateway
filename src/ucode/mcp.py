@@ -2781,6 +2781,13 @@ def configure_mcp_command(
             workspace,
             profile,
             use_pat=bool(state.get("use_pat")),
+            batch_agents=frozenset({"claude"})
+            if services
+            and state.get("use_pat")
+            and not original_mcp_servers_for_location
+            and "claude" in clients
+            and claude.can_batch_initial_mcp_registration()
+            else frozenset(),
         )
         if changed or original_mcp_servers_for_location != working_mcp_servers:
             state["mcp_servers"] = working_mcp_servers
