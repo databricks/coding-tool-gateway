@@ -34,6 +34,8 @@ def service_calls(monkeypatch):
     monkeypatch.setattr(login_service, "_run", record)
     monkeypatch.setattr(login_service, "ug_binary", lambda: "/usr/bin/ug")
     monkeypatch.setattr(login_service, "current_os", lambda: OS.LINUX)
+    # The launchd path reads the uid, which Windows doesn't have; its tests force macOS there.
+    monkeypatch.setattr(login_service.os, "getuid", lambda: 501, raising=False)
     return calls
 
 

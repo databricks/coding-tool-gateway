@@ -61,6 +61,8 @@ def make_gateway():
 @pytest.fixture(autouse=True)
 def _service_stubs(monkeypatch):
     monkeypatch.setattr(login_service, "ug_binary", lambda: "/usr/bin/ug")
+    # The launchd path reads the uid, which Windows doesn't have; its test forces macOS there.
+    monkeypatch.setattr(login_service.os, "getuid", lambda: 501, raising=False)
 
 
 @contextlib.contextmanager
@@ -240,6 +242,9 @@ class TestConfigureStatusRevertFlow:
         monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: True)
         monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **k: None)
         monkeypatch.setattr(cli_mod, "_configure_optional_setup", lambda *a, **k: None)
+        # Reads the workspace's managed policy with a Databricks token, which needs the CLI and a
+        # login; a workspace with no policy is what this flow configures.
+        monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda *a, **k: (None, None))
         return runner.invoke(
             app,
             ["configure", "--agents", "antigravity", "--workspace", state["workspace"]],
@@ -262,7 +267,12 @@ class TestConfigureStatusRevertFlow:
         assert settings["models"]["defaultModelId"] == "gemini-3.8-flash"
         assert login_service.unit_path(antigravity_app.SERVICE).is_file()
 
-        with patch("ucode.cli.load_managed_state", return_value=None):
+        with (
+            patch("ucode.cli.load_managed_state", return_value=None),
+            # The live policy and model reads mint a Databricks token through the CLI.
+            patch("ucode.cli._live_status_managed_state", return_value=(None, "cached")),
+            patch("ucode.cli._live_status_model_state", side_effect=lambda s, tools: (s, "cached")),
+        ):
             status = runner.invoke(app, ["status"])
         assert status.exit_code == 0, status.output
         assert f"Antigravity app: AI Gateway relay on 127.0.0.1:{relay['port']}" in (
