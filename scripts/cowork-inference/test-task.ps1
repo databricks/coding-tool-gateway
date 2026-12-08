@@ -53,6 +53,7 @@ public static class CapabilityWindow {
 }
 '@
 . "$PSScriptRoot/diagnostics.ps1"
+if ($Capability -eq 'file') { Initialize-CoworkFolderActivation }
 . "$PSScriptRoot/prepare-task.ps1"
 . "$PSScriptRoot/model-picker.ps1"
 $evidence = $OutputDirectory

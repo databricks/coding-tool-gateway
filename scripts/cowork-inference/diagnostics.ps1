@@ -124,19 +124,20 @@ function Convert-CoworkUiControl {
     return $row
 }
 
-$script:CoworkCheckoutCommit = $null
-if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-    try {
-        $git = (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-        $checkoutCommit = & $git -C $PSScriptRoot rev-parse HEAD
-        if ($LASTEXITCODE -ne 0 -or $checkoutCommit -notmatch '^[0-9a-f]{40}$') { throw 'Checkout revision unavailable' }
-        $script:CoworkCheckoutCommit = $checkoutCommit
-    } catch { Write-Warning "Folder activation checkout identity unavailable: $($_.Exception.GetType().FullName)" }
-}
-if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and -not ('CoworkForegroundWindow' -as [type])) {
-    try {
-        # Compile before UI interaction so first-capture latency cannot settle a race.
-        Add-Type -ErrorAction Stop @'
+function Initialize-CoworkFolderActivation {
+    $script:CoworkCheckoutCommit = $null
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        try {
+            $git = (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+            $checkoutCommit = & $git -C $PSScriptRoot rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $checkoutCommit -notmatch '^[0-9a-f]{40}$') { throw 'Checkout revision unavailable' }
+            $script:CoworkCheckoutCommit = $checkoutCommit
+        } catch { Write-Warning "Folder activation checkout identity unavailable: $($_.Exception.GetType().FullName)" }
+    }
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and -not ('CoworkForegroundWindow' -as [type])) {
+        try {
+            # Compile before UI interaction so first-capture latency cannot settle a race.
+            Add-Type -ErrorAction Stop @'
 using System;
 using System.Runtime.InteropServices;
 public static class CoworkForegroundWindow {
@@ -146,7 +147,8 @@ public static class CoworkForegroundWindow {
     public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 }
 '@
-    } catch { Write-Warning "Folder activation initialization failed: $($_.Exception.GetType().FullName)" }
+        } catch { Write-Warning "Folder activation initialization failed: $($_.Exception.GetType().FullName)" }
+    }
 }
 
 function Save-CoworkFolderActivation {

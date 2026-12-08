@@ -21,6 +21,7 @@ if ($readyIndex -lt 0 -or $approvalIndex -le $readyIndex) {
 }
 . "$PSScriptRoot/diagnostics.ps1"
 if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    Initialize-CoworkFolderActivation
     if (-not ('CoworkForegroundWindow' -as [type])) {
         throw 'The foreground helper must be compiled before the first UI observation'
     }
@@ -64,13 +65,7 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $identityPath = [IO.Path]::GetTempFileName()
         try {
             $powershell = (Get-Process -Id $PID).Path
-            & $powershell -NoProfile -NonInteractive -Command {
-                param($Diagnostics, $Output)
-                $ErrorActionPreference = 'Stop'
-                $env:GITHUB_SHA = 'different-event-revision'
-                . $Diagnostics
-                Save-CoworkFolderActivation -OutputPath $Output -Phase button-before -Control $null
-            } "$PSScriptRoot/diagnostics.ps1" $identityPath
+            & $powershell -NoProfile -NonInteractive -File "$PSScriptRoot/test-folder-identity.ps1" -IdentityOutputPath $identityPath
             if ($LASTEXITCODE -ne 0) { throw 'Checkout identity child check failed' }
             $identity = Get-Content -LiteralPath $identityPath | ConvertFrom-Json
             $git = (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
