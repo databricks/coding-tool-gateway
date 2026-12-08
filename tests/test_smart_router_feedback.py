@@ -383,7 +383,11 @@ def test_native_usage_does_not_block_routing_changes(native_router, inline_feedb
             await asyncio.wait_for(started.wait(), 2)
             result = await asyncio.wait_for(
                 native_router.call(
-                    {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": action}},
+                    {
+                        "threadId": SESSION_ID,
+                        "turnId": OFF_TURN_ID,
+                        "arguments": {"action": action},
+                    },
                     ask,
                 ),
                 2,

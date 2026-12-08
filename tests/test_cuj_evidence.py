@@ -24,7 +24,7 @@ from tests.e2e_cuj.helpers.evidence import (
 )
 from tests.e2e_cuj.helpers.tui_request_recorder import RecordedRequest, RecordedResponse
 from tests.e2e_cuj.test_cuj4_smart_routing import (
-    _claude_savings_matches_selection,
+    _claude_usage_report_is_visible,
     _codex_savings_matches_selection,
     _smart_router_band_hidden,
     _smart_router_band_shown,
@@ -151,35 +151,30 @@ def test_cuj4_savings_matches_the_selection_in_the_native_footer_not_quoted_pros
         )
 
 
-def test_cuj4_claude_savings_requires_numeric_native_band_or_cost_line():
-    footer = "❯ \n────────────────────\nAuto (Sonnet) · smart router ON\n"
-    band = "💰 Est. saved with smart routing $0.53 (53%) — Unity Gateway Smart Router v1\n"
-    for row in (
-        band,
-        band.replace("$0.53", "<$0.01").replace("53%", "0%"),
-        band.replace("$0.53", "$0.00"),
-        band.replace("💰 Est. saved with smart routing", "Smart routing cost").replace(
-            "(53%)", "more (53%)"
-        ),
-    ):
-        screen = row + "────────────────────\n" + footer
-        assert _claude_savings_matches_selection(screen, model_changed=True)
-        assert not _claude_savings_matches_selection(screen, model_changed=False)
-    for label in ("savings", "extra cost"):
-        assert _claude_savings_matches_selection(
-            footer + f"Total cost: $0.80 · {label}: $0.53\n", model_changed=True
-        )
-        assert _claude_savings_matches_selection(footer + f" {label}: <$0.01\n", model_changed=True)
-    assert _claude_savings_matches_selection(footer, model_changed=False)
+def test_cuj4_claude_usage_requires_numeric_costs_and_request_pane():
+    pane = (
+        "Usage\nActual estimated cost: $0.4700\nBaseline estimated cost: $1.0000\n"
+        "Smart Routing   Est. saved $0.53 (53%)\nOpen Claude's Usage screen\n"
+        "Requests (completed responses; newest last)\nWhen Model Baseline Would cost Actual Saved\n"
+    )
     for screen in (
-        band,
-        footer,
-        band + "The assistant quoted a savings row.\n" + footer,
-        band.replace("$0.53", "$unknown") + "────────────────────\n" + footer,
-        (band + "────────────────────\n" + footer).replace("router ON", "router OFF"),
-        band + "❯ old prompt\nAssistant reply\n" + footer,
+        pane,
+        pane.replace("$0.53", "<$0.01").replace("53%", "0%"),
+        pane.replace("$0.53", "$0.00").replace("53%", "0%"),
+        pane.replace("Est. saved", "Est. extra cost"),
+        pane.replace("cost: ", "cost:\n"),
     ):
-        assert not _claude_savings_matches_selection(screen, model_changed=True)
+        assert _claude_usage_report_is_visible(screen)
+    for screen in (
+        pane + "❯ Ask Claude\n",
+        pane.replace("$0.53", "$unknown"),
+        pane.replace("$0.4700", "unavailable"),
+        pane.replace("$1.0000", "unavailable"),
+        pane.replace("Requests (completed responses; newest last)", ""),
+        pane.replace("Open Claude's Usage screen", ""),
+        "💰 Est. saved with smart routing $0.53 (53%)\n❯ \nAuto · smart router ON\n",
+    ):
+        assert not _claude_usage_report_is_visible(screen)
 
 
 @pytest.mark.parametrize("enabled, first_prompt", [(True, True), (True, False), (False, False)])

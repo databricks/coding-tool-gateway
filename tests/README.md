@@ -3003,20 +3003,23 @@ totals, extra cost, wrong-root rejection, and disabled, pending, incomplete,
 expired and cold-resumed accounting. The report path makes no model or price-refresh
 calls. A concurrency regression checks that on/off commands, including the required
 off feedback, complete while a usage report is held pending, and that the report
-does not undo the changed routing state. A native Codex skill invocation with live
-model calls remains unverified.
+does not undo the changed routing state. Collector tests cover report-only failures
+without footer loss and successful reports after recovery. Failed saves suppress
+otherwise-valid completed usage until persistence recovers; the interposer case
+also completes the usage turn and checks that the footer returns. Root-only history
+and worker cases run once because they do not exercise collaboration protocols.
+A native Codex skill invocation with live model calls remains unverified.
 
 CUJ4 runs the complete correlated parent/child file-task journey with
 `subagent_auto_savings_v0` for Claude and Codex, and uses that preset for both Auto
-picker journeys. After the child and parent complete, the delegation journey requires
-numeric dollars and percentages in Claude's native savings band (or dollars in its
-compact cost line) and Codex's footer when routing changed a model. If routing kept
-the main model, the native product hides the estimate and the journey requires absence.
-Router selection cannot guarantee a different model, so an unchanged-model run does
-not establish numeric savings display. Offline negative controls reject quoted prose,
-stale rows, malformed amounts and routing OFF. The journey retains native ANSI output,
-screens and model evidence before exit. Live CI remains required; these assertions do
-not establish a fixed-dollar or billing-reconciliation result.
+picker journeys. After the child and parent complete, the Claude journey opens
+`/smart-router usage` and requires numeric actual/baseline costs, savings, request
+history and the native Usage button, then closes the pane. The report can show zero
+savings when routing keeps the main model. Codex still requires a footer estimate
+only when routing changed a model. Offline negative controls reject the old Claude
+banner, quoted panes at a prompt, incomplete reports and malformed amounts. The
+journey retains native ANSI output, screens and model evidence before exit. Live CI
+remains required; these assertions do not establish a billing-reconciliation result.
 
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.

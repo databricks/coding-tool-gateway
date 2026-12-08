@@ -506,17 +506,30 @@ def test_auto_savings_prices_real_models_before_presentation(
             assert main in report and cheap in report and AUTO_MODEL not in report
             assert "current command excluded" in report
             assert controls.read_bytes() == before
+            assert json.loads(codex_savings.footer_path(controls).read_text())["savings"] is None
+            upstream.incoming.put_nowait(
+                {
+                    "method": "turn/completed",
+                    "params": {"threadId": root, "turn": {"id": "usage", "status": "completed"}},
+                }
+            )
+            upstream.incoming.put_nowait(sentinel)
+            while await asyncio.wait_for(tui.outgoing.get(), 2) != sentinel:
+                pass
         # Closing the connection drains the collector before inspecting its output.
         (ledger,) = (tmp_path / "usage").glob("*.json")
         document = json.loads(ledger.read_text())
         assert document["incomplete_usage"] is False
-        assert document["pending_steps"] == 1
+        assert document["pending_steps"] == 0
         assert {entry["baseline"] for entry in document["entries"]} == {main}
         assert {entry["served"] for entry in document["entries"]} == {main, cheap}
-        assert all(
-            entry["usage"]["cache_creation_input_tokens"] == 400 for entry in document["entries"]
+        assert {
+            entry["served"]: entry["usage"]["cache_creation_input_tokens"]
+            for entry in document["entries"]
+        } == {main: 800, cheap: 400}
+        assert (
+            json.loads(codex_savings.footer_path(controls).read_text())["savings"]["saved"] is True
         )
-        assert json.loads(codex_savings.footer_path(controls).read_text())["savings"] is None
 
     try:
         asyncio.run(run())

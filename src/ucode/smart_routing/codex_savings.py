@@ -766,9 +766,13 @@ class Collector:
                     report = USAGE_UNAVAILABLE
                     try:
                         accounting.publish()
-                        report = accounting.usage_report(thread, turn)
-                    except Exception as exc:  # noqa: BLE001 - a report cannot break accounting
+                    except Exception as exc:  # noqa: BLE001 - failed saves must hide stale estimates
                         unavailable(exc)
+                    else:
+                        try:
+                            report = accounting.usage_report(thread, turn)
+                        except Exception as exc:  # noqa: BLE001 - a report cannot break accounting
+                            log(f"[SAVINGS] Usage report unavailable: {type(exc).__name__}")
                     result.put_nowait(report)
                     continue
                 try:

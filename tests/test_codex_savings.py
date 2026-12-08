@@ -342,6 +342,7 @@ def test_usage_report_suppresses_disabled_or_unreliable_accounting(events, condi
     assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
 
 
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
 def test_request_history_retains_latest_completions_and_all_totals(events):
     for index in range(202):
         turn = f"turn-{index}"
@@ -372,6 +373,7 @@ def test_request_history_retains_latest_completions_and_all_totals(events):
     assert report["savings"] == {"saved": True, "amount": "$0.00", "percent": "0%"}
 
 
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
 def test_worker_services_usage_after_queued_native_events(events):
     collector = codex_savings.Collector(events.controls, events.config, lambda _: None)
     try:
@@ -542,7 +544,7 @@ def test_pending_and_interrupted_work_cannot_reappear_as_savings(events):
     assert events.display()["savings"] is None
 
 
-@pytest.mark.parametrize("state", ["pending", "incomplete"])
+@pytest.mark.parametrize("state", ["pending", "incomplete", "completed"])
 def test_failed_usage_save_stays_hidden_on_idle(events, monkeypatch, state):
     events.spawn()
     events.child_turn()
@@ -550,19 +552,33 @@ def test_failed_usage_save_stays_hidden_on_idle(events, monkeypatch, state):
     path = next(events.account.directory.glob("*.json"))
     before = path.read_bytes()
     events.start("child", "unsaved")
-    if state == "incomplete":
-        events.response("child", "unsaved", "unsaved", usage=None)
+    if state != "pending":
+        events.response(
+            "child", "unsaved", "unsaved", usage=None if state == "incomplete" else USAGE
+        )
         events.complete("child", "unsaved")
 
     def fail_write(*args, **kwargs):
         raise OSError("disk unavailable")
 
+    original_write = savings._write_usage
     monkeypatch.setattr(savings, "_write_usage", fail_write)
     with pytest.raises(OSError, match="disk unavailable"):
         events.account.publish()
     assert path.read_bytes() == before
     events.account.publish(save=False)
     assert json.loads(codex_savings.footer_path(events.controls).read_text())["savings"] is None
+    events.start(turn="usage")
+    assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+
+    monkeypatch.setattr(savings, "_write_usage", original_write)
+    events.account.publish(save=False)
+    report = events.account.usage_report("root", "usage")
+    if state == "completed":
+        assert "Actual estimated cost: $2.2000" in " ".join(report.split())
+        assert "Est. saved: $19.80 (90%)" in report
+    else:
+        assert report == codex_savings.USAGE_UNAVAILABLE
 
 
 def test_cold_resume_preserves_accounting_but_hides_an_unverifiable_estimate(events):
@@ -971,6 +987,36 @@ def test_footer_write_failure_recovers_without_losing_valid_usage(events, monkey
                 == before
             )
         )
+    finally:
+        stop_collector(collector)
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_usage_report_failure_preserves_footer_and_later_reports(events, monkeypatch):
+    events.spawn()
+    events.child_turn()
+    before = events.display()["savings"]
+    assert before
+    monkeypatch.setattr(codex_savings, "Accounting", lambda *_: events.account)
+    original_report = events.account.usage_report
+
+    def failed_report(*_):
+        raise ValueError("report unavailable")
+
+    monkeypatch.setattr(events.account, "usage_report", failed_report)
+    collector = codex_savings.Collector(events.controls, events.config, lambda _: None)
+    try:
+        assert collector.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+        assert (
+            json.loads(codex_savings.footer_path(events.controls).read_text())["savings"] == before
+        )
+        monkeypatch.setattr(events.account, "usage_report", original_report)
+        collector.submit(
+            "engine",
+            {"method": "turn/started", "params": {"threadId": "root", "turn": {"id": "usage"}}},
+        )
+        report = collector.usage_report("root", "usage")
+        assert "Est. saved: $9.90 (90%)" in report
     finally:
         stop_collector(collector)
 

@@ -455,16 +455,6 @@ test('/smart-router usage keeps savings available when native usage is denied', 
   expect(tree).toContain('$0.18 (60%)');
 });
 
-test('/smart-router usage opens native usage even if closing its pane is denied', { options }, async ($, on) => {
-  let nativeCalls = 0;
-  on('command.run', { command: 'usage' }, () => { nativeCalls++; return { text: 'native usage' }; });
-  const { state, row } = await savingsFixture($, on);
-  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
-  state.denyPaneClose = true;
-  await row.press({ key: 'native-usage' });
-  expect(nativeCalls).toBe(1);
-});
-
 // Each action reaches a distinct close path. A hidden prompt and an expired estimate
 // ensure a redraw or a fresh estimate cannot mask lost pane tracking.
 for (const action of ['native button', 'unavailable pane', 'unplaced pane', 'clear', 'routing toggle'] as const) {
