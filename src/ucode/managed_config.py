@@ -709,12 +709,20 @@ def get_managed_config(workspace: str, token: str) -> FetchedManagedConfig:
 
 @metrics.timed(
     metrics.CODING_AGENT_CONFIG_RESOLVE_DURATION_MS,
-    reason_result=True,
     continued_with_fallback=True,
 )
 def _resolve_caller_overrides(workspace: str, token: str) -> tuple[dict | None, str | None]:
     """The authenticated caller's own overrides; every failure falls back to the base listing."""
-    return resolve_managed_coding_agent_config(workspace, token)
+    config, reason = resolve_managed_coding_agent_config(workspace, token)
+    if reason is not None and not (
+        _is_feature_disabled(reason) or _is_endpoint_unsupported(reason) or _is_no_config(reason)
+    ):
+        metrics.failure(
+            metrics.CODING_AGENT_CONFIG_RESOLVE_OPERATION,
+            reason,
+            continued_with_fallback=True,
+        )
+    return config, reason
 
 
 @metrics.timed(metrics.CODING_AGENT_CONFIG_RESOLVE_DURATION_MS)
