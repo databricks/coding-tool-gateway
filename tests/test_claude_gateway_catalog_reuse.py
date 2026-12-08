@@ -247,7 +247,7 @@ def test_cli_launch_threads_catalog_to_claude(
     picker_catalogs = []
 
     # Exercise the real off-at-start setup without workspace credentials or a native child.
-    monkeypatch.setattr(claude.smart_routing_v2, "launch_token", lambda *_a, **_k: "token")
+    monkeypatch.setattr(claude, "launch_token", lambda *_a, **_k: "token")
     monkeypatch.setattr(
         claude.smart_routing_v2.subprocess_cross_os,
         "popen",

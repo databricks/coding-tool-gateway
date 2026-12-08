@@ -2653,7 +2653,7 @@ class TestManagedClaudeModelDiscovery:
         managed = {"enabled_agents": {"claude": {"model_config": {"model_services": services}}}}
         seen: list[list] = []
 
-        def need_relay(state):
+        def need_relay(state, **_kwargs):
             seen.append(state.get("claude_static_models"))
             return needs_relay
 
@@ -2667,6 +2667,34 @@ class TestManagedClaudeModelDiscovery:
         assert seen == [services]
         assert calls["configure"].call_args.kwargs["relayed"] is needs_relay
         assert calls["configure"].call_args.kwargs["provider"] is None
+
+    def test_sdk_relay_classification_shares_token_with_launch(self, monkeypatch):
+        managed = {
+            "enabled_agents": {
+                "claude": {"model_config": {"model_services": ["main.default.relayed"]}}
+            }
+        }
+        acquire = MagicMock(return_value="sdk-token")
+        monkeypatch.setattr(cli_mod.claude_agent, "launch_token", acquire)
+        seen = []
+
+        def classify(_state, *, startup_token):
+            seen.append(startup_token())
+            return False
+
+        def launch(_tool, _state, _args, *, options):
+            seen.append(options.claude_startup_token())
+
+        with (
+            _launch_policy_patches(managed) as calls,
+            patch.object(cli_mod.claude_agent, "static_models_need_subscription_relay", classify),
+        ):
+            calls["state"]["custom_oauth"] = {"client_id": "fixture"}
+            calls["launch"].side_effect = launch
+            result = runner.invoke(app, ["claude"])
+        assert result.exit_code == 0, result.output
+        assert seen == ["sdk-token", "sdk-token"]
+        acquire.assert_called_once()
 
     MPS_CONFIG = {
         "enabled_agents": {

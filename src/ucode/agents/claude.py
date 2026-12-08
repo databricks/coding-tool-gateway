@@ -17,7 +17,7 @@ import time
 import traceback
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -1729,7 +1729,35 @@ CLAUDE_RELAY_DETECTION_KEY = "claude_relay_detection"
 _RELAY_DETECTION_REUSE_S = 24 * 60 * 60
 
 
-def static_models_need_subscription_relay(state: dict, *, configuring: bool = False) -> bool:
+def _acquire_launch_token(state: dict, workspace: str, *, force_refresh: bool = False) -> str:
+    if isinstance(state.get("custom_oauth"), dict):
+        if force_refresh:
+            return launch_token(state, workspace, force_refresh=True)
+        return launch_token(state, workspace)
+    if force_refresh:
+        return get_databricks_token(workspace, state_cli_profile(state), force_refresh=True)
+    return get_databricks_token(workspace, state_cli_profile(state))
+
+
+def startup_token_provider(state: dict) -> Callable[[], str]:
+    """Lazily acquire one token for this launch's settled workspace and identity."""
+    workspace = state.get("workspace")
+    token_state = {"profile": state_cli_profile(state)}
+    if isinstance(state.get("custom_oauth"), dict):
+        token_state["custom_oauth"] = copy.deepcopy(state["custom_oauth"])
+
+    @functools.cache
+    def token() -> str:
+        if not isinstance(workspace, str) or not workspace:
+            raise RuntimeError("workspace metadata is unavailable")
+        return _acquire_launch_token(token_state, workspace)
+
+    return token
+
+
+def static_models_need_subscription_relay(
+    state: dict, *, configuring: bool = False, startup_token: Callable[[], str] | None = None
+) -> bool:
     """True when Claude's static model list (a managed ``model_services``/``sources``) includes a
     model service that routes to a subscription relay and the user already holds a Claude
     subscription login, so the launch must swap credentials.
@@ -1748,7 +1776,7 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
         return False
     relay_backed = None if configuring else _saved_relay_backed_services(state, candidates)
     if relay_backed is None:
-        relay_backed = _detect_relay_backed_services(state, candidates)
+        relay_backed = _detect_relay_backed_services(state, candidates, startup_token=startup_token)
     if not relay_backed:
         return False
     if not (os.environ.get(CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR) or _has_subscription_login()):
@@ -1783,9 +1811,15 @@ def _saved_relay_backed_services(state: dict, candidates: list[str]) -> list[str
     return relay_backed
 
 
-def _detect_relay_backed_services(state: dict, candidates: list[str]) -> list[str]:
+def _detect_relay_backed_services(
+    state: dict, candidates: list[str], *, startup_token: Callable[[], str] | None = None
+) -> list[str]:
     try:
-        token = get_databricks_token(state["workspace"], state_cli_profile(state))
+        token = (
+            startup_token()
+            if startup_token is not None
+            else get_databricks_token(state["workspace"], state_cli_profile(state))
+        )
     except RuntimeError:  # the configure/launch path reports auth itself
         return []
     lookups = {
@@ -3330,17 +3364,15 @@ def _rewrite_relayed_port(state: dict, port: int) -> None:
 
 
 def _refresh_gateway_models_cache(
-    state: dict, catalog: AnthropicModelCatalog | None = None
+    state: dict,
+    catalog: AnthropicModelCatalog | None = None,
+    *,
+    startup_token: Callable[[], str] | None = None,
 ) -> AnthropicModelCatalog | None:
     if os.environ.get(GATEWAY_MODEL_DISCOVERY_ENV_VAR) != "1" or not state.get("workspace"):
         return None
     workspace = state["workspace"]
-    custom_oauth = state.get("custom_oauth")
-    token = (
-        launch_token(state, workspace)
-        if custom_oauth
-        else get_databricks_token(workspace, state.get("profile"))
-    )
+    token = (startup_token or startup_token_provider(state))()
     env = read_json_safe(CLAUDE_SETTINGS_PATH).get("env", {})
     headers = {}
     for line in env.get("ANTHROPIC_CUSTOM_HEADERS", "").splitlines():
@@ -3390,7 +3422,9 @@ def _refresh_gateway_models_cache(
 
 
 @contextmanager
-def _relayed_proxy(state: dict) -> Iterator[None]:
+def _relayed_proxy(
+    state: dict, *, startup_token: Callable[[], str] | None = None
+) -> Iterator[None]:
     """Keep the subscription refresh proxy alive for the whole Claude session."""
     _ensure_subscription_login()
     workspace = state["workspace"]
@@ -3398,10 +3432,15 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
     if not isinstance(port, int):
         raise RuntimeError("Relayed proxy port was not configured; re-run `ug claude`.")
 
-    profile = state_cli_profile(state)
+    initial = True
 
     def token_provider(force_refresh: bool) -> str:
-        return get_databricks_token(workspace, profile, force_refresh=force_refresh)
+        nonlocal initial
+        if initial and not force_refresh and startup_token is not None:
+            initial = False
+            return startup_token()
+        initial = False
+        return _acquire_launch_token(state, workspace, force_refresh=force_refresh)
 
     # Only relayed launches need the proxy (and its `httpx` import).
     from ucode import gateway_proxy
@@ -3528,7 +3567,14 @@ def launch(
         # Discovery is launch-scoped. Pass it in the process environment rather
         # than persisting it in Claude's private or OS-managed settings.
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
-    with _relayed_proxy(state) if state.get("claude_relayed") else nullcontext():
+    startup_token = options.claude_startup_token or startup_token_provider(state)
+    options = replace(options, claude_startup_token=startup_token)
+    relay = (
+        _relayed_proxy(state, startup_token=startup_token)
+        if state.get("claude_relayed")
+        else nullcontext()
+    )
+    with relay:
         _launch_configured_claude(state, tool_args, options=options)
 
 
@@ -3537,6 +3583,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     workspace = state.get("workspace")
     relayed = bool(state.get("claude_relayed"))
     interactive = options.prepare_session_routing
+    startup_token = options.claude_startup_token or startup_token_provider(state)
     # Routing can enable discovery late; refresh after proxy setup and before either handoff.
     if (
         workspace
@@ -3545,7 +3592,9 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     ):
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
-    discovery_catalog = _refresh_gateway_models_cache(state, options.claude_gateway_catalog)
+    discovery_catalog = _refresh_gateway_models_cache(
+        state, options.claude_gateway_catalog, startup_token=startup_token
+    )
     if relayed and not options.launch_smart_routing and not interactive:
         # The relayed settings don't pin a picked or launch-only model, so pass it the way the
         # gateway path does: Claude Code's own `--model`, unless the caller forwarded one.
@@ -3660,6 +3709,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                         model_name=_maybe_add_1m_suffix,
                         relayed=relayed,
                         discovery_catalog=discovery_catalog,
+                        startup_token=startup_token,
                         **({"initial_routing": False} if not options.launch_smart_routing else {}),
                     )
                 finally:
@@ -3675,7 +3725,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         and (not relayed or options.launch_smart_routing)
         and not custom_oauth_cli_enabled(state.get("custom_oauth"))
     ):
-        os.environ["OAUTH_TOKEN"] = get_databricks_token(workspace, state_cli_profile(state))
+        os.environ["OAUTH_TOKEN"] = startup_token()
     settings_override = None
     launch_args = list(tool_args)
     if start_model := pinned_model or session_model:
