@@ -35,6 +35,7 @@ $nativeLogDirectory = Join-Path $env:RUNNER_TEMP ('claude-native-' + [Guid]::New
 New-Item -ItemType Directory -Path $nativeLogDirectory | Out-Null
 try {
     $vmCheckpoint = Get-CoworkLogCheckpoint -LogPath $vmLog
+    $launchStartedAt = [DateTime]::UtcNow
     $process = Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' -PassThru `
         -RedirectStandardOutput (Join-Path $nativeLogDirectory 'native-stdout.log') `
         -RedirectStandardError (Join-Path $nativeLogDirectory 'native-stderr.log')
@@ -118,6 +119,10 @@ try {
 } catch {
     $report.error = $_.Exception.Message
 } finally {
+    if ($launchStartedAt) {
+        try { $report.launch = Get-CoworkLaunchEvidence -Process $process -StartedAt $launchStartedAt }
+        catch { $report.launchCaptureError = $_.Exception.GetType().Name }
+    }
     try {
         $report.processExited = $process.HasExited
         if ($process.HasExited) { $report.exitCode = $process.ExitCode }

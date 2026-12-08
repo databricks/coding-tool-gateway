@@ -20,6 +20,44 @@ if ($readyIndex -lt 0 -or $approvalIndex -le $readyIndex) {
     throw 'Tool permission must follow the VM readiness wait'
 }
 . "$PSScriptRoot/diagnostics.ps1"
+$launchEvidencePath = [IO.Path]::GetTempFileName()
+$launchProcess = $null
+try {
+    $launchStartedAt = [DateTime]::UtcNow
+    $launchProcess = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-Command', 'exit 23' -PassThru
+    if (-not $launchProcess.WaitForExit(10000)) { throw 'Launch evidence child did not exit' }
+    $originalFailure = 'controlled launch failure'
+    try { throw $originalFailure }
+    catch { $launchReport = @{ error = $_.Exception.Message } }
+    finally {
+        $launchReport.launch = Get-CoworkLaunchEvidence -Process $launchProcess -StartedAt $launchStartedAt
+        $launchReport | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $launchEvidencePath
+    }
+    $capturedLaunch = Get-Content -LiteralPath $launchEvidencePath -Raw | ConvertFrom-Json
+    if ($capturedLaunch.error -cne $originalFailure -or -not $capturedLaunch.launch.exited -or
+        $capturedLaunch.launch.exitCode -ne 23 -or $capturedLaunch.launch.processId -ne $launchProcess.Id) {
+        throw 'Failure artifact must preserve the original error and native child exit'
+    }
+    $allowedLaunchFields = @('startedAt', 'observedAt', 'runId', 'runAttempt', 'job', 'commit', 'processReturned', 'processId', 'exited', 'exitCode')
+    if (@($capturedLaunch.launch.PSObject.Properties.Name | Where-Object { $_ -notin $allowedLaunchFields }).Count) {
+        throw 'Launch evidence must contain only bounded lifecycle metadata'
+    }
+    $missingLaunch = Get-CoworkLaunchEvidence -Process $null -StartedAt $launchStartedAt
+    if ($missingLaunch.processReturned -or $missingLaunch.Contains('exitCode')) {
+        throw 'A failed spawn must not invent process identity or exit status'
+    }
+    $launchProcess = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Seconds 30' -PassThru
+    $runningLaunch = Get-CoworkLaunchEvidence -Process $launchProcess -StartedAt ([DateTime]::UtcNow)
+    if (-not $runningLaunch.processReturned -or $runningLaunch.exited -or $runningLaunch.Contains('exitCode')) {
+        throw 'A running child must remain distinct from an exited child'
+    }
+} finally {
+    if ($launchProcess -and -not $launchProcess.HasExited) {
+        $launchProcess.Kill()
+        [void]$launchProcess.WaitForExit(10000)
+    }
+    Remove-Item -LiteralPath $launchEvidencePath -Force
+}
 $savedBearer = $env:DATABRICKS_BEARER
 $savedOAuthToken = $env:CLAUDE_CODE_OAUTH_TOKEN
 $savedClientSecret = $env:DATABRICKS_CLIENT_SECRET

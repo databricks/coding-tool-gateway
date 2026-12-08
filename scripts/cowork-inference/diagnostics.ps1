@@ -1,3 +1,23 @@
+function Get-CoworkLaunchEvidence {
+    param([Diagnostics.Process]$Process, [DateTime]$StartedAt)
+    $evidence = [ordered]@{
+        startedAt = $StartedAt.ToUniversalTime().ToString('o')
+        observedAt = [DateTime]::UtcNow.ToString('o')
+        runId = $env:GITHUB_RUN_ID
+        runAttempt = $env:GITHUB_RUN_ATTEMPT
+        job = $env:GITHUB_JOB
+        commit = $env:GITHUB_SHA
+        processReturned = $null -ne $Process
+    }
+    if ($Process) {
+        $Process.Refresh()
+        $evidence.processId = $Process.Id
+        $evidence.exited = $Process.HasExited
+        if ($Process.HasExited) { $evidence.exitCode = $Process.ExitCode }
+    }
+    return $evidence
+}
+
 function Protect-DiagnosticText {
     param([string]$Text)
     $secrets = @($env:DATABRICKS_BEARER, $env:CLAUDE_CODE_OAUTH_TOKEN, $env:DATABRICKS_CLIENT_SECRET, $env:UG_COWORK_PAT) |
