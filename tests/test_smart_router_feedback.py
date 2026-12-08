@@ -1,6 +1,7 @@
 """Codex off collection with a controlled Isaac subprocess boundary."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -564,6 +565,37 @@ def test_native_invalid_calls_return_errors_without_mutation(
     assert json.loads(controls.read_text()) == {}
     run.assert_not_called()
     popen.assert_not_called()
+
+
+def test_relayed_codex_session_rejects_on(inline_feedback, monkeypatch):
+    import asyncio
+
+    controls, _, _, _ = inline_feedback
+    controls.write_text(json.dumps(dict.fromkeys(ROUTING_TOGGLE_ENV_KEYS, "0")))
+    monkeypatch.setenv(session_env.CODEX_RELAY_ENV_VAR, "1")
+    router = CodexSmartRouter(controls)
+    router.threads[SESSION_ID] = ThreadOwnership.ROOT
+    response = asyncio.run(router.call({"threadId": SESSION_ID, "arguments": {"action": "on"}}))
+    assert response["success"] is False
+    assert session_env.CODEX_RELAY_ROUTING_ERROR in response["contentItems"][0]["text"]
+    assert not session_env.session_routing_enabled(controls)
+
+    # The module entrypoint the mod and skill run rejects the same request.
+    completed = subprocess.run(
+        [sys.executable, "-m", "ucode.smart_routing.session_toggle", "codex", "on"],
+        env={
+            **os.environ,
+            session_env.CODEX_RELAY_ENV_VAR: "1",
+            session_env.SESSION_ENV_VAR: str(controls),
+        },
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 2
+    assert session_env.CODEX_RELAY_ROUTING_ERROR in " ".join(completed.stderr.split())
+    assert not session_env.session_routing_enabled(controls)
 
 
 def test_codex_skill_directs_fallbacks_to_an_updated_launch_without_the_native_tool():

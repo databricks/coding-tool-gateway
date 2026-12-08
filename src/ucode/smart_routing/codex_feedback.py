@@ -20,6 +20,8 @@ from ucode.constants import AGENT_CODEX
 from ucode.smart_routing import feedback, route_validation, routing, session_log
 from ucode.smart_routing.config import routing_toggle_values
 from ucode.smart_routing.session_env import (
+    CODEX_RELAY_ENV_VAR,
+    CODEX_RELAY_ROUTING_ERROR,
     SESSION_ENV_VAR,
     session_routing_enabled,
     set_session_environment,
@@ -399,6 +401,8 @@ class CodexSmartRouter:
             self.pending_feedback.pop(thread_id, None)
             return {"message": f"Canceled. Smart Router remains {'on' if enabled else 'off'}."}
         requested = action == "on"
+        if requested and self.environment.get(CODEX_RELAY_ENV_VAR) == "1":
+            raise ValueError(CODEX_RELAY_ROUTING_ERROR)
         if requested:
             if verdict is None:
                 verdict = self.check_model_list(thread_id)

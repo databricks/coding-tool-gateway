@@ -137,6 +137,22 @@ class TestAgentCliChecks:
             assert checks[1].suggestion.apply() is True
         update.assert_called_once_with("opencode")
 
+    def test_unreadable_version_warns_and_checks_other_agents(self):
+        state = {"available_tools": ["codex", "claude"]}
+        with (
+            patch.object(doctor_mod, "load_state", return_value=state),
+            patch.object(doctor_mod, "tool_binary_installed", return_value=True),
+            patch.object(
+                doctor_mod,
+                "tool_version_error",
+                side_effect=[RuntimeError("Could not determine Codex version"), None],
+            ),
+        ):
+            checks = _check_agent_clis()
+        assert [check.status for check in checks] == ["warn", "ok"]
+        assert "Could not determine Codex version" in checks[0].detail
+        assert checks[0].suggestion is None
+
     def test_unknown_tool_is_skipped(self):
         state = {"available_tools": ["not-a-real-tool"]}
         with patch.object(doctor_mod, "load_state", return_value=state):

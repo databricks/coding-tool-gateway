@@ -891,10 +891,10 @@ def plan_agents(
 def _codex_version_warning() -> str | None:
     version = agent_version("codex")
     parsed = codex_agent._parse_version(version)
-    if parsed is None or parsed >= codex_agent.MINIMUM_CODEX_VERSION:
+    if parsed is None or codex_agent._version_supported(version):
         return None
     return (
-        f"Codex {version} is installed, but the provider lock in requirements.toml needs Codex "
+        f"Codex {version} is installed, but ug requires Codex "
         f"{codex_agent.MINIMUM_CODEX_VERSION_TEXT} or newer. Update Codex on this machine."
     )
 

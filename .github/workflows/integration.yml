@@ -25,7 +25,7 @@ on:
         required: true
       codex_version:
         description: Exact Codex version
-        default: 0.156.0
+        default: 0.171.0
         required: true
       opencode_version:
         description: Exact OpenCode version (Linux and Windows lanes)
@@ -64,7 +64,7 @@ env:
   UG_VERSION: ${{ inputs.ug_version || 'checkout' }}
   ENTRY_POINT: ${{ inputs.entry_point || 'ug' }}
   CLAUDE_VERSION: ${{ inputs.claude_version || '2.1.290' }}
-  CODEX_VERSION: ${{ inputs.codex_version || '0.156.0' }}
+  CODEX_VERSION: ${{ inputs.codex_version || '0.171.0' }}
   ANTIGRAVITY_BUILD: ${{ inputs.antigravity_build || '1.5.4-5037094733742080' }}
   # dedicated-cuj installs the pinned Copilot CLI.
   COPILOT_VERSION: ${{ inputs.copilot_version || '1.0.91' }}
@@ -1472,7 +1472,7 @@ jobs:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       DEPENDENCY: ${{ inputs.dependency }}
       AGENT: ${{ matrix.agent }}
-      CODEX_VERSION: ${{ matrix.smart_routing && '0.171.0' || inputs.codex_version || '0.156.0' }}
+      CODEX_VERSION: ${{ inputs.codex_version || '0.171.0' }}
       # Smoke cases run separately on this OS; don't repeat them here.
       TEST_MARKER: live and ${{ matrix.agent }} and not smoke and not anthropic_mps and not codex_relay and ${{ matrix.smart_routing && 'codex_smart_routing' || 'not codex_smart_routing' }}
       ARTIFACT_NAME: integration-full-${{ matrix.agent }}-${{ matrix.os }}${{ matrix.smart_routing && '-smart-routing' || '' }}${{ matrix.shard && '-shard' || '' }}${{ matrix.shard_index || '' }}
@@ -1523,7 +1523,7 @@ jobs:
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
       DEPENDENCY: ${{ inputs.dependency }}
       AGENT: ${{ matrix.agent }}
-      CODEX_VERSION: ${{ inputs.codex_version || '0.156.0' }}
+      CODEX_VERSION: ${{ inputs.codex_version || '0.171.0' }}
       TEST_MARKER: live and ${{ matrix.agent }} and not smoke and not anthropic_mps and not codex_relay and not codex_smart_routing
       ARTIFACT_NAME: integration-full-${{ matrix.agent }}-${{ matrix.os }}${{ matrix.shard && '-shard' || '' }}${{ matrix.shard_index || '' }}
       LIVE_SHARD: ${{ matrix.shard || '' }}
@@ -1711,7 +1711,7 @@ jobs:
       BUDGET_JOB_NAME: Managed config · ${{ matrix.agent == 'claude' && 'Claude' || 'Codex' }}
       DEPENDENCY: ${{ inputs.dependency }}
       AGENT: ${{ matrix.agent }}
-      CODEX_VERSION: ${{ inputs.codex_version || '0.156.0' }}
+      CODEX_VERSION: ${{ inputs.codex_version || '0.171.0' }}
       ARTIFACT_NAME: integration-managed-${{ matrix.agent }}
       UG_MODEL_LEDGER: basic-${{ matrix.agent }}
       TEST_MARKER: (managed_fixture or workspace_switch) and ${{ matrix.agent }} and not anthropic_mps and not codex_smart_routing and not claude_relay
@@ -1966,7 +1966,7 @@ jobs:
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: E2E CUJs · ${{ matrix.name }}
-      CODEX_VERSION: ${{ (matrix.test == 'test_cuj4_smart_routing.py' || matrix.test == 'test_cuj7_model_discovery.py') && '0.171.0' || inputs.codex_version || '0.156.0' }}
+      CODEX_VERSION: ${{ inputs.codex_version || '0.171.0' }}
       UV_INDEX_URL: https://pypi.org/simple
       # Every CUJ runner installs from PyPI at once; ride out slow responses instead of failing a shard.
       UV_HTTP_TIMEOUT: "120"

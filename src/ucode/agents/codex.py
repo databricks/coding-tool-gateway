@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired, list2cmdline
@@ -24,7 +25,7 @@ from xml.sax.saxutils import escape
 import tomlkit
 from tomlkit.exceptions import ParseError
 
-from ucode import agents, config_io, databricks, metrics
+from ucode import config_io, databricks, metrics
 from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
     catalog_slugs,
@@ -32,7 +33,7 @@ from ucode.codex_config import (
     codex_config_precedence_paths,
     codex_managed_config_path,
     custom_catalog_models,
-    is_codex_app_server_launch,
+    is_codex_interactive_launch,
     strip_hook_trust_state,
 )
 from ucode.config_io import (
@@ -114,6 +115,7 @@ from ucode.managed_files import (
     _reconcile_managed_file as reconcile_managed_file,
 )
 from ucode.os_compatibility import subprocess_cross_os
+from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.codex_hooks import (
     remove_smart_routing_hooks,
@@ -122,6 +124,7 @@ from ucode.smart_routing.codex_hooks import (
 )
 from ucode.smart_routing.codex_routing import codex_model_id, prioritize_gpt_models
 from ucode.smart_routing.routing import configured_router_name
+from ucode.smart_routing.session_env import CODEX_RELAY_ENV_VAR, CODEX_RELAY_ROUTING_ERROR
 from ucode.state import get_provider_service, is_tool_managed, mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ug_headers import published_agent_config_headers_warning, ug_headers
@@ -159,12 +162,10 @@ _LAUNCH_ROUTING_HEADER_ENV_VARS = {
     SMART_ROUTER_RECIPE_HEADER: "UG_CODEX_SMART_ROUTER_RECIPE",
     AI_GATEWAY_REQUEST_TAGS_HEADER: "UG_CODEX_REQUEST_TAGS",
 }
-# Codex 0.156.0 first enforces requirements.toml's provider lock, which a managed run writes;
-# older releases ignore it and would leave developers free to bypass the gateway.
-MINIMUM_CODEX_VERSION = (0, 156, 0)
-MINIMUM_CODEX_VERSION_TEXT = "0.156.0"
-MINIMUM_SMART_ROUTING_CODEX_VERSION = (0, 171, 0)
-MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT = "0.171.0"
+# Codex 0.171.0 is needed for the app-server/interposer launch every interactive session
+# uses, and first enforces requirements.toml's provider lock, which a managed run writes.
+MINIMUM_CODEX_VERSION = (0, 171, 0)
+MINIMUM_CODEX_VERSION_TEXT = "0.171.0"
 # Codex 0.134.0 introduced per-profile config files; older releases use the legacy layout.
 LEGACY_LAYOUT_CODEX_VERSION = (0, 134, 0)
 LEGACY_LAYOUT_CODEX_VERSION_TEXT = "0.134.0"
@@ -207,37 +208,26 @@ def _parse_version(value: str) -> tuple[int, int, int] | None:
     return int(major), int(minor), int(patch)
 
 
-def _smart_routing_version_supported(version: str) -> bool:
+def _version_supported(version: str) -> bool:
     parsed = _parse_version(version)
     return parsed is not None and (
-        parsed > MINIMUM_SMART_ROUTING_CODEX_VERSION
-        or (parsed == MINIMUM_SMART_ROUTING_CODEX_VERSION and "-" not in version.partition("+")[0])
+        parsed > MINIMUM_CODEX_VERSION
+        or (parsed == MINIMUM_CODEX_VERSION and "-" not in version.partition("+")[0])
     )
 
 
-def minimum_version_error(*, smart_routing_enabled: bool = False) -> str | None:
+def minimum_version_error() -> str | None:
     version = agent_version(SPEC["binary"])
-    parsed = _parse_version(version)
-    if smart_routing_enabled:
-        if parsed is None:
-            # The short telemetry probe can time out on a cold npm wrapper.
-            version = agent_version(SPEC["binary"], timeout=10)
-            parsed = _parse_version(version)
-        if parsed is None:
-            raise RuntimeError(
-                "Could not determine the installed Codex version. "
-                f"Smart routing requires Codex {MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT} "
-                "or newer. Run `codex --version` to check the installation, "
-                "or launch with --disable-smart-routing."
-            )
-        if _smart_routing_version_supported(version):
-            return None
-        return (
-            f"Codex smart routing requires Codex {MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT} "
-            f"or newer for native delegation and status-line provider support; found {version}. "
-            "Upgrade Codex or launch with --disable-smart-routing."
+    if _parse_version(version) is None:
+        # The short telemetry probe can time out on a cold npm wrapper.
+        version = agent_version(SPEC["binary"], timeout=10)
+    if _parse_version(version) is None:
+        raise RuntimeError(
+            "Could not determine the installed Codex version. "
+            f"ug requires Codex {MINIMUM_CODEX_VERSION_TEXT} or newer. "
+            "Run `codex --version` to check the installation."
         )
-    if parsed is None or parsed >= MINIMUM_CODEX_VERSION:
+    if _version_supported(version):
         return None
     return f"ug requires Codex {MINIMUM_CODEX_VERSION_TEXT} or newer; found {version}."
 
@@ -2535,18 +2525,6 @@ def launch_relay_and_routing(
             auth,
             routing_unavailable="Smart routing is unavailable with a ChatGPT subscription relay.",
         )
-    if managed_routing:
-        try:
-            agents.ensure_minimum_version(
-                AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
-            )
-        except RuntimeError as exc:
-            if routed and not provider and not parent_schema:
-                # The ordinary launch may use seats from the managed static list.
-                auth = use_model_service_relay(
-                    state, selected_model, configuring=False, selected_only=False
-                )
-            return replace(auth, routing_unavailable=str(exc))
     return auth
 
 
@@ -2594,18 +2572,6 @@ def _run_codex(
         exec_or_spawn([*base_argv, *tool_args])
 
 
-def _app_server_needs_newer_codex(tool_args: list[str]) -> bool:
-    """Whether an app-server launch runs on a Codex too old to route.
-
-    The app-server's stdin is its client's protocol stream, so it can't answer the upgrade prompt
-    a routed launch offers.
-    """
-    if not is_codex_app_server_launch(tool_args):
-        return False
-    version = agent_version(SPEC["binary"])
-    return _parse_version(version) is not None and not _smart_routing_version_supported(version)
-
-
 def launch(
     state: dict,
     tool_args: list[str],
@@ -2614,20 +2580,7 @@ def launch(
 ) -> None:
     relayed = bool(state.get("codex_relayed"))
     if options.launch_smart_routing and relayed:
-        raise RuntimeError(
-            "Smart routing can't be used with a ChatGPT subscription relay. Re-run with "
-            "`--disable-smart-routing` or pick another provider."
-        )
-    if options.launch_smart_routing and _app_server_needs_newer_codex(tool_args):
-        print_warning_err(
-            f"Smart routing requires Codex {MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT} or newer; "
-            f"found {agent_version(SPEC['binary'])}. Running the app-server without smart routing."
-        )
-        options = replace(options, launch_smart_routing=False)
-    if options.launch_smart_routing:
-        agents.ensure_minimum_version(
-            "codex", lambda: minimum_version_error(smart_routing_enabled=True)
-        )
+        raise RuntimeError(CODEX_RELAY_ROUTING_ERROR)
     clear_model_preferences(state)
     binary = SPEC["binary"]
     workspace = state.get("workspace")
@@ -2642,6 +2595,11 @@ def launch(
     provider = pinned_provider
     if not (provider or parent_schema or state.get("_codex_launch_model_service")):
         provider = get_provider_service(state, AGENT_CODEX)
+    # Every interactive session runs through the interposer, so it can turn routing on
+    # in-session; its controls start with the listed vars at 0 when the launch is unrouted.
+    interactive = bool(state.get("_codex_interactive_session")) or is_codex_interactive_launch(
+        tool_args
+    )
     if options.launch_smart_routing and not (provider or parent_schema):
         _launch_smart_routing(state, tool_args)
         return
@@ -2653,21 +2611,6 @@ def launch(
         token = _launch_token(state, workspace)
         if not relayed:  # Codex authenticates with its ChatGPT login, not this token.
             os.environ["OAUTH_TOKEN"] = token
-    if _use_legacy_layout():
-        print_warning_err(
-            f"Codex {agent_version(binary)} is outdated. Upgrade Codex to "
-            f"{LEGACY_LAYOUT_CODEX_VERSION_TEXT} or newer, then run `codex --version` to verify "
-            "the active installation."
-        )
-        _run_codex(
-            state,
-            [binary, "--profile", CODEX_PROFILE_NAME],
-            tool_args,
-            otel_tracing=otel_tracing,
-            workspace=workspace,
-            relay=None,
-        )
-        return
     # Layer ucode's named profile as ordinary config overrides. Unlike
     # `--profile`, `--config` is accepted by runtime, utility, and server
     # commands, so every invocation keeps the same Databricks settings without
@@ -2735,48 +2678,79 @@ def launch(
                     slugs = prioritize_gpt_models(slugs)
                 if slugs:
                     profile_doc["model"] = slugs[0]
-    if options.launch_smart_routing:
-        routing_state = {**state, "_codex_launch_provider": provider}
-        _launch_smart_routing(
-            routing_state, tool_args, launch_config=profile_doc, available_models=source_models
-        )
-        return
     relay = None
-    if relayed and workspace and not updating:
-        if not state.get("_codex_launch_login_checked"):
-            _ensure_chatgpt_login(binary)
-        # Only relayed launches need the proxy (and its `httpx` import).
-        from ucode import gateway_proxy
+    proxies = []
+    try:
+        if relayed and workspace and not updating:
+            if not state.get("_codex_launch_login_checked"):
+                _ensure_chatgpt_login(binary)
+            # Only relayed launches need the proxy (and its `httpx` import).
+            from ucode import gateway_proxy
 
-        provider_config = profile_doc["model_providers"][profile_doc["model_provider"]]
-        token_provider = _otel_token_provider(state, workspace)
-        relay = gateway_proxy.start_relay_proxy(
-            workspace,
-            token_provider,
-            0,
-            agent=AGENT_CODEX,
-            routes_to_subscription_relay=(
-                None
-                if pinned_provider
-                else lambda model, token: (
-                    databricks.codex_model_service_relay_lookup(
-                        workspace, token, model, use_cache=True
+            provider_config = profile_doc["model_providers"][profile_doc["model_provider"]]
+            token_provider = _otel_token_provider(state, workspace)
+            relay = gateway_proxy.start_relay_proxy(
+                workspace,
+                token_provider,
+                0,
+                agent=AGENT_CODEX,
+                routes_to_subscription_relay=(
+                    None
+                    if pinned_provider
+                    else lambda model, token: (
+                        databricks.codex_model_service_relay_lookup(
+                            workspace, token, model, use_cache=True
+                        )
+                        is RelayLookup.RELAYED
                     )
-                    is RelayLookup.RELAYED
+                ),
+            )
+            proxies.append((relay, False))
+            threading.Thread(target=relay[0].serve_forever, daemon=True).start()
+            proxies[-1] = (relay, True)
+            port = relay[0].server_address[1]
+            provider_config["base_url"] = f"http://{LOOPBACK_HOST}:{port}/v1"
+        if options.launch_smart_routing or interactive:
+            if otel_tracing and workspace:
+                from ucode import gateway_proxy
+
+                otel = gateway_proxy.start_otel_proxy(
+                    workspace, _otel_token_provider(state, workspace)
                 )
-            ),
+                proxies.append((otel, False))
+                threading.Thread(target=otel[0].serve_forever, daemon=True).start()
+                proxies[-1] = (otel, True)
+                endpoint = f"http://{LOOPBACK_HOST}:{otel[0].server_address[1]}/v1/traces"
+                deep_merge_dict(profile_doc, _otel_proxy_overlay(endpoint))
+            routing_state = {**state, "_codex_launch_provider": provider}
+            _launch_smart_routing(
+                routing_state,
+                tool_args,
+                launch_config=profile_doc,
+                available_models=source_models,
+                initial_routing=options.launch_smart_routing,
+            )
+            return
+        # The ordinary subprocess launcher owns a relay handed to it.
+        if relay:
+            proxies.clear()
+        _run_codex(
+            state,
+            [binary, *codex_config_args(profile_doc)],
+            tool_args,
+            otel_tracing=otel_tracing,
+            workspace=workspace,
+            relay=relay,
         )
-        threading.Thread(target=relay[0].serve_forever, daemon=True).start()
-        port = relay[0].server_address[1]
-        provider_config["base_url"] = f"http://{LOOPBACK_HOST}:{port}/v1"
-    _run_codex(
-        state,
-        [binary, *codex_config_args(profile_doc)],
-        tool_args,
-        otel_tracing=otel_tracing,
-        workspace=workspace,
-        relay=relay,
-    )
+    finally:
+        # Close every proxy even when an earlier cleanup step raises.
+        with ExitStack() as cleanup:
+            for (server, cache, client), started in proxies:
+                cleanup.callback(client.close)
+                cleanup.callback(server.server_close)
+                if started:
+                    cleanup.callback(server.shutdown)
+                cleanup.callback(cache.stop)
 
 
 def _launch_smart_routing(
@@ -2785,6 +2759,7 @@ def _launch_smart_routing(
     *,
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
+    initial_routing: bool = True,
 ) -> None:
     """Launch the Codex TUI through the smart-routing interposer."""
     binary = SPEC["binary"]
@@ -2796,26 +2771,46 @@ def _launch_smart_routing(
         else custom_catalog_models() or routing_models(state)
     )
     if launch_config is not None:
-        configured_model = (
-            configured_model if configured_model in models else launch_config.get("model")
+        if initial_routing:
+            configured_model = (
+                configured_model if configured_model in models else launch_config.get("model")
+            )
+        else:
+            configured_model = launch_config.get("model") or configured_model
+    start_model = configured_model
+    if initial_routing:
+        start_model = (
+            start_model
+            or (codex_model_id(models[0]) if models else None)
+            or APP_SERVER_SMART_ROUTING_STARTING_MODEL
         )
-    start_model = (
-        configured_model
-        or (codex_model_id(models[0]) if models else None)
-        or APP_SERVER_SMART_ROUTING_STARTING_MODEL
-    )
-    smart_routing_v2.launch_codex(
-        state,
-        tool_args,
-        binary=binary,
-        start_model=start_model,
-        render_overlay=_render_launch_overlay,
-        **(
-            {"launch_config": launch_config, "available_models": models}
-            if launch_config is not None
-            else {}
-        ),
-    )
+    # The toggle rejects turning routing on for a subscription relay.
+    old_relay = os.environ.get(CODEX_RELAY_ENV_VAR)
+    os.environ[CODEX_RELAY_ENV_VAR] = "1" if state.get("codex_relayed") else "0"
+    with smart_routing_config.version_scope():
+        previous = (
+            {} if initial_routing else smart_routing_v2.apply_enabled_version(agent=AGENT_CODEX)
+        )
+        try:
+            smart_routing_v2.launch_codex(
+                state,
+                tool_args,
+                binary=binary,
+                start_model=start_model,
+                render_overlay=_render_launch_overlay,
+                **(
+                    {"launch_config": launch_config, "available_models": models}
+                    if launch_config is not None
+                    else {}
+                ),
+                **({"initial_routing": False} if not initial_routing else {}),
+            )
+        finally:
+            smart_routing_v2.restore_smart_routing_env(previous)
+            if old_relay is None:
+                os.environ.pop(CODEX_RELAY_ENV_VAR, None)
+            else:
+                os.environ[CODEX_RELAY_ENV_VAR] = old_relay
 
 
 def disable_smart_routing(state: dict) -> bool:
