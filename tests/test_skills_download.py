@@ -653,6 +653,55 @@ class TestReconcileManagedSkills:
         assert (tmp_path / ".claude/skills/triage/SKILL.md").read_bytes() == b"triage"
         assert (tmp_path / ".agents/skills/pii/SKILL.md").read_bytes() == b"pii"
 
+    @pytest.mark.parametrize(
+        ("selected", "present", "absent"),
+        [
+            (["claude"], ".claude/skills", ".agents/skills"),
+            (["codex"], ".agents/skills", ".claude/skills"),
+        ],
+    )
+    def test_selected_agents_download_only_into_their_roots(
+        self, tmp_path, monkeypatch, selected, present, absent
+    ):
+        monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: ([ref("triage")], None))
+        monkeypatch.setattr(
+            sd, "fetch_skill_bundle", lambda ws, tok, c, s, leaf: ({"SKILL.md": b"x"}, None)
+        )
+
+        written, _ = sd.reconcile_managed_skills(
+            {"skills": {"unity_catalog_location": "main.default"}}, selected
+        )
+
+        assert written == ["triage"]
+        assert (tmp_path / present / "triage/SKILL.md").exists()
+        assert not (tmp_path / absent / "triage").exists()
+
+    def test_selected_download_keeps_other_root_copy_and_removal_covers_both(
+        self, tmp_path, monkeypatch
+    ):
+        listed = [ref("triage")]
+        monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: (listed, None))
+        monkeypatch.setattr(
+            sd, "fetch_skill_bundle", lambda ws, tok, c, s, leaf: ({"SKILL.md": b"x"}, None)
+        )
+        managed = {"skills": {"unity_catalog_location": "main.default"}}
+        dirs = sorted(
+            str(tmp_path / root / "triage") for root in (".claude/skills", ".agents/skills")
+        )
+
+        sd.reconcile_managed_skills(managed, ["codex"])
+        sd.reconcile_managed_skills(managed, ["claude"])
+
+        [record] = skills_state.records_for_scope("managed", str(tmp_path))
+        assert sorted(record["dirs"]) == dirs
+        assert all(Path(directory, "SKILL.md").exists() for directory in dirs)
+
+        listed.clear()
+        _, removed = sd.reconcile_managed_skills(managed, [])
+
+        assert removed == ["triage"]
+        assert not any(Path(directory).exists() for directory in dirs)
+
     def test_reports_only_newly_installed_skills(self, tmp_path, monkeypatch, usage_reports):
         self._seed_managed(tmp_path, "main.default.triage")
         monkeypatch.setattr(

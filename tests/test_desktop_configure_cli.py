@@ -332,7 +332,7 @@ def test_single_managed_claude_configures_cowork(configuration, cowork_plugin, m
     )
     monkeypatch.setattr(desktop_setup, "configure_claude_code_plugin", configure_code)
     monkeypatch.setattr(cli, "_configure_managed_mcp_servers", configure_mcps)
-    monkeypatch.setattr(cli, "_configure_managed_skills", lambda configured: True)
+    monkeypatch.setattr(cli, "_configure_managed_skills", lambda *_a: True)
     monkeypatch.setattr(cli, "refresh_managed_config", lambda *a, **k: (managed, False))
 
     assert (
@@ -341,7 +341,7 @@ def test_single_managed_claude_configures_cowork(configuration, cowork_plugin, m
         )
         == 0
     )
-    configure_mcps.assert_called_once_with(managed)
+    configure_mcps.assert_called_once_with(managed, ["claude"])
     configure_code.assert_called_once_with(servers)
     generated = json.loads((cowork_plugin / cowork_routing.CONFIG_FILENAME).read_text())
     assert generated["workspace"] == configuration["workspace"]
@@ -406,8 +406,8 @@ def test_managed_claude_configures_cowork_after_mcp_and_skill_sync(configuration
     monkeypatch.setattr(desktop_setup, "configure_claude_desktop", lambda *a, **k: None)
     monkeypatch.setattr(desktop_setup, "configure_claude_cowork", configure_cowork)
     monkeypatch.setattr(desktop_setup, "configure_claude_code_plugin", configure_code)
-    monkeypatch.setattr(cli, "_configure_managed_mcp_servers", lambda managed: servers)
-    monkeypatch.setattr(cli, "_configure_managed_skills", lambda managed: True)
+    monkeypatch.setattr(cli, "_configure_managed_mcp_servers", lambda *_a: servers)
+    monkeypatch.setattr(cli, "_configure_managed_skills", lambda *_a: True)
     monkeypatch.setattr(
         cli,
         "refresh_managed_config",
@@ -444,9 +444,9 @@ def test_managed_sync_failure_preserves_existing_cowork(
     monkeypatch.setattr(
         cli,
         "_configure_managed_mcp_servers",
-        lambda managed: None if failed_sync == "mcp" else servers,
+        lambda *_a: None if failed_sync == "mcp" else servers,
     )
-    monkeypatch.setattr(cli, "_configure_managed_skills", lambda managed: failed_sync != "skills")
+    monkeypatch.setattr(cli, "_configure_managed_skills", lambda *_a: failed_sync != "skills")
     monkeypatch.setattr(
         cli,
         "refresh_managed_config",
@@ -534,11 +534,11 @@ def test_reconfigure_preserves_connectors_until_refresh_succeeds(
             }
         ]
     )
-    monkeypatch.setattr(cli, "_configure_managed_mcp_servers", lambda managed: servers)
+    monkeypatch.setattr(cli, "_configure_managed_mcp_servers", lambda *_a: servers)
     if failure != "skills":
         monkeypatch.setattr(cli, "_configure_managed_mcp_servers", _configure_managed_mcp_servers)
 
-        def fail_discovery(*args):
+        def fail_discovery(*args, **kwargs):
             if failure == "rate-limit":
                 raise McpServiceListingRateLimited("system.ai")
             raise RuntimeError("connector discovery unavailable")

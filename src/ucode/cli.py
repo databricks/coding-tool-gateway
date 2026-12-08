@@ -1385,8 +1385,8 @@ def _setup_single_agent(
 
         configure_claude_desktop(state, parent_schema=parent_schema)
     if apply_managed and tool in _FRESH_POLICY_AGENTS and not is_dry_run():
-        resolved_mcps = _configure_managed_mcp_servers(managed)
-        skills_configured = _configure_managed_skills(managed)
+        resolved_mcps = _configure_managed_mcp_servers(managed, [tool])
+        skills_configured = _configure_managed_skills(managed, [tool])
         _restore_mcp_after_workspace_switch(previous_workspace, state)
         if tool == "claude" and resolved_mcps is not None:
             _sync_claude_cowork_plugin(
@@ -1683,10 +1683,12 @@ def _configure_workspace_command(
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
         summary_managed = managed
         no_overlap = False
+        selected_enabled_tools: list[str] | None = None
         if selected_tools is not None:
             managed_tools, unavailable_tools = _partition_selected_tools(
                 selected_tools, managed_tools
             )
+            selected_enabled_tools = managed_tools
             if unavailable_tools:
                 displays = ", ".join(TOOL_SPECS[tool]["display"] for tool in unavailable_tools)
                 print_warning(
@@ -1787,8 +1789,8 @@ def _configure_workspace_command(
             save_state(persisted)
         registered_mcps: list[str] = []
         if not is_dry_run():
-            resolved_mcps = _configure_managed_mcp_servers(managed)
-            skills_configured = _configure_managed_skills(managed)
+            resolved_mcps = _configure_managed_mcp_servers(managed, selected_enabled_tools)
+            skills_configured = _configure_managed_skills(managed, selected_enabled_tools)
             _restore_mcp_after_workspace_switch(previous_workspace, state)
             registered_mcps = [
                 str(server["name"]) for server in (resolved_mcps or []) if server.get("name")
@@ -4556,12 +4558,16 @@ def _print_budget_panel(recommendation: dict, tool: str, managed: dict | None = 
         console.print(panel)
 
 
-def _configure_managed_mcp_servers(managed: dict | None) -> list[dict] | None:
+def _configure_managed_mcp_servers(
+    managed: dict | None, selected_tools: list[str] | None = None
+) -> list[dict] | None:
     """Register the managed config's MCP servers for every enabled MCP-client agent.
 
     Runs during ``ug configure`` after the enabled agents are configured, so a workspace-published
-    server reaches each agent's `/mcp` list without the developer re-adding it. ``managed`` is None
-    when the (now-current) workspace has no managed config: the reconcile then unregisters any
+    server reaches each agent's `/mcp` list without the developer re-adding it. ``selected_tools``
+    limits new registrations to those agents; the others keep their still-published servers and lose
+    the rest. ``managed`` is None when the (now-current) workspace has no managed config: the
+    reconcile then unregisters any
     servers a prior managed workspace registered, so switching workspaces resets the MCP registry.
     Best-effort: a failure warns and leaves the rest of configure intact. Returns the resolved
     servers, or ``None`` when reconciliation failed. The full entries also feed Claude Cowork's
@@ -4569,8 +4575,9 @@ def _configure_managed_mcp_servers(managed: dict | None) -> list[dict] | None:
     """
     managed = managed or {}
     agents = {tool for tool in managed_enabled_tools(managed) if tool in MCP_CLIENTS}
+    register_agents = None if selected_tools is None else agents & set(selected_tools)
     try:
-        registered = reconcile_managed_mcp_servers(managed, agents)
+        registered = reconcile_managed_mcp_servers(managed, agents, register_agents=register_agents)
     except McpServiceListingRateLimited:
         # A transient 429 while discovering the workspace's MCP services: skip MCP setup for this
         # run (existing servers are left untouched) with an info note instead of a hard failure, so
@@ -4592,12 +4599,15 @@ def _configure_managed_mcp_servers(managed: dict | None) -> list[dict] | None:
     return registered
 
 
-def _configure_managed_skills(managed: dict | None) -> bool:
+def _configure_managed_skills(
+    managed: dict | None, selected_tools: list[str] | None = None
+) -> bool:
     """Download and reconcile the managed config's skills for every agent's ``/skills`` picker.
 
     Mirrors :func:`_configure_managed_mcp_servers`: runs during ``ug configure`` after the enabled
     agents are configured, so a workspace-published skill reaches ``.claude/skills`` and
-    ``.agents/skills`` (both agents) without the developer downloading it. ``managed`` is None when
+    ``.agents/skills`` (both agents) without the developer downloading it. ``selected_tools`` limits
+    new downloads to the directories those agents read. ``managed`` is None when
     the current workspace has no config: the reconcile then removes any managed skills a prior
     workspace left behind. Best-effort: a failure warns and leaves the rest of configure intact.
     Returns whether the skills were synced; ``ug configure --global`` skips them.
@@ -4611,7 +4621,7 @@ def _configure_managed_skills(managed: dict | None) -> bool:
             )
         return False
     try:
-        written, removed = reconcile_managed_skills(managed or {})
+        written, removed = reconcile_managed_skills(managed or {}, selected_tools)
     except (RuntimeError, OSError) as exc:
         print_warning(f"Could not sync your workspace's skills: {exc}")
         return False

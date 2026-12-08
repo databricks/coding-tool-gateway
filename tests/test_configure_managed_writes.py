@@ -439,7 +439,7 @@ def test_windows_skipped_write_warning_asks_for_elevation(tmp_path, monkeypatch)
 
 
 def test_configure_fails_on_a_denied_managed_mcp_write(monkeypatch):
-    def denied(_managed, _agents):
+    def denied(_managed, _agents, **_kwargs):
         raise managed_files.ManagedFileWriteUnavailable("sudo: a password is required")
 
     monkeypatch.setattr(cli_mod, "reconcile_managed_mcp_servers", denied)

@@ -223,11 +223,11 @@ An existing profile must belong to the same host. Login preserves the profile's 
 When a workspace publishes a coding agent config, `--agents` configures only the listed agents the
 admin enabled. It warns about agents the admin did not enable; if none remain, it reconciles the
 shared workspace settings and exits successfully without configuring agents. Without `--agents`,
-configure applies the config to every enabled agent. Managed MCP servers and skills are reconciled
-using the full published config, including agents not selected: servers are registered for every
-enabled MCP client, so unselected agents' configs also receive them, and skills for unselected
-agents are still downloaded to their shared skill directories. A `--global` run whose selected
-agents all have only per-user settings exits successfully without reconciling shared settings.
+configure applies the config to every enabled agent. With `--agents` or a single agent, managed MCP
+servers and skills are added only for the selected agents: skills go to `.claude/skills` for Claude
+and `.agents/skills` for the other agents. Servers and skills the workspace no longer publishes are
+still removed from every agent. A `--global` run whose selected agents all have only per-user
+settings exits successfully without reconciling shared settings.
 
 `--model-location <catalog>.<schema>` and `--provider <catalog>.<schema>.<name>` pick the model
 source without the interactive picker, so a script can configure it. `--model-location` applies to

@@ -421,8 +421,22 @@ def _resolve_managed_skills(
     return refs, set(wanted)
 
 
-def reconcile_managed_skills(managed: dict) -> tuple[list[str], list[str]]:
+def _selected_skill_roots(selected_tools: list[str]) -> list[Path]:
+    """The skill roots the selected agents read: ``.claude/skills`` for Claude, ``.agents/skills``
+    for every other agent."""
+    wanted = {".claude/skills"} if "claude" in selected_tools else set()
+    if any(tool != "claude" for tool in selected_tools):
+        wanted.add(".agents/skills")
+    return [Path.home() / name for name in SKILL_BASE_DIR_NAMES if name in wanted]
+
+
+def reconcile_managed_skills(
+    managed: dict, selected_tools: list[str] | None = None
+) -> tuple[list[str], list[str]]:
     """Make the developer's on-disk skills match the managed config's ``skills`` selector.
+
+    ``selected_tools``, when given, limits new downloads to the roots those agents read; removals
+    still cover every root, and a skill ug already placed in another root stays attributed there.
 
     Called from ``ug configure`` once the enabled agents are configured, mirroring
     :func:`ucode.mcp.reconcile_managed_mcp_servers`. Downloads any desired skill not already on disk
@@ -454,11 +468,35 @@ def reconcile_managed_skills(managed: dict) -> tuple[list[str], list[str]]:
             remove_downloads(stale)
             removed = [str(r["bundle_name"]) for r in stale if r.get("bundle_name")]
 
-    missing = [ref for ref in refs if not existing_skill_on_disk(roots, ref.bundle_name)]
-    installed = _fetch_bundles_and_write(
-        workspace, token, missing, roots, label="Fetching workspace skills"
-    )
-    record_downloads(_skill_installs(installed, roots, None, workspace, scope="managed"))
+    claimed = {
+        record.get("fqn"): set(record.get("dirs") or [])
+        for record in records_for_scope("managed", base)
+    }
+    selected_roots = None if selected_tools is None else _selected_skill_roots(selected_tools)
+    groups: dict[tuple[Path, ...], list[SkillRef]] = {}
+    for ref in refs:
+        if selected_roots is None:
+            targets = () if existing_skill_on_disk(roots, ref.bundle_name) else tuple(roots)
+        else:
+            targets = tuple(
+                root for root in selected_roots if not (root / ref.bundle_name).exists()
+            )
+        if targets:
+            groups.setdefault(targets, []).append(ref)
+    installed: list[SkillRef] = []
+    installs: list[SkillInstall] = []
+    for targets, group in groups.items():
+        written = _fetch_bundles_and_write(
+            workspace, token, group, list(targets), label="Fetching workspace skills"
+        )
+        installed.extend(written)
+        for ref in written:
+            owned = claimed.get(ref.fqn, set())
+            record_roots = [
+                root for root in roots if root in targets or str(root / ref.bundle_name) in owned
+            ]
+            installs.extend(_skill_installs([ref], record_roots, None, workspace, scope="managed"))
+    record_downloads(installs)
     report_skill_usage_in_background(workspace, token, installed)
     return [ref.bundle_name for ref in installed], removed
 
