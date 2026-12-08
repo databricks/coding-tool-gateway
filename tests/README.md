@@ -3079,3 +3079,11 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+## Managed MCP discovery metadata
+
+Component tests in `test_databricks.py` and `test_mcp.py` cover paginated FULL-view kind parsing,
+U2M classification from returned metadata, fallback service lookups for absent or malformed kinds,
+request-local metadata, BASIC retry and preserved listing errors, the legacy BASIC path, and no
+OIDC or Cursor version probes for empty or failed schema listings. These controlled-response tests
+do not cover hosted MCP login or agent startup.

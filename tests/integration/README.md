@@ -3143,3 +3143,10 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+## Managed MCP startup qualification
+
+No hosted MCP login or agent-startup CUJ was added. Component coverage checks FULL-view metadata
+discovery and configure reconciliation. A separate five-pair first-launch qualification measures
+`ug_startup_duration_ms` through the real `ug claude` TUI path, without an inference task; it is not
+an automated CUJ. The `ug configure` A/B measures configure wall time only.
