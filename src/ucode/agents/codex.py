@@ -228,14 +228,14 @@ def minimum_version_error(*, smart_routing_enabled: bool = False) -> str | None:
                 "Could not determine the installed Codex version. "
                 f"Smart routing requires Codex {MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT} "
                 "or newer. Run `codex --version` to check the installation, "
-                "or launch with --disable-smart-routing."
+                "then restart the session."
             )
         if _smart_routing_version_supported(version):
             return None
         return (
             f"Codex smart routing requires Codex {MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT} "
             f"or newer for native delegation and status-line provider support; found {version}. "
-            "Upgrade Codex or launch with --disable-smart-routing."
+            "Upgrade Codex, then restart the session."
         )
     if parsed is None or parsed >= MINIMUM_CODEX_VERSION:
         return None
@@ -2627,8 +2627,8 @@ def launch(
     )
     if options.launch_smart_routing and relayed:
         raise RuntimeError(
-            "Smart routing can't be used with a ChatGPT subscription relay. Re-run with "
-            "`--disable-smart-routing` or pick another provider."
+            "Smart routing can't be used with a ChatGPT subscription relay. Pick another "
+            "provider or a model that doesn't route through the subscription relay."
         )
     if options.launch_smart_routing and _app_server_needs_newer_codex(tool_args):
         print_warning_err(

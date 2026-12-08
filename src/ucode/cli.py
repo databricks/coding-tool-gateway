@@ -3825,6 +3825,51 @@ def smart_router_describe_cmd() -> None:
     sys.stdout.write(json.dumps(asdict(smart_routing_v2.describe_routing())) + "\n")
 
 
+@app.command("smart-router", hidden=True)
+def smart_router_cmd(
+    action: Annotated[
+        str,
+        typer.Argument(help="Turn Smart Router `on` or `off` for this session."),
+    ],
+    agent: Annotated[
+        str,
+        typer.Option(
+            "--agent",
+            help="The session's harness: `claude` or `codex`. The skill and mod pass their own.",
+        ),
+    ],
+    smart_router_feedback: Annotated[
+        str | None,
+        typer.Option(
+            "--smart-router-feedback",
+            help="The user's reason for turning Smart Router off.",
+        ),
+    ] = None,
+    feedback_collected: Annotated[
+        bool,
+        typer.Option("--feedback-collected", help="Feedback was already collected for this off."),
+    ] = False,
+) -> None:
+    """Toggle Smart Router for the current session; the `/smart-router` skill runs this."""
+    if action not in ("on", "off"):
+        print_err("Choose `on` or `off`.")
+        raise typer.Exit(2)
+    if agent not in (AGENT_CLAUDE, AGENT_CODEX):
+        print_err("--agent must be `claude` or `codex`.")
+        raise typer.Exit(2)
+    if not _toggle_current_smart_routing_session(
+        action == "on",
+        smart_router_feedback,
+        agent=agent,
+        feedback_collected=feedback_collected,
+    ):
+        print_err(
+            "Smart Router controls are available only inside a smart-routed Claude or Codex "
+            "session. Start the session with an updated Unity Gateway launch."
+        )
+        raise typer.Exit(2)
+
+
 @app.command("smart-router-logs", hidden=True)
 def smart_router_logs_cmd(
     session: Annotated[str, typer.Option("--session")],
@@ -4276,10 +4321,10 @@ CAN_USE_CACHED_CONFIG_AGENTS = frozenset({"claude", "codex"})
 
 
 @contextmanager
-def _smart_routing_v2_flag(enabled: bool | None, *, agent: str) -> Iterator[bool]:
-    """Apply an explicit routing choice without leaking into an embedding process.
+def _smart_routing_v2_flag(enabled: bool | None = None, *, agent: str) -> Iterator[bool]:
+    """Apply a routing choice without leaking into an embedding process.
 
-    Yields whether the flag or a known version already chose this launch's routing.
+    Yields whether that choice or a known version already chose this launch's routing.
     """
     with smart_routing_config.version_scope():
         routing_chosen = enabled is not None or smart_routing_config.known_version()
@@ -4835,7 +4880,6 @@ def _launch_tool(
     parent_schema: str | None = None,
     custom_oauth: CustomOAuthConfig | None = None,
     routing_already_chosen: bool = False,
-    routing_unsupported: bool = False,
     recommendation_fetched: bool = False,
 ) -> None:
     previous = {}
@@ -4991,19 +5035,18 @@ def _launch_tool(
         ):
             overriding_relay_service = selected_service
             provider = None
-        # Managed smart routing overrides individual routing env vars, but not the flag or a known
+        # Managed smart routing overrides individual routing env vars, but not a known
         # version. Its version is applied right before launch, after the launch options below.
         managed_smart_routing_applies = (
             _managed_smart_routing_enabled(managed, tool) and not routing_chosen
         )
         # Checked before the managed version is applied, which consumes the selector. A version
         # that leaves this agent unrouted makes the launch a plain one: no skills, hooks, or note.
-        # The flag sets routing_chosen, so at most one of these holds.
         managed_routing_unsupported = (
             managed_smart_routing_applies
             and not smart_routing_config.enabled_version_routes(agent=tool)
         )
-        routing_skipped = routing_unsupported or managed_routing_unsupported
+        routing_skipped = managed_routing_unsupported
         smart_routing_enabled = not routing_skipped and (
             managed_smart_routing_applies
             or smart_routing_v2.smart_routing_enabled(None, default=False, agent=tool)
@@ -5766,55 +5809,20 @@ def codex_cmd(
         str | None,
         typer.Option("--scopes", hidden=True, help="Comma-separated custom OAuth scopes."),
     ] = None,
-    enable_smart_routing: Annotated[
-        bool,
-        typer.Option("--enable-smart-routing", help="Enable smart routing for this session."),
-    ] = False,
-    disable_smart_routing: Annotated[
-        bool,
-        typer.Option("--disable-smart-routing", help="Disable smart routing for this session."),
-    ] = False,
-    smart_router_feedback: Annotated[
-        str | None,
-        typer.Option("--smart-router-feedback", hidden=True),
-    ] = None,
-    feedback_collected: Annotated[
-        bool,
-        typer.Option("--feedback-collected", hidden=True),
-    ] = False,
 ) -> None:
     """Launch Codex via Databricks."""
-    # Both flags cancel out: the launch behaves as if neither was passed.
-    enable_smart_routing_flag = (
-        None if enable_smart_routing == disable_smart_routing else enable_smart_routing
-    )
-    if _toggle_current_smart_routing_session(
-        enable_smart_routing_flag,
-        smart_router_feedback,
-        agent=AGENT_CODEX,
-        feedback_collected=feedback_collected,
-    ):
-        return
     try:
         custom_oauth = _custom_oauth_config(client_id, redirect_url, scopes)
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
         raise typer.Exit(1) from exc
-    # Read before the flag applies the version, which consumes the selector.
-    routing_unsupported = (
-        enable_smart_routing_flag is True
-        and not smart_routing_config.enabled_version_routes(agent=AGENT_CODEX)
-    )
-    with _smart_routing_v2_flag(
-        enable_smart_routing_flag, agent=AGENT_CODEX
-    ) as routing_already_chosen:
+    with _smart_routing_v2_flag(agent=AGENT_CODEX) as routing_already_chosen:
         with _disable_smart_routing_for_subcommand("codex", ctx):
             _launch_tool(
                 "codex",
                 ctx,
                 routing_already_chosen=routing_already_chosen,
-                routing_unsupported=routing_unsupported,
                 provider=provider,
                 refresh=refresh,
                 skip_preflight=skip_preflight,
@@ -5882,33 +5890,15 @@ def claude_cmd(
         str | None,
         typer.Option("--scopes", hidden=True, help="Comma-separated custom OAuth scopes."),
     ] = None,
-    enable_smart_routing_flag: Annotated[
-        bool | None,
-        typer.Option(
-            "--enable-smart-routing/--disable-smart-routing",
-            help="Enable or disable Unity Gateway subagent model routing and Smart Router "
-            "Orchestrator for this Claude Code launch or session.",
-        ),
-    ] = None,
-    smart_router_feedback: Annotated[
-        str | None,
-        typer.Option("--smart-router-feedback", hidden=True),
-    ] = None,
 ) -> None:
     """Launch Claude Code via Databricks."""
-    if _toggle_current_smart_routing_session(
-        enable_smart_routing_flag, smart_router_feedback, agent=AGENT_CLAUDE
-    ):
-        return
     try:
         custom_oauth = _custom_oauth_config(client_id, redirect_url, scopes)
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
         raise typer.Exit(1) from exc
-    with _smart_routing_v2_flag(
-        enable_smart_routing_flag, agent=AGENT_CLAUDE
-    ) as routing_already_chosen:
+    with _smart_routing_v2_flag(agent=AGENT_CLAUDE) as routing_already_chosen:
         with _disable_smart_routing_for_subcommand("claude", ctx):
             _launch_tool(
                 "claude",

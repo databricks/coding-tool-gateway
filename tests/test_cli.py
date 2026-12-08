@@ -245,12 +245,12 @@ class TestHelp:
             assert "--model-location" in output
             assert "--parent" not in output
 
-    def test_codex_help_shows_smart_routing_flags(self):
+    def test_codex_help_omits_removed_smart_routing_flags(self):
         result = runner.invoke(app, ["codex", "--help"])
         assert result.exit_code == 0, result.output
         flat = re.sub(r"[│╭╮╯╰─\s]+", " ", _strip_ansi(result.output))
-        assert "--enable-smart-routing" in flat
-        assert "--disable-smart-routing" in flat
+        assert "--enable-smart-routing" not in flat
+        assert "--disable-smart-routing" not in flat
 
     def test_codex_command_list_entry_keeps_short_help(self):
         result = runner.invoke(app, ["--help"])
@@ -259,40 +259,35 @@ class TestHelp:
         assert "Launch Codex via Databricks." in output
         assert "Claude Code harness" not in output
 
-    @pytest.mark.parametrize(
-        ("launch_args", "expected"),
-        [
-            (["--enable-smart-routing"], True),
-            (["--disable-smart-routing"], False),
-            ([], None),
-            (["--enable-smart-routing", "--disable-smart-routing"], None),
-        ],
-        ids=["enable", "disable", "neither", "both"],
-    )
-    def test_codex_smart_routing_flags_combine_into_one_choice(self, launch_args, expected):
-        with (
-            patch("ucode.cli._toggle_current_smart_routing_session", return_value=False) as toggle,
-            patch("ucode.cli._smart_routing_v2_flag", wraps=cli_mod._smart_routing_v2_flag) as flag,
-            patch("ucode.cli._launch_tool") as launch,
-        ):
-            result = runner.invoke(app, ["codex", *launch_args])
-
-        assert result.exit_code == 0, result.output
-        assert toggle.call_args.args == (expected, None)
-        assert flag.call_args.args == (expected,)
-        assert launch.call_args.kwargs["routing_already_chosen"] is (
-            expected is not None or smart_routing_config.known_version()
-        )
-
-    def test_codex_enable_smart_routing_still_toggles_the_session(self):
+    def test_smart_router_on_toggles_the_codex_session(self):
         with (
             patch("ucode.cli._toggle_current_smart_routing_session", return_value=True) as toggle,
             patch("ucode.cli._launch_tool") as launch,
         ):
-            result = runner.invoke(app, ["codex", "--enable-smart-routing"])
+            result = runner.invoke(app, ["smart-router", "on", "--agent", "codex"])
 
         assert result.exit_code == 0, result.output
         toggle.assert_called_once_with(True, None, agent="codex", feedback_collected=False)
+        launch.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            (["smart-router", "toggle", "--agent", "codex"], "Choose `on` or `off`"),
+            (["smart-router", "on", "--agent", "gemini"], "--agent must be `claude` or `codex`"),
+            (
+                ["smart-router", "on", "--agent", "codex"],
+                "only inside a smart-routed Claude or Codex session",
+            ),
+        ],
+        ids=["bad-action", "bad-agent", "outside-a-session"],
+    )
+    def test_smart_router_command_rejects_bad_input(self, args, message):
+        with patch("ucode.cli._launch_tool") as launch:
+            result = runner.invoke(app, args)
+
+        assert result.exit_code == 2, result.output
+        assert message in " ".join(_strip_ansi(result.output).split())
         launch.assert_not_called()
 
     @pytest.mark.parametrize(("args", "expected"), [([], False), (["--mdm"], True)])
@@ -867,24 +862,30 @@ class TestSubcommandRouting:
             "orch-v0-version",
         ],
     )
-    def test_enable_smart_routing_keeps_a_known_version_or_selects_shared_preset(
+    def test_managed_routing_keeps_a_known_version_or_selects_shared_preset(
         self, monkeypatch, tool, launch_env, expected_version
     ):
         for name, value in launch_env.items():
             monkeypatch.setenv(name, value)
         env_before = _routing_env()
         observed = []
+        managed = {"enabled_agents": {tool: {"smart_routing_enabled": True}}}
 
-        with patch(
-            "ucode.cli._launch_tool",
-            side_effect=lambda *_args, **_kwargs: observed.append(_routing_env()),
-        ) as mock_launch:
-            result = runner.invoke(app, [tool, "--enable-smart-routing"])
+        with _launch_policy_patches(managed) as calls:
+            calls["launch"].side_effect = lambda *_args, **_kwargs: (
+                observed.append(_routing_env()) or None
+            )
+            result = runner.invoke(app, [tool])
 
         assert result.exit_code == 0, result.output
         assert observed == [_version_routing_env(expected_version, tool)]
-        assert mock_launch.call_args.kwargs["routing_already_chosen"] is True
-        assert mock_launch.call_args.args[1].args == []
+        # A version that leaves this agent unrouted makes the managed launch a plain one.
+        routed = not (
+            tool == "codex"
+            and expected_version == smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY
+        )
+        assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is routed
+        assert calls["launch"].call_args.args[2] == []
         assert _routing_env() == env_before
 
     @pytest.mark.parametrize("tool, subcommand", [("codex", "app"), ("claude", "update")])
@@ -989,7 +990,8 @@ class TestSubcommandRouting:
         assert observed == [None]
         assert os.environ[cli_mod.smart_routing_v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
 
-    def test_claude_enable_smart_routing_forwards_positional_prompt_to_v2(self):
+    def test_claude_routed_launch_forwards_positional_prompt_to_v2(self, monkeypatch):
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ORCH_V0)
         captured = []
 
         def capture(_tool, ctx, **_kwargs):
@@ -1001,9 +1003,7 @@ class TestSubcommandRouting:
             )
 
         with patch("ucode.cli._launch_tool", side_effect=capture):
-            result = runner.invoke(
-                app, ["claude", "--enable-smart-routing", "--", "fix the parser"]
-            )
+            result = runner.invoke(app, ["claude", "--", "fix the parser"])
 
         assert result.exit_code == 0, result.output
         assert captured == [("1", ["fix the parser"])]
@@ -1163,40 +1163,34 @@ class TestSubcommandRouting:
 
     @pytest.mark.parametrize("tool", ["claude", "codex"])
     @pytest.mark.parametrize(
-        ("launch_args", "launch_env", "expected_version", "routed_tools"),
+        ("launch_env", "expected_version", "routed_tools"),
         [
             (
-                [],
                 {},
                 smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
-                [],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
                 smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
-                [],
                 {"ENABLE_SMART_ROUTING_V2": "0"},
                 smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
-                [],
                 {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
                 smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
-                [],
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
                 smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
-                [],
                 {
                     "SMART_ROUTER_CONFIG_VERSION": (
                         smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0
@@ -1206,24 +1200,15 @@ class TestSubcommandRouting:
                 {"claude", "codex"},
             ),
             (
-                [],
                 {"SMART_ROUTER_CONFIG_VERSION": smart_routing_config.SUBAGENT_ONLY_V0},
                 smart_routing_config.SUBAGENT_ONLY_V0,
                 {"claude", "codex"},
             ),
             (
-                [],
                 {"SMART_ROUTER_CONFIG_VERSION": smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY},
                 smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY,
                 {"claude"},
             ),
-            (
-                ["--enable-smart-routing"],
-                {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
-                {"claude", "codex"},
-            ),
-            (["--disable-smart-routing"], {}, None, set()),
         ],
         ids=[
             "managed-default",
@@ -1234,12 +1219,10 @@ class TestSubcommandRouting:
             "first-prompt-version",
             "subagent-only-version",
             "claude-only-version",
-            "enable-flag",
-            "disable-flag",
         ],
     )
-    def test_managed_smart_routing_overrides_env_vars_but_not_the_flag_or_a_version(
-        self, monkeypatch, tool, launch_args, launch_env, expected_version, routed_tools
+    def test_managed_smart_routing_overrides_env_vars_but_not_a_version(
+        self, monkeypatch, tool, launch_env, expected_version, routed_tools
     ):
         monkeypatch.setattr(
             cli_mod.codex_agent, "agent_version", lambda *_args, **_kwargs: "0.171.0"
@@ -1248,18 +1231,14 @@ class TestSubcommandRouting:
             monkeypatch.setenv(name, value)
         managed = {"enabled_agents": {tool: {"smart_routing_enabled": True}}}
         env_before = _routing_env()
-        expected_env = (
-            {**dict.fromkeys(ROUTING_ENV_KEYS), **ROUTING_OFF}
-            if expected_version is None
-            else _version_routing_env(expected_version, tool)
-        )
+        expected_env = _version_routing_env(expected_version, tool)
         observed = []
 
         with _launch_policy_patches(managed) as calls:
             calls["launch"].side_effect = lambda *_args, options, **_kwargs: observed.append(
                 (options.launch_smart_routing, _routing_env())
             )
-            result = runner.invoke(app, [tool, *launch_args])
+            result = runner.invoke(app, [tool])
 
         assert result.exit_code == 0, result.output
         assert observed == [(tool in routed_tools, expected_env)]
@@ -1267,21 +1246,19 @@ class TestSubcommandRouting:
 
     @pytest.mark.parametrize("bare", [False, True])
     @pytest.mark.parametrize(
-        ("version", "legacy_flag", "enabled", "disabled"),
+        ("version", "legacy_flag", "enabled"),
         [
             # No known version: managed routing applies blind orchestration without Auto.
-            (None, "1", False, False),
-            ("", "1", False, False),
-            ("unknown_v99", "1", False, False),
-            (smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY, "1", False, False),
-            (smart_routing_config.SUBAGENT_AUTO_V0_CLAUDE_ONLY, "0", True, False),
-            (smart_routing_config.SUBAGENT_AUTO_V0_CLAUDE_ONLY, "1", False, True),
-            (smart_routing_config.SUBAGENT_AUTO_V0, "0", True, False),
-            (smart_routing_config.SUBAGENT_AUTO_V0, "1", False, True),
+            (None, "1", False),
+            ("", "1", False),
+            ("unknown_v99", "1", False),
+            (smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY, "1", False),
+            (smart_routing_config.SUBAGENT_AUTO_V0_CLAUDE_ONLY, "0", True),
+            (smart_routing_config.SUBAGENT_AUTO_V0, "0", True),
         ],
     )
     def test_auto_version_survives_materialization_and_does_not_leak(
-        self, monkeypatch, bare, version, legacy_flag, enabled, disabled
+        self, monkeypatch, bare, version, legacy_flag, enabled
     ):
         monkeypatch.setenv("ENABLE_SMART_ROUTER_AUTO_MODE", legacy_flag)
         if version is None:
@@ -1300,8 +1277,6 @@ class TestSubcommandRouting:
                 options.launch_smart_routing and smart_routing_config.auto_mode_enabled()
             )
             args = [] if bare else ["claude"]
-            if disabled:
-                args = ["claude", "--disable-smart-routing"]
             result = runner.invoke(app, args)
             assert result.exit_code == 0, result.output
             assert observed == [enabled]
@@ -1321,7 +1296,6 @@ class TestSubcommandRouting:
         [
             "decline",
             "upgrade",
-            "disable",
             "managed-default",
             "managed-upgrade",
             "managed-failed",
@@ -1393,21 +1367,19 @@ class TestSubcommandRouting:
             ) as prompt,
         ):
             calls["launch"].side_effect = launch
-            args = ["codex", "--disable-smart-routing"] if recovery == "disable" else ["codex"]
-            result = runner.invoke(app, args)
+            result = runner.invoke(app, ["codex"])
 
         assert result.exit_code == (1 if recovery == "decline" else 0), result.output
         assert routed == (["0.171.0"] if recovery in {"upgrade", "managed-upgrade"} else [])
         managed_fallback = recovery.startswith("managed") and recovery != "managed-upgrade"
-        assert bool(plain) == (managed_fallback or recovery == "disable")
+        assert bool(plain) == managed_fallback
         assert updates == (
-            [] if recovery in {"decline", "disable", "managed-default"} else [["codex", "update"]]
+            [] if recovery in {"decline", "managed-default"} else [["codex", "update"]]
         )
-        assert prompt.call_count == (0 if recovery in {"disable", "managed-auto-failed"} else 1)
+        assert prompt.call_count == (0 if recovery == "managed-auto-failed" else 1)
         if managed_fallback or recovery == "decline":
             output = " ".join(_strip_ansi(result.output).split())
             assert f"found {installed_version}" in output
-            assert "--disable-smart-routing" in output
             assert ("Running without smart routing." in output) is managed_fallback
         if managed_fallback:
             assert {key: plain[0][1][key] for key in ROUTING_OFF} == dict.fromkeys(ROUTING_OFF)
@@ -1417,19 +1389,20 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("tool", "launch_args", "launch_env", "managed_routing", "warned", "routed"),
         [
-            ("codex", ["--enable-smart-routing"], {}, False, False, True),
+            ("codex", [], {}, False, False, False),
+            ("codex", ["app"], {}, False, False, False),
             ("codex", [], {}, True, False, True),
             (
                 "codex",
-                ["--enable-smart-routing"],
+                [],
                 {"SMART_ROUTER_CONFIG_VERSION": smart_routing_config.SUBAGENT_ORCH_V0_CLAUDE_ONLY},
-                False,
                 True,
+                False,
                 False,
             ),
             (
                 "codex",
-                ["--enable-smart-routing"],
+                [],
                 {"SMART_ROUTER_CONFIG_VERSION": smart_routing_config.SUBAGENT_ORCH_V0},
                 False,
                 False,
@@ -1443,24 +1416,17 @@ class TestSubcommandRouting:
                 False,
                 True,
             ),
-            ("codex", [], {}, False, False, False),
-            ("codex", ["--disable-smart-routing"], {}, False, False, False),
-            ("codex", ["--disable-smart-routing"], {}, True, False, False),
-            ("codex", ["--enable-smart-routing", "app"], {}, False, False, False),
-            ("claude", ["--enable-smart-routing"], {}, False, False, True),
+            ("claude", [], {}, False, False, False),
             ("claude", [], {}, True, False, True),
         ],
         ids=[
-            "codex-enable-flag-default",
-            "codex-managed-default",
-            "codex-enable-flag-claude-only-version",
-            "codex-enable-flag-routing-version",
-            "codex-managed-routing-version",
             "codex-no-routing",
-            "codex-disable-flag",
-            "codex-disable-flag-over-managed",
             "codex-native-subcommand",
-            "claude-enable-flag",
+            "codex-managed-default",
+            "codex-managed-claude-only-version",
+            "codex-routing-version",
+            "codex-managed-routing-version",
+            "claude-no-routing",
             "claude-managed-default",
         ],
     )
@@ -1491,8 +1457,6 @@ class TestSubcommandRouting:
         unsupported = (
             "Smart routing is enabled for Codex in this workspace, but it is currently only "
             "supported for Claude Code. Running without smart routing."
-            if managed_routing and not launch_args
-            else "Smart routing on Codex is currently not supported. Running without smart routing."
         )
         assert [w for w in warnings if "Smart routing" in w] == ([unsupported] if warned else [])
         # An unrouted launch never reaches the routed path that installs skills and hooks.
@@ -1529,26 +1493,23 @@ class TestSubcommandRouting:
         [("claude", "claude-opus-5-5"), ("codex", "gpt-6.2-astra")],
     )
     @pytest.mark.parametrize(
-        ("version", "launch_args", "routed"),
+        ("version", "routed"),
         [
-            (smart_routing_config.SUBAGENT_ORCH_V0, [], True),
-            (None, [], True),
-            (smart_routing_config.SUBAGENT_ORCH_V0, ["--disable-smart-routing"], False),
-            (None, ["--enable-smart-routing"], True),
-            (smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0, [], False),
+            (smart_routing_config.SUBAGENT_ORCH_V0, True),
+            (None, True),
+            (smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0, False),
         ],
-        ids=["subagent-version", "managed", "disable-flag", "enable-flag", "first-prompt-version"],
+        ids=["subagent-version", "managed", "first-prompt-version"],
     )
     def test_forwarded_model_keeps_subagent_routing(
-        self, monkeypatch, tool, model, version, launch_args, routed
+        self, monkeypatch, tool, model, version, routed
     ):
         monkeypatch.setattr(
             cli_mod.codex_agent, "agent_version", lambda *_args, **_kwargs: "0.171.0"
         )
         managed = None
         if version is None:
-            if not launch_args:
-                managed = {"enabled_agents": {tool: {"smart_routing_enabled": True}}}
+            managed = {"enabled_agents": {tool: {"smart_routing_enabled": True}}}
         else:
             monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
         observed = []
@@ -1556,7 +1517,7 @@ class TestSubcommandRouting:
             calls["launch"].side_effect = lambda *_args, options, **_kwargs: observed.append(
                 options.launch_smart_routing
             )
-            result = runner.invoke(app, [tool, *launch_args, "--", "--model", model])
+            result = runner.invoke(app, [tool, "--", "--model", model])
 
         assert result.exit_code == 0, result.output
         assert observed == [routed]
@@ -1824,12 +1785,6 @@ class TestSubcommandRouting:
                 ["--model", "system.ai.claude-sonnet-5-5"],
                 False,
                 True,
-            ),
-            (
-                smart_routing_config.SUBAGENT_AUTO_V0_CLAUDE_ONLY,
-                ["--disable-smart-routing"],
-                False,
-                False,
             ),
             (
                 smart_routing_config.SUBAGENT_AUTO_V0_CLAUDE_ONLY,
@@ -2151,17 +2106,11 @@ class TestSubcommandRouting:
         assert "--model-location must be `<catalog>.<schema>`." in _strip_ansi(result.output)
 
     @pytest.mark.parametrize("tool", ["codex", "claude"])
-    def test_disable_smart_routing_is_consumed_by_ug(self, tool):
-        routing_during_launch = []
+    def test_removed_smart_routing_flag_is_forwarded_to_the_agent(self, tool):
         with (
             patch("ucode.cli.codex_agent.disable_smart_routing") as mock_disable,
             patch("ucode.cli.claude_agent.disable_smart_routing") as mock_disable_claude,
-            patch(
-                "ucode.cli._launch_tool",
-                side_effect=lambda *_args, **_kwargs: routing_during_launch.append(
-                    cli_mod.smart_routing_v2.smart_routing_enabled(None, default=False, agent=tool)
-                ),
-            ) as mock_launch,
+            patch("ucode.cli._launch_tool") as mock_launch,
         ):
             result = runner.invoke(app, [tool, "--disable-smart-routing"])
 
@@ -2169,8 +2118,7 @@ class TestSubcommandRouting:
         mock_disable.assert_not_called()
         mock_disable_claude.assert_not_called()
         mock_launch.assert_called_once()
-        assert mock_launch.call_args.args[1].args == []
-        assert routing_during_launch == [False]
+        assert "--disable-smart-routing" in mock_launch.call_args.args[1].args
 
     def test_legacy_opt_in_migrates_both_agents(self):
         from ucode.cli import _migrate_legacy_smart_routing
@@ -2589,50 +2537,57 @@ class TestManagedConfigLaunchSourceGuard:
 
 
 @pytest.mark.parametrize(
-    ("args", "services", "old_codex", "expected"),
+    ("args", "services", "old_codex", "routed", "expected"),
     [
         (
             [],
             ["main.team.chatgpt", "main.team.foundry"],
             False,
+            False,
             {"relay", "login_checked"},
         ),
-        ([], ["main.team.foundry"], False, set()),
-        (["--enable-smart-routing"], ["main.team.chatgpt"], False, {"routing"}),
-        (
-            ["--enable-smart-routing", "--model", "main.team.chatgpt"],
-            ["main.team.chatgpt"],
-            False,
-            {"relay", "warning"},
-        ),
-        (
-            ["--enable-smart-routing", "--model", "main.team.foundry"],
-            ["main.team.chatgpt"],
-            False,
-            {"routing"},
-        ),
-        (
-            ["--enable-smart-routing", "--", "exec", "-m", "main.team.chatgpt", "hi"],
-            ["main.team.chatgpt"],
-            False,
-            {"relay"},
-        ),
-        (
-            [],
-            ["main.team.chatgpt"],
-            True,
-            {"relay", "login_checked", "warning"},
-        ),
+        ([], ["main.team.foundry"], False, False, set()),
+        ([], ["main.team.chatgpt"], False, True, {"routing"}),
         (
             ["--model", "main.team.chatgpt"],
             ["main.team.chatgpt"],
+            False,
             True,
             {"relay", "warning"},
         ),
         (
             ["--model", "main.team.foundry"],
             ["main.team.chatgpt"],
+            False,
             True,
+            {"routing"},
+        ),
+        (
+            ["--", "exec", "-m", "main.team.chatgpt", "hi"],
+            ["main.team.chatgpt"],
+            False,
+            True,
+            {"relay"},
+        ),
+        (
+            [],
+            ["main.team.chatgpt"],
+            True,
+            False,
+            {"relay", "login_checked", "warning"},
+        ),
+        (
+            ["--model", "main.team.chatgpt"],
+            ["main.team.chatgpt"],
+            True,
+            False,
+            {"relay", "warning"},
+        ),
+        (
+            ["--model", "main.team.foundry"],
+            ["main.team.chatgpt"],
+            True,
+            False,
             {"relay", "login_checked", "warning"},
         ),
     ],
@@ -2648,7 +2603,9 @@ class TestManagedConfigLaunchSourceGuard:
         "declined-upgrade-keeps-seat-for-picker",
     ],
 )
-def test_codex_managed_model_service_launch(monkeypatch, args, services, old_codex, expected):
+def test_codex_managed_model_service_launch(
+    monkeypatch, args, services, old_codex, routed, expected
+):
     managed = {
         "enabled_agents": {
             "codex": {
@@ -2658,6 +2615,9 @@ def test_codex_managed_model_service_launch(monkeypatch, args, services, old_cod
         }
     }
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+    if routed:
+        # The selector plays the explicit routing request the launch flag used to.
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
     monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
 
     def get_service(name, *_args, **_kwargs):
@@ -2736,7 +2696,7 @@ def test_codex_explicit_model_with_configured_provider(provider_source, relay_se
             return_value=cli_mod.codex_agent.LaunchAuth(True, False, None),
         ),
     ):
-        result = runner.invoke(app, ["codex", *args, "--disable-smart-routing", "--model", service])
+        result = runner.invoke(app, ["codex", *args, "--model", service])
 
     assert result.exit_code == 0, result.output
     expected = None if relay_services else provider
@@ -5897,7 +5857,7 @@ class TestAutoConfigureOnFirstRun:
             patch.object(cli_mod.codex_agent, "_run_codex") as run_codex,
         ):
             calls["launch"].side_effect = agents.launch
-            result = runner.invoke(app, ["codex", "--disable-smart-routing", *args])
+            result = runner.invoke(app, ["codex", *args])
 
         assert result.exit_code == 0, result.output
         run_codex.assert_called_once()
@@ -6002,7 +5962,7 @@ class TestAutoConfigureOnFirstRun:
                     proxy.reset_mock()
                     run_codex.reset_mock()
                     launch_args = args if signed_in else []
-                    result = runner.invoke(app, ["codex", "--disable-smart-routing", *launch_args])
+                    result = runner.invoke(app, ["codex", *launch_args])
                     assert result.exit_code == 0, result.output
                     run_codex.assert_called_once()
                     assert proxy.called is signed_in
@@ -6054,7 +6014,7 @@ class TestAutoConfigureOnFirstRun:
     def test_first_codex_launch_requires_an_available_gateway_model(self, codex_first_run):
         policy, calls = codex_first_run
         calls["state"]["codex_models"] = []
-        result = runner.invoke(app, ["codex", "--disable-smart-routing"])
+        result = runner.invoke(app, ["codex"])
 
         assert result.exit_code == 1
         assert "Codex is not available on this workspace" in result.output
@@ -6071,9 +6031,7 @@ class TestAutoConfigureOnFirstRun:
         with patch.object(
             db_mod, "codex_model_service_relay_lookup", return_value=db_mod.RelayLookup.RELAYED
         ):
-            result = runner.invoke(
-                app, ["codex", "--disable-smart-routing", "--model", "main.team.seat"]
-            )
+            result = runner.invoke(app, ["codex", "--model", "main.team.seat"])
 
         assert result.exit_code == 1
         assert "needs your ChatGPT subscription" in result.output

@@ -177,10 +177,10 @@ A valid nonempty selector overrides every conflicting legacy value in that regis
 Do not use `setdefault` or preserve inherited values for version-owned parameters.
 Resolve and materialize valid selectors at the CLI boundary before argument parsing or callbacks.
 Unknown selectors are a no-op: do not apply a preset, mutate the inherited environment, or raise
-an error. Existing legacy flags and explicit launch/session controls retain their behavior.
+an error. Existing legacy environment flags and session controls retain their behavior.
 Restore the inherited environment on every exit.
-`--disable-smart-routing` and session on/off controls still apply after version expansion.
-`--enable-smart-routing` and managed smart routing turn routing on only through
+Session on/off controls still apply after version expansion.
+Managed smart routing and the session on-toggle turn routing on only through
 `apply_enabled_version` in `config.py`: keep a known version, otherwise select
 `DEFAULT_ENABLED_VERSION` (an unknown selector is replaced for that launch). Neither may rewrite
 already-resolved version flags.

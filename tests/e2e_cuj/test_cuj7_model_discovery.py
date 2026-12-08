@@ -15,7 +15,10 @@ from tests.integration.utils.model_discovery import (
     assert_codex_default_models,
 )
 from tests.integration.utils.terminal import TerminalProcess
-from ucode.smart_routing.config import SUBAGENT_AUTO_V0_CLAUDE_ONLY
+from ucode.smart_routing.config import (
+    DEFAULT_ENABLED_VERSION,
+    SUBAGENT_AUTO_V0_CLAUDE_ONLY,
+)
 
 from .base import BaseCujTest, bearer
 from .helpers.constants import (
@@ -229,9 +232,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         request_recorder.prepare_launch()
         checkpoint = request_recorder.checkpoint()
         evidence = SessionEvidence(session.home, CLAUDE)
-        with Terminal(
-            session, "case-07-restart-without-auto", [CLAUDE, "--disable-smart-routing"]
-        ) as tui:
+        with Terminal(session, "case-07-restart-without-auto", [CLAUDE]) as tui:
             tui.boot()
             task = claude_file_task(session)
             tui.submit(task.prompt)
@@ -288,9 +289,9 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             " Use a fresh general-purpose Agent subagent; do not fork or resume."
         )
         checkpoint = request_recorder.checkpoint()
-        with Terminal(
-            session, "cuj7-claude-saved-provider-routing", [CLAUDE, "--enable-smart-routing"]
-        ) as tui:
+        # The version selector plays the explicit routing request the launch flag used to.
+        session.env["SMART_ROUTER_CONFIG_VERSION"] = DEFAULT_ENABLED_VERSION
+        with Terminal(session, "cuj7-claude-saved-provider-routing", [CLAUDE]) as tui:
             tui.boot(timeout=150)
             tui.submit(task.prompt)
             tui.wait_until(
@@ -326,9 +327,8 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         checkpoint = request_recorder.checkpoint()
         # TODO: remove once the latest recipe supports codex
         session.env["SMART_ROUTER_NAME"] = "m2-r315-quality-20260929"
-        with Terminal(
-            session, "cuj7-codex-saved-provider-routing", [CODEX, "--enable-smart-routing"]
-        ) as tui:
+        session.env["SMART_ROUTER_CONFIG_VERSION"] = DEFAULT_ENABLED_VERSION
+        with Terminal(session, "cuj7-codex-saved-provider-routing", [CODEX]) as tui:
             tui.boot(timeout=150)
             tui.submit(task.prompt)
             tui.wait_until(

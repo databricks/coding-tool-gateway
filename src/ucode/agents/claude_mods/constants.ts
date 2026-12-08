@@ -4,8 +4,9 @@ export const DISABLED_RECIPE = 'DISABLED';
 export const DEFAULT_RECIPE = 'stable';
 export const CLI_MODULE = 'ucode.cli';
 export const CLI_AGENT = 'claude';
-export const ENABLE_ROUTING_FLAG = '--enable-smart-routing';
-export const DISABLE_ROUTING_FLAG = '--disable-smart-routing';
+export const SMART_ROUTER_COMMAND = 'smart-router';
+export const SMART_ROUTER_ON = 'on';
+export const SMART_ROUTER_OFF = 'off';
 // Omnigent matches the "Smart Router is on" and "Smart Router is off" replies exactly; update Omnigent if either changes.
 export const SMART_ROUTER_ON_REPLY = 'Smart Router is on';
 export const SMART_ROUTER_OFF_REPLY = 'Smart Router is off';

@@ -231,7 +231,8 @@ do not establish new live coverage.
 
 CUJ7's `test_ug_claude_saved_provider_smart_routing` and
 `test_ug_codex_saved_provider_smart_routing` configure a saved provider in the unmanaged
-workspace and launch the native TUI with `--enable-smart-routing`. They require a completed
+workspace and launch the native TUI with routing on through the default version selector.
+They require a completed
 child file task and parent reply, provider headers on routing and inference, an offered
 selection with a paired HTTP 200, and native routing evidence. The shared Anthropic and OpenAI
 fixtures have small catalogs; allow-all startup and catalogs over 128 entries remain local staging
@@ -1770,8 +1771,8 @@ Their assertions are unchanged.
 Explicit-model selection, command forwarding, app-server initialization, and catalog fallback
 retain their original legacy flags and on/off coverage; preset-specific behavior there is not
 covered.
-`test_ug_codex_v2_routing.py` also launches the real Codex TUI with
-`--enable-smart-routing -- --model VALUE`. The live journey correlates every
+`test_ug_codex_v2_routing.py` also launches the real Codex TUI with a forwarded
+`-- --model VALUE` under the default routing version. The live journey correlates every
 `routes:select` request with its HTTP 200 response and routing decision; the request for
 the delegated assignment carries the complete text and selected model before the routed
 child task completes.
