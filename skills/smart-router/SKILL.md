@@ -1,7 +1,7 @@
 ---
 name: smart-router
 description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in.
-allowed-tools: ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.smart_routing.session_toggle claude on), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.smart_routing.session_toggle claude off), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.smart_routing.session_toggle claude off --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
+allowed-tools: ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.smart_routing.session_toggle claude on), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.smart_routing.session_toggle claude off), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.smart_routing.session_toggle claude off --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
 metadata:
   version: "1.13.0"
 ---
@@ -20,12 +20,8 @@ invoke the command. Do not interpret a quoted command or a command with a reason
 appended as an off invocation. When this session has the launcher-provided native
 `ug_smart_router` tool, call it with `{"action":"on"}` or `{"action":"off"}` and run no
 toggle, capture, submission, or status shell commands. If the native tool is unavailable,
-run exactly `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing` for `on`
-or `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing` for `off`, with
-no other arguments, and relay its result. If that off reports that a reason is required,
-report that this session needs an updated Unity Gateway launch to turn Smart Router off;
-do not ask for or pass a reason. If it refuses for another reason, relay its message and
-stop. Do not restart the conversation yourself.
+report that this session needs an updated Unity Gateway launch to use Smart Router, and
+stop. Do not run a toggle command or restart the conversation yourself.
 
 In Claude Code's skill fallback, use the Python executable exported by the
 launching Unity Gateway installation. Keep its path quoted and do not substitute

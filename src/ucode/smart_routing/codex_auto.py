@@ -14,13 +14,14 @@ from uuid import uuid4
 from websockets.exceptions import ConnectionClosed
 
 from ucode.config_io import atomic_write_json
-from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode.constants import AGENT_CODEX
 from ucode.smart_routing.codex_feedback import (
     CodexFeedbackInput,
     CodexSmartRouter,
     ThreadOwnership,
     collect_feedback,
 )
+from ucode.smart_routing.config import routing_toggle_values
 from ucode.smart_routing.session_env import (
     AUTO_MODEL,
     auto_state_path,
@@ -100,7 +101,7 @@ class CodexAutoPicker:
         async with self.router.lock:
             await asyncio.to_thread(
                 set_session_environment,
-                dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
+                routing_toggle_values(False, agent=AGENT_CODEX),
                 env=self.router.environment,
             )
 
