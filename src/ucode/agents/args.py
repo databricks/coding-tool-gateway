@@ -16,6 +16,7 @@ class LaunchOptions:
     launch_smart_routing: bool = False
     user_pinned_model: str | None = None
     launch_model: str | None = None
+    already_configured: bool = False
     claude_gateway_catalog: AnthropicModelCatalog | None = field(
         default=None, repr=False, compare=False
     )

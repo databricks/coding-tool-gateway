@@ -53,7 +53,7 @@ from ucode.ui import (
     status_subprocess_stdout,
 )
 
-from . import antigravity, claude, codex, copilot, gemini, kilo, opencode, pi
+from . import antigravity, claude, codex, copilot, gemini, kilo, omp, opencode, pi
 from .args import LaunchOptions as LaunchOptions
 from .args import explicit_model_arg_value as explicit_model_arg_value
 
@@ -65,6 +65,7 @@ _MODULES = {
     "kilo": kilo,
     "copilot": copilot,
     "pi": pi,
+    "omp": omp,
     "antigravity": antigravity,
 }
 
@@ -86,6 +87,9 @@ TOOL_ALIASES = {
     "kilocode": "kilo",
     "copilot": "copilot",
     "pi": "pi",
+    "omp": "omp",
+    "oh-my-pi": "omp",
+    "ohmypi": "omp",
     "antigravity": "antigravity",
     "agy": "antigravity",
     "antigravity-cli": "antigravity",
@@ -99,6 +103,7 @@ MODEL_LOCATION_TOOLS = (AGENT_CLAUDE, AGENT_CODEX, AGENT_COPILOT)
 _NATIVE_UPGRADE_COMMANDS = {
     "claude": ["claude", "upgrade"],
     "codex": ["codex", "update"],
+    "omp": ["omp", "update"],
     "antigravity": ["agy", "update"],
 }
 # Agents that speak Google's Gemini API, so a Gemini Enterprise provider service backs them and
@@ -108,7 +113,7 @@ GEMINI_API_TOOLS = ("gemini", "antigravity")
 # required-upgrade confirmation; declining it would only fail the launch.
 AUTO_UPGRADE_AGENT_ENV = "UG_AUTO_UPGRADE_AGENT"
 
-# ucode tool -> `databricks aitools` agent id. gemini/pi aren't supported.
+# ucode tool -> `databricks aitools` agent id. gemini/pi/omp aren't supported.
 AITOOLS_AGENT_TOKENS = {
     "claude": "claude-code",
     "codex": "codex",
@@ -122,7 +127,7 @@ def install_databricks_ai_tools_for_agents(
 ) -> None:
     """Install Databricks AI Tools for supported agents.
 
-    Gemini and Pi have no ``aitools`` support and are dropped.
+    Gemini, Pi, and Oh My Pi have no ``aitools`` support and are dropped.
 
     This runs only during ``ug configure``. ``force_refresh`` reads the managed config fresh; a
     caller that already refreshed this launch (the main configure path) leaves it False so the gate
@@ -151,7 +156,7 @@ def normalize_tool(tool: str) -> str:
     if not normalized:
         raise RuntimeError(
             f"Unsupported tool '{tool}'. Use one of: codex, claude, gemini, opencode, kilo, copilot, "
-            "pi, antigravity."
+            "pi, omp, antigravity."
         )
     return normalized
 
@@ -406,6 +411,8 @@ def tool_binary_installed(tool: str) -> bool:
 def update_tool_binary(tool: str) -> bool:
     """Install the latest agent CLI, returning True on success. Public entry
     point over the internal updater so ``ucode doctor`` can apply the fix."""
+    if not tool_binary_installed(tool):
+        return install_tool_binary(tool, strict=False)
     return _update_installed_tool_binary(tool)
 
 
@@ -632,6 +639,7 @@ def configure_tool(
     parent_schema: str | None = None,
     picker_catalog: AnthropicModelCatalog | None = None,
     derive_managed_model_inputs: bool = False,
+    preserve_default_model: bool = False,
 ) -> dict:
     metrics.annotate(config_scope=config_scope())
     result: dict | tuple[dict, str]
@@ -674,11 +682,16 @@ def configure_tool(
             result = antigravity.write_tool_config(state, model, provider=provider)
         elif tool == "pi":
             result = pi.write_tool_config(state, model)
+        elif tool == "omp":
+            if preserve_default_model:
+                result = omp.write_tool_config(state, model, preserve_existing_default=True)
+            else:
+                result = omp.write_tool_config(state, model)
         elif tool == "kilo":
             result = kilo.write_tool_config(state, model)
         else:
             result = opencode.write_tool_config(state, model)
-    # gemini/opencode/kilo/pi return (state, token); codex/claude/copilot/antigravity return state
+    # gemini/opencode/kilo/pi/omp return (state, token); codex/claude/copilot/antigravity return state
     if isinstance(result, tuple):
         return result[0]
     return result
@@ -733,6 +746,13 @@ def check_gateway_endpoint(state: dict, tool: str) -> bool:
             or bool(state.get("codex_models"))
             or bool(state.get("gemini_models"))
         )
+    if tool == "omp":
+        return (
+            bool(state.get("claude_models"))
+            or bool(state.get("codex_models"))
+            or bool(state.get("gemini_models"))
+            or bool(state.get("oss_models"))
+        )
     return False
 
 
@@ -744,6 +764,7 @@ _TOOL_DISCOVERY_SOURCES: dict[str, tuple[str, ...]] = {
     "gemini": ("gemini",),
     "copilot": ("copilot",),
     "pi": ("claude", "codex", "gemini"),
+    "omp": ("claude", "codex", "gemini", "oss"),
     "antigravity": ("gemini",),
 }
 
