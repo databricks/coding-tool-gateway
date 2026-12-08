@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager, nullcontext, redirect_stdout
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from importlib import metadata
 from pathlib import Path
@@ -34,12 +34,12 @@ from ucode.agents import (
     TOOL_ALIASES,
     TOOL_SPECS,
     LaunchOptions,
+    _availability_failure_detail,
     check_gateway_endpoint,
     configure_selected_tools,
     configure_single_tool,
     configure_tool,
     ensure_bootstrap_dependencies,
-    ensure_minimum_version,
     ensure_provider_state,
     explicit_model_arg_value,
     install_databricks_ai_tools_for_agents,
@@ -81,6 +81,7 @@ from ucode.custom_oauth import (
     CUSTOM_OAUTH_CLI_ENV_VAR,
     custom_oauth_cli_enabled,
     ensure_custom_oauth_cli_token,
+    state_cli_profile,
 )
 from ucode.databricks import (
     SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION,
@@ -139,7 +140,9 @@ from ucode.managed_config import (
     mdm_os_requested,
     normalize_managed_config,
     refresh_managed_config,
+    request_managed_config_target,
     request_mdm_os,
+    requested_managed_config_target,
     revert_machine_policy,
     save_requested_mdm_os,
 )
@@ -1295,7 +1298,7 @@ def _expand_managed_model_sources(
         managed,
         tool,
         state["workspace"],
-        lambda: get_databricks_token(state["workspace"], _get_catalog_profile(state)),
+        lambda: get_databricks_token(state["workspace"], state_cli_profile(state)),
         fallbacks=fallbacks,
     )
 
@@ -1457,8 +1460,11 @@ def _provider_summary(tool: str, state: dict) -> str:
     """Short label for the Configuration Complete box: 'Databricks' when no
     Model Provider Service is configured, otherwise the external provider type
     backing this tool (claude routes to Anthropic, codex to OpenAI)."""
-    if not get_provider_service(state, tool):
-        location = get_model_location(state, tool)
+    return _source_summary(tool, get_provider_service(state, tool), get_model_location(state, tool))
+
+
+def _source_summary(tool: str, provider: str | None, location: str | None) -> str:
+    if not provider:
         return f"Databricks, {location}" if location else "Databricks"
     return {"claude": "Anthropic", "codex": "OpenAI"}.get(tool, "Model Provider Service")
 
@@ -1486,7 +1492,7 @@ def _maybe_select_provider_service(tool: str, state: dict) -> dict:
     # Probe first so we only offer the picker when it's actually usable. The
     # interactive path always reaches here, so explain any fallback rather than
     # silently dropping back to Databricks.
-    token = get_databricks_token(state["workspace"], state.get("profile"))
+    token = get_databricks_token(state["workspace"], state_cli_profile(state))
     with spinner("Checking for model provider services..."):
         choices, reason = tool_provider_service_choices(tool, state["workspace"], token)
     offers_location = tool in MODEL_LOCATION_TOOLS
@@ -2542,7 +2548,7 @@ def agents_add(
         workspace = state.get("workspace")
         if not workspace:
             raise RuntimeError("No workspace configured. Run `ug configure` first.")
-        managed, _ = _fetch_managed_config(state)
+        managed, _ = _fetch_managed_config(state, allow_reauth=True)
         management = _agent_management(managed, state, tool)
         if management is AgentManagement.ADMIN:
             print_note(
@@ -2578,7 +2584,7 @@ def agents_remove(
         state = load_state()
         if not state.get("workspace"):
             raise RuntimeError("No workspace configured. Run `ug configure` first.")
-        managed, _ = _fetch_managed_config(state)
+        managed, _ = _fetch_managed_config(state, allow_reauth=True)
         management = _agent_management(managed, state, tool)
         if management is AgentManagement.ADMIN:
             raise RuntimeError(
@@ -2609,7 +2615,7 @@ def agents_list_cmd() -> None:
         state = load_state()
         if not state.get("workspace"):
             raise RuntimeError("No workspace configured. Run `ug configure` first.")
-        managed, _ = _fetch_managed_config(state)
+        managed, _ = _fetch_managed_config(state, allow_reauth=True)
 
         print_section("Agents")
         print_kv("Workspace", state["workspace"])
@@ -3609,12 +3615,18 @@ def otel_proxy_cmd(
     port: Annotated[int, typer.Option("--port", min=1, max=65535)],
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
     relay_port: Annotated[int | None, typer.Option("--relay-port", min=1, max=65535)] = None,
+    model_service_relay_port: Annotated[
+        int | None, typer.Option("--model-service-relay-port", min=1, max=65535)
+    ] = None,
 ) -> None:
-    """Run the same OTLP proxy (and, with --relay-port, ChatGPT relay) as Codex CLI, for desktop."""
-    from ucode import gateway_proxy
+    """Run the Codex Desktop trace exporter and optional ChatGPT relay."""
+    from ucode import databricks, gateway_proxy
 
     try:
-        state = load_full_state().get("workspaces", {}).get(workspace_key(host, workspace_id))
+        if relay_port and model_service_relay_port:
+            raise RuntimeError("Select one Codex Desktop relay mode.")
+        key = workspace_key(host, workspace_id)
+        state = load_full_state().get("workspaces", {}).get(key)
         if workspace_id:
             pin(host, workspace_id)
         if not state:
@@ -3622,10 +3634,24 @@ def otel_proxy_cmd(
         apply_pat_environment(state)
         token_provider = codex_agent._otel_token_provider(state, host)
         server, _cache, _client = gateway_proxy.start_otel_proxy(host, token_provider, port=port)
-        if relay_port:
-            # The Codex app is pinned to this port, so fail (and restart) rather than move.
+        selected_relay_port = relay_port or model_service_relay_port
+        if selected_relay_port:
             relay, _cache, _client = gateway_proxy.start_relay_proxy(
-                host, token_provider, relay_port, agent=AGENT_CODEX, fallback_on_bind_error=False
+                host,
+                token_provider,
+                selected_relay_port,
+                agent=AGENT_CODEX,
+                fallback_on_bind_error=False,
+                routes_to_subscription_relay=(
+                    None
+                    if relay_port
+                    else lambda model, token: (
+                        databricks.codex_model_service_relay_lookup(
+                            host, token, model, use_cache=True
+                        )
+                        is databricks.RelayLookup.RELAYED
+                    )
+                ),
             )
             threading.Thread(target=relay.serve_forever, daemon=True).start()
         # systemd stops this with SIGTERM, which exits without cleanup, and nothing needs it.
@@ -3904,7 +3930,13 @@ def smart_router_logs_cmd(
                         if r.get("type") == session_log.DECISION_TYPE
                     ],
                     "route_validations": [
-                        {key: value for key, value in r.items() if key != "validation_diagnostics"}
+                        session_log.with_display_names(
+                            {
+                                key: value
+                                for key, value in r.items()
+                                if key != "validation_diagnostics"
+                            }
+                        )
                         for r in records
                         if r.get("type") == session_log.ROUTE_VALIDATION_TYPE
                     ],
@@ -3916,7 +3948,9 @@ def smart_router_logs_cmd(
     record = next((r for r in records if r.get("decision_id") == decision), None)
     if record is None:
         raise fail("decision not found")
-    sys.stdout.write(json.dumps({"v": 1, "decision": record}) + "\n")
+    sys.stdout.write(
+        json.dumps({"v": 1, "decision": session_log.with_display_names(record)}) + "\n"
+    )
 
 
 @app.command("claude-router-hook", hidden=True)
@@ -4001,6 +4035,13 @@ def claude_router_hook_cmd(
         return
     if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return
+    # A refusal needs no router token, so it holds even when the token cannot be fetched.
+    refusal = smart_routing_v2.installed_skill_refusal(
+        payload, hook_output=event == "route-subagent"
+    )
+    if refusal is not None:
+        sys.stdout.write(json.dumps(refusal))
+        return
     token = _router_hook_token(host, profile, use_pat)
     if not token:
         return
@@ -4028,14 +4069,7 @@ def claude_router_hook_cmd(
         sys.stdout.write(json.dumps(output))
 
 
-def _auto_configure_tool(
-    tool: str, custom_oauth: CustomOAuthConfig | None = None, provider: str | None = None
-) -> None:
-    """Configure a tool for launch without sending a separate validation prompt.
-
-    The real agent session follows immediately; explicit configure retains the
-    test-prompt validation.
-    """
+def _first_run_workspace(tool: str, custom_oauth: CustomOAuthConfig | None) -> dict:
     existing = load_state()
     workspace = existing.get("workspace")
     profile = existing.get("profile")
@@ -4046,7 +4080,18 @@ def _auto_configure_tool(
     if not workspace:
         workspace, profile = _prompt_for_configuration(tool)
     configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
-    state = configure_shared_state(workspace, profile=profile, tools=[tool], **configure_kwargs)
+    return configure_shared_state(workspace, profile=profile, tools=[tool], **configure_kwargs)
+
+
+def _auto_configure_tool(
+    tool: str, custom_oauth: CustomOAuthConfig | None = None, provider: str | None = None
+) -> None:
+    """Configure a tool for launch without sending a separate validation prompt.
+
+    The real agent session follows immediately; explicit configure retains the
+    test-prompt validation.
+    """
+    state = _first_run_workspace(tool, custom_oauth)
     # A managed config rejects --provider later in the launch; resolving it here would replace that
     # error with a lookup failure.
     if provider is not None:
@@ -4055,13 +4100,16 @@ def _auto_configure_tool(
             provider = None
 
     state = configure_single_tool(tool, state, provider=provider)
+    _print_first_run_summary(tool, state, _provider_summary(tool, state))
 
+
+def _print_first_run_summary(tool: str, state: dict, source: str) -> None:
     spec = TOOL_SPECS[tool]
     console.print(
         Panel(
             f"[bold]Workspace:[/bold] [cyan]{state['workspace']}[/cyan]\n"
             f"[bold]{spec['display']}:[/bold] [green]configured[/green] "
-            f"[dim](Provider: {_provider_summary(tool, state)})[/dim]",
+            f"[dim](Provider: {source})[/dim]",
             title="Configuration Complete",
             style="green",
             expand=False,
@@ -4424,14 +4472,16 @@ def _reject_managed_launch_source_options(
         )
 
 
-def _fetch_managed_config(state: dict) -> ManagedConfigResult:
+def _fetch_managed_config(state: dict, *, allow_reauth: bool = False) -> ManagedConfigResult:
     """The workspace's managed config for this launch, plus whether the feature is disabled.
 
     ``ManagedConfigResult(None, True)`` when the workspace has the feature disabled server-side;
     ``ManagedConfigResult(None, False)`` when the feature is on but no config is published.
+    Commands that decide what the workspace governs (``ug agents``) pass ``allow_reauth=True`` so
+    an expired session recovers instead of looking like a workspace without a policy.
     """
     with spinner("Loading..."):
-        return refresh_managed_config(state)
+        return refresh_managed_config(state, allow_reauth=allow_reauth)
 
 
 def _note_recommended_agent(recommendation: dict | None, tool: str) -> None:
@@ -4469,7 +4519,7 @@ def _fetch_budget_recommendation(state: dict, managed: dict | None) -> dict | No
         try:
             recommendation, reason = get_model_recommendation(
                 state["workspace"],
-                get_databricks_token(state["workspace"], state.get("profile")),
+                get_databricks_token(state["workspace"], state_cli_profile(state)),
             )
         except (RuntimeError, OSError) as exc:
             # A token that lapsed since the config refresh — or a Databricks CLI that isn't
@@ -4698,21 +4748,6 @@ def _skip_model_discovery(
     )
 
 
-def _get_catalog_profile(state: dict) -> str | None:
-    """The Databricks CLI profile used to fetch the Claude model catalog.
-
-    Custom OAuth CLI setup (e.g. Isaac) authenticates a separate CLI profile and saves it in
-    ``state["custom_oauth"]["profile"]``. Use that profile when it exists; otherwise use the
-    workspace profile.
-    """
-    custom_oauth_config = state.get("custom_oauth")
-    if isinstance(custom_oauth_config, dict):
-        custom_profile = custom_oauth_config.get("profile")
-        if custom_profile:
-            return custom_profile
-    return state.get("profile")
-
-
 @dataclass
 class _SpeculativePickerCatalog:
     """The picker catalog fetch started before `configure_shared_state`, with the launch
@@ -4893,14 +4928,15 @@ def _launch_tool(
             tool,
             skip_cli_version_check=skip_preflight,
         )
-        if needs_auto_configure:
-            # Configure through this launch's --provider: a default-gateway setup would write the
-            # managed auth keys that a relayed provider's launch then refuses to start over.
-            if custom_oauth is None:
-                _auto_configure_tool(tool, provider=provider)
-            else:
-                _auto_configure_tool(tool, custom_oauth=custom_oauth, provider=provider)
-        state = ensure_provider_state(tool)
+        first_codex_launch = needs_auto_configure and tool == AGENT_CODEX
+        configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
+        if first_codex_launch:
+            # Resolve the launch source and its authentication before writing Codex settings.
+            state = _first_run_workspace(tool, custom_oauth)
+        else:
+            if needs_auto_configure:
+                _auto_configure_tool(tool, provider=provider, **configure_kwargs)
+            state = ensure_provider_state(tool)
         # Remembered before the fallback below collapses the two cases: a managed config may not
         # silently override a provider the user typed on the command line (it errors instead).
         explicit_provider = provider
@@ -4963,6 +4999,8 @@ def _launch_tool(
             if tool in MODEL_LOCATION_TOOLS and not managed_provider
             else None
         )
+        selected_service = model or forwarded_model
+        overriding_relay_service = None
         if managed_provider:
             provider = managed_provider
             parent_schema = None
@@ -4971,6 +5009,11 @@ def _launch_tool(
             # rewriting it; the admin's location exists only for this launch.
             provider = None
             parent_schema = managed_parent_schema
+        elif tool == AGENT_CODEX and codex_agent.selected_service_overrides_saved_provider(
+            state, selected_service, provider, explicit_provider
+        ):
+            overriding_relay_service = selected_service
+            provider = None
         # Managed smart routing overrides individual routing env vars, but not the flag or a known
         # version. Its version is applied right before launch, after the launch options below.
         managed_smart_routing_applies = (
@@ -5002,7 +5045,6 @@ def _launch_tool(
         # tools like pi which read multiple model bundles never run on
         # stale state from before a tool added a new bundle). Under a provider
         # this heavy discovery is skipped (only a web-search model is fetched).
-        configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
         family_defaults = (
             claude_agent.get_family_defaults(
                 state,
@@ -5027,6 +5069,7 @@ def _launch_tool(
         # `configure_shared_state` runs. A launch shape whose routing wouldn't read the catalog
         # abandons the request on its daemon thread.
         picker_catalog_speculation: _SpeculativePickerCatalog | None = None
+        launch_catalog: AnthropicModelCatalog | None = None
         launch_only_auto_picker = (
             tool == AGENT_CLAUDE
             and smart_routing_config.auto_mode_enabled()
@@ -5070,7 +5113,7 @@ def _launch_tool(
             picker_catalog_scope = {}
         if unmanaged_picker_catalog or scoped_picker_catalog:
             picker_catalog_speculation = _SpeculativePickerCatalog.start(
-                state, _get_catalog_profile(state), **picker_catalog_scope
+                state, state_cli_profile(state), **picker_catalog_scope
             )
 
         state = configure_shared_state(
@@ -5139,7 +5182,7 @@ def _launch_tool(
         # lookup via resolve_gemini_provider_model (below), and uses no family model map.
         provider_models = None
         picker_catalog = None
-        catalog_profile = _get_catalog_profile(state)
+        catalog_profile = state_cli_profile(state)
         relayed = False
         coding_agent_config_defaults = (
             managed_claude_family_models(managed) or {}
@@ -5170,29 +5213,32 @@ def _launch_tool(
                 if authored:
                     provider_models = authored
                     coding_agent_config_defaults = authored
-        if tool == AGENT_CODEX and managed_smart_routing_applies:
-            if relayed:
-                routing_unavailable = (
-                    "Smart routing is unavailable with a ChatGPT subscription relay."
-                )
-            else:
-                try:
-                    routing_unavailable = codex_agent.minimum_version_error(
-                        smart_routing_enabled=True
-                    )
-                    if routing_unavailable:
-                        ensure_minimum_version(
-                            "codex",
-                            lambda: codex_agent.minimum_version_error(smart_routing_enabled=True),
-                        )
-                        routing_unavailable = None
-                except RuntimeError as exc:
-                    routing_unavailable = str(exc)
-            if routing_unavailable:
-                print_warning(f"{routing_unavailable} Running without smart routing.")
-                smart_routing_enabled = False
-                managed_smart_routing_applies = False
-                previous = {**smart_routing_v2.disable_smart_routing(), **previous}
+        routing_unavailable = None
+        codex_auth = None
+        if tool == AGENT_CODEX:
+            codex_auth = codex_agent.launch_relay_and_routing(
+                state,
+                selected_service,
+                provider=provider,
+                parent_schema=parent_schema,
+                relayed=relayed,
+                routed=_routes_launch(
+                    tool,
+                    ctx.args,
+                    smart_routing_enabled=smart_routing_enabled,
+                    explicit_prompt=explicit_prompt,
+                    model=selected_service,
+                    provider=provider,
+                ),
+                managed_routing=managed_smart_routing_applies,
+            )
+            relayed = codex_auth.relayed
+            routing_unavailable = codex_auth.routing_unavailable
+        if routing_unavailable:
+            print_warning(f"{routing_unavailable} Running without smart routing.")
+            smart_routing_enabled = False
+            managed_smart_routing_applies = False
+            previous = {**smart_routing_v2.disable_smart_routing(), **previous}
         if tool == AGENT_CLAUDE and not provider and not parent_schema:
             # A static model list (no provider) can still name a model service that routes to a
             # subscription relay; that launch must swap credentials like a relayed provider.
@@ -5220,8 +5266,12 @@ def _launch_tool(
         )
         if should_fetch_claude_picker_catalog:
             picker_catalog = _picker_catalog(
-                picker_catalog_speculation, state, catalog_profile, picker_catalog_scope
+                picker_catalog_speculation,
+                state,
+                catalog_profile,
+                picker_catalog_scope,
             )
+            launch_catalog = picker_catalog
             error = picker_catalog.error_msg
             if error:
                 if provider:
@@ -5329,8 +5379,12 @@ def _launch_tool(
         # launch_only_auto_picker was settled above, where the speculative catalog started.
         if unmanaged_picker_catalog:
             discovered = _picker_catalog(
-                picker_catalog_speculation, state, catalog_profile, picker_catalog_scope
+                picker_catalog_speculation,
+                state,
+                catalog_profile,
+                picker_catalog_scope,
             )
+            launch_catalog = discovered
             if discovered.model_ids:
                 picker_catalog = claude_agent.default_model_picker_catalog(
                     state.get("claude_models") or {},
@@ -5349,19 +5403,37 @@ def _launch_tool(
                 launch_model=model or forwarded_model or route_root_model,
                 discovered_catalog=picker_catalog,
             )
-        state = configure_tool(
-            tool,
-            state,
-            resolved_model,
-            provider=provider,
-            provider_models=provider_models,
-            picker_catalog=picker_catalog,
-            relayed=relayed,
-            route_root_model=route_root_model,
-            custom_model=None,
-            coding_agent_config_defaults=coding_agent_config_defaults,
-            parent_schema=parent_schema,
-        )
+        if first_codex_launch and not (provider or parent_schema or relayed):
+            with spinner("Checking Codex availability..."):
+                ok = check_gateway_endpoint(state, tool)
+            if not ok:
+                detail = _availability_failure_detail(tool, state)
+                raise RuntimeError(f"Codex is not available on this workspace.{detail}")
+        with (
+            managed_files.managed_write_batch([TOOL_SPECS[tool]["display"]])
+            if first_codex_launch
+            else nullcontext()
+        ):
+            state = configure_tool(
+                tool,
+                state,
+                resolved_model,
+                provider=provider,
+                provider_models=provider_models,
+                picker_catalog=picker_catalog,
+                relayed=relayed,
+                route_root_model=route_root_model,
+                custom_model=None,
+                coding_agent_config_defaults=coding_agent_config_defaults,
+                parent_schema=parent_schema,
+            )
+        if first_codex_launch:
+            state["available_tools"] = list(set((state.get("available_tools") or []) + [tool]))
+            save_state(state)
+            source = _source_summary(tool, provider, parent_schema)
+            if relayed:
+                source += " (ChatGPT subscription)"
+            _print_first_run_summary(tool, state, source)
         # A plain launch keeps Claude Code's own starting model, as its own picker did.
         if (
             picker_catalog
@@ -5419,11 +5491,16 @@ def _launch_tool(
         if tool == AGENT_CLAUDE:
             if provider:
                 state["_claude_launch_provider"] = provider
-        elif tool == AGENT_CODEX:
-            if provider:
-                state["_codex_launch_provider"] = provider
-            elif parent_schema:
+        elif codex_auth is not None:
+            state = state.copy()
+            if parent_schema:
                 state["_codex_launch_parent_schema"] = parent_schema
+            elif overriding_relay_service:
+                state["_codex_launch_model_service"] = overriding_relay_service
+            elif explicit_provider or managed_provider:
+                state["_codex_launch_provider"] = explicit_provider or managed_provider
+            if codex_auth.login_checked:
+                state["_codex_launch_login_checked"] = True
         elif tool == AGENT_COPILOT:
             if provider:
                 state[copilot_agent.LAUNCH_PROVIDER_SERVICE_KEY] = provider
@@ -5442,6 +5519,8 @@ def _launch_tool(
             # session_model is set for claude only.
             launch_model=managed_model if tool == "copilot" else session_model,
         )
+        if tool == AGENT_CLAUDE:
+            launch_options = replace(launch_options, claude_gateway_catalog=launch_catalog)
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
             launch_agent(tool, state, ctx.args, options=launch_options)
@@ -5620,7 +5699,9 @@ def _launch_managed_default(
         managed = load_managed_state(state_workspace_key(state))
     else:
         with spinner("Loading..."):
-            managed, coding_agent_config_feature_disabled = refresh_managed_config(state)
+            managed, coding_agent_config_feature_disabled = refresh_managed_config(
+                state, allow_reauth=True
+            )
     if coding_agent_config_feature_disabled:
         print_note(
             "Run `ug configure` to set up your coding agents, then launch one with "
@@ -6292,6 +6373,22 @@ def configure(
             "'low' prints terse single-line status instead.",
         ),
     ] = "normal",
+    principal: Annotated[
+        str | None,
+        typer.Option(
+            "--principal",
+            help="With --global: resolve CodingAgentConfig overrides for this user email or "
+            "username (groups resolved server-side).",
+        ),
+    ] = None,
+    group: Annotated[
+        str | None,
+        typer.Option(
+            "--group",
+            help="With --global: resolve CodingAgentConfig overrides for a comma-separated list "
+            "of group names (cannot be combined with --principal).",
+        ),
+    ] = None,
     from_file: Annotated[
         str | None,
         typer.Option(
@@ -6314,27 +6411,44 @@ def configure(
     if from_file is not None and not (global_scope and dry_run):
         print_err("--from-file previews a draft, so it requires --global --dry-run.")
         raise typer.Exit(2)
+    principal, groups = _validate_override_target(principal, group, from_file)
+    if (principal is not None or groups) and not (global_scope and not user_scope):
+        if user_scope:
+            print_err(
+                "--principal and --group require --global, so they cannot be combined with --user."
+            )
+        else:
+            print_err(
+                "--principal and --group require --global: they resolve the machine-wide policy "
+                "for another principal, never your own per-user settings."
+            )
+        raise typer.Exit(2)
+    request_managed_config_target(principal, groups)
     if global_scope and not user_scope:
         # Raises typer.Exit when the workspace publishes an agent configuration; otherwise the
         # merge below runs as before.
-        _configure_global_from_agent_config(
-            from_file=from_file,
-            dry_run=dry_run,
-            workspace=workspace if workspace is not None else workspaces,
-            profile=profile if profile is not None else profiles,
-            agent=agent,
-            agents=agents,
-            mdm=mdm,
-            conflicting={
-                "--use-pat": use_pat,
-                "--client-id": client_id is not None,
-                "--mcp": mcp is not None,
-                "--provider": provider is not None,
-                "--model-location": model_location is not None,
-                "--enable-databricks-ai-tools": bool(enable_databricks_ai_tools),
-                "--enable-server-side-web-search": enable_server_side_web_search is not None,
-            },
-        )
+        try:
+            _configure_global_from_agent_config(
+                from_file=from_file,
+                dry_run=dry_run,
+                workspace=workspace if workspace is not None else workspaces,
+                profile=profile if profile is not None else profiles,
+                agent=agent,
+                agents=agents,
+                mdm=mdm,
+                conflicting={
+                    "--use-pat": use_pat,
+                    "--client-id": client_id is not None,
+                    "--mcp": mcp is not None,
+                    "--provider": provider is not None,
+                    "--model-location": model_location is not None,
+                    "--enable-databricks-ai-tools": bool(enable_databricks_ai_tools),
+                    "--enable-server-side-web-search": enable_server_side_web_search is not None,
+                },
+            )
+        except BaseException:
+            request_managed_config_target()
+            raise
     try:
         if global_scope and user_scope:
             raise RuntimeError("Use either --global or --user, not both.")
@@ -6571,6 +6685,35 @@ def configure(
     finally:
         set_machine_wide_only(False)
         request_mdm_os(None)
+        request_managed_config_target()
+
+
+def _validate_override_target(
+    principal: str | None, group: str | None, from_file: str | None
+) -> tuple[str | None, list[str]]:
+    """Normalize ``--principal`` / ``--group``, exiting 2 on an invalid combination."""
+    groups: list[str] = []
+    if principal is not None:
+        principal = principal.strip()
+        if not principal:
+            print_err("--principal must be a non-empty user email or username.")
+            raise typer.Exit(2)
+    if group is not None:
+        names = [name.strip() for name in group.split(",")]
+        if not all(names):
+            print_err("--group must be a comma-separated list of non-empty group names.")
+            raise typer.Exit(2)
+        groups = list(dict.fromkeys(names))
+    if principal is not None and groups:
+        print_err(
+            "--principal and --group cannot be combined; when --principal is provided, groups "
+            "are resolved server-side."
+        )
+        raise typer.Exit(2)
+    if from_file is not None and (principal is not None or groups):
+        print_err("--principal and --group cannot be combined with --from-file.")
+        raise typer.Exit(2)
+    return principal, groups
 
 
 def _global_workspace(workspace: str | None, profile: str | None) -> str | None:
@@ -6642,9 +6785,12 @@ def _configure_global_from_agent_config(
         # the marker file.
         set_config_scope("global")
         set_machine_wide_only(True)
-        if not dry_run:
-            # As in the merge: MDM_OS marks this run's requests, and the policy keeps it after.
-            request_mdm_os(mdm)
+        # MDM_OS marks this run's requests and `mdm_os_requested()` gates self-resolve inside
+        # get_managed_config, so set it even on `--dry-run`: a dry run still fetches via
+        # get_managed_config, and a `--global --mdm` run must route to the base listing, not the
+        # caller's own overrides. The mark is persisted only by save_requested_mdm_os(), which the
+        # dry-run guards below already skip.
+        request_mdm_os(mdm)
         token: str | None = None
         if from_file is not None:
             raw: dict | None = published_agent_config.load_draft(from_file)
@@ -6677,6 +6823,8 @@ def _configure_global_from_agent_config(
             try:
                 raw = published_agent_config.fetch_published(host, token)
             except published_agent_config.ManagedRunError as exc:
+                if requested_managed_config_target() is not None:
+                    raise
                 if is_unsupported_spec_reason(str(exc)):
                     raise published_agent_config.ManagedRunError(
                         published_agent_config.EXIT_FETCH,
@@ -6691,7 +6839,7 @@ def _configure_global_from_agent_config(
                 )
                 return
         if raw is None:
-            if published_agent_config_used():
+            if published_agent_config_used() or requested_managed_config_target() is not None:
                 raise published_agent_config.no_config_error(host)
             return
         used = [flag for flag, present in conflicting.items() if present]

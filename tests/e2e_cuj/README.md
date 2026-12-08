@@ -12,7 +12,7 @@ and tracing are disabled. Tests neither provision nor validate fixture definitio
 | `claude_haiku` | Included | Excluded |
 | `claude_sonnet` | Included; default | Excluded |
 | `kimi` | Included | Included |
-| `gemini_flash` | Excluded | Excluded |
+| `gemini_flash` | Included | Excluded |
 
 Independent gateway catalogs, Codex's native model/list, and exact TUI picker inventories must agree.
 Claude's built-in Default action is not a catalog entry; banners use catalog display names,
@@ -20,9 +20,9 @@ while gateway inference checks require the exact service/alias.
 Compatible `ug_e2e.other_models.claude_decoy` and `codex_decoy` must be discoverable in their
 own schema but absent from the scoped picker. Claude's decoy catalog includes both decoys.
 Claude discovery aliases must be enabled;
-Kimi and GPT Luna use `anthropic-aigw-<8-character SHA-256 prefix>-<service FQN>`.
+Kimi, GPT Luna and Gemini use `anthropic-aigw-<8-character SHA-256 prefix>-<service FQN>`.
 
-Eleven independently configured model cases cover picker discovery, default launches, and explicit models.
+Twelve independently configured model cases cover picker discovery, default launches, and explicit models.
 Picker cases dismiss the menu without changing selection, then complete a task on the default.
 Separate cases cover bare `ug`, `ug claude`, and `ug codex` TUI first tasks and Claude print/Codex
 exec defaults. Each additional compatible model gets its own headless task case.
@@ -112,6 +112,8 @@ for all three agents, and Copilot VS Code integration is off. The suite reads an
 validates this live configuration; it does not load a local configuration artifact.
 The CUJ service principal needs access to the workspace and named services.
 Tests never change the published configuration, services, or grants.
+Claude discovery requires the exact source-model picker inventory with no Auto row
+under the managed default preset.
 
 Direct API probes on 2026-11-16 verified inference with the Anthropic catalog's
 `anthropic-aigw-e6dfbcac-ug_e2e.other_models.codex_decoy` alias when the request
@@ -165,9 +167,9 @@ integration on. Its headless file task, with no `--model`, must start on `us.ant
 send the provider header on every Messages request that carries the task, and get a non-empty
 HTTP 200 for each.
 
-CUJ3's Copilot case reads Copilot's live registry: exactly the four Claude-visible scoped services,
+CUJ3's Copilot case reads Copilot's live registry: exactly the five Claude-visible scoped services,
 under their full names on the Anthropic route (Copilot picks wires by model name, and these names
-fall back to it), with no Gemini and no decoys. Its TUI task completes on `claude_sonnet`.
+fall back to it), with no decoys. Its TUI task completes on `claude_sonnet`.
 
 A separate CUJ2 Claude TUI case checks default Model Provider Service support with the
 first-prompt/subagent routing preset. It checks the managed MPS header and paired HTTP 200 on

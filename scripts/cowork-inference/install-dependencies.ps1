@@ -15,10 +15,10 @@ if ($CachedDependencies) {
     $cliBin | Add-Content $env:GITHUB_PATH
 } else {
     $npm = (Get-Command npm.cmd -ErrorAction Stop).Source
-    & $npm install -g $claudeSpec --no-audit --fund=false `
+    $py = (Get-Command python.exe -ErrorAction Stop).Source
+    & $py scripts/ci_npm_install.py $npm install -g $claudeSpec --no-audit --fund=false `
         --registry $npmRegistry --fetch-retries=0 --fetch-timeout=30000
     if ($LASTEXITCODE -ne 0) { throw 'Claude CLI installation failed' }
-    $py = (Get-Command python.exe -ErrorAction Stop).Source
     & $py -m venv $runtime
     if ($LASTEXITCODE -ne 0) { throw 'Could not create UG runtime' }
 }

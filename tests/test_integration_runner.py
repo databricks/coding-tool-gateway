@@ -822,13 +822,21 @@ def test_m2m_retries_only_temporary_dns_failures(monkeypatch, dns_error):
 
     monkeypatch.setattr(runner.urllib.request, "urlopen", response)
     monkeypatch.setattr(runner.time, "sleep", lambda _: None)
-    if dns_error == socket.EAI_AGAIN:
-        assert runner.mint_m2m_token("https://workspace.example", "client", "secret") == "token"
-        assert len(calls) == 2
-    else:
-        with pytest.raises(RuntimeError, match="1 attempt"):
-            runner.mint_m2m_token("https://workspace.example", "client", "secret")
-        assert len(calls) == 1
+    assert runner.mint_m2m_token("https://workspace.example", "client", "secret") == "token"
+    assert len(calls) == 2
+
+
+def test_m2m_permanent_dns_failure_is_not_retried(monkeypatch):
+    calls = []
+
+    def response(request, timeout):
+        calls.append(request.full_url)
+        raise urllib.error.URLError(socket.gaierror(socket.EAI_FAIL, "DNS failure"))
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", response)
+    with pytest.raises(RuntimeError, match="1 attempt"):
+        runner.mint_m2m_token("https://workspace.example", "client", "secret")
+    assert len(calls) == 1
 
 
 def test_m2m_retries_unreachable_network(monkeypatch):

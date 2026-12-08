@@ -12,11 +12,11 @@ MCP servers and skills as well. Use a dedicated OAuth secret with the `ai-gatewa
 
 ## 2. Choose your platform
 
-| Platform | Provisioning script | Deployment instructions |
-| --- | --- | --- |
-| macOS | [macos-provision.sh](macos-provision.sh) | [Jamf Pro setup](macos-setup.md) |
-| Linux | [linux-provision.sh](linux-provision.sh) | [Linux](#linux) below |
-| Windows | [windows-provision.ps1](windows-provision.ps1) | [Intune Win32 setup](windows-setup.md) |
+| Platform | Provisioning script | Uninstall script | Deployment instructions |
+| --- | --- | --- | --- |
+| macOS | [macos-provision.sh](macos-provision.sh) | [macos-uninstall.sh](../uninstall/macos-uninstall.sh) | [Jamf Pro setup](macos-setup.md) |
+| Linux | [linux-provision.sh](linux-provision.sh) | — | [Linux](#linux) below |
+| Windows | [windows-provision.ps1](windows-provision.ps1) | [windows-uninstall.ps1](../uninstall/windows-uninstall.ps1) | [Intune Win32 setup](windows-setup.md) |
 
 For Windows, follow the numbered Intune guide in order: prepare the package, create a one-device
 group, configure the app, assign it, and verify installation. Package preparation can use a
@@ -31,6 +31,15 @@ before checking Intune delivery.
 | Service principal client ID | Policy parameter 5 | `-ClientId` |
 | Service principal secret | Policy parameter 6 | `-ClientSecret` or process environment |
 | Installation context | root | SYSTEM, 64-bit Windows PowerShell |
+| Override user (optional) | Policy parameter 7 | `-Principal` or `UG_PRINCIPAL` |
+| Override groups (optional) | Policy parameter 8 | `-Group` or `UG_GROUPS` |
+
+Parameters 7 and 8 (`-Principal` and `-Group`) choose which of the workspace configuration's
+overrides the machine receives, as `ug configure --principal` and `--group` do. Set at most one:
+a user email or username, or a comma-separated list of group names. All matching
+overrides compose onto the base configuration in top-down priority order, and earlier
+entries win conflicts. With neither, the machine gets the base configuration.
+The provisioning fails if the gateway can't resolve the overrides.
 
 On macOS, the script authenticates `ug configure` with a short-lived token for a service principal
 whose client id and secret come in as policy parameters; neither the credentials nor the token are
@@ -95,7 +104,8 @@ For which settings a managed configure run owns, see the
 
 `linux-provision.sh` does the same as the macOS script for an MDM or configuration management tool
 that runs it as root. It takes the same arguments (`$4` workspace URL, `$5` client id, `$6` client
-secret; `$1`-`$3` are ignored), installs `ug` and the Databricks CLI under `/usr/local`, and
+secret, optional `$7` override user and `$8` override groups, mutually exclusive; `$1`-`$3` are
+ignored), installs `ug` and the Databricks CLI under `/usr/local`, and
 installs Node.js 22 (checksum-pinned, under `/usr/local/unity-gateway/node`) if `node` or `npm` is
 missing. `ug configure --global --mdm` then installs any missing Claude Code or Codex with
 `npm install -g` into `/usr/local`, and writes the machine-wide files under `/etc/unitygateway/`,
@@ -112,3 +122,15 @@ sudo bash linux-provision.sh _ _ _ https://myws.cloud.databricks.com "$CLIENT_ID
 The client secret is visible to other local users in the process list while the script runs, as
 with any tool that passes it as an argument. The service principal setup in
 [macos-setup.md](macos-setup.md) applies unchanged.
+
+## Uninstall
+
+Remove the device from the MDM provisioning policy's scope first so a later check-in does not
+reinstall `ug`, then run the standalone uninstall script in [scripts/uninstall/](../uninstall/README.md):
+
+- macOS (Jamf / `root`): [scripts/uninstall/macos-uninstall.sh](../uninstall/macos-uninstall.sh)
+- Windows (Intune `SYSTEM` / Administrator): [scripts/uninstall/windows-uninstall.ps1](../uninstall/windows-uninstall.ps1) (or the bundled `windows-provision.ps1 -Uninstall` command)
+
+See [scripts/uninstall/README.md](../uninstall/README.md) for all options (`--dry-run`,
+`--purge-agent-settings`, `--skip-revert`, `--remove-mdm-tools`, `--all-users`), fallback behavior,
+and recovery-state retention rules.
