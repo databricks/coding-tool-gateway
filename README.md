@@ -1164,7 +1164,7 @@ opening a public issue.
 
 ## License
 
-See [LICENSE.md](./LICENSE.md) and [NOTICE.md](./NOTICE.md).
+Licensed under the [Apache License, Version 2.0](./LICENSE). See [NOTICE.md](./NOTICE.md) for attribution.
 
 ## Publish skills from GitHub
 
