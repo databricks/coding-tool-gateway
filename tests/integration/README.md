@@ -204,7 +204,7 @@ Component checks preserve routing feature overrides when the remote TUI forwards
 its footer configuration to the app-server. Live validation must still confirm a
 completed child task with a correlated routing decision, not only the ON badge.
 
-Routing CI pins stable Codex 0.171.0. Component checks in `../test_agent_codex.py`,
+Routing CI pins Codex 0.172.0, above the 0.171.0 routing floor. Component checks in `../test_agent_codex.py`,
 `../test_codex_smart_routing_v2.py`, and `../test_cli.py` cover the required version,
 explicit/managed upgrades, refusal/failure, and routing disable. The managed-default
 journey on older clients declines the upgrade and requires the same launch to warn
@@ -1312,7 +1312,7 @@ export UCODE_TEST_WORKSPACE=https://your-existing-e2e-workspace
 python3.12 scripts/run_integration.py \
   --ug-version checkout \
   --claude-version 2.1.268 \
-  --codex-version 0.156.0 \
+  --codex-version 0.172.0 \
   --profile YOUR_PROFILE
 ```
 
@@ -1357,7 +1357,7 @@ including when the caller supplied `1`; this component check does not run the na
 ```bash
 # Constrain the suspected dependency while keeping the real CLI and gateway.
 python3.12 scripts/run_integration.py \
-  --ug-version checkout --claude-version 2.1.268 --codex-version 0.156.0 \
+  --ug-version checkout --claude-version 2.1.268 --codex-version 0.172.0 \
   --claude-model YOUR_CLAUDE_MODEL --codex-model YOUR_CODEX_MODEL \
   --opencode-version 1.18.31 --opencode-model YOUR_OPENCODE_MODEL \
   --profile YOUR_PROFILE --dependency tomlkit==0.14.0 \
@@ -1391,7 +1391,7 @@ journeys, managed settings, and signal behavior remain outside this subset.
 python scripts/run_integration.py --ug-version checkout --claude-version 2.1.268 --headless-only
 ```
 
-Use `--codex-version 0.156.0` instead of or alongside the Claude version to test
+Use `--codex-version 0.172.0` instead of or alongside the Claude version to test
 Codex. Headless selection uses exact test node IDs, so unrelated POSIX-only
 modules are not collected. Missing prerequisites and failed tasks still fail.
 
@@ -1752,9 +1752,8 @@ their original legacy-env cases remain, and the Claude skill toggles add a manag
 which `smart_routing.enabled` alone routes Claude subagents with Smart Router Orchestrator and no
 first-prompt wrapper starts. Codex's managed default has two launch journeys.
 `test_smart_router_managed_default_matches_codex_version_at_launch` reads the actual native
-version. Before 0.171.0 it declines the offered upgrade, requires a warning, and
-completes native child work in the same launch without routing skills or an explicit
-disable flag. It also verifies the installed version is unchanged. On supported versions it instead requires
+version. Below ug's 0.172.0 floor it declines the required upgrade, requires the floor message
+and a non-zero exit, and verifies the installed version is unchanged. On supported versions it instead requires
 both skills, a completed routed child and parent answer, and a correlated decision. This keeps
 the same journey valid for pinned, latest-agent, and explicit-version runs. `test_smart_router_managed_default_routes_supported_codex_at_launch`
 runs in the routing-capable Codex lane and requires both skills, a completed child and parent
@@ -1839,7 +1838,7 @@ This deliberately covers only token login and relay inference. File-tool executi
 configure/revert, desktop inference, managed-file conflict refusal, and browser sign-in are
 outside this check. CI runs it in the `codex-relay` job on protected Linux with allowlisted
 egress, separately from the full Linux/Windows journeys. Select it locally with
-`--codex-version 0.156.0 -- -m 'live and codex and codex_relay'`.
+`--codex-version 0.172.0 -- -m 'live and codex and codex_relay'`.
 
 MPS CUJs select preprovisioned services:
 
@@ -2060,9 +2059,10 @@ Full native plaintext and preserved settings remain required. Select it with
 The `codex_smart_routing` marker also selects the native launch/off/on journeys,
 managed routing banner, catalog-fallback routing-on case, and the routing-on
 `ug codex app-server` help and client cases. The baseline lane keeps one routing-on
-app-server client case, which checks that Codex below 0.171.0 runs the app-server
-without smart routing and without an upgrade prompt. To reproduce the
-baseline lane, use `--codex-version 0.156.0 -- -m 'live and not codex_smart_routing'`.
+app-server client case, which checks that Codex below 0.172.0 refuses the app-server with
+the version requirement and without an upgrade prompt, using the managed smart lane's isolated
+0.156.0 client. To reproduce the
+baseline lane, use `--codex-version 0.172.0 -- -m 'live and not codex_smart_routing'`.
 
 ```bash
 # Append one of these selections to the runner command:
@@ -2113,7 +2113,7 @@ enables both. Supply the second workspace and its bearer explicitly:
 ```bash
 # DATABRICKS_SECOND_BEARER must already contain a token for SECOND_WORKSPACE_URL.
 python3.12 scripts/run_integration.py \
-  --ug-version checkout --claude-version 2.1.268 --codex-version 0.156.0 \
+  --ug-version checkout --claude-version 2.1.268 --codex-version 0.172.0 \
   --workspace FIRST_WORKSPACE_URL --profile FIRST_WORKSPACE_PROFILE \
   --second-workspace SECOND_WORKSPACE_URL -- -m workspace_switch
 ```
@@ -2312,9 +2312,9 @@ each test; only explicit-model scenarios choose and record a discovered
 Every ready same-repository PR and hourly/manual `main` run executes **Smoke journeys** and **Full journeys**
 in parallel. Smoke runs the Hosted configure/TUI, headless argument, and custom OAuth CLI TUI
 journeys for each agent (six cases, two agent jobs per OS). Full excludes the smoke cases,
-which run separately on the same OS. Codex 0.156.0 remains the default for installation, smoke, general
+which run separately on the same OS. Codex 0.172.0, ug's version floor, is the default for installation, smoke, general
 full/managed journeys, and dedicated CUJs. Routing cases run in separate required
-matrix rows with Codex 0.171.0; dedicated CUJ4 and CUJ7 runners use that newer pin too.
+matrix rows with the same pin; dedicated CUJ4 and CUJ7 runners use it too.
 The full selections are disjoint within each agent and OS. Every lane of the
 Integration workflow deselects `advisory`-marked cases in one place:
 `scripts/run_integration.py` appends `and not advisory` to every `-m` expression
@@ -2324,12 +2324,12 @@ clause (the scheduled advisory workflow names it and selects those cases instead
 | Agent lane | Marker |
 | --- | --- |
 | Claude | `live and claude and not smoke and not codex_smart_routing` |
-| Codex 0.156.0 | `live and codex and not smoke and not codex_smart_routing` |
-| Codex 0.171.0 | `live and codex and not smoke and codex_smart_routing` |
+| Codex baseline | `live and codex and not smoke and not codex_smart_routing` |
+| Codex routing | `live and codex and not smoke and codex_smart_routing` |
 
 Managed Codex uses the same marker split on its managed workspace, retaining both-agent
 installation in each row. The catalog-fallback routing-off parameter, direct router-hook
-contracts, and command/protocol paths that bypass routing retain 0.156.0 coverage.
+contracts, and command/protocol paths that bypass routing stay on the baseline lane.
 The existing Windows exclusions for native skill-toggle journeys still apply.
 The managed smart-routing lane splits into two balanced shards from recorded case times
 (`tests/live_shard.py` and `tests/live_test_times.json`) that run at once, which requires
@@ -2557,7 +2557,7 @@ To run only the two Claude defaults cases locally, select them by name with the 
 
 ```bash
 python3.12 scripts/run_integration.py \
-  --ug-version checkout --claude-version 2.1.268 --codex-version 0.156.0 \
+  --ug-version checkout --claude-version 2.1.268 --codex-version 0.172.0 \
   -- -k 'test_managed_claude_mps_defaults_accompany_discovery or test_managed_claude_parent_schema_defaults_accompany_discovery'
 ```
 
@@ -2604,7 +2604,7 @@ From the CLI:
 ```bash
 gh workflow run integration.yml -R databricks/unity-gateway --ref YOUR_BRANCH \
   -f ug_version=checkout \
-  -f claude_version=2.1.268 -f codex_version=0.156.0
+  -f claude_version=2.1.268 -f codex_version=0.172.0
 gh run list -R databricks/unity-gateway --workflow integration.yml
 gh run watch RUN_ID -R databricks/unity-gateway --exit-status
 ```
@@ -2741,7 +2741,7 @@ docker run --rm --init \
   -v ug-integration-results:/results \
   ug-integration \
   --ug-version YOUR_RELEASE_VERSION \
-  --claude-version 2.1.268 --codex-version 0.156.0 \
+  --claude-version 2.1.268 --codex-version 0.172.0 \
   --installation-only
 ```
 
@@ -2801,7 +2801,7 @@ DATABRICKS_BEARER=$(databricks auth token --host "$integration_workspace" \
 uv run --no-project --python 3.12 python scripts/run_integration.py \
   --python 3.12 --ug-version checkout --workspace "$integration_workspace" \
   --default-index "$integration_index" --npm-registry "$integration_registry" \
-  --claude-version 2.1.268 --codex-version 0.156.0 -- -m 'live and not anthropic_mps'
+  --claude-version 2.1.268 --codex-version 0.172.0 -- -m 'live and not anthropic_mps'
 unset DATABRICKS_BEARER
 ```
 

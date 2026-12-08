@@ -37,34 +37,30 @@ class TestCodexSpec:
 
 class TestMinimumVersion:
     @pytest.mark.parametrize(
-        "version,smart_routing_allowed",
+        "version,base_allowed,smart_routing_allowed",
         [
-            ("0.156.0", False),
-            ("0.158.0", False),
-            ("0.163.0", False),
-            ("0.164.0", False),
-            ("0.165.0", False),
-            ("0.170.0", False),
-            ("0.171.0-alpha.12", False),
-            ("0.171.0-rc.1", False),
-            ("0.171.0", True),
-            ("0.171.0+build-test", True),
-            ("0.172.0-alpha.1", True),
-            ("1.0.0", True),
+            ("0.156.0", False, False),
+            ("0.165.0", False, False),
+            ("0.171.0-alpha.12", False, False),
+            ("0.171.0", False, True),
+            ("0.171.0+build-test", False, True),
+            ("0.172.0-alpha.1", True, True),
+            ("0.172.0", True, True),
+            ("1.0.0", True, True),
         ],
     )
-    def test_supported_version(self, monkeypatch, version, smart_routing_allowed):
+    def test_supported_version(self, monkeypatch, version, base_allowed, smart_routing_allowed):
         monkeypatch.setattr(codex, "agent_version", lambda _binary: version)
 
-        assert codex.minimum_version_error() is None
+        assert (codex.minimum_version_error() is None) is base_allowed
         assert (
             codex.minimum_version_error(smart_routing_enabled=True) is None
         ) == smart_routing_allowed
 
     def test_older_version_requires_update(self, monkeypatch):
-        monkeypatch.setattr(codex, "agent_version", lambda _binary: "0.155.0")
+        monkeypatch.setattr(codex, "agent_version", lambda _binary: "0.171.9")
 
-        expected = "ug requires Codex 0.156.0 or newer; found 0.155.0."
+        expected = "ug requires Codex 0.172.0 or newer; found 0.171.9."
         assert codex.minimum_version_error() == expected
 
     def test_unknown_version_does_not_block(self, monkeypatch):

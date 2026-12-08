@@ -150,7 +150,8 @@ subsequently passed. Manual badge-rendering validation remains Linux-only.
 
 ## Required upgrade
 
-Routed launches require stable Codex `0.171.0` or newer. Earlier builds, including
+Every `ug` launch requires Codex `0.172.0` or newer; routed launches additionally require stable
+Codex `0.171.0` or newer, which that floor already covers. Earlier builds, including
 `0.171.0-alpha.*`, must pass the existing native upgrade flow before starting.
 Declining or failing the upgrade blocks routed launch; `--disable-smart-routing`
 keeps ordinary launch behavior. `UG_AUTO_UPGRADE_AGENT=1` selects automatic upgrade.

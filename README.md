@@ -72,7 +72,7 @@ On first launch of a model-backed agent, `ug` prompts for a Databricks
 workspace, authenticates, and writes local agent config. Later launches reuse
 the saved workspace and credentials.
 
-When Claude Code or Codex is older than the minimum version `ug` supports, `ug`
+When Claude Code or Codex is older than the minimum version `ug` supports (Codex 0.172.0), `ug`
 asks before upgrading it in place. Set `UG_AUTO_UPGRADE_AGENT=1` to upgrade
 without asking, for example from a launcher that manages the agent install.
 
@@ -775,11 +775,12 @@ smart routing. An update that leaves Codex below the routing minimum takes the s
 fallback. Explicit routing requests remain blocked until the upgrade succeeds or
 the user passes `--disable-smart-routing`.
 `UG_AUTO_UPGRADE_AGENT=1` runs that upgrade without asking. The stable floor provides
-native delegation and status-line provider support. Ordinary launches retain the
-0.156.0 minimum; routing CI pins 0.171.0.
+native delegation and status-line provider support. Every launch requires Codex 0.172.0
+or newer, which is above the routing minimum; CI pins 0.172.0.
 
-A routed `ug codex app-server` cannot prompt because its stdin carries the client's
-protocol. On a known older Codex it warns on stderr and runs without smart routing.
+`ug codex app-server` cannot prompt because its stdin carries the client's protocol. On a
+Codex older than 0.172.0 it stops with the version requirement on stderr and asks you to
+upgrade Codex, then start it again.
 
 An inconclusive Codex version probe is retried once with a longer timeout. If the
 version is still unknown, managed routing warns and launches without routing;
@@ -1053,7 +1054,7 @@ preferences are ignored and their files are left untouched. See the bundled
 
 | Tool | Managed files |
 |------|---------------|
-| Codex | `~/.codex/ucode.config.toml`, shared catalog reference in `~/.codex/config.toml`, `~/.ucode/codex-model-catalog.json`, `/etc/codex/managed_config.toml` and `/etc/codex/ug-model-catalog.json` (Linux and macOS), `C:\ProgramData\OpenAI\Codex\requirements.toml` (Windows, written only from an elevated terminal; enforced by Codex 0.156.0 and later) |
+| Codex | `~/.codex/ucode.config.toml`, shared catalog reference in `~/.codex/config.toml`, `~/.ucode/codex-model-catalog.json`, `/etc/codex/managed_config.toml` and `/etc/codex/ug-model-catalog.json` (Linux and macOS), `C:\ProgramData\OpenAI\Codex\requirements.toml` (Windows, written only from an elevated terminal; enforced by Codex 0.156.0 and later; ug requires 0.172.0) |
 | Claude Code | `~/.claude/ucode-settings.json`, `~/.claude.json`, `/etc/claude-code/managed-settings.json` (Linux), `/Library/Application Support/ClaudeCode/managed-settings.json` (macOS), `C:\Program Files\ClaudeCode\managed-settings.json` (Windows, written only from an elevated terminal) |
 | Gemini CLI | `~/.gemini/ucode.env`, `~/.ucode/.gemini-home/.gemini/settings.json` |
 | OpenCode | `~/.ucode/opencode-xdg/opencode/opencode.json`, `~/.ucode/opencode-xdg/opencode/plugin/ucode-auth.js` |

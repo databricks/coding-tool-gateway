@@ -778,6 +778,45 @@ class TestSubcommandRouting:
         called_tool = mock_launch.call_args[0][0]
         assert called_tool == tool
 
+    @pytest.mark.parametrize(
+        ("version", "args", "refused"),
+        [
+            ("0.171.9", ["app-server", "--listen", "stdio://"], True),
+            ("0.172.0", ["app-server", "--listen", "stdio://"], False),
+            ("0.171.9", [], False),
+        ],
+        ids=["app-server-old", "app-server-current", "interactive-old"],
+    )
+    def test_old_codex_app_server_is_refused_without_the_upgrade_prompt(
+        self, monkeypatch, version, args, refused
+    ):
+        """The app-server's stdin is its client's protocol stream, so it can't answer a prompt."""
+        monkeypatch.setattr(cli_mod.codex_agent, "agent_version", lambda *_a, **_k: version)
+        patches = _patch_launch("codex")
+        with (
+            patches[0] as bootstrap,
+            patches[1],
+            patches[2],
+            patches[3],
+            patches[4],
+            patches[5],
+            patches[6],
+            patches[7] as mock_launch,
+            patch("ucode.cli.redirect_output_to_stderr"),
+        ):
+            result = runner.invoke(app, ["codex", *args])
+        if refused:
+            assert result.exit_code != 0
+            assert "ug requires Codex 0.172.0 or newer; found 0.171.9." in " ".join(
+                result.output.split()
+            )
+            assert "Upgrade Codex, then start it again" in " ".join(result.output.split())
+            bootstrap.assert_not_called()
+            mock_launch.assert_not_called()
+        else:
+            assert result.exit_code == 0, result.output
+            bootstrap.assert_called_once()
+
     def test_no_agent_flag(self):
         """--agent flag must no longer exist."""
         result = runner.invoke(app, ["--agent", "claude"])
