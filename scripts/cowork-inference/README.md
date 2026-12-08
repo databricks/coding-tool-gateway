@@ -207,9 +207,10 @@ consolidated workflow; earlier separate routing-on/off runs do not validate this
 macOS results retain `taskPassed` when a later VM startup, session-control, or cleanup phase
 fails. `failurePhase` identifies the failed phase; each `vmStartupPhases` entry has its own
 `passed` verdict. `responseAsserted` and the process exit still require the complete journey.
-Desktop receives up to 60 seconds to finish its VM shutdown after termination is requested;
+Desktop receives up to 60 seconds to exit after termination is requested;
 an unresponsive app is then killed and reaped within another 10 seconds. This bounds teardown
-without retrying a task or accepting failed VM startup.
+without retrying a task or accepting failed VM startup. Parent-process exit alone does not
+prove descendant processes or the VM have drained.
 
 The manual `harness-latest.yml` dispatch input `cowork_experiment=true` selects only the
 isolated native lifecycle comparison, with no Slack notification. It runs three fresh-runner

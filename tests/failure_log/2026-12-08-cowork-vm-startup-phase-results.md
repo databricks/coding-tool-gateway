@@ -11,6 +11,7 @@ retain strict startup and overall failures. Regression cases verify that failed 
 cannot run session controls or become a successful journey.
 
 The lifecycle experiment compares the original ten-second teardown with a bounded
-sixty-second graceful drain. Both retain forced kill and reap for an unresponsive app.
+sixty-second graceful app-termination wait. Both retain forced kill and reap for an unresponsive app.
+Waiting for the parent process does not prove VM or descendant-process shutdown.
 This is an unproven mitigation for repeated app lifetimes, not a claim to fix first-launch
 guest handshake failures. Native comparison results belong in the experiment artifacts.

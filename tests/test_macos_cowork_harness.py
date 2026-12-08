@@ -1941,7 +1941,7 @@ def test_vm_startup_gate_rejects_failure_or_incomplete_current_launch(
 
 
 @pytest.mark.parametrize("shutdown_seconds", [12, None])
-def test_desktop_shutdown_allows_vm_drain_and_reaps_a_stuck_app(harness, shutdown_seconds):
+def test_desktop_shutdown_waits_for_graceful_exit_and_reaps_a_stuck_app(harness, shutdown_seconds):
     class App:
         termination_requested = False
         killed = False
