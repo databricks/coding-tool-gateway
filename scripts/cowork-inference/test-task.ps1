@@ -249,6 +249,8 @@ try {
     $task | ConvertTo-Json | Set-Content -LiteralPath $taskPath
     $launchStartedAt = [DateTime]::UtcNow
     $launchedProcess = Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' -PassThru
+    try { $null = $launchedProcess.Handle }
+    catch { $report.launchHandleError = $_.Exception.GetType().Name }
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
         $process = Get-Process -Name Claude -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
@@ -341,8 +343,7 @@ try {
     }
 } finally {
     if ($launchStartedAt) {
-        try { $report.launch = Get-CoworkLaunchEvidence -Process $launchedProcess -StartedAt $launchStartedAt }
-        catch { $report.launchCaptureError = $_.Exception.GetType().Name }
+        Set-CoworkLaunchEvidence -Report $report -Process $launchedProcess -StartedAt $launchStartedAt
     }
     try {
         Save-UI 'final-ui'

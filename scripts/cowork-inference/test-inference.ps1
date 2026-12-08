@@ -39,6 +39,8 @@ try {
     $process = Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' -PassThru `
         -RedirectStandardOutput (Join-Path $nativeLogDirectory 'native-stdout.log') `
         -RedirectStandardError (Join-Path $nativeLogDirectory 'native-stderr.log')
+    try { $null = $process.Handle }
+    catch { $report.launchHandleError = $_.Exception.GetType().Name }
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     do {
         Start-Sleep -Seconds 1
@@ -120,12 +122,9 @@ try {
     $report.error = $_.Exception.Message
 } finally {
     if ($launchStartedAt) {
-        try { $report.launch = Get-CoworkLaunchEvidence -Process $process -StartedAt $launchStartedAt }
-        catch { $report.launchCaptureError = $_.Exception.GetType().Name }
+        Set-CoworkLaunchEvidence -Report $report -Process $process -StartedAt $launchStartedAt
     }
     try {
-        $report.processExited = $process.HasExited
-        if ($process.HasExited) { $report.exitCode = $process.ExitCode }
         $report.processes = @(Get-Process -Name Claude -ErrorAction SilentlyContinue |
             Select-Object Id, MainWindowTitle, @{Name='hasWindow'; Expression={$_.MainWindowHandle -ne 0}})
         $report.windows = @($windows | ForEach-Object {

@@ -1,5 +1,5 @@
-function Get-CoworkLaunchEvidence {
-    param([Diagnostics.Process]$Process, [DateTime]$StartedAt)
+function Set-CoworkLaunchEvidence {
+    param([Collections.IDictionary]$Report, [Diagnostics.Process]$Process, [DateTime]$StartedAt)
     $evidence = [ordered]@{
         startedAt = $StartedAt.ToUniversalTime().ToString('o')
         observedAt = [DateTime]::UtcNow.ToString('o')
@@ -10,12 +10,24 @@ function Get-CoworkLaunchEvidence {
         processReturned = $null -ne $Process
     }
     if ($Process) {
-        $Process.Refresh()
-        $evidence.processId = $Process.Id
-        $evidence.exited = $Process.HasExited
-        if ($Process.HasExited) { $evidence.exitCode = $Process.ExitCode }
+        try { $evidence.processId = $Process.Id }
+        catch { $evidence.processIdError = $_.Exception.GetType().Name }
+        try {
+            $Process.Refresh()
+            $evidence.exited = $Process.HasExited
+        } catch { $evidence.exitStateError = $_.Exception.GetType().Name }
+        if ($evidence.exited) {
+            try {
+                $code = $Process.ExitCode
+                $evidence.exitCodeAvailable = $null -ne $code
+                if ($null -ne $code) { $evidence.exitCode = $code }
+            } catch {
+                $evidence.exitCodeAvailable = $false
+                $evidence.exitCodeError = $_.Exception.GetType().Name
+            }
+        }
     }
-    return $evidence
+    $Report.launch = $evidence
 }
 
 function Protect-DiagnosticText {
