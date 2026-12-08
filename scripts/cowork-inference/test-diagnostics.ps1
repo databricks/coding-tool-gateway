@@ -84,6 +84,66 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         Remove-Item -LiteralPath $activationPath -Force
     }
 }
+$launchEvidencePath = [IO.Path]::GetTempFileName()
+$launchProcess = $null
+try {
+    $launchStartedAt = [DateTime]::UtcNow
+    $launchProcess = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-Command', 'exit 23' -PassThru
+    $null = $launchProcess.Handle
+    if (-not $launchProcess.WaitForExit(10000)) { throw 'Launch evidence child did not exit' }
+    $originalFailure = 'controlled launch failure'
+    try { throw $originalFailure }
+    catch { $launchReport = @{ error = $_.Exception.Message } }
+    finally {
+        Set-CoworkLaunchEvidence -Report $launchReport -Process $launchProcess -StartedAt $launchStartedAt
+        $launchReport | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $launchEvidencePath
+    }
+    $capturedLaunch = Get-Content -LiteralPath $launchEvidencePath -Raw | ConvertFrom-Json
+    if ($capturedLaunch.error -cne $originalFailure -or -not $capturedLaunch.launch.exited -or
+        $capturedLaunch.launch.exitCode -ne 23 -or $capturedLaunch.launch.processId -ne $launchProcess.Id) {
+        throw 'Failure artifact must preserve the original error and native child exit'
+    }
+    $allowedLaunchFields = @('startedAt', 'observedAt', 'runId', 'runAttempt', 'job', 'commit', 'processReturned', 'processId', 'exited', 'exitCodeAvailable', 'exitCode', 'processIdError', 'exitStateError', 'exitCodeError')
+    if (@($capturedLaunch.launch.PSObject.Properties.Name | Where-Object { $_ -notin $allowedLaunchFields }).Count) {
+        throw 'Launch evidence must contain only bounded lifecycle metadata'
+    }
+    $missingReport = @{}
+    Set-CoworkLaunchEvidence -Report $missingReport -Process $null -StartedAt $launchStartedAt
+    $missingLaunch = $missingReport.launch
+    if ($missingLaunch.processReturned -or $missingLaunch.Contains('exitCode')) {
+        throw 'A failed spawn must not invent process identity or exit status'
+    }
+    $launchProcess = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Seconds 30' -PassThru
+    $runningReport = @{}
+    Set-CoworkLaunchEvidence -Report $runningReport -Process $launchProcess -StartedAt ([DateTime]::UtcNow)
+    $runningLaunch = $runningReport.launch
+    if (-not $runningLaunch.processReturned -or $runningLaunch.exited -or $runningLaunch.Contains('exitCode')) {
+        throw 'A running child must remain distinct from an exited child'
+    }
+    $fastProcess = Start-Process -FilePath $env:ComSpec -ArgumentList '/d', '/c', 'exit 23' -PassThru
+    $fastDeadline = [DateTime]::UtcNow.AddSeconds(10)
+    while (Get-Process -Id $fastProcess.Id -ErrorAction SilentlyContinue) {
+        if ([DateTime]::UtcNow -ge $fastDeadline) { throw 'Fast-exit child did not exit' }
+        Start-Sleep -Milliseconds 25
+    }
+    $fastReport = @{ error = $originalFailure }
+    Set-CoworkLaunchEvidence -Report $fastReport -Process $fastProcess -StartedAt $launchStartedAt
+    $fastReport | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $launchEvidencePath
+    $fastCapture = Get-Content -LiteralPath $launchEvidencePath -Raw | ConvertFrom-Json
+    if ($fastCapture.error -cne $originalFailure -or $fastCapture.launch.processId -ne $fastProcess.Id -or
+        (-not $fastCapture.launch.exited -and -not $fastCapture.launch.exitStateError)) {
+        throw 'Fast-exit evidence must retain PID and an observed or explicitly unavailable exit state'
+    }
+    if ($fastCapture.launch.exitCodeAvailable -and $fastCapture.launch.exitCode -ne 23) {
+        throw 'An available fast-exit code must match the native child exit'
+    }
+} finally {
+    if ($launchProcess -and -not $launchProcess.HasExited) {
+        $launchProcess.Kill()
+        [void]$launchProcess.WaitForExit(10000)
+    }
+    Remove-Item -LiteralPath $launchEvidencePath -Force
+}
 $savedBearer = $env:DATABRICKS_BEARER
 $savedOAuthToken = $env:CLAUDE_CODE_OAUTH_TOKEN
 $savedClientSecret = $env:DATABRICKS_CLIENT_SECRET
