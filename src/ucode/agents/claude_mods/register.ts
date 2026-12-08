@@ -18,9 +18,7 @@ import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
   MODEL_KEPT_PREFIX,
-  CLI_MODULE,
-  DISABLE_ROUTING_FLAG,
-  ENABLE_ROUTING_FLAG,
+  SESSION_TOGGLE_MODULE,
   envBool,
   SMART_ROUTER_OFF_REPLY,
   SMART_ROUTER_ON_REPLY,
@@ -320,8 +318,8 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
   // tier, and ug's managed recipe mod owns it at the policy tier instead.
 }
 
-// The session-control file stays Python's to write: the CLI validates it and replaces it
-// atomically. The mod only requests the toggle it just applied to the environment.
+// The session-control file stays Python's to write: the toggle module validates it and
+// replaces it atomically. The mod only requests the toggle it just applied to the environment.
 async function writeSessionControls(
   $: EngineInterface,
   enabled: boolean,
@@ -334,8 +332,14 @@ async function writeSessionControls(
   if (!python || !sessionFile) {
     throw new Error('Smart Router session controls are unavailable for this session.');
   }
-  const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
-  const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
+  const args = [
+    python,
+    '-m',
+    SESSION_TOGGLE_MODULE,
+    CLI_AGENT,
+    enabled ? 'on' : 'off',
+    ...sessionControlArgs,
+  ];
   const result = await $.process.run(args, syncSessionControls === 'automatic'
     ? {env:{ISAAC_SMART_ROUTER_FEEDBACK:'0'}} : undefined);
   if (result.exitCode !== 0) {

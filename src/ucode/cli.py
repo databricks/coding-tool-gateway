@@ -71,10 +71,7 @@ from ucode.constants import (
     AGENT_COPILOT,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
     COWORK_HARNESS,
-    ISAAC_LAUNCH_MODE_ENV_VAR,
-    ISAAC_OMNI_LAUNCH_MODE,
     MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
-    SMART_ROUTING_ENV_KEYS,
     UG_HEADERS_ENV_VAR,
 )
 from ucode.custom_oauth import (
@@ -216,6 +213,7 @@ from ucode.skills_download import (
 from ucode.skills_list import configured_skill_counts_by_agent, list_configured_skills_command
 from ucode.skills_state import records_for_scope
 from ucode.smart_routing import config as smart_routing_config
+from ucode.smart_routing import session_toggle
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
@@ -225,8 +223,6 @@ from ucode.smart_routing.claude_hooks import (
 )
 from ucode.smart_routing.session_env import (
     effective_environment,
-    session_env_path,
-    set_session_environment,
 )
 from ucode.state import (
     MANAGED_OVERLAY_KEY,
@@ -4301,11 +4297,6 @@ def _smart_routing_v2_flag(enabled: bool | None, *, agent: str) -> Iterator[bool
             smart_routing_v2.restore_smart_routing_env(previous)
 
 
-# Omnigent matches these replies exactly; update Omnigent if either changes.
-_SMART_ROUTER_STATE_REPLY = "Smart Router is {state} for this session"
-_SMART_ROUTER_UNCHANGED_REPLY = "Smart Router is already {state} for this session"
-
-
 def _toggle_current_smart_routing_session(
     enabled: bool | None,
     reason: str | None = None,
@@ -4313,52 +4304,13 @@ def _toggle_current_smart_routing_session(
     agent: str,
     feedback_collected: bool = False,
 ) -> bool:
-    if enabled is None:
+    """Whether the in-session toggle ran; refusals exit through the module's code."""
+    result = session_toggle.toggle_session_routing(
+        enabled, reason, agent=agent, feedback_collected=feedback_collected
+    )
+    if result is None:
         return False
-    try:
-        controls = session_env_path()
-    except RuntimeError:
-        return False
-    from ucode.smart_routing.feedback import smart_router_feedback_required
-    from ucode.smart_routing.session_env import session_routing_enabled
-
-    state = "on" if enabled else "off"
-    try:
-        unchanged = session_routing_enabled(controls) == enabled
-    except (OSError, UnicodeError, ValueError):
-        unchanged = False
-    if unchanged:
-        print_success(_SMART_ROUTER_UNCHANGED_REPLY.format(state=state))
-        return True
-    # Claude's mod checks this marker itself before it runs a plain off.
-    if (
-        agent == AGENT_CODEX
-        and not enabled
-        and not feedback_collected
-        and os.environ.get(ISAAC_LAUNCH_MODE_ENV_VAR) == ISAAC_OMNI_LAUNCH_MODE
-    ):
-        print_err(
-            "Smart Router is still on. To turn it off, open Omnigent's model menu in this "
-            "session's message composer and switch off Smart Routing."
-        )
-        raise typer.Exit(2)
-    feedback_required = not enabled and smart_router_feedback_required()
-    if feedback_required and len((reason or "").strip()) < 16:
-        print_err(
-            "Turning Smart Router off requires a reason of at least 16 characters, excluding "
-            "surrounding whitespace. Use the Smart Router skill to collect and submit feedback, "
-            "or pass a reason with --smart-router-feedback to toggle routing directly. "
-            "The direct CLI command does not submit feedback."
-        )
-        raise typer.Exit(2)
-    try:
-        set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if not enabled else {})
-    except RuntimeError as exc:
-        metrics.failure(metrics.COMMAND_OPERATION, exc)
-        print_err(str(exc))
-        raise typer.Exit(1) from None
-    print_success(_SMART_ROUTER_STATE_REPLY.format(state=state))
-    return True
+    raise typer.Exit(result)
 
 
 @contextmanager

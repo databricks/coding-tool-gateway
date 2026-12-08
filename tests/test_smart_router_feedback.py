@@ -19,6 +19,7 @@ from ucode.smart_routing.codex_feedback import (
     CodexSmartRouter,
     ThreadOwnership,
 )
+from ucode.smart_routing.config import ROUTING_TOGGLE_ENV_KEYS, routing_toggle_values
 
 runner = CliRunner()
 SESSION_ID = "1cbd36a0-177f-4df1-a5c2-5495a86a04a7"
@@ -229,12 +230,12 @@ def test_feedback_disabled_keeps_ordinary_toggle(inline_feedback, monkeypatch, f
 
 def test_turning_on_needs_no_feedback(inline_feedback):
     controls, run, popen, _ = inline_feedback
-    controls.write_text(json.dumps(dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")))
+    controls.write_text(json.dumps(dict.fromkeys(ROUTING_TOGGLE_ENV_KEYS, "0")))
 
     result = runner.invoke(cli.app, ["codex", "--enable-smart-routing"])
 
     assert result.exit_code == 0
-    assert json.loads(controls.read_text()) == {}
+    assert json.loads(controls.read_text()) == routing_toggle_values(True, agent="codex")
     run.assert_not_called()
     popen.assert_not_called()
 

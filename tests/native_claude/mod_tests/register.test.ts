@@ -347,7 +347,7 @@ test('subagent routing guidance preserves the host description and is absent whe
   expect((await describe()).description).toBe(host);
 });
 
-const CLI_OFF = ['/ug/python', '-m', 'ucode.cli', 'claude', '--disable-smart-routing'];
+const CLI_OFF = ['/ug/python', '-m', 'ucode.smart_routing.session_toggle', 'claude', 'off'];
 const REASON = 'The routed model was too slow';
 const WITH_ISAAC = { ...ROUTED, isaacExecutable: '/isaac/bin/isaac', isaacFeedbackDirectory: '/isaac/feedback' };
 const FEEDBACK_PANE = {

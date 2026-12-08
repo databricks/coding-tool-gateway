@@ -13,9 +13,8 @@ import pytest
 from typer.testing import CliRunner
 
 from ucode import cli, config_io, skills
-from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.skills import SMART_ROUTER_SKILL
-from ucode.smart_routing import orchestrator, session_env, v2
+from ucode.smart_routing import config, orchestrator, session_env, session_toggle, v2
 
 runner = CliRunner()
 
@@ -134,10 +133,13 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
 
     session_path = v2._prepare_smart_router_session(agent)
     skill = config_io.APP_DIR.parent / f".{agent}/skills/{SMART_ROUTER_SKILL}/SKILL.md"
-    commands = re.findall(r"`([^`\n]*--(?:enable|disable)-smart-routing)`", skill.read_text())
+    commands = re.findall(
+        r"`([^`\n]*-m ucode\.smart_routing\.session_toggle[^`\n]*)`", skill.read_text()
+    )
 
     for action in ("disable", "enable"):
-        command = next(cmd for cmd in commands if f" {agent} --{action}-" in cmd)
+        verb = "off" if action == "disable" else "on"
+        command = next(cmd for cmd in commands if f" {agent} {verb}" in cmd)
         result = subprocess.run(
             ["/bin/sh", "-c", command],
             cwd=tmp_path,
@@ -149,7 +151,11 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
         )
         assert result.returncode == 0, result.stdout + result.stderr
         assert f"Smart Router is {'off' if action == 'disable' else 'on'}" in result.stdout
-        expected = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if action == "disable" else {}
+        expected = (
+            dict.fromkeys(config.ROUTING_TOGGLE_ENV_KEYS, "0")
+            if action == "disable"
+            else config.routing_toggle_values(True, agent=agent)
+        )
         assert json.loads(session_path.read_text()) == expected
 
 
@@ -220,7 +226,7 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
             current = (
                 {}
                 if flag == "--disable-smart-routing"
-                else dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")
+                else dict.fromkeys(config.ROUTING_TOGGLE_ENV_KEYS, "0")
             )
             session_file.write_text(json.dumps(current))
             before = session_file.read_bytes()
@@ -271,7 +277,7 @@ def test_omni_launches_turn_routing_off_without_a_reason(tmp_path, launch_mode, 
 
     assert result.exit_code == (0 if turned_off else 2), result.output
     saved = json.loads(session_file.read_text())
-    assert saved == (dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0") if turned_off else {})
+    assert saved == (dict.fromkeys(config.ROUTING_TOGGLE_ENV_KEYS, "0") if turned_off else {})
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -381,3 +387,58 @@ def test_router_hook_reports_http_failure_on_stderr(agent, tmp_path):
         updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
         assert updated["message"] == "private task"
         assert updated["model"] == "original-model"
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_session_toggle_module_flips_the_listed_vars(tmp_path, agent, monkeypatch):
+    session_file = tmp_path / "env.json"
+    session_file.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(session_file))
+    for key in config.ROUTING_TOGGLE_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+
+    for args, expected in (
+        ([agent, "off"], dict.fromkeys(config.ROUTING_TOGGLE_ENV_KEYS, "0")),
+        ([agent, "on"], config.routing_toggle_values(True, agent=agent)),
+    ):
+        result = session_toggle.toggle_session_routing(args[-1] == "on", agent=agent)
+        assert result == 0
+        assert json.loads(session_file.read_text()) == expected
+
+
+def test_session_toggle_module_cli(tmp_path, monkeypatch):
+    session_file = tmp_path / "env.json"
+    session_file.write_text("{}")
+    env = {**os.environ, session_env.SESSION_ENV_VAR: str(session_file)}
+    for key in config.ROUTING_TOGGLE_ENV_KEYS:
+        env.pop(key, None)
+
+    for args, code, reply in (
+        (["claude"], 2, "specify claude or codex and on or off"),
+        (["claude", "sideways"], 2, "specify claude or codex and on or off"),
+        (["claude", "off", "--smart-router-feedback"], 2, "missing reason"),
+        (["claude", "off"], 0, "Smart Router is off for this session"),
+        (["claude", "off"], 0, "Smart Router is already off for this session"),
+        (["claude", "on"], 0, "Smart Router is on for this session"),
+    ):
+        completed = subprocess.run(
+            [sys.executable, "-m", "ucode.smart_routing.session_toggle", *args],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert completed.returncode == code, completed.stdout + completed.stderr
+        assert reply in completed.stdout + completed.stderr
+
+    monkeypatch.delenv(session_env.SESSION_ENV_VAR, raising=False)
+    completed = subprocess.run(
+        [sys.executable, "-m", "ucode.smart_routing.session_toggle", "claude", "off"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 1
+    assert "available only inside an agent session" in completed.stderr
