@@ -12,11 +12,11 @@ lint: ruff-check ruff-format-check ty
 
 # Lint without fixing (CI-equivalent).
 ruff-check:
-    uv run ruff check src/ tests/ factory/
+    uv run ruff check src/ tests/
 
 # Verify formatting without writing files (CI-equivalent).
 ruff-format-check:
-    uv run ruff format --check src/ tests/ factory/
+    uv run ruff format --check src/ tests/
 
 # Type-check the package.
 ty:
@@ -24,8 +24,8 @@ ty:
 
 # Autofix lint + format in place. Local convenience; not part of the gate.
 fix:
-    uv run ruff check --fix src/ tests/ factory/
-    uv run ruff format src/ tests/ factory/
+    uv run ruff check --fix src/ tests/
+    uv run ruff format src/ tests/
 
 # Rebuild the VS Code extension bundle ug packs at configure time. Commit the result.
 vscode-build:
