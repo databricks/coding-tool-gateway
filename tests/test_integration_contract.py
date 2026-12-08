@@ -1515,6 +1515,7 @@ SKIPPED_ON_FORK_PRS = {
     "codex-relay",
     "cowork-inference-windows",
     "cowork-inference-macos",
+    "cowork-build-wheels",
     "cowork-inference-staging",
     "workspace",
     "smoke",
@@ -4208,6 +4209,7 @@ def test_integration_suite_holds_exactly_its_lanes():
         "installation-windows",
         "cowork-inference-windows",
         "cowork-inference-macos",
+        "cowork-build-wheels",
         "cowork-inference-staging",
         "workspace",
         "smoke",
@@ -4589,14 +4591,23 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
     )
     assert '-r "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
     # A restored runtime must also support an isolated checkout build without DNS.
-    initialize = job.split("      - name: Initialize desktop runtime\n", 1)[1].split(
+    wheels = _integration_jobs()["cowork-build-wheels"]
+    assert "group: databricks-protected-runner-group" in wheels
+    assert "--only-binary=:all:" in wheels
+    assert "--platform macosx_10_13_x86_64 --python-version 3.12" in wheels
+    assert "needs: [cowork-build-wheels]" in job
+    restore_wheels = job.split("      - name: Restore build dependency wheels\n", 1)[1].split(
         "      - name: ", 1
     )[0]
-    assert "--only-binary=:all:" in initialize
-    assert '--dest "$RUNNER_TEMP/macos-desktop-runtime/build-wheels"' in initialize
+    assert (
+        "name: cowork-macos-build-wheels" in wheels
+        and "name: cowork-macos-build-wheels" in restore_wheels
+    )
+    assert "path: ${{ runner.temp }}/macos-desktop-runtime/build-wheels" in restore_wheels
+    assert job.index("Restore build dependency wheels") < runtime_save
     project = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
     for requirement in project["build-system"]["requires"]:
-        assert requirement in initialize
+        assert requirement in wheels
     installer = (
         Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-dependencies.sh"
     ).read_text()

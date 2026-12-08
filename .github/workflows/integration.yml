@@ -498,7 +498,48 @@ jobs:
           if-no-files-found: warn
       - *budget-check
 
+  cowork-build-wheels:
+    name: Cowork macOS build wheels
+    env:
+      BUDGET_WORKFLOW: integration
+      BUDGET_JOB_NAME: Cowork macOS build wheels
+    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - *budget-start
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - *budget-setup-done
+      # Hosted macOS cannot reach the proxy; transfer wheels without credentials.
+      - name: Download macOS build dependency wheels from the package proxy
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$(python scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; python scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
+          PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' python -m pip download \
+            --disable-pip-version-check --index-url https://pypi-proxy.cloud.databricks.com/simple/ \
+            --only-binary=:all: --platform macosx_10_13_x86_64 --python-version 3.12 \
+            --implementation cp --abi cp312 --dest "$RUNNER_TEMP/cowork-build-wheels" \
+            hatchling 'uv-dynamic-versioning>=0.7.0'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cowork-macos-build-wheels
+          path: ${{ runner.temp }}/cowork-build-wheels/
+          if-no-files-found: error
+      - *budget-check
+
   cowork-inference-macos:
+    needs: [cowork-build-wheels]
     name: Cowork desktop tasks · macOS · ${{ matrix.source.name }}
     runs-on: macos-15-intel
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
@@ -685,11 +726,12 @@ jobs:
             python -m venv "$RUNNER_TEMP/macos-desktop-runtime"
           fi
           PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip install --disable-pip-version-check uv==0.13.5 --index-url https://pypi.org/simple
-          # Keep PEP 517 build isolation without downloading backends on every cache hit.
-          PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip download \
-            --disable-pip-version-check --index-url https://pypi-proxy.cloud.databricks.com/simple/ \
-            --only-binary=:all: --dest "$RUNNER_TEMP/macos-desktop-runtime/build-wheels" \
-            hatchling 'uv-dynamic-versioning>=0.7.0'
+      - name: Restore build dependency wheels
+        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: cowork-macos-build-wheels
+          path: ${{ runner.temp }}/macos-desktop-runtime/build-wheels
       - name: Install desktop runtime dependencies
         if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true' }}
         run: |
@@ -2076,7 +2118,7 @@ jobs:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: All integration tests
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    needs: [installation, installation-windows, headless-windows, cowork-inference-windows, cowork-inference-macos, cowork-inference-staging, workspace, smoke, full, full-codex-windows, codex-relay, anthropic-mps, anthropic-mps-copilot, antigravity, opencode, copilot, vscode, managed, managed-smart, managed-opencode, codex-desktop-macos, codex-desktop-windows, dedicated-cuj-plan, dedicated-cuj, live-shard-times]
+    needs: [installation, installation-windows, headless-windows, cowork-inference-windows, cowork-build-wheels, cowork-inference-macos, cowork-inference-staging, workspace, smoke, full, full-codex-windows, codex-relay, anthropic-mps, anthropic-mps-copilot, antigravity, opencode, copilot, vscode, managed, managed-smart, managed-opencode, codex-desktop-macos, codex-desktop-windows, dedicated-cuj-plan, dedicated-cuj, live-shard-times]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
