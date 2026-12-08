@@ -24,6 +24,7 @@ Tests live in `tests/`.
 - Keep changes scoped to the requested behavior.
 - Follow the existing module boundaries: CLI orchestration in `cli.py`, CLI-agent behavior in `agents/<name>.py`, desktop-app adapters in `agents/desktop/` with CLI setup/cleanup orchestration in `agents/desktop/setup.py`, shared agent dispatch in `agents/__init__.py`, Databricks calls in `databricks.py`, skill download (UC fetch client + on-disk writer + download orchestration) in `skills_download.py`, MCP-connection state glue in `mcp.py`, and presentation helpers in `ui.py`. Skill download persists no disk state — it writes files to `--path` (or the home dir) and registers only the schema-less skills MCP connection. `ug configure skills` with no `--location` (or `--mcp` with no `--location`) registers that schema-less connection without downloading anything.
 - Prefer existing helpers for config file writes, state persistence, UI messages, and Databricks authentication.
+- Always use `state_cli_profile(state)` from `ucode.custom_oauth` instead of `state.get("profile")` when resolving a Databricks CLI profile from saved state for token fetches, workspace API calls, or agent/helper launches, so custom OAuth launches do not fall back to a missing or stale generic default profile.
 - Do not add local gateway proxies, relays, or forwarding listeners in front of AI Gateway unless no other option exists. They make ug much heavier, harder to debug and work with, and harder for customers to onboard. Prefer existing proxy-free mechanisms such as agent base URL and header configuration, hooks, launch-time route selection, and gateway-side features. If a proxy is unavoidable, explain in the PR why every proxy-free option fails and obtain explicit maintainer sign-off.
 - Use `ucode.os_compatibility.subprocess_cross_os.run` / `ucode.os_compatibility.subprocess_cross_os.popen` for subprocesses; they resolve Windows npm wrappers automatically and default text streams to UTF-8 with replacement for invalid bytes. Keep commands as argument lists. Do not repeat these encoding defaults at callsites; explicit encoding/error overrides and binary mode remain supported. Ruff rejects direct `subprocess.run` / `subprocess.Popen` calls outside `os_compatibility/subprocess_cross_os.py` and tests.
 - Use `acquire_exclusive_file_lock` / `release_file_lock` from `ucode.os_compatibility.file_lock_cross_os` instead of calling `fcntl.flock`, `fcntl.lockf`, or `msvcrt.locking` directly. Ruff enforces this outside the compatibility module and tests.
@@ -38,6 +39,12 @@ Tests live in `tests/`.
 - Use `launcher.exec_or_spawn` when handing the terminal to an agent. Shell strings and explicit executable overrides keep their existing subprocess semantics.
 - Every child process inherits `UG_HEADERS`, including an agent started from another agent's session. The gateway records `Databricks-Custom-Coding-Agent` ahead of `User-Agent`, so the root callback drops an inherited one when it launches an agent (bare `ug` or `_AGENT_LAUNCH_COMMANDS` in `cli.py`); helper subcommands such as `mcp-proxy` keep it, since they run under the agent their parent launched. Add a new agent command outside `TOOL_ALIASES` to `_AGENT_LAUNCH_COMMANDS`, or it reports the parent's agent.
 - Add or update focused tests for behavior changes.
+- Features affecting configuration, agent setup or launch, or managed/user files should work across all three `ug configure` modes and include tests covering bare `ug configure`, `ug configure --global`, and `ug configure --user` (see [tests/AGENTS.md](tests/AGENTS.md) for where unit vs. integration scope tests live):
+  - bare `ug configure` writes both machine-wide and per-user settings (unless `UG_SKIP_OS_SETTINGS=1` or an installed published-config marker defers machine-wide writes to `--global`).
+  - `ug configure --global` writes machine-wide settings only (no per-user agent settings; skips user-only agents and per-user MCP/skills/AI tools, rejects `--mcp`/`--enable-databricks-ai-tools` and `ug`/Python installs under a user home directory); subsequent unprivileged launches write per-user settings, and a workspace with a published agent configuration runs the managed-run rebuild path (`published_agent_config.py`).
+  - `ug configure --user` skips OS-managed writes and elevation, saves `user` scope, and refuses both conflicting agent-managed files and a workspace with a published managed configuration unless an installed published-config marker exists.
+  - Parametrize unit/component tests across bare, `--global`, and `--user` (see `tests/test_cli.py`), asserting each mode's expected behavior—or the documented skip/refusal where a feature is user-only under `--global`.
+- Keep fixture/test replacements on the same `monkeypatch` undo stack; independent `patch` or manual environment restore can leak stale state. Use `isolated_databricks_bearer` for PAT-export tests. The root pytest plugin checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries and reports without repairing state; fix owning fixtures instead of exempting application names. Keep subprocess regressions for teardown ordering, including absent/empty/set environment baselines, and run format/contract validators for added test artifacts.
 - In live agent tests, assert completed outcomes and correlated request/response semantics.
   Do not require an exact number or order of model, tool, subagent, or routing calls merely
   because a prompt requests it. Native recovery and agent planning can produce extra calls.
@@ -97,12 +104,12 @@ Startup instrumentation uses these constants (all in `metrics`):
 
 | Constant | Where and how to use it |
 | --- | --- |
-| `UG_STARTUP_DURATION_MS` | Emitted by `agent_handoff()` or `finish()` from the entrypoint start time; operation code must not emit another startup sample. |
+| `UG_STARTUP_DURATION_MS` | Emitted by `agent_handoff()` or `finish()` from the entrypoint start time; includes user wait time and marks `interactive_wait`. Operation code must not emit another startup sample. |
 | `CLI_IMPORT_DURATION_MS` | `record()` in the entrypoint around importing the selected CLI implementation. |
 | `DEPENDENCY_SETUP_DURATION_MS` | `timed()` around the complete bootstrap dependency check, with `agent` and `cli_version_check_skipped`; prompts mark `interactive_wait`. |
 | `DEPENDENCY_INSTALL_DURATION_MS` | `timed()` around one dependency installer, or `measure()` around an install/update/downgrade subprocess with `dependency` and `action`. |
 | `DEPENDENCY_INSTALL_OPERATION` | The matching error operation for a dependency-install `measure()` block; the duration constant is derived from it. |
-| `AGENT_CONFIGURATION_DURATION_MS` | `timed()` around `configure_tool()`, with the selected `agent` and `config_scope`. |
+| `AGENT_CONFIGURATION_DURATION_MS` | `timed()` around `configure_tool()`, with the selected `agent`, `config_scope`, and `interactive_wait`; includes user wait time. Terminal sudo conservatively marks a possible wait, including cached or passwordless sudo. |
 | `SKILLS_REFRESH_DURATION_MS` | `measure()` around checks and updates for existing downloaded skills, after no-work returns; annotate `deadline_reached` after the bounded refresh. |
 | `SKILLS_REFRESH_OPERATION` | `failure()` for a handled refresh error that lets launch continue; the duration constant is derived from it. |
 | `COMMAND_OPERATION` | `failure()` in CLI exception handlers resolves this to the parsed command name and ignores cancellation and propagated agent exit codes. |
@@ -119,6 +126,7 @@ Authentication and API instrumentation uses these constants (all in `metrics`):
 | `DATABRICKS_LOGIN_OPERATION` | The error operation for login measurements and `failure()` on a nonzero login-process exit; report the exit code without changing the caller's retry behavior. |
 | `CODING_AGENT_CONFIG_FETCH_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around fetching the workspace's managed coding-agent configuration. |
 | `MODEL_SERVICE_DISCOVERY_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around listing and classifying model services, with `cache_hit` for the in-process catalog cache. |
+| `CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around the best-effort Claude gateway model cache refresh. |
 | `MODEL_SERVICE_ACCESS_CHECK_DURATION_MS` | `timed()` around the model-services access check, including all pages it reads. |
 | `HTTP_REQUEST_DURATION_MS` | `record()` once per HTTP attempt, including failures, with `api_operation`, `http_method`, `attempt`, and `http_status_code` when a response exists; excludes retry backoff. |
 | `HTTP_RETRY_COUNT` | `record(..., 1)` before each retry, with `api_operation` and `http_method`; never count the first attempt or count an outer retry twice. |
@@ -184,16 +192,17 @@ launch settings. Keep the TypeScript static; toggles must not write configuratio
 may delegate the session-control write to UG's CLI, which validates and replaces that file
 atomically; the mod itself still writes no file.
 
-Codex Auto is enabled only by `subagent_auto_v0`. Its native `/model` Auto row
+Codex Auto is enabled by `subagent_auto_v0` or `subagent_auto_savings_v0`. Its native `/model` Auto row
 opens a main-model selector through the session interposer. Keep the row and model changes
 launch-only; never send the synthetic row ID to inference or save it as a default.
 Manual model selection turns session routing off through the existing feedback control.
 
-Claude Auto is enabled by `subagent_auto_v0`, the legacy
+Claude Auto is enabled by `subagent_auto_v0`, `subagent_auto_savings_v0`, the legacy
 `subagent_auto_v0_claude_only`, or `subagent_auto_savings_v0_claude_only`. The last
 adds the Claude savings estimate and leaves Codex routing off.
+`subagent_auto_savings_v0` adds savings for both agents.
 `ENABLE_SMART_ROUTER_AUTO_MODE` is an internal derived flag: that version sets it to
-`"1"` for Claude, and the shared Auto version also sets it for Codex. Other versions set
+`"1"` for Claude, and the shared Auto versions also set it for Codex. Other versions set
 it to `"0"`. Setting the flag directly,
 managed smart routing alone, and an installed static Auto row cannot enable Auto.
 Capture the selected version in a scoped Python context before materializing its
@@ -221,7 +230,7 @@ Configure provisions Auto aliases only with the exact Auto version and effective
 enabled. For a UG-owned picker
 without managed smart routing, it sets `modelPicker.replaceBuiltInOptions=false`.
 When managed Claude `smart_routing_enabled` is true AND the configure-time selector
-is `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0`, the legacy
+is `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0`, `subagent_auto_savings_v0`, the legacy
 `subagent_auto_v0_claude_only`, or `subagent_auto_savings_v0_claude_only`,
 configure keeps `replaceBuiltInOptions=true` on the UG-owned static catalog and serves
 Auto from one row inside it, first among UG's rows (below Claude's native Default row): the default variant's alias with label `Auto`, its
@@ -346,13 +355,14 @@ Fields live in `~/.claude/ucode-settings.json` and the OS-managed settings file 
 | `env.CLAUDE_CODE_USE_GATEWAY` | Create/replace | Create/replace | Gateway-routing flag |
 | `env.ANTHROPIC_MODEL` | Ignore | Create/replace | The config's `default_model`, written by `ug configure` and identically by a plain launch (launch never changes it). A budget recommendation that differs, `--model`, or a forwarded `-- --model` reaches only that session through Claude Code's native `--model` flag, which outranks a managed `ANTHROPIC_MODEL`; no file is written |
 | `env.ANTHROPIC_DEFAULT_*_MODEL` | Create/replace | Create/replace | Per-family default (opus, sonnet, haiku, fable); the config's family default wins under managed config. Without a managed config, left as the OS-managed file has them (model discovery skipped) when that file has a `modelPicker` with family defaults |
+| `cache/gateway-models.json` in `CLAUDE_CONFIG_DIR` (default `~/.claude`) | Create/replace | Create/replace | Discovery-enabled launches atomically refresh Claude's native transient model cache with the selected source before startup; the paginated fetch has a two-second total deadline and no retries, and routed launches reuse its catalog. A failed or incomplete catalog fetch leaves the old file intact, warns, and launches (discovery-based smart routing falls back; Claude's own startup discovery still refreshes it); malformed entries are skipped; a failed cache write blocks launch. Revert leaves this shared native cache alone, like Claude's own cache; it is not a persisted UG configuration or policy |
 | Model picker | Ignore | Create/replace | `availableModels`, `enforceAvailableModels`, `modelPicker`; only for a managed static model list. A static list naming a model service whose primary destination is a subscription-relay MPS makes Claude Code CLI launch relayed for a user already signed in to a Claude subscription (credential swap, no `apiKeyHelper`; others keep gateway auth with a sign-in note) with the list still owning the picker; Claude Desktop keeps gateway auth for it (CLI-only for now) |
 | `modelSettings.<Auto alias>.autoCompactWindow` | Launch-only | Launch-only | For an Auto alias without a native profile, uses the catalog input limit up to 1M tokens, or 200k when the limit is unknown. A known limit below Claude’s 100k minimum is left to Claude. Explicit window settings take precedence. |
 | UG Auto metadata and saved selection | Merge | Merge | Explicit configure outside eligible Auto and revert remove UG-reserved aliases from `modelOverrides`, `availableModels`, and picker rows, plus an Auto custom-model environment triplet. Saved Auto `model` and Anthropic model environment values resolve to permitted real targets or are removed. Cleanup also covers native `settings.json` within the command's scope; unrelated models, aliases and policy remain unchanged. Launches and toggles do not clean these fields |
 | `permissions.deny` | Merge | Merge | Add `ug`'s own `WebSearch` rule when it replaces web search; other rules left alone. `UG_CLAUDE_SERVER_SIDE_WEB_SEARCH=1` makes one launch strip the bare rule and hide `web_search` in its inline `--settings`; a managed, drop-in or user `WebSearch` deny makes it keep ug's MCP. The managed file never gets the deny; `ug configure --enable-server-side-web-search` (saved as `claude_server_side_web_search`) makes an explicit configure remove an existing bare one unless the admin's settings request it |
 | Tracing | Ignore | Create/replace | The seven `CLAUDE_CODE_*`/`OTEL_*` trace keys and `otelHeadersHelper`; only when the config enables tracing |
-| `managedMcpServers` | Ignore | Merge | Add/update the config's MCP server entries; other entries left alone |
-| Smart-routing hooks | Merge | Merge | `PreToolUse`, `SessionStart`, `SubagentStart`; only `ug`'s own marked handlers, other hooks left alone |
+| `managedMcpServers` | Ignore | Merge | Add/update the config's MCP server entries for a published MDM policy or explicit `--global` configure; other entries left alone. Regular user configure and launch register Claude MCPs in user scope because an unmarked machine file does not make these entries visible to Claude |
+| Smart-routing hooks | Merge | Merge | `PreToolUse`, `PostToolUse`, `SessionStart`, `SubagentStart`; only `ug`'s own marked handlers, other hooks left alone |
 | Admin `agent_native_settings` | Ignore | Create/replace | Managed file only; copied as-is. Keys `ug` owns are skipped, `permissions.deny` and hooks are merged, and `ug`'s MCP servers are added to an admin `allowedMcpServers`. Removed when the admin drops them, unless edited by hand |
 | Smart Router Orchestrator hooks | Merge | Merge | Launch-only `UserPromptSubmit` and compact `SessionStart` handlers for smart-routed sessions with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`; read the same session controls as routing |
 | `parentSettingsBehavior` | Create/replace | Create/replace | Managed file only: `"merge"`, so Claude Desktop layers its own policy for Cowork and Chat under this file instead of dropping it (and stops warning about it). Like the header mod, only `ug configure` adds it and a plain launch never does; an administrator's own value is kept. Revert removes it |
@@ -371,10 +381,10 @@ and its tests.
 - When a change makes ug write, strip, or reserve an agent key, update the matching table entry.
   Then run `uv run python -m ucode.ownership --write docs/admin-managed-settings-reference.md`.
   Otherwise `tests/test_ownership.py` fails.
-- The run leaves the marker file `/etc/unitygateway/agents-state.json`. While the marker file
-  exists (`managed_files.published_agent_config_used()`), every other run skips the machine-wide
-  files, as `UG_SKIP_OS_SETTINGS` does, and reads the agent configuration that the managed run
-  saved.
+- The run leaves the marker file `/etc/unitygateway/agents-state.json` (or `%ProgramData%\UnityGateway\agents-state.json` on Windows). While the marker file
+ exists (`managed_files.published_agent_config_used()`), every other run skips the machine-wide
+ files, as `UG_SKIP_OS_SETTINGS` does, and reads the agent configuration that the managed run
+ saved.
 - A managed run also installs and enables the recipe mod (never the header mod: a managed run
   doesn't support per-launch headers), so the smart-router recipe reaches the gateway from the
   policy tier on Claude releases that seat the guard.
@@ -394,15 +404,31 @@ in `~/.ucode/claude-desktop.json`; profile contents are not restored on revert.
 Old random-ID and workspace-derived profiles are left untouched.
 Desktop setup is configure-only and best-effort. Writes retain atomic replacement,
 failure rollback, and the Desktop-only five-second lock timeout.
-Desktop omits non-Claude Databricks-hosted models in `system.ai`, including gateway aliases
-for those models, to avoid Desktop's rejected-model configuration warnings. Other gateway
-discovery IDs pass through unchanged. Static IDs use
-Claude Code's `anthropic-aigw-<hash>-<id>` format when scoped gateway discovery advertises
-that alias; otherwise the original ID is retained. Custom service names are left to
-Desktop's own acceptance rules.
-Shared discovery and Claude Code lists are unchanged.
-Custom UC services outside `system.ai` display their full entity names in `labelOverride`,
-with any gateway alias removed. Routing IDs in `name` remain unchanged.
+Desktop preserves recognizable hosted Claude model names so the native harness can select model
+metadata and context limits. Non-Claude `system.ai.*` IDs and custom UC service FQNs outside
+provider catalogs use `anthropic-aigw-<numeric catalog>.<numeric schema>.<numeric name>`.
+Encode each UTF-8 byte as three decimal digits, keeping dots. Custom services migrate only
+when workspace or schema discovery advertises an alias, or the supplied ID is already aliased;
+otherwise retain their previous raw IDs. With support, raw/legacy Desktop `name` fields
+change to numeric IDs while `labelOverride` remains the full FQN. A schema source can check the workspace catalog for
+capability without adding those models to its list. Keep full decoded custom FQNs as labels,
+including literal brackets. Provider targets remain unchanged. Canonical, legacy and numeric
+custom inputs normalize to the same numeric ID. The numeric payload pattern is reserved.
+Reuse Claude Code's GPT `[1m]` helper only for the hosted models before encoding, excluding
+GPT-OSS. Keep context hints outside the numeric payload so the harness can read them. Hosted
+GPT entries carrying this hint also set `prefer1m: true` in profiles and MDM policy to show
+only the 1M option in Desktop. Existing Claude and provider metadata stay unchanged.
+Static allowlists preserve their model selection, order, and duplicates; configuration does
+not add catalog models to an allowlist. Deploy the backend's dual-format decoder before
+upgrading the client; no alias-version header or advertisement flag is used. Shared discovery
+and Claude Code lists keep their existing IDs. `modelDiscoveryEnabled` remains false;
+live model discovery is separate follow-up work.
+Custom UC services outside `system.ai` display their full decoded entity names in
+`labelOverride`; provider and system models retain readable catalog or fallback labels.
+Databricks-hosted `system.ai` Claude IDs and External Models targets that name a Claude
+model also write `behavesAs` with that Claude model ID, taken from the ID rather than the
+label, so Desktop resolves effort levels; custom model services and targets that don't
+name a Claude model (for example Foundry deployment names) get none.
 When `claude_otel_tracing` is enabled, Desktop's reserved profile also owns
 `otlpEndpoint`, `otlpProtocol`, `otlpHeadersHelper`, and `otlpTracesEnabled`. A generated
 `.sh`/`.cmd` wrapper pins the configuring Python installation, workspace, and profile
@@ -418,6 +444,29 @@ updated plugin and native connectors; reconfigure retries the cleanup.
 Claude setup also installs a generated Cowork plugin containing the current workspace's
 managed and user-downloaded home-level skills, connector guidance, and hooks. It contains
 no MCP declarations; reconfigure removes legacy plugin MCP files.
+`ug cowork-smart-routing on|off|status` controls an explicit per-workspace
+`cowork_smart_routing_enabled` preference for routing and orchestration together. Without
+an override, Cowork inherits Claude's `smart_routing.enabled` from the saved managed config;
+without that policy it is off. Plugin generation, hooks and status share this resolution,
+and managed defaults are not persisted as explicit preferences. Enabled
+user plugins include the shared orchestration role agents, routing config with no bearer
+token, SessionStart validation, UserPromptSubmit context, and a native stream/spawn module.
+The module labels recorded activity with the selected model and task under server review;
+it preserves every other reviewed argument. Native spawning retains role instructions.
+Routing uses the validated Desktop profile inventory and preserves other specialized/resumed agents.
+Hook failures retain normal delegation; hooks check the saved preference before making requests.
+The runtime also checks the selected Desktop profile's workspace URL and selector headers
+before authentication, so a retained plugin cannot route another workspace's assignments.
+CLI controls do not authenticate routing or call the shared route validator. Desktop validates
+the candidate list at session start. Prompt and compaction hooks require a cached successful
+verdict before enabling orchestration. Missing or rejected verdicts return disabled context
+without validation requests; startup authentication or cache-write failures allow later routing retries.
+Routing needs no downloaded skills or connectors. This control does not enable CLI routing or MDM.
+Enabled Cowork plugins include their own `smart-router` skill and native on/off commands.
+Session toggles write only hashed, workspace/config/session-scoped `.cowork.json` controls,
+not workspace preferences, and require no feedback. The managed recipe plugin consumes those
+controls and freezes attribution per main turn and per child, persisting child snapshots in
+its native store. Its environment-set observer initializes attribution when Cowork loads late.
 Downloaded skill additions and removals resync the plugin; project-local,
 user-authored, and other-workspace skills are excluded. The user-scope source lives at
 `~/.ucode/claude-cowork-marketplace`. Default configure and `--user` both write only
@@ -506,10 +555,10 @@ Fields live in `~/.codex/ucode.config.toml` and `/etc/codex/managed_config.toml`
 |-------|------------------------|---------------------|-------|
 | `model_provider` | Create/replace | Create/replace | Gateway provider (`Databricks`) |
 | `model` | Ignore | Create/replace | The config's default model |
-| `model_providers.Databricks` | Merge | Merge | Provider block: name, gateway base URL, wire API, `ug` auth command; other keys left alone. A relayed (ChatGPT subscription) provider sets `requires_openai_auth` instead of the auth command and skips the managed file |
+| `model_providers.Databricks` | Merge | Merge | Provider block: name, gateway base URL, wire API, `ug` auth command; other keys left alone. A relayed (ChatGPT subscription) provider sets `requires_openai_auth` instead of the auth command. For a list containing relay models, explicit configure prepares managed settings before ChatGPT login by relaxing only unchanged ug-owned provider-selection locks. Gateway authentication remains available; published or independently managed authentication remains authoritative. The CLI also selects relay mode for an explicitly selected model service with an OpenAI seat destination (primary or fallback), or for a signed-in user with such a service in their static list |
 | `http_headers` | Merge | Merge | In `[model_providers.Databricks]`; merge `ug`'s routing headers by name, admin headers added under managed config. `UG_HEADERS` names not already present are added to the launch's `-c` flags only, never a file. On a host that serves several workspaces, the workspace selector headers are added last |
-| `model_provider`, `model_providers.DatabricksRelay` (app) | Ignore | Ignore | In `~/.codex/config.toml`, only for a relayed (ChatGPT subscription) provider, for Codex desktop, and only by `ug configure` (like Claude Desktop): a loopback relay block with the MPS header served by the login service. Its own name keeps a managed `Databricks` provider from merging into it, and marks it as ug's to replace or remove; a user-defined `model_provider` is left alone |
-| `model_catalog_json` | Create/replace | Create/replace | In `~/.codex/config.toml`; `ug`'s own catalog reference, for a static model list. On Linux and macOS, without a provider or UC location, the managed file also names `ug`'s root-owned `/etc/codex/ug-model-catalog.json` |
+| `model_provider`, `model_providers.DatabricksRelay` (app) | Ignore | Ignore | Explicit `ug configure` writes the user-scoped Codex Desktop relay provider using the existing login service. Direct providers retain their MPS header; relay-backed model services use the same subscription relay with model-aware routing. No gateway credential exporter or local session credential is configured. User-defined providers and unrelated settings are preserved. |
+| `model_catalog_json` | Create/replace | Create/replace | In `~/.codex/config.toml`, ug references its catalog for a static model list. Desktop keeps a separate `codex-model-catalog-desktop-relay.json` for a configured subscription model-service catalog. CLI discovery can update its own catalog independently. On Linux and macOS, without a provider or UC location, the managed file also names `ug`'s root-owned `/etc/codex/ug-model-catalog.json` |
 | `otel.trace_exporter` | Ignore | Create/replace | In `~/.codex/config.toml` when the config enables tracing, for Codex desktop; another exporter and other telemetry settings left alone |
 | `mcp_servers` | Ignore | Merge | Managed file; add/update the config's MCP server entries, other entries left alone. A same-name entry in `~/.codex/config.toml` of the other transport (stdio vs HTTP) is removed, since Codex would merge the two into an invalid entry |
 | Smart Router and Smart Router Orchestrator hooks | Merge | Merge | Launch-only `PreToolUse`, plus `UserPromptSubmit` and compact `SessionStart` with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`; Codex combines them with its native hook sources and applies project trust; `features.hooks` is enabled for a smart-routed launch |

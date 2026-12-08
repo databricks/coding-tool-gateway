@@ -14,7 +14,6 @@ from .helpers.constants import (
     FIXTURE_DECOY_SKILL_NAME,
     FIXTURE_NOTES_SKILL_NAME,
     FIXTURE_SUMMARY_SKILL_NAME,
-    SKILL_FIXTURE_SKIP_REASON,
     SKILLS_LOCATION,
 )
 from .helpers.skills import (
@@ -25,10 +24,6 @@ from .helpers.skills import (
     skill_name,
     skills_view,
 )
-
-# TODO(AIGTWY-5741): re-enable once the ug-e2e-uc-skills AWS role is fixed.
-# https://databricks.atlassian.net/browse/AIGTWY-5741
-pytestmark = pytest.mark.skip(reason=SKILL_FIXTURE_SKIP_REASON)
 
 CUJ_NAME = "CUJ 3 · UC skill discovery"
 

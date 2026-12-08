@@ -392,6 +392,7 @@ def test_mixed_primary_and_fallback_models_are_resolved(monkeypatch, bundled):
 def test_prepare_catalog_resolves_custom_destinations_with_selected_credentials(
     monkeypatch, bundled
 ):
+    monkeypatch.setattr(catalog, "monotonic", lambda: 100.0)
     names = ["mlops_ont.models.codegen-gpt-6-luna", "main.team.opaque", "main.team.oss"]
     native = {**bundled[2], "slug": "gpt-6-luna", "default_reasoning_level": "high"}
     services = [
@@ -419,6 +420,8 @@ def test_prepare_catalog_resolves_custom_destinations_with_selected_credentials(
 
     monkeypatch.setattr(db_mod, "_http_get_json", get_json)
     monkeypatch.setattr(catalog, "_run_catalog_command", run)
+    # Keep deadline arithmetic exact rather than depending on the platform clock resolution.
+    monkeypatch.setattr(catalog, "monotonic", lambda: 1_000.0)
 
     result = catalog.prepare_codex_catalog(
         "/selected/codex", names + names[:1], workspace="https://selected", get_token=get_token

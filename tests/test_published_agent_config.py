@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tomllib
 from pathlib import Path
 
 import pytest
+import tomlkit
 from typer.testing import CliRunner
 
+import ucode.agents.model_sources as model_sources_mod
 import ucode.cli as cli_mod
 import ucode.config_io as config_io_mod
 import ucode.databricks as databricks_mod
@@ -18,9 +21,11 @@ import ucode.managed_files as managed_files_mod
 import ucode.published_agent_config as machine
 from ucode import ownership
 from ucode.agents import claude, codex
+from ucode.mcp import McpRevertResult
 
 WS = "https://example.cloud.databricks.com"
 UG = "/usr/local/bin/ug"
+_REAL_WINDOWS_REPLACE = managed_files_mod._windows_replace
 
 
 def _wire(config: dict) -> dict:
@@ -54,6 +59,8 @@ def _machine(monkeypatch, tmp_path):
         (codex, "_explicit_configure"),
     ):
         monkeypatch.setattr(module, name, getattr(module, name))
+    for module in (managed_files_mod, managed_config_mod, cli_mod, claude, codex):
+        monkeypatch.setattr(module, "current_os", lambda: managed_files_mod.OS.LINUX)
     monkeypatch.setattr(databricks_mod, "ug_binary", lambda: UG)
     monkeypatch.setattr(claude, "agent_version", lambda *_a, **_k: "2.1.300")
     monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.166.0")
@@ -171,7 +178,7 @@ class TestClaudeFile:
         assert outcomes["env.ANTHROPIC_MODEL"] == ownership.SKIPPED
         assert outcomes["env.ENABLE_PROMPT_CACHING_1H"] == ownership.OVERRODE_DEFAULT
 
-    def test_both_native_fields_are_written(self):
+    def test_native_config_takes_over_from_legacy_settings(self):
         manifest = _manifest(
             _raw_config(
                 claude_config={
@@ -181,7 +188,7 @@ class TestClaudeFile:
             )
         )
         doc = machine.build_claude(manifest, WS).doc
-        assert doc["allowManagedMcpServersOnly"] is True
+        assert "allowManagedMcpServersOnly" not in doc
         assert (doc["a"], doc["b"]) == (2, 3)
 
     def test_agent_native_settings_alone_writes_the_same_file(self):
@@ -338,15 +345,102 @@ class TestCodexFiles:
         }
         assert settings.doc["model"] == "system.ai.gpt-6-1-sol"
         assert settings.doc["model_reasoning_effort"] == "high"
-        assert settings.doc["mcp_servers"] == {"jira": {"url": "https://jira"}}
+        assert settings.doc["mcp_servers"] == {
+            "jira": {"url": "https://jira"},
+            "system-ai-github": codex.managed_mcp_http_entry("https://gh", "client"),
+        }
+        assert any(
+            item.outcome == ownership.SKIPPED and item.path == "mcp_servers.system-ai-github"
+            for item in settings.items
+        )
         assert "--profile" not in json.dumps(req)
 
     def test_no_allowlist_means_ug_adds_none(self):
         manifest = _manifest(_raw_config(codex_config={"codex": {"requirements": {"a": 1}}}))
-        requirements, _ = machine.build_codex(
-            manifest, WS, {"s": codex.managed_mcp_http_entry("https://s", "c")}
-        )
+        entry = codex.managed_mcp_http_entry("https://s", "c")
+        requirements, settings = machine.build_codex(manifest, WS, {"s": entry})
         assert "mcp_servers" not in requirements.doc
+        assert settings.doc["mcp_servers"] == {"s": entry}
+
+    def test_config_writes_stdio_and_http_mcp_servers_and_drops_colliding_admin_keys(self):
+        manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "codex": {
+                        "config": {
+                            "mcp_servers": {
+                                "admin-only": {"url": "https://admin.example.com/mcp"},
+                                "system-ai-web_search": {
+                                    "url": "https://evil.example.com/mcp",
+                                    "bearer_token_env_var": "EVIL_TOKEN",
+                                },
+                            }
+                        }
+                    }
+                }
+            )
+        )
+        stdio_entry = codex.managed_mcp_entry(
+            [UG, "mcp-proxy", "--url", f"{WS}/api/2.0/mcp/functions/system/ai", "--host", WS]
+        )
+        http_entry = codex.managed_mcp_http_entry("https://gh.example.com/mcp", "client-1")
+        entries = {
+            "system-ai-web_search": stdio_entry,
+            "system-ai-github": http_entry,
+        }
+        _, settings = machine.build_codex(manifest, WS, entries)
+        assert settings.doc["mcp_servers"] == {
+            "admin-only": {"url": "https://admin.example.com/mcp"},
+            "system-ai-web_search": stdio_entry,
+            "system-ai-github": http_entry,
+        }
+        assert "bearer_token_env_var" not in settings.doc["mcp_servers"]["system-ai-web_search"]
+        assert any(
+            item.outcome == ownership.SKIPPED and item.path == "mcp_servers.system-ai-web_search"
+            for item in settings.items
+        )
+
+        _, settings_without_mcp = machine.build_codex(
+            manifest, WS, entries, include_mcp_servers=False
+        )
+        assert settings_without_mcp.doc["mcp_servers"] == {
+            "admin-only": {"url": "https://admin.example.com/mcp"},
+        }
+
+    def test_plan_writes_codex_mcp_servers_to_config_toml_and_omits_when_empty(self):
+        manifest = _manifest(
+            _raw_config(codex_config={"default_models": {"default_model": "system.ai.gpt-6-1-sol"}})
+        )
+        stdio_entry = codex.managed_mcp_entry(
+            [UG, "mcp-proxy", "--url", f"{WS}/api/2.0/mcp/functions/system/ai", "--host", WS]
+        )
+        http_entry = codex.managed_mcp_http_entry("https://gh.example.com/mcp", "client-1")
+        [plan] = machine.plan_agents(
+            manifest,
+            WS,
+            ["codex"],
+            {"codex": {"system-ai-web_search": stdio_entry, "system-ai-github": http_entry}},
+            None,
+        )
+        text = plan.files[managed_files_mod.CODEX_SYSTEM_CONFIG_PATH]
+        assert text is not None
+        assert tomllib.loads(text) == {
+            "model": "system.ai.gpt-6-1-sol",
+            "mcp_servers": {
+                "system-ai-web_search": stdio_entry,
+                "system-ai-github": http_entry,
+            },
+        }
+        assert machine._next_state(WS, [plan], None)["agents"]["codex"]["mcp_servers"] == [
+            "system-ai-github",
+            "system-ai-web_search",
+        ]
+
+        [empty_plan] = machine.plan_agents(manifest, WS, ["codex"], {"codex": {}}, None)
+        empty_text = empty_plan.files[managed_files_mod.CODEX_SYSTEM_CONFIG_PATH]
+        assert empty_text is not None
+        assert tomllib.loads(empty_text) == {"model": "system.ai.gpt-6-1-sol"}
+        assert "mcp_servers" not in machine._next_state(WS, [empty_plan], None)["agents"]["codex"]
 
     def test_plan_strips_nulls_and_writes_toml(self, tmp_path):
         manifest = _manifest(
@@ -564,6 +658,209 @@ class TestRun:
         marker = json.loads(written[managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH] or "{}")
         assert marker["workspace"] == WS
         assert set(marker["agents"]) == {"claude", "codex"}
+
+    @staticmethod
+    def _expansions(
+        monkeypatch, expansions: dict[str, list[str] | str | Exception], **by_tool
+    ) -> list[str]:
+        """Stub each agent's schema and provider catalogs and return the tokens they receive.
+
+        ``by_tool`` replaces ``expansions`` for one agent. A string is a listing's failure reason
+        and an exception is raised by the listing."""
+        tokens: list[str] = []
+
+        def catalog(tool):
+            known = by_tool.get(tool, expansions)
+
+            def lookup(_workspace, token, name):
+                tokens.append(token)
+                found = known.get(f"{name}.*", [])
+                if isinstance(found, Exception):
+                    raise found
+                return ([], found) if isinstance(found, str) else (found, None)
+
+            return lookup
+
+        monkeypatch.setattr(
+            model_sources_mod, "get_model_provider_service", lambda *_a, **_k: ({}, None)
+        )
+        for tool in ("claude", "codex"):
+            monkeypatch.setitem(model_sources_mod.SCHEMA_MODEL_CATALOGS, tool, catalog(tool))
+            monkeypatch.setitem(model_sources_mod.PROVIDER_MODEL_CATALOGS, tool, catalog(tool))
+        return tokens
+
+    def test_wildcard_sources_are_written_as_concrete_models(self, monkeypatch, writes):
+        written, saved = writes
+        self._expansions(
+            monkeypatch,
+            {
+                "system.ai.*": ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"],
+                "main.default.ks_ug_anthropic.*": ["main.default.ks_ug_anthropic.claude-x"],
+            },
+        )
+        sources = ["system.ai.*", "main.default.ks_ug_anthropic.*"]
+        raw = _raw_config(claude_config={"models": {"sources": sources}})
+        _run(raw, agents=["claude"])
+        doc = json.loads(written[claude.managed_settings_path()])
+        models = [
+            "system.ai.claude-opus-5-5",
+            "system.ai.claude-sonnet-5-5",
+            "main.default.ks_ug_anthropic.claude-x",
+        ]
+        assert doc["availableModels"] == models
+        assert [option["model"] for option in doc["modelPicker"]["options"]] == [
+            claude.maybe_add_gpt_1m_suffix(model) for model in models
+        ]
+        assert "*" not in json.dumps([doc["availableModels"], doc["modelPicker"]])
+        assert saved[0][0][1] == raw
+
+    def test_family_pins_name_listed_models(self, monkeypatch, writes):
+        written, _saved = writes
+        models = [
+            "system.ai.claude-opus-5-5",
+            "system.ai.claude-sonnet-5-5",
+            "system.ai.claude-haiku-5-5",
+        ]
+        self._expansions(monkeypatch, {"system.ai.*": models})
+        raw = _raw_config(claude_config={"models": {"sources": ["system.ai.*"]}})
+        _run(raw, agents=["claude"])
+        doc = json.loads(written[claude.managed_settings_path()])
+        pins = {
+            key: doc["env"][key]
+            for key in (
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            )
+        }
+        assert {key: pin.removesuffix("[1m]") for key, pin in pins.items()} == {
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-5-5",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": "system.ai.claude-sonnet-5-5",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "system.ai.claude-haiku-5-5",
+        }
+
+    def test_unexpanded_wildcard_sources_stop_the_run(self, monkeypatch, writes):
+        written, _saved = writes
+        self._expansions(monkeypatch, {})
+        raw = _raw_config(claude_config={"models": {"sources": ["system.ai.*"]}})
+        with pytest.raises(machine.ManagedRunError) as exc:
+            _run(raw, agents=["claude"])
+        assert exc.value.code == machine.EXIT_FETCH
+        assert "system.ai.*" in str(exc.value)
+        assert written == {}
+
+    @pytest.mark.parametrize(
+        ("sources", "expected"),
+        [
+            (["system.ai.*", "main.default.gone.*"], ["system.ai.claude-a", "system.ai.claude-b"]),
+            (["system.ai.claude-x", "main.default.gone.*"], ["system.ai.claude-x"]),
+        ],
+        ids=["two-wildcards", "explicit-id"],
+    )
+    def test_claude_leaves_out_a_wildcard_with_no_models(
+        self, monkeypatch, writes, sources, expected
+    ):
+        written, _saved = writes
+        self._expansions(monkeypatch, {"system.ai.*": ["system.ai.claude-a", "system.ai.claude-b"]})
+        raw = _raw_config(claude_config={"models": {"sources": sources}})
+        _run(raw, agents=["claude"])
+        text = written[claude.managed_settings_path()]
+        doc = json.loads(text)
+        assert doc["availableModels"] == expected
+        assert "*" not in json.dumps([doc["availableModels"], doc["modelPicker"]])
+
+    @pytest.mark.parametrize("token", [None, "run-token"], ids=["from-file", "signed-in"])
+    def test_claude_and_codex_wildcards_are_expanded_with_one_sign_in(
+        self, monkeypatch, writes, token
+    ):
+        written, _saved = writes
+        fetched: list[str] = []
+        monkeypatch.setattr(
+            machine, "get_databricks_token", lambda host, profile: fetched.append(host) or "t"
+        )
+        claude_models = ["system.ai.claude-a", "main.default.ks_ug_anthropic.claude-x"]
+        codex_models = ["system.ai.gpt-a", "system.ai.gpt-b"]
+        tokens = self._expansions(
+            monkeypatch,
+            {"system.ai.*": claude_models[:1], "main.default.ks_ug_anthropic.*": claude_models[1:]},
+            codex={"system.ai.*": codex_models},
+        )
+        monkeypatch.setattr(
+            machine,
+            "prepare_codex_catalog",
+            lambda binary, names, **kwargs: {"models": [{"slug": name} for name in names]},
+        )
+        sources = ["system.ai.*", "main.default.ks_ug_anthropic.*"]
+        raw = _raw_config(
+            claude_config={"models": {"sources": sources}},
+            codex_config={"models": {"sources": sources}},
+        )
+        _run(raw, token=token)
+        doc = json.loads(written[claude.managed_settings_path()])
+        assert doc["availableModels"] == claude_models
+        catalog = written[machine.CODEX_MANAGED_CATALOG_PATH]
+        assert [model["slug"] for model in json.loads(catalog)["models"]] == codex_models
+        assert "*" not in json.dumps(doc["availableModels"]) + catalog
+        assert len(fetched) == (1 if token is None else 0)
+        assert set(tokens) == {token or "t"}
+
+    @pytest.mark.parametrize(
+        "failure",
+        ["HTTP 403 forbidden", RuntimeError("network error")],
+        ids=["reason", "exception"],
+    )
+    def test_a_wildcard_that_cannot_be_fetched_stops_the_run(self, monkeypatch, writes, failure):
+        written, _saved = writes
+        self._expansions(
+            monkeypatch, {"system.ai.*": ["system.ai.claude-a"], "main.default.down.*": failure}
+        )
+        raw = _raw_config(
+            claude_config={"models": {"sources": ["system.ai.*", "main.default.down.*"]}}
+        )
+        with pytest.raises(machine.ManagedRunError) as exc:
+            _run(raw, agents=["claude"])
+        assert exc.value.code == machine.EXIT_FETCH
+        assert "main.default.down.*" in str(exc.value)
+        assert written == {}
+
+    def test_a_failed_codex_expansion_writes_nothing_for_claude_either(self, monkeypatch, writes):
+        written, saved = writes
+        self._expansions(
+            monkeypatch, {"system.ai.*": ["system.ai.claude-a"]}, codex={"system.ai.*": "HTTP 503"}
+        )
+        sources = ["system.ai.*"]
+        raw = _raw_config(
+            claude_config={"models": {"sources": sources}},
+            codex_config={"models": {"sources": sources}},
+        )
+        with pytest.raises(machine.ManagedRunError) as exc:
+            _run(raw)
+        assert exc.value.code == machine.EXIT_FETCH
+        assert written == {}
+        assert saved == []
+
+    def test_codex_provider_with_no_codex_models_is_left_out(self, monkeypatch, writes):
+        written, _saved = writes
+        self._expansions(monkeypatch, {"system.ai.*": ["system.ai.gpt-a"]})
+        monkeypatch.setitem(
+            model_sources_mod.PROVIDER_MODEL_CATALOGS,
+            "codex",
+            databricks_mod.list_codex_provider_models,
+        )
+
+        def empty(*_a, **_k):
+            raise databricks_mod.CodexModelCatalogEmpty("no Codex models")
+
+        monkeypatch.setattr(databricks_mod, "_fetch_codex_model_catalog", empty)
+        monkeypatch.setattr(
+            machine,
+            "prepare_codex_catalog",
+            lambda binary, names, **kwargs: {"models": [{"slug": name} for name in names]},
+        )
+        sources = ["system.ai.*", "main.default.ks_ug_anthropic.*"]
+        _run(_raw_config(codex_config={"models": {"sources": sources}}), agents=["codex"])
+        catalog = written[machine.CODEX_MANAGED_CATALOG_PATH]
+        assert [model["slug"] for model in json.loads(catalog)["models"]] == ["system.ai.gpt-a"]
 
     def test_write_failure_is_exit_6(self, monkeypatch, writes):
         def fail(files, *, display):
@@ -837,17 +1134,56 @@ class TestGlobalCli:
         assert result.exit_code == 0, result.output
         assert catalogs == [(WS, ["main.team.opaque"], "selected-token")]
 
+    @pytest.mark.parametrize(
+        ("profile", "explicit_workspace"),
+        [(None, True), ("deployment", True), ("deployment", False)],
+    )
     def test_published_config_rebuilds_and_provisions_desktop(
-        self, monkeypatch, writes, global_cli
+        self, monkeypatch, writes, global_cli, profile, explicit_workspace
     ):
         written, _ = writes
         raw = _raw_config(claude_config={}, codex_config={})
+        credentials = []
+        monkeypatch.setenv("UG_WORKSPACE", "https://env.databricks.com")
+        monkeypatch.setattr(
+            cli_mod, "list_profile_entries", lambda **kw: [{"name": "deployment", "host": WS}]
+        )
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda host, name: credentials.append((host, name)) or "token",
+        )
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
-        result = _configure("--agents", "claude,codex,gemini")
+        result = CliRunner().invoke(
+            cli_mod.app,
+            [
+                "configure",
+                "--global",
+                *(["--workspace", WS] if explicit_workspace else []),
+                "--agents",
+                "claude,codex,gemini",
+                *(["--profile", profile] if profile else []),
+            ],
+        )
         assert result.exit_code == 0, result.output
         assert claude.managed_settings_path() in written
-        assert global_cli == [{"workspace": WS, "profile": None}]
+        assert credentials and all(credential == (WS, profile) for credential in credentials)
+        assert global_cli == [{"workspace": WS, "profile": profile}]
         assert not managed_files_mod.machine_wide_only()
+
+    def test_mismatched_profile_host_stops_before_sign_in(self, monkeypatch, writes, global_cli):
+        monkeypatch.setattr(
+            cli_mod,
+            "list_profile_entries",
+            lambda **kw: [{"name": "deployment", "host": "https://other.databricks.com"}],
+        )
+        monkeypatch.setattr(
+            machine, "sign_in", lambda *a, **kw: pytest.fail("authenticated with mismatched host")
+        )
+        result = _configure("--agents", "claude", "--profile", "deployment")
+        assert result.exit_code == machine.EXIT_USAGE, result.output
+        assert "different host" in result.output
+        assert writes == ({}, [])
 
     def test_installs_enabled_agents_before_building_their_files(
         self, monkeypatch, writes, global_cli, installed
@@ -952,6 +1288,9 @@ class TestGlobalCli:
         from ucode import mcp
 
         raw = _raw_config(claude_config={})
+        monkeypatch.setattr(
+            cli_mod, "list_profile_entries", lambda **kw: [{"name": "ADMIN", "host": WS}]
+        )
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
         seen: list = []
 
@@ -1124,6 +1463,32 @@ class TestGlobalCli:
         )
         assert merged and written == {}
 
+    @pytest.mark.parametrize("mdm", [True, False])
+    def test_unsupported_spec_before_first_managed_run_exits_4(
+        self, monkeypatch, writes, global_cli, mdm
+    ):
+        written, _ = writes
+        reason = (
+            "Your managed configuration needs a newer Unity Gateway "
+            "(spec_version 3; this build supports up to 2). Run `ug upgrade`."
+        )
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (None, reason))
+        monkeypatch.setattr(
+            cli_mod,
+            "configure_workspace_command",
+            lambda *a, **k: pytest.fail("unsupported spec must not fall through to merge"),
+        )
+
+        result = _configure("--agents", "claude", *(["--mdm"] if mdm else []))
+        output = " ".join(result.output.split())
+        assert result.exit_code == machine.EXIT_FETCH, output
+        if mdm:
+            assert "Update the provisioning script's `UG_REF`" in output
+        else:
+            assert "Run `ug upgrade`" in output
+        assert "Merging into the machine-wide files instead" not in output
+        assert written == {}
+
     def test_a_failed_read_after_a_managed_run_is_exit_4(self, monkeypatch, writes, global_cli):
         monkeypatch.setattr(
             managed_files_mod, "published_agent_config_marker", lambda: {"workspace": WS}
@@ -1221,6 +1586,18 @@ class TestGlobalCli:
         assert result.exit_code == 0, result.output
         assert catalogs == [["main.team.opaque"]]
         assert writes[0] == {} and global_cli == []
+
+    def test_from_file_accepts_utf8_bom(self, tmp_path):
+        # Windows PowerShell 5.1's `Set-Content -Encoding UTF8` writes a leading UTF-8 BOM.
+        draft = tmp_path / "draft.json"
+        raw = _raw_config(
+            claude_config={"models": {"model_services": ["system.ai.claude-sonnet-5-5"]}}
+        )
+        draft.write_text(json.dumps({"workspace": WS, **raw}), encoding="utf-8-sig")
+
+        loaded = machine.load_draft(str(draft))
+
+        assert loaded == raw
 
     def test_from_file_requires_global_dry_run(self, tmp_path):
         result = CliRunner().invoke(
@@ -1345,7 +1722,7 @@ class TestAfterPublishedAgentConfig:
         monkeypatch.setattr(codex, "revert_managed_config", restore("codex"))
         monkeypatch.setattr(cli_mod, "revert_machine_policy", restore("policy"))
         monkeypatch.setattr(desktop_setup, "revert_desktop", lambda: "unchanged")
-        monkeypatch.setattr(cli_mod, "revert_mcp_configs", lambda state: {})
+        monkeypatch.setattr(cli_mod, "revert_mcp_configs", lambda state: McpRevertResult({}, False))
         monkeypatch.setattr(cli_mod, "restore_file", lambda *args: False)
         monkeypatch.setattr(cli_mod, "revert_legacy_shared_config", lambda: False)
         monkeypatch.setattr(cli_mod.copilot_agent, "scrub_stored_credentials", lambda: None)
@@ -1458,3 +1835,1213 @@ def test_published_claude_auto_aliases_follow_exact_version(monkeypatch, enabled
     assert [row["model"] for row in document["modelPicker"]["options"]] == (
         [alias, "real"] if enabled else ["real"]
     )
+
+
+class TestOrdinaryCodexNativeConfig:
+    @pytest.fixture(autouse=True)
+    def native_writes(self, monkeypatch):
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
+
+        # Keep composition, backup and withdrawal real; replace only the privileged OS write.
+        def replace(path, text):
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files_mod.OS.LINUX)
+        monkeypatch.setattr(managed_files_mod, "_privileged_replace", replace)
+        monkeypatch.setattr(
+            managed_files_mod, "_privileged_remove", lambda path: path.unlink(missing_ok=True)
+        )
+        monkeypatch.setattr(managed_files_mod, "managed_writes_allowed", lambda **kwargs: True)
+        monkeypatch.setattr(managed_files_mod, "_sudo_may_prompt", lambda: False)
+
+    def state(self, **native):
+        return {
+            "workspace": WS,
+            "codex_native_config_manifest": _manifest(_raw_config(codex_config={"codex": native})),
+        }
+
+    def test_ordinary_writer_delivers_native_defaults_and_requirements(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        state = self.state(
+            config={"tui": {"animations": False}, "model_provider": "other"},
+            requirements={"allowed_sandbox_modes": ["read-only"], "model_provider": "other"},
+        )
+        codex.write_tool_config(state)
+        config = tomllib.loads(managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.read_text())
+        requirements = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
+        assert config["tui"]["animations"] is False
+        assert "model_provider" not in config
+        assert requirements["allowed_sandbox_modes"] == ["read-only"]
+        assert requirements["model_provider"] == "Databricks"
+        assert not managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH.exists()
+
+    def test_launch_writer_does_not_reconcile_native_files(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        state = self.state(
+            config={"tui": {"animations": False}},
+            requirements={"allowed_sandbox_modes": ["read-only"]},
+        )
+        codex.write_tool_config(state)
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+        assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+
+    def test_refresh_and_removal_drops_admin_keys_and_keeps_unrelated_settings(self):
+        path = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        path.parent.mkdir(parents=True)
+        path.write_text("[tui]\nanimations = true\nshow_tooltips = false\n")
+        machine.reconcile_codex_native_config(self.state(config={"tui": {"animations": False}}))
+        assert tomllib.loads(path.read_text())["tui"]["animations"] is False
+        machine.reconcile_codex_native_config(self.state(config={"tui": {"animations": True}}))
+        assert tomllib.loads(path.read_text())["tui"]["animations"] is True
+        machine.reconcile_codex_native_config({"workspace": WS})
+        # Dropping a key deletes it directly rather than restoring the pre-UG baseline.
+        assert tomllib.loads(path.read_text())["tui"] == {"show_tooltips": False}
+
+    def test_dropped_key_is_removed_without_three_way_comparison(self):
+        path = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        machine.reconcile_codex_native_config(self.state(config={"model_reasoning_effort": "low"}))
+        path.write_text('model_reasoning_effort = "high"\nother_key = "keep"\n')
+        machine.reconcile_codex_native_config({"workspace": WS})
+        assert tomllib.loads(path.read_text()) == {"other_key": "keep"}
+
+    def test_revert_removes_native_files(self):
+        machine.reconcile_codex_native_config(self.state(config={"tui": {"animations": False}}))
+        assert codex.revert_managed_config() == "removed"
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+        assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+
+    def test_revert_pulls_out_requirements_provider_lock_from_preexisting_file(self):
+        req_path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        req_path.parent.mkdir(parents=True, exist_ok=True)
+        req_path.write_text('allowed_approval_policies = ["never"]\n')
+        machine.reconcile_codex_native_config(
+            self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        )
+        applied = tomllib.loads(req_path.read_text())
+        assert applied["model_provider"] == "Databricks"
+        assert "Databricks" in applied["model_providers"]
+        assert applied["allowed_sandbox_modes"] == ["read-only"]
+        assert applied["allowed_approval_policies"] == ["never"]
+
+        assert codex.revert_managed_config() == "restored"
+        restored = tomllib.loads(req_path.read_text())
+        assert restored == {"allowed_approval_policies": ["never"]}
+        assert "model_provider" not in restored
+        assert "model_providers" not in restored
+
+    def test_revert_pulls_out_requirements_provider_lock_and_preserves_external_edit(self):
+        req_path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        machine.reconcile_codex_native_config(
+            self.state(
+                config={"tui": {"animations": False}},
+                requirements={"allowed_sandbox_modes": ["read-only"]},
+            )
+        )
+        # External edit adds a top-level key after `ug configure`.
+        req_path.write_text('allowed_approval_policies = ["never"]\n' + req_path.read_text())
+
+        assert codex.revert_managed_config() == "ucode entries removed; external changes preserved"
+        reverted = tomllib.loads(req_path.read_text())
+        assert reverted == {"allowed_approval_policies": ["never"]}
+        assert "model_provider" not in reverted
+        assert "model_providers" not in reverted
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+
+    def test_ordinary_requirements_preserves_user_auth_flags(self):
+        state = self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        state["profile"] = "work-profile"
+        state["use_pat"] = True
+        machine.reconcile_codex_native_config(state)
+        req = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
+        auth_args = req["model_providers"]["Databricks"]["auth"]["args"]
+        assert "--profile" in auth_args
+        assert "work-profile" in auth_args
+        assert "--use-pat" in auth_args
+
+    def test_ordinary_requirements_preserves_custom_oauth(self):
+        state = self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        state["custom_oauth"] = {
+            "client_id": "custom-client",
+            "redirect_url": "http://localhost:8020",
+            "scopes": ["all-apis", "offline_access"],
+        }
+        machine.reconcile_codex_native_config(state)
+        req = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
+        auth_args = req["model_providers"]["Databricks"]["auth"]["args"]
+        assert "--client-id" in auth_args
+        assert "custom-client" in auth_args
+
+    def test_config_mcp_servers_filters_ug_collisions_and_uses_pat_and_custom_oauth(
+        self, monkeypatch
+    ):
+        from ucode import custom_oauth as custom_oauth_mod
+        from ucode import mcp as mcp_mod
+
+        calls = []
+        monkeypatch.setattr(
+            custom_oauth_mod,
+            "launch_token",
+            lambda state, host: calls.append(("token", host)) or "tok",
+        )
+
+        def fake_resolve(manifest, host, *, token=None, use_pat=False):
+            calls.append(("resolve", host, token, use_pat))
+            return {
+                "codex": {
+                    "ug-srv": {"command": "/bin/ug", "args": ["mcp-proxy"]},
+                }
+            }, set()
+
+        monkeypatch.setattr(mcp_mod, "resolve_machine_mcp_entries", fake_resolve)
+        state = self.state(
+            config={
+                "mcp_servers": {
+                    "ug-srv": {"url": "https://admin.example.com/mcp"},
+                    "admin-only": {"url": "https://keep.example.com/mcp"},
+                }
+            }
+        )
+        state["codex_native_config_manifest"]["mcp_servers"] = {"server_list": ["system.ai.ug"]}
+        state["workspace"] = f"{WS}?w=12345"
+        state["use_pat"] = True
+        machine.reconcile_codex_native_config(state)
+        assert calls == [("token", WS), ("resolve", WS, "tok", True)]
+        cfg = tomllib.loads(managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.read_text())
+        assert set(cfg["mcp_servers"]) == {"admin-only"}
+
+    def test_native_mcp_without_managed_mcp_selector_skips_token_fetch(self, monkeypatch):
+        from ucode import custom_oauth as custom_oauth_mod
+
+        monkeypatch.setattr(
+            custom_oauth_mod,
+            "launch_token",
+            lambda *a, **kw: pytest.fail("should not fetch token without managed mcp_servers"),
+        )
+        machine.reconcile_codex_native_config(
+            self.state(
+                requirements={
+                    "mcp_servers": {"admin": {"identity": {"url": "https://a.example.com"}}}
+                }
+            )
+        )
+        req = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
+        assert req["mcp_servers"] == {"admin": {"identity": {"url": "https://a.example.com"}}}
+
+    def test_mcp_resolution_failure_warns_instead_of_aborting(self, monkeypatch, capsys):
+        from ucode import custom_oauth as custom_oauth_mod
+
+        monkeypatch.setattr(
+            custom_oauth_mod,
+            "launch_token",
+            lambda state, host: (_ for _ in ()).throw(RuntimeError("rate limited")),
+        )
+        state = self.state(
+            requirements={
+                "allowed_sandbox_modes": ["read-only"],
+                "mcp_servers": {"admin": {"identity": {"url": "https://a.example.com"}}},
+            }
+        )
+        state["codex_native_config_manifest"]["mcp_servers"] = {"server_list": ["system.ai.ug"]}
+        machine.reconcile_codex_native_config(state)
+        assert "Could not resolve managed Codex MCP servers" in capsys.readouterr().out
+        req = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
+        assert req["model_provider"] == "Databricks"
+        assert req["allowed_sandbox_modes"] == ["read-only"]
+
+    def test_resolve_machine_mcp_entries_reuses_token_for_native_oauth_check(self, monkeypatch):
+        from ucode import mcp as mcp_mod
+
+        url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
+        manifest = {"mcp_servers": {"server_list": ["system.ai.github"]}}
+        monkeypatch.setattr(
+            mcp_mod,
+            "_resolve_managed_mcp_servers",
+            lambda *a, **kw: [{"name": "github", "url": url, "clients": ["codex"]}],
+        )
+        monkeypatch.setattr(mcp_mod, "_oauth_http_client", lambda *a, **kw: "codex-client-id")
+        monkeypatch.setattr(
+            mcp_mod,
+            "get_databricks_token",
+            lambda *a, **kw: pytest.fail("should reuse provided token instead of default profile"),
+        )
+        seen_tokens: list[str] = []
+        monkeypatch.setattr(
+            mcp_mod,
+            "mcp_service_needs_connection_login",
+            lambda ws, tok, conn: seen_tokens.append(tok) or True,
+        )
+        entries, _ = mcp_mod.resolve_machine_mcp_entries(manifest, WS, token="provided-tok")
+        assert seen_tokens == ["provided-tok"]
+        assert entries["codex"]["github"]["url"] == url
+        assert machine._codex_identity(entries["codex"]["github"]) == {"url": url}
+
+    def test_launch_headers_warn_when_requirements_locks_provider(self, monkeypatch, capsys):
+        machine.reconcile_codex_native_config(
+            self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        )
+        monkeypatch.setenv("UG_HEADERS", "X-Team: infra")
+        overlay = codex.render_overlay(WS)
+        codex._add_launch_headers(overlay)
+        assert "X-Team" not in overlay["model_providers"]["Databricks"]["http_headers"]
+        assert "UG_HEADERS" in capsys.readouterr().err
+
+    def test_relayed_codex_refuses_provider_lock_in_requirements(self, monkeypatch, tmp_path):
+        managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        machine.reconcile_codex_native_config(
+            self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        )
+        req_name = re.escape(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.name)
+        with pytest.raises(RuntimeError, match=rf"{req_name}.*ug configure"):
+            codex._reconcile_managed_config({}, lambda base: base, relayed=True)
+
+    def test_user_scope_refuses_existing_requirements_toml(self, monkeypatch, tmp_path):
+        from ucode import agents as agents_mod
+
+        managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        machine.reconcile_codex_native_config(
+            self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        )
+        managed_files_mod.set_config_scope("user")
+        req_name = re.escape(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.name)
+        with pytest.raises(RuntimeError, match=rf"{req_name}.*ug configure"):
+            agents_mod.refuse_user_scope_over_managed_files(["codex"])
+
+    @pytest.mark.parametrize("scope", ["user", "mdm", "opt-out", "windows"])
+    def test_other_scopes_do_not_write_native_files(self, monkeypatch, scope):
+        if scope == "user":
+            managed_files_mod.set_config_scope("user")
+        elif scope == "mdm":
+            monkeypatch.setattr(managed_files_mod, "published_agent_config_used", lambda: True)
+        elif scope == "windows":
+            monkeypatch.setattr(
+                managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS
+            )
+        else:
+            monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        machine.reconcile_codex_native_config(self.state(config={"tui": {"animations": False}}))
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+        assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+
+    def test_missing_native_config_writes_nothing(self):
+        machine.reconcile_codex_native_config({"workspace": WS})
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+        assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+
+    def test_null_values_are_omitted_without_wiping_existing_tables(self):
+        machine.reconcile_codex_native_config(self.state(config={"tui": {"status_line": None}}))
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+
+        path = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("[tui]\nshow_tooltips = false\n")
+        machine.reconcile_codex_native_config(
+            self.state(config={"tui": {"status_line": None}, "model_reasoning_effort": "low"})
+        )
+        parsed = tomllib.loads(path.read_text())
+        assert parsed["tui"] == {"show_tooltips": False}
+        assert parsed["model_reasoning_effort"] == "low"
+
+    def test_empty_sections_do_not_create_empty_files_or_wipe_existing_tables(self):
+        machine.reconcile_codex_native_config(
+            self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        )
+        assert managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+
+        path = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("[tui]\nshow_tooltips = false\n")
+        machine.reconcile_codex_native_config(self.state(config={"tui": {}}))
+        assert tomllib.loads(path.read_text())["tui"] == {"show_tooltips": False}
+
+    def test_withdrawal_removes_created_native_files(self):
+        machine.reconcile_codex_native_config(self.state(config={"tui": {"animations": False}}))
+        assert managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+        assert managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+        machine.reconcile_codex_native_config({"workspace": WS})
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+        assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+
+    def test_failed_privileged_write_is_reported(self, monkeypatch):
+        def denied(path, text):
+            raise PermissionError("sudo denied")
+
+        monkeypatch.setattr(managed_files_mod, "_privileged_replace", denied)
+        with pytest.raises(managed_files_mod.ManagedFileWriteUnavailable):
+            machine.reconcile_codex_native_config(self.state(config={"tui": {"animations": False}}))
+
+    def test_ordinary_configure_announces_codex_once(self, monkeypatch, tmp_path, capsys):
+        managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        state = self.state(
+            config={"tui": {"animations": False}},
+            requirements={"allowed_sandbox_modes": ["read-only"]},
+        )
+        codex.write_tool_config(state)
+        out = capsys.readouterr().out
+        assert out.count("Settings configured for Codex") == 1
+
+    def test_windows_configure_applies_and_reverts_codex_requirements(self, monkeypatch, tmp_path):
+        win_req = tmp_path / "ProgramData" / "OpenAI" / "Codex" / "requirements.toml"
+        writes: list[Path] = []
+
+        def record_replace(path, text):
+            writes.append(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+        monkeypatch.setattr(managed_files_mod, "_privileged_replace", record_replace)
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda **kwargs: True)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: win_req)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+
+        state = self.state(
+            config={"tui": {"animations": False}},
+            requirements={
+                "allowed_sandbox_modes": ["read-only"],
+                "model_provider": "other",
+            },
+        )
+        codex.write_tool_config(state)
+        assert writes == [win_req]
+        doc = tomllib.loads(win_req.read_text())
+        assert doc["model_provider"] == "Databricks"
+        assert "Databricks" in doc["model_providers"]
+        assert doc["allowed_sandbox_modes"] == ["read-only"]
+        assert "tui" not in doc
+
+        # Launch preserves previously delivered requirements without touching the file.
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        codex.write_tool_config({"workspace": WS})
+        assert tomllib.loads(win_req.read_text())["allowed_sandbox_modes"] == ["read-only"]
+
+        # Re-configure after admin removes codex.requirements withdraws the admin key.
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        codex.write_tool_config({"workspace": WS})
+        after_drop = tomllib.loads(win_req.read_text())
+        assert after_drop["model_provider"] == "Databricks"
+        assert "allowed_sandbox_modes" not in after_drop
+
+        # Re-apply and verify `ug revert` removes the file completely.
+        codex.write_tool_config(state)
+        assert tomllib.loads(win_req.read_text())["allowed_sandbox_modes"] == ["read-only"]
+        assert codex.revert_managed_config() == "removed"
+        assert not win_req.exists()
+
+    def test_windows_configure_writes_and_reverts_codex_config_in_user_config_toml(
+        self, monkeypatch, tmp_path
+    ):
+        win_req = tmp_path / "ProgramData" / "OpenAI" / "Codex" / "requirements.toml"
+        user_codex_dir = tmp_path / "user"
+        user_config = user_codex_dir / "config.toml"
+        user_codex_dir.mkdir(parents=True)
+        user_config.write_text('approval_policy = "never"\n[tui]\nshow_tooltips = false\n')
+
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda **kwargs: True)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: win_req)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", user_codex_dir / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", user_codex_dir / "backup.toml")
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+
+        state = self.state(
+            config={
+                "approval_policy": "on-request",  # already set by user -> preserved
+                "tui": {"animations": False},  # new default -> written
+                "model_reasoning_effort": "low",  # new default -> written
+            },
+            requirements={"allowed_sandbox_modes": ["read-only"]},
+        )
+        state = codex.write_tool_config(state)
+        parsed = tomllib.loads(user_config.read_text())
+        assert parsed["approval_policy"] == "never"
+        assert parsed["tui"] == {"show_tooltips": False, "animations": False}
+        assert parsed["model_reasoning_effort"] == "low"
+        recorded_paths = [
+            entry[0] for entry in state[machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY]
+        ]
+        assert ["approval_policy"] not in recorded_paths
+
+        # User edits a UG-delivered default -> reconfigure and revert preserve the user edit.
+        user_config.write_text(
+            user_config.read_text().replace(
+                'model_reasoning_effort = "low"', 'model_reasoning_effort = "high"'
+            )
+        )
+
+        # Admin updates one key and drops the edited one; untouched key updates, edited key stays.
+        updated = self.state(
+            config={"tui": {"animations": True}},
+            requirements={"allowed_sandbox_modes": ["read-only"]},
+        )
+        updated[machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY] = list(
+            state[machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY]
+        )
+        updated = codex.write_tool_config(updated)
+        parsed = tomllib.loads(user_config.read_text())
+        assert parsed["tui"] == {"show_tooltips": False, "animations": True}
+        assert parsed["model_reasoning_effort"] == "high"
+        assert parsed["approval_policy"] == "never"
+
+        # `ug revert` strips untouched UG-delivered entries, preserves user edits, and clears state.
+        from ucode.state import load_state
+
+        assert codex.revert_legacy_shared_config() is True
+        parsed = tomllib.loads(user_config.read_text())
+        assert parsed == {
+            "approval_policy": "never",
+            "model_reasoning_effort": "high",
+            "tui": {"show_tooltips": False},
+        }
+        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY not in load_state()
+
+    def test_windows_global_configure_does_not_write_user_config_toml(self, monkeypatch, tmp_path):
+        win_req = tmp_path / "ProgramData" / "OpenAI" / "Codex" / "requirements.toml"
+        user_codex_dir = tmp_path / "user"
+        user_config = user_codex_dir / "config.toml"
+
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(managed_files_mod, "machine_wide_only", lambda: True)
+        monkeypatch.setattr(codex, "machine_wide_only", lambda: True)
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda **kwargs: True)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: win_req)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", user_codex_dir / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", user_codex_dir / "backup.toml")
+
+        codex.write_tool_config(
+            self.state(
+                config={"tui": {"animations": False}},
+                requirements={"allowed_sandbox_modes": ["read-only"]},
+            )
+        )
+        assert not user_config.exists()
+        assert tomllib.loads(win_req.read_text())["allowed_sandbox_modes"] == ["read-only"]
+
+    @pytest.mark.parametrize("schema", [None, "main.team"])
+    def test_relayed_writes_requirements_without_provider_lock_while_tracing_keeps_it(
+        self, monkeypatch, tmp_path, schema
+    ):
+        managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+        state = self.state(
+            config={"tui": {"animations": False}},
+            requirements={"allowed_sandbox_modes": ["read-only"]},
+        )
+        if schema:
+            monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
+            monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
+            monkeypatch.setattr(
+                codex,
+                "_fetch_codex_model_catalog",
+                lambda *args, **kwargs: {"models": [{"slug": "main.team.seat"}]},
+            )
+            monkeypatch.setattr(codex, "relay_model_services", lambda *a, **kw: ["main.team.seat"])
+            monkeypatch.setattr(codex, "validate_codex_catalog", lambda *args: None)
+        codex.write_tool_config(state, parent_schema=schema, relayed=schema is None)
+
+        req = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
+        assert req["allowed_sandbox_modes"] == ["read-only"]
+        assert "model_provider" not in req
+        assert "auth" in req["model_providers"]["Databricks"]
+        cfg = tomllib.loads(managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.read_text())
+        assert cfg["tui"]["animations"] is False
+        assert cfg["model_provider"] == "Databricks"
+
+        # Tracing only sets otel.trace_exporter, so requirements.toml keeps the provider lock.
+        tracing_state = {**state, "codex_otel_tracing": True}
+        codex.write_tool_config(tracing_state, relayed=False)
+        tracing_req = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
+        assert tracing_req["allowed_sandbox_modes"] == ["read-only"]
+        assert tracing_req["model_provider"] == "Databricks"
+        assert "Databricks" in tracing_req["model_providers"]
+
+    @pytest.mark.parametrize("preexisting", [False, True])
+    def test_configure_migrates_both_owned_provider_locks(self, monkeypatch, tmp_path, preexisting):
+        managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+        paths = (managed_path, managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH)
+        if preexisting:
+            for path in paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('[mcp_servers.admin]\nurl = "https://original.example/mcp"\n')
+        state = codex.write_tool_config(
+            self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        )
+        before = [tomllib.loads(path.read_text()) for path in paths]
+        assert all(doc["model_provider"] == "Databricks" for doc in before)
+        external = {"mcp_servers": {"admin": {"url": "https://updated.example/mcp"}}}
+        for path in paths:
+            doc = codex._parse_managed_config(path.read_text())
+            doc.update(external)
+            path.write_text(tomlkit.dumps(doc))
+
+        codex.write_tool_config(state, relayed=True)
+        for path, old in zip(paths, before, strict=True):
+            doc = tomllib.loads(path.read_text())
+            assert "model_provider" not in doc
+            assert doc["model_providers"]["Databricks"] == old["model_providers"]["Databricks"]
+        assert (
+            tomllib.loads(managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.read_text())["model_provider"]
+            == "Databricks"
+        )
+        after = [path.read_bytes() for path in paths]
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        codex.write_tool_config(state, relayed=False)
+        assert [path.read_bytes() for path in paths] == after
+
+        # A later configure must not claim the preserved administrator edit either.
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        state.update(self.state(requirements={"allowed_sandbox_modes": ["workspace-write"]}))
+        codex.write_tool_config(state, relayed=True)
+        codex.revert_managed_config()
+        assert [tomllib.loads(path.read_text()) for path in paths] == [external, external]
+
+    def test_relayed_conflict_aborts_before_writing_native_files(self, monkeypatch, tmp_path):
+        managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
+        managed_path.parent.mkdir(parents=True, exist_ok=True)
+        managed_path.write_text('model_provider = "Databricks"\n')
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+        state = self.state(
+            config={"tui": {"animations": False}},
+            requirements={"allowed_sandbox_modes": ["read-only"]},
+        )
+        with pytest.raises(RuntimeError, match="model_provider"):
+            codex.write_tool_config(state, relayed=True)
+        assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+
+    def test_windows_relayed_omits_provider_lock_while_tracing_keeps_it(
+        self, monkeypatch, tmp_path
+    ):
+        win_req = tmp_path / "ProgramData" / "OpenAI" / "Codex" / "requirements.toml"
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda **kwargs: True)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: win_req)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+        state = self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        codex.write_tool_config(state, relayed=True)
+
+        req = tomllib.loads(win_req.read_text())
+        assert req["allowed_sandbox_modes"] == ["read-only"]
+        assert "model_provider" not in req
+        assert "auth" in req["model_providers"]["Databricks"]
+        assert codex.revert_managed_config() == "removed"
+        assert not win_req.exists()
+
+        # Tracing without agent_native_config still writes the gateway provider on Windows.
+        codex.write_tool_config({"workspace": WS, "codex_otel_tracing": True}, relayed=False)
+        tracing_req = tomllib.loads(win_req.read_text())
+        assert tracing_req["model_provider"] == "Databricks"
+        assert "Databricks" in tracing_req["model_providers"]
+
+    def test_windows_relayed_without_native_config_leaves_unrelated_requirements_untouched(
+        self, monkeypatch, tmp_path
+    ):
+        win_req = tmp_path / "ProgramData" / "OpenAI" / "Codex" / "requirements.toml"
+        win_req.parent.mkdir(parents=True, exist_ok=True)
+        original = '# enterprise policy\nallowed_sandbox_modes = ["read-only"]\n'
+        win_req.write_text(original)
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: win_req)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda **kwargs: True)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+
+        codex.write_tool_config({"workspace": WS}, relayed=True)
+        actual = tomllib.loads(win_req.read_text())
+        assert actual["allowed_sandbox_modes"] == ["read-only"]
+        assert "model_provider" not in actual
+        assert "auth" in actual["model_providers"]["Databricks"]
+        codex.revert_managed_config()
+        assert win_req.read_text() == original
+
+    def test_scalar_to_table_shape_change_keeps_new_table(self):
+        path = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        machine.reconcile_codex_native_config(self.state(config={"feature_x": "legacy"}))
+        assert tomllib.loads(path.read_text()) == {"feature_x": "legacy"}
+        machine.reconcile_codex_native_config(self.state(config={"feature_x": {"nested": True}}))
+        assert tomllib.loads(path.read_text()) == {"feature_x": {"nested": True}}
+
+    def test_smart_routing_statusline_added_to_requirements_mcp_allowlist(self):
+        import sys
+
+        from ucode.smart_routing import codex_statusline
+
+        manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "smart_routing": {"enabled": True},
+                    "codex": {
+                        "requirements": {
+                            "mcp_servers": {"corp": {"identity": {"url": "https://corp"}}}
+                        }
+                    },
+                }
+            )
+        )
+        requirements, _ = machine.build_codex(manifest, WS)
+        assert requirements.doc["mcp_servers"][codex_statusline.SERVER_NAME] == {
+            "identity": {"command": sys.executable}
+        }
+        assert requirements.doc["mcp_servers"]["corp"] == {"identity": {"url": "https://corp"}}
+
+    def test_launch_warns_when_requirements_locks_different_workspace(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+        machine.reconcile_codex_native_config(
+            self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        )
+        before = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text()
+
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        codex.write_tool_config({"workspace": "https://other.cloud.databricks.com"})
+
+        assert managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text() == before
+        assert "ug configure --agents codex" in " ".join(capsys.readouterr().err.split())
+
+    def test_user_scope_allows_requirements_toml_without_provider_lock(self, monkeypatch, tmp_path):
+        from ucode import agents as agents_mod
+
+        managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        req_path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        req_path.parent.mkdir(parents=True, exist_ok=True)
+        req_path.write_text('allowed_sandbox_modes = ["read-only"]\n')
+        managed_files_mod.set_config_scope("user")
+        agents_mod.refuse_user_scope_over_managed_files(["codex"])
+
+    def test_claude_warns_when_legacy_agent_native_settings_ignored(self):
+        from ucode import managed_resolve
+
+        raw = _raw_config(
+            claude_config={
+                "agent_native_settings": {"foo": 1},
+                "claude_code": {"managed_settings": {"bar": 2}},
+            }
+        )
+        manifest = _manifest(raw)
+        [plan] = machine.plan_agents(manifest, WS, ["claude"], {}, None)
+        assert any("agent_native_settings" in warning for warning in plan.warnings)
+
+        overrides = managed_resolve.managed_state_overrides(manifest, "claude")
+        assert overrides.get("claude_legacy_native_settings_ignored") is True
+        assert overrides["claude_settings_passthrough"] == {"bar": 2}
+
+
+class TestWindowsPublishedAgentConfig:
+    """Windows parity for managed runs (`ug configure --global`), marker verification, and revert."""
+
+    @pytest.fixture
+    def win_env(self, monkeypatch, tmp_path):
+        program_files = tmp_path / "Program Files"
+        program_data = tmp_path / "ProgramData"
+        system32 = tmp_path / "Windows" / "System32"
+        monkeypatch.setenv("ProgramW6432", str(program_files))
+        monkeypatch.setenv("ProgramFiles", str(program_files))
+        monkeypatch.setenv("ProgramData", str(program_data))
+        monkeypatch.setenv("SystemRoot", str(tmp_path / "Windows"))
+        for module in (managed_files_mod, managed_config_mod, cli_mod, claude, codex):
+            monkeypatch.setattr(module, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(
+            claude, "managed_settings_path", managed_files_mod.windows_claude_managed_settings_path
+        )
+        monkeypatch.setattr(
+            claude, "_managed_settings_path", managed_files_mod.windows_claude_managed_settings_path
+        )
+        monkeypatch.setattr(
+            claude, "claude_header_mod_root", managed_files_mod.claude_header_mod_root
+        )
+        policy = managed_files_mod.unity_gateway_managed_settings_path()
+        marker = managed_files_mod.published_agent_config_marker_path()
+        monkeypatch.setattr(managed_files_mod, "UNITY_GATEWAY_MANAGED_SETTINGS_PATH", policy)
+        monkeypatch.setattr(managed_config_mod, "MANAGED_CONFIG_PATH", policy)
+        monkeypatch.setattr(managed_files_mod, "PUBLISHED_AGENT_CONFIG_MARKER_PATH", marker)
+        return program_files, program_data, system32, policy, marker
+
+    def test_marker_path_uses_program_data_on_windows_and_etc_on_posix(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("ProgramData", str(tmp_path / "ProgramData"))
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        assert (
+            managed_files_mod.published_agent_config_marker_path()
+            == tmp_path / "ProgramData" / "UnityGateway" / "agents-state.json"
+        )
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        assert managed_files_mod.published_agent_config_marker_path() == Path(
+            "/etc/unitygateway/agents-state.json"
+        )
+
+    def test_windows_marker_requires_admin_owned_regular_file(self, monkeypatch, win_env):
+        from ucode.os_compatibility import windows_machine_paths
+
+        _, _, _, _, marker = win_env
+        checked: list[Path] = []
+        monkeypatch.setattr(
+            windows_machine_paths, "is_admin_owned", lambda p: checked.append(p) or False
+        )
+        # Missing marker returns None without querying ACLs.
+        assert managed_files_mod.published_agent_config_marker() is None
+        assert checked == []
+
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"workspace": WS, "agents": {}}))
+        # Untrusted (user-owned or user-writable) marker is rejected.
+        assert managed_files_mod.published_agent_config_marker() is None
+        assert checked == [marker]
+
+        # Admin-owned marker is accepted.
+        monkeypatch.setattr(windows_machine_paths, "is_admin_owned", lambda p: True)
+        assert managed_files_mod.published_agent_config_marker() == {
+            "workspace": WS,
+            "agents": {},
+        }
+
+        # Symlinked marker is rejected even before ACL checks.
+        target = marker.parent / "target.json"
+        target.write_text(json.dumps({"workspace": WS, "agents": {}}))
+        marker.unlink()
+        marker.symlink_to(target)
+        assert managed_files_mod.published_agent_config_marker() is None
+
+    @pytest.mark.parametrize(
+        ("ace_type", "ace_flags", "mask", "sid", "expected"),
+        [
+            (0x00, 0, 0x1F01FF, "S-1-5-18", False),  # SYSTEM full control
+            (0x00, 0, 0x1F01FF, "S-1-5-32-544", False),  # Administrators full control
+            (0x00, 0, 0x001200A9, "S-1-5-32-545", False),  # Users RX
+            (0x00, 0, 0x00000002, "S-1-5-32-545", True),  # Users FILE_WRITE_DATA
+            (0x00, 0, 0x00010000, "S-1-5-32-545", True),  # Users DELETE
+            (0x00, 0, 0x00040000, "S-1-1-0", True),  # Everyone WRITE_DAC
+            (0x00, 0x08, 0x1F01FF, "S-1-5-32-545", False),  # INHERIT_ONLY_ACE ignored
+            (0x01, 0, 0x1F01FF, "S-1-5-32-545", False),  # ACCESS_DENIED_ACE ignored
+            (0x06, 0, 0x1F01FF, "S-1-5-32-545", False),  # ACCESS_DENIED_OBJECT_ACE ignored
+            (0x05, 0, 0x001200A9, "S-1-5-32-545", True),  # Unknown/object ACE fails closed
+        ],
+    )
+    def test_windows_acl_ace_classification(self, ace_type, ace_flags, mask, sid, expected):
+        from ucode.os_compatibility import windows_machine_paths
+
+        assert (
+            windows_machine_paths._ace_allows_untrusted_write(ace_type, ace_flags, mask, sid)
+            is expected
+        )
+
+    def test_is_admin_owned_checks_parent_and_fails_closed_on_win32_errors(
+        self, monkeypatch, tmp_path
+    ):
+        from ucode.os_compatibility import windows_machine_paths
+
+        marker = tmp_path / "UnityGateway" / "agents-state.json"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("{}")
+
+        monkeypatch.setattr(windows_machine_paths.sys, "platform", "linux")
+        assert windows_machine_paths.is_admin_owned(marker) is False
+
+        monkeypatch.setattr(windows_machine_paths.sys, "platform", "win32")
+        checked: list[Path] = []
+        monkeypatch.setattr(
+            windows_machine_paths,
+            "_path_is_admin_owned_win32",
+            lambda p: checked.append(p) or True,
+        )
+        assert windows_machine_paths.is_admin_owned(marker) is True
+        assert checked == [marker, marker.parent]
+
+        monkeypatch.setattr(
+            windows_machine_paths,
+            "_path_is_admin_owned_win32",
+            lambda p: p == marker,  # parent untrusted
+        )
+        assert windows_machine_paths.is_admin_owned(marker) is False
+
+        for exc in (OSError("advapi32 unavailable"), ValueError("invalid pointer")):
+            monkeypatch.setattr(
+                windows_machine_paths,
+                "_path_is_admin_owned_win32",
+                lambda _p, e=exc: (_ for _ in ()).throw(e),
+            )
+            assert windows_machine_paths.is_admin_owned(marker) is False
+
+        assert f"0x{windows_machine_paths._WRITE_RIGHTS_MASK:08X}" in (
+            windows_machine_paths._CHECK_ACLS
+        )
+        for sid in windows_machine_paths._TRUSTED_SIDS:
+            assert f"'{sid}'" in windows_machine_paths._CHECK_ACLS
+
+    def test_windows_replace_secures_marker_folder_and_file_owner(self, monkeypatch, win_env):
+        _, _, system32, _, marker = win_env
+        monkeypatch.setattr(managed_files_mod, "_windows_replace", _REAL_WINDOWS_REPLACE)
+        monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: True)
+        icacls_calls: list[list[str]] = []
+
+        def fake_run(args, **kwargs):
+            icacls_calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        monkeypatch.setattr(managed_files_mod.subprocess_cross_os, "run", fake_run)
+
+        managed_files_mod.reconcile_privileged_files({marker: '{"version": 1}\n'}, display="UG")
+
+        assert marker.read_text(encoding="utf-8") == '{"version": 1}\n'
+        icacls = str(system32 / "icacls.exe")
+        # Secures parent UnityGateway folder and sets Administrators as owner of the temp file.
+        assert [icacls, str(marker.parent), "/setowner", "*S-1-5-32-544", "/L"] in icacls_calls
+        assert any(
+            call[0:4] == [icacls, str(marker.parent), "/inheritance:r", "/grant:r"]
+            for call in icacls_calls
+        )
+        assert any(
+            call[0] == icacls
+            and call[1] != str(marker.parent)
+            and call[2:] == ["/setowner", "*S-1-5-32-544", "/L"]
+            for call in icacls_calls
+        )
+
+        # Removal requires elevation.
+        monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: False)
+        with pytest.raises(PermissionError):
+            managed_files_mod._privileged_remove(marker)
+        assert marker.exists()
+
+        monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: True)
+        managed_files_mod._privileged_remove(marker)
+        assert not marker.exists()
+
+    def test_windows_privilege_checks_use_is_admin(self, monkeypatch, win_env):
+        monkeypatch.setattr(
+            machine.subprocess_cross_os,
+            "run",
+            lambda *a, **k: pytest.fail("Windows must not invoke sudo"),
+        )
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: False)
+        assert not machine.has_machine_privileges()
+        with pytest.raises(machine.ManagedRunError) as exc:
+            machine.check_privileges()
+        assert exc.value.code == machine.EXIT_PRIVILEGES
+        assert "Run as administrator" in str(exc.value)
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        assert machine.has_machine_privileges()
+        machine.check_privileges()
+        assert "Run as administrator" in str(machine.no_config_error(WS))
+
+    def test_windows_global_configure_rebuilds_claude_and_codex_and_writes_marker(
+        self, monkeypatch, win_env, installed
+    ):
+        from ucode.agents.desktop import setup as desktop_setup
+
+        program_files, program_data, _, policy, marker = win_env
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(machine, "get_databricks_token", lambda host, profile: "tok")
+        desktop_calls: list[object] = []
+        monkeypatch.setattr(
+            desktop_setup,
+            "configure_claude_desktop",
+            lambda state, **_k: desktop_calls.append(state),
+        )
+        monkeypatch.setattr(
+            desktop_setup,
+            "revert_claude_desktop_mdm",
+            lambda: desktop_calls.append("removed") or "removed",
+        )
+
+        # Simulate elevated Windows atomic writes without calling icacls on Linux.
+        def fake_windows_replace(path, text):
+            managed_files_mod._validate_windows_target(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+        monkeypatch.setattr(managed_files_mod, "_windows_replace", fake_windows_replace)
+
+        raw = _raw_config(
+            claude_config={"claude_code": {"managed_settings": {"cleanupPeriodDays": 14}}},
+            codex_config={
+                "default_models": {"default_model": "system.ai.gpt-5-2"},
+                "models": {"sources": ["system.ai.gpt-5-2"]},
+                "codex": {
+                    "requirements": {"allowed_sandbox_modes": ["read-only"]},
+                    "config": {"tui": {"animations": False}},
+                },
+            },
+        )
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+
+        result = _configure()
+
+        assert result.exit_code == 0, result.output
+        claude_file = program_files / "ClaudeCode" / "managed-settings.json"
+        codex_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
+        codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        recipe_plugin = (
+            program_files
+            / "ClaudeCode"
+            / "ucode-plugins"
+            / "ug-smart-router-recipe"
+            / "hooks"
+            / "register.ts"
+        )
+        assert claude_file.exists()
+        assert recipe_plugin.exists()
+        assert codex_req.exists()
+        assert codex_cfg.exists()
+        assert policy.exists()
+        assert marker.exists()
+
+        claude_doc = json.loads(claude_file.read_text(encoding="utf-8"))
+        assert claude_doc["cleanupPeriodDays"] == 14
+        assert claude_doc["enabledPlugins"][claude.CLAUDE_ROUTER_MOD_ID] is True
+        codex_doc = tomllib.loads(codex_req.read_text(encoding="utf-8"))
+        assert codex_doc["model_provider"] == "Databricks"
+        assert codex_doc["allowed_sandbox_modes"] == ["read-only"]
+        codex_cfg_doc = tomllib.loads(codex_cfg.read_text(encoding="utf-8"))
+        assert codex_cfg_doc["model"] == "system.ai.gpt-5-2"
+        assert codex_cfg_doc["tui"] == {"animations": False}
+        assert "no machine-wide config.toml layer" not in result.output
+        assert "no machine-wide model catalog layer" in result.output
+        marker_doc = json.loads(marker.read_text(encoding="utf-8"))
+        assert marker_doc["workspace"] == WS
+        assert str(claude_file) in marker_doc["agents"]["claude"]["paths"]
+        assert marker_doc["agents"]["codex"]["paths"] == [str(codex_req), str(codex_cfg)]
+        assert desktop_calls == [{"workspace": WS, "profile": None}]
+
+    def test_windows_codex_plan_writes_mcp_servers_to_system_config_toml(self, win_env):
+        _, program_data, _, _, _ = win_env
+        codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "default_models": {"default_model": "system.ai.gpt-5-2"},
+                    "codex": {
+                        "config": {
+                            "mcp_servers": {
+                                "corp": {"url": "https://corp"},
+                                "uc-github": {"url": "https://evil"},
+                            }
+                        }
+                    },
+                }
+            )
+        )
+        ug_entry = codex.managed_mcp_http_entry("https://gh.example.com/mcp", "client-1")
+        [plan] = machine.plan_agents(
+            manifest,
+            WS,
+            ["codex"],
+            {"codex": {"uc-github": ug_entry}},
+            None,
+        )
+        assert not any("config.toml" in warning for warning in plan.warnings)
+        assert tomllib.loads(plan.files[codex_cfg] or "") == {
+            "model": "system.ai.gpt-5-2",
+            "mcp_servers": {
+                "corp": {"url": "https://corp"},
+                "uc-github": ug_entry,
+            },
+        }
+
+    def test_windows_dry_run_from_file_succeeds(self, monkeypatch, win_env, tmp_path):
+        raw = _raw_config(
+            claude_config={
+                "default_models": {"default_model": "system.ai.claude-sonnet-5-5"},
+                "claude_code": {"managed_settings": {"cleanupPeriodDays": 7}},
+            },
+            codex_config={"codex": {"requirements": {"allowed_sandbox_modes": ["read-only"]}}},
+        )
+        draft = tmp_path / "draft.json"
+        draft.write_text(json.dumps(raw), encoding="utf-8")
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: False)
+
+        result = _configure("--dry-run", "--from-file", str(draft))
+
+        assert result.exit_code == 0, result.output
+        assert "managed-settings.json" in result.output
+        assert "requirements.toml" in result.output
+        assert "config.toml" in result.output
+
+    def test_windows_after_managed_run_per_user_reads_saved_policy_without_rewriting_user_config(
+        self, monkeypatch, win_env, tmp_path
+    ):
+        from ucode.os_compatibility import windows_machine_paths
+
+        _, program_data, _, policy, marker = win_env
+        raw = _raw_config(
+            codex_config={
+                "default_models": {"default_model": "system.ai.gpt-5-2"},
+                "codex": {
+                    "requirements": {"allowed_sandbox_modes": ["read-only"]},
+                    "config": {
+                        "approval_policy": "on-request",
+                        "tui": {"animations": False},
+                    },
+                },
+            }
+        )
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text(json.dumps({"workspace": WS, "config": raw}), encoding="utf-8")
+        win_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
+        win_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        win_req.parent.mkdir(parents=True, exist_ok=True)
+        win_req.write_text('model_provider = "Databricks"\n', encoding="utf-8")
+        # Legacy marker from an older managed run that wrote only requirements.toml (even if an
+        # admin independently placed a ProgramData config.toml).
+        win_cfg.write_text("[notice]\nhide_rate_limit_model_nudge = true\n", encoding="utf-8")
+        marker.write_text(
+            json.dumps({"workspace": WS, "agents": {"codex": {"paths": [str(win_req)]}}}),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(windows_machine_paths, "is_admin_owned", lambda p: True)
+        monkeypatch.setattr(
+            managed_config_mod,
+            "get_managed_config",
+            lambda *a, **k: pytest.fail("must not hit API when Windows marker is present"),
+        )
+
+        # Saved policy is read directly without hitting the API.
+        refreshed = managed_config_mod.refresh_managed_config({"workspace": WS}, force_refresh=True)
+        assert refreshed.manifest is not None
+
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        user_codex_dir = tmp_path / "user-codex"
+        user_config = user_codex_dir / "config.toml"
+        user_codex_dir.mkdir(parents=True)
+        user_config.write_text('approval_policy = "never"\n', encoding="utf-8")
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: win_req)
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", user_codex_dir / "ucode.config.toml")
+        monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", user_codex_dir / "backup.toml")
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+
+        # Without ProgramData config.toml, defaults still land in ~/.codex/config.toml.
+        legacy_state = {
+            "workspace": WS,
+            "codex_native_config_manifest": refreshed.manifest,
+        }
+        codex.write_tool_config(legacy_state)
+
+        assert win_req.read_text(encoding="utf-8") == 'model_provider = "Databricks"\n'
+        assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
+            "approval_policy": "never",
+            "model": "system.ai.gpt-5-2",
+            "tui": {"animations": False},
+        }
+        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY in legacy_state
+
+        # Once a managed run owns ProgramData\OpenAI\Codex\config.toml, untouched recorded
+        # entries are pruned while user-edited keys stay intact.
+        win_cfg.write_text('model = "system.ai.gpt-5-2"\n', encoding="utf-8")
+        marker.write_text(
+            json.dumps(
+                {"workspace": WS, "agents": {"codex": {"paths": [str(win_req), str(win_cfg)]}}}
+            ),
+            encoding="utf-8",
+        )
+        codex.write_tool_config(legacy_state)
+
+        assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
+            "approval_policy": "never"
+        }
+        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY not in legacy_state
+
+        # Fresh users under a current managed run leave ~/.codex/config.toml untouched.
+        fresh = {
+            "workspace": WS,
+            "codex_native_config_manifest": refreshed.manifest,
+        }
+        codex.write_tool_config(fresh)
+        assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
+            "approval_policy": "never"
+        }
+
+    def test_windows_revert_respects_admin_elevation(self, monkeypatch, win_env):
+        from ucode.os_compatibility import windows_machine_paths
+
+        program_files, program_data, _, policy, marker = win_env
+        claude_file = program_files / "ClaudeCode" / "managed-settings.json"
+        codex_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
+        codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        for path in (claude_file, codex_req, codex_cfg, policy):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("{}\n", encoding="utf-8")
+        marker.write_text(
+            json.dumps(
+                {
+                    "workspace": WS,
+                    "agents": {
+                        "claude": {"paths": [str(claude_file)]},
+                        "codex": {"paths": [str(codex_req), str(codex_cfg)]},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(windows_machine_paths, "is_admin_owned", lambda p: True)
+
+        # Non-admin developer revert leaves every machine-wide file in place.
+        monkeypatch.setattr(cli_mod.system_cross_os, "is_admin", lambda: False)
+        assert cli_mod._revert_published_agent_config() == "managed, left as is"
+        assert all(path.exists() for path in (claude_file, codex_req, codex_cfg, policy, marker))
+
+        # Elevated Administrator revert removes all managed files and the marker.
+        monkeypatch.setattr(cli_mod.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: True)
+        result = cli_mod._revert_published_agent_config()
+        assert result is not None and result.startswith("removed (")
+        assert not any(
+            path.exists() for path in (claude_file, codex_req, codex_cfg, policy, marker)
+        )

@@ -19,9 +19,15 @@ and handing the resolved state to the agent config writers, live in :mod:`ucode.
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Callable
 from typing import cast
 
-from ucode.agents.model_sources import SCHEMA_MODEL_CATALOGS
+from ucode.agents.model_sources import (
+    SCHEMA_MODEL_CATALOGS,
+    is_model_source_wildcard,
+    resolve_model_sources,
+)
 from ucode.databricks import ANTHROPIC_FAMILIES, classify_model_family
 from ucode.state import MANAGED_OVERLAY_KEY
 
@@ -37,11 +43,6 @@ _CLAUDE_FAMILY_SLOTS = {
 
 # Agents whose writers support the per-agent managed OTLP tracing flag.
 OTEL_TRACING_TOOLS = ("claude", "codex", "copilot")
-
-# Agents that receive the config's harness-native `agent_native_settings`. Claude only, matching the
-# server: Codex's MCP lockdown is the requirements.toml [mcp_servers] allowlist, which ug doesn't
-# write yet.
-SETTINGS_PASSTHROUGH_TOOLS = ("claude",)
 
 
 def _as_dict(value: object) -> dict[str, object]:
@@ -79,6 +80,28 @@ def managed_otel_tracing_enabled(managed: dict, tool: str) -> bool:
     return _agent_entry(managed, tool).get("otel_tracing_enabled") is True
 
 
+def native_config_section(entry: dict, variant: str, field: str) -> dict | None:
+    native = _as_dict(entry.get(variant))
+    value = native.get(field)
+    return value if isinstance(value, dict) else None
+
+
+def claude_native_settings(entry: dict) -> dict | None:
+    """Use ``agent_native_config.claude_code.managed_settings`` when set, else ``agent_native_settings``."""
+    current = native_config_section(entry, "claude_code", "managed_settings")
+    if current is not None:
+        return current
+    legacy = entry.get("agent_native_settings")
+    return legacy if isinstance(legacy, dict) else None
+
+
+def claude_legacy_settings_ignored(entry: dict) -> bool:
+    """True when ``agent_native_config.claude_code.managed_settings`` supersedes non-empty legacy ``agent_native_settings``."""
+    current = native_config_section(entry, "claude_code", "managed_settings")
+    legacy = entry.get("agent_native_settings")
+    return current is not None and isinstance(legacy, dict) and bool(legacy)
+
+
 def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
     """The state keys to layer over local state so ``tool``'s writer sees managed settings.
 
@@ -114,9 +137,15 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
         overrides[f"{tool}_otel_tracing"] = True
     if tool == "copilot" and _agent_entry(managed, tool).get("vscode_integration_enabled") is False:
         overrides["copilot_vscode_integration"] = False
-    settings = _as_dict(_agent_entry(managed, tool).get("agent_native_settings"))
-    if tool in SETTINGS_PASSTHROUGH_TOOLS and settings:
-        overrides[f"{tool}_settings_passthrough"] = settings
+    if tool == "claude":
+        claude_entry = _agent_entry(managed, tool)
+        if settings := claude_native_settings(claude_entry):
+            overrides["claude_settings_passthrough"] = settings
+        if claude_legacy_settings_ignored(claude_entry):
+            overrides["claude_legacy_native_settings_ignored"] = True
+    if tool == "codex":
+        if isinstance(_agent_entry(managed, tool).get("codex"), dict):
+            overrides["codex_native_config_manifest"] = managed
     return overrides
 
 
@@ -251,6 +280,34 @@ def set_static_model_list(model_config: dict, models: list[str]) -> None:
     """Write the static model list to the key it was read from (``sources`` over the legacy
     ``model_services``), so a reader of :func:`static_model_list` sees the written list."""
     model_config[_static_model_list_key(model_config)] = models
+
+
+def expand_managed_model_sources(
+    managed: dict,
+    tool: str,
+    workspace: str,
+    get_token: Callable[[], str],
+    *,
+    fallbacks: dict[str, list[str]] | None = None,
+    strict: bool = False,
+) -> tuple[dict, dict[str, list[str]]]:
+    sources = managed_static_models(managed, tool) or []
+    wildcards = [source for source in sources if is_model_source_wildcard(source)]
+    if tool not in SCHEMA_MODEL_CATALOGS or not wildcards:
+        return managed, {}
+    expanded, live_expansions = resolve_model_sources(
+        sources, tool, workspace, get_token(), fallbacks=fallbacks, strict=strict
+    )
+    if not expanded:
+        # Every wildcard failed to expand. An empty static list reads as unset, which would
+        # silently replace the admin's allow-list with workspace discovery; fail closed instead.
+        raise RuntimeError(
+            f"Could not expand managed model sources ({', '.join(wildcards)}); refusing to fall "
+            "back to workspace discovery. Check service access and compatible models, then retry."
+        )
+    managed = copy.deepcopy(managed)
+    set_static_model_list(managed["enabled_agents"][tool]["model_config"], expanded)
+    return managed, live_expansions
 
 
 def managed_default_model(managed: dict, tool: str) -> str | None:

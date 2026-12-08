@@ -1473,7 +1473,7 @@ def test_configure_passes_copilot_its_model_source_and_no_vscode(monkeypatch):
 def _stub_workspace_setup(monkeypatch, state: dict, managed: dict | None) -> list[dict]:
     seen: list[dict] = []
     monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
-    monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda s: (managed, False))
+    monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda s, *args: (managed, False))
     monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda *args: True)
     monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: True)
     monkeypatch.setattr(
@@ -1581,8 +1581,8 @@ def test_configure_refuses_a_copilot_model_source_on_a_managed_workspace(monkeyp
 def test_single_agent_copilot_checks_then_saves_its_source(monkeypatch):
     state = dict(STATE)
     monkeypatch.setattr(cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [state])
-    monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda s: (None, False))
-    monkeypatch.setattr(cli_mod, "_read_policy_for_other_agent", lambda s: (None, False))
+    monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda s, *args: (None, False))
+    monkeypatch.setattr(cli_mod, "_read_policy_for_other_agent", lambda s, *args: (None, False))
     order: list[str] = []
     monkeypatch.setattr(
         copilot, "location_catalog", lambda s, schema: order.append("check") or ["m"]

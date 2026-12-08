@@ -74,7 +74,7 @@ def test_native_subagent_statusline_command(tmp_path):
     names.mkdir()
     (names / "agent-child-a.json").write_text('{"session_id":"s1","name":"Otter"}')
     (names / "agent-child-b.json").write_text('{"session_id":"s1","name":"Lynx 2"}')
-    (names / "agent-other-session.json").write_text('{"session_id":"s2","name":"Fox"}')
+    (names / "agent-other-session.json").write_text('{"session_id":"s2","name":"Panda"}')
     (names / "agent-partial.json").write_text('{"session_id":')
     command = json.loads((plugin / "settings.json").read_text())["subagentStatusLine"]["command"]
     if sys.platform != "win32":
@@ -179,6 +179,7 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": "",
+        "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1",
@@ -196,6 +197,7 @@ def test_launch_options_preserve_empty_and_absent_values():
         "ENABLE_SMART_ROUTING_SAVINGS": "",
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "",
+        "ROUTER_POLICIES_VERSION": "",
         "unset": [
             key
             for key in SMART_ROUTING_ENV_KEYS
@@ -204,6 +206,7 @@ def test_launch_options_preserve_empty_and_absent_values():
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": "",
+        "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1",
@@ -222,6 +225,7 @@ def test_mod_auto_flag_is_derived_only_from_version(version):
         if version
         in (
             config.SUBAGENT_AUTO_V0,
+            config.SUBAGENT_AUTO_SAVINGS_V0,
             config.SUBAGENT_AUTO_V0_CLAUDE_ONLY,
             config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
         )

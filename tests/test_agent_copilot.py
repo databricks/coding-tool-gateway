@@ -521,6 +521,7 @@ class TestCopilotCatalogModelId:
             ("databricks-claude-sonnet-4-6", "claude-sonnet-4.6"),
             ("claude-sonnet-4-5-20250929", "claude-sonnet-4.5"),
             ("us.anthropic.claude-sonnet-4-6", "claude-sonnet-4.6"),
+            ("claude-sonnet-4-5@20250929", "claude-sonnet-4.5"),
             ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4.5"),
             ("global.anthropic.claude-opus-4-8", "claude-opus-4.8"),
             ("anthropic.claude-opus-4-8", "claude-opus-4.8"),
@@ -532,6 +533,41 @@ class TestCopilotCatalogModelId:
 
     def test_other_models_have_no_catalog_id(self):
         assert copilot.copilot_catalog_model_id(GPT) is None
+
+
+class TestSystemAiClaudeModel:
+    @pytest.mark.parametrize(
+        ("model", "expected"),
+        [
+            ("system.ai.claude-opus-5-5", "claude-opus-5-5"),
+            ("system.ai.claude-sonnet-5[1m]", "claude-sonnet-5"),
+            ("system.ai.claude-opus-4-7[foo.bar]", "claude-opus-4-7"),
+            ("anthropic-aigw-1234abcd-system.ai.claude-haiku-5-5", "claude-haiku-5-5"),
+            ("system.ai.claude-haiku-4-5-20251001", "claude-haiku-4-5"),
+            ("System.AI.Claude-Opus-5-5", "claude-opus-5-5"),
+            ("system.ai.claude-mythos-1", "claude-mythos-1"),
+        ],
+    )
+    def test_returns_the_claude_model_behind_system_ai_ids(self, model, expected):
+        assert copilot.system_ai_claude_model(model) == expected
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "system.ai.claude-sonnet",
+            "system.ai.claude-opus-9-admin",
+            "system.ai.claude-fable-old",
+            "main.models.claude-sonnet-5",
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "claude-haiku-4-5",
+            "system.ai.gpt-5",
+            "main.models.my-endpoint",
+            "main.default.leelly",
+            "databricks-claude-haiku-4-5",
+        ],
+    )
+    def test_other_models_behave_as_themselves(self, model):
+        assert copilot.system_ai_claude_model(model) is None
 
 
 class TestClassifyProviderModel:
@@ -2623,3 +2659,38 @@ class TestSeatRelayJourney:
             "api.business.githubcopilot.com"
         )
         assert denied["path"] == retried["path"] == relayed["path"]
+
+
+class TestExternalClaudeModel:
+    @pytest.mark.parametrize(
+        ("target", "expected"),
+        [
+            ("claude-haiku-5-5", "claude-haiku-5-5"),
+            ("claude-sonnet-4-5-20250929", "claude-sonnet-4-5"),
+            ("claude-sonnet-4-5@20250929", "claude-sonnet-4-5"),
+            ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4-5"),
+            ("eu.anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4-5"),
+            ("global.anthropic.claude-opus-4-8", "claude-opus-4-8"),
+            ("anthropic.claude-opus-4-8", "claude-opus-4-8"),
+            ("databricks-claude-haiku-4-5", "claude-haiku-4-5"),
+            ("system.ai.claude-haiku-4-5", "claude-haiku-4-5"),
+            ("anthropic-aigw-1234abcd-claude-haiku-5-5", "claude-haiku-5-5"),
+            ("System.AI.Claude-Opus-5-5", "claude-opus-5-5"),
+        ],
+    )
+    def test_returns_the_claude_model_a_target_names(self, target, expected):
+        assert copilot.external_claude_model(target) == expected
+
+    @pytest.mark.parametrize(
+        "target",
+        [
+            "main.models.my-endpoint",
+            "main.models.claude-sonnet-5-desktop",
+            "claude-deployment",
+            "claude-sonnet",
+            "claude-sonnet-4-5@default",
+            "gpt-5.5",
+        ],
+    )
+    def test_targets_that_do_not_name_a_claude_model_behave_as_themselves(self, target):
+        assert copilot.external_claude_model(target) is None

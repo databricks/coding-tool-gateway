@@ -390,14 +390,20 @@ def test_native_cancel_clears_pending_without_upload(native_router, inline_feedb
     popen.assert_not_called()
 
 
-@pytest.mark.parametrize("flag,mode", [("0", "direct"), ("1", "omni"), ("0", "omni")])
-def test_native_feedback_exemptions_skip_prompt_and_isaac(inline_feedback, monkeypatch, flag, mode):
+@pytest.mark.parametrize(
+    "flag,mode,skip",
+    [("0", "direct", "0"), ("1", "omni", "0"), ("0", "omni", "0"), ("1", "direct", "1")],
+)
+def test_native_feedback_exemptions_skip_prompt_and_isaac(
+    inline_feedback, monkeypatch, flag, mode, skip
+):
     import asyncio
     from unittest.mock import AsyncMock
 
     controls, run, popen, _ = inline_feedback
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", flag)
     monkeypatch.setenv("ISAAC_LAUNCH_MODE", mode)
+    monkeypatch.setenv("SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING", skip)
     router = CodexSmartRouter(controls)
     router.threads[SESSION_ID] = ThreadOwnership.ROOT
     register_off_command(router)
@@ -410,10 +416,13 @@ def test_native_feedback_exemptions_skip_prompt_and_isaac(inline_feedback, monke
     )
     assert response["success"], response
     assert "is off" in response["contentItems"][0]["text"]
-    assert not session_env.session_routing_enabled(controls)
+    assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
     assert not controls.with_name("feedback-target.json").exists()
     assert "is on" in native_call(router, "on")["message"]
     assert json.loads(controls.read_text()) == {}
+    assert "is off" in native_call(router, "off")["message"]
+    assert not router.pending_feedback
+    assert not router.uploads
     ask.assert_not_called()
     run.assert_not_called()
     popen.assert_not_called()
@@ -1129,3 +1138,26 @@ def test_toggling_clears_the_previous_warning(inline_feedback, session_logs, ini
     native_call(router, action)
     assert not result_path.exists()
     assert not session_env.validation_dismissed_path(controls).exists()
+
+
+@pytest.mark.parametrize("skip", [None, "0", "1", "true", " 1 ", ""])
+def test_feedback_skip_requires_exactly_one(inline_feedback, monkeypatch, skip):
+    if skip is None:
+        monkeypatch.delenv("SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING", raising=False)
+    else:
+        monkeypatch.setenv("SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING", skip)
+    assert feedback.smart_router_feedback_required() is (skip != "1")
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("version", [None, "subagent_auto_v0"])
+def test_cli_feedback_skip_disables_without_a_reason(inline_feedback, monkeypatch, agent, version):
+    controls, run, popen, _ = inline_feedback
+    monkeypatch.setenv("SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING", "1")
+    if version is not None:
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
+    result = off(agent=agent)
+    assert result.exit_code == 0, result.output
+    assert not session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+    popen.assert_not_called()

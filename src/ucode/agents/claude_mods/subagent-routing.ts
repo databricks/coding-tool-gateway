@@ -15,6 +15,7 @@ export type RoutingExplanation = {
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
   spawned?: { agentId: string; model?: string; background: boolean }
+  exactLaunch?: true
 }
 
 const MAX_EXPLANATION_BYTES = 64 * 1024
@@ -60,6 +61,27 @@ const canonicalModel = (model: string): string => {
   return original.split('.').length === 3 ? original : original.replace(/\[1m\]$/, '')
 }
 
+// A catalog name may contain literal brackets, so exact IDs win; otherwise a trailing [1m]
+// is Claude Code's 1M-context hint, which the gateway's explanation omits.
+const explanationAliases = (models: readonly string[]): Map<string, string> => {
+  const ids = models.map(explanationModelId)
+  const aliases = new Map(ids.map((id) => [id, id]))
+  for (const id of ids) {
+    const bare = id.replace(/\[1m\]$/, '')
+    if (!aliases.has(bare)) aliases.set(bare, id)
+  }
+  return aliases
+}
+
+// Claude Code drops a trailing [1m] as a context-size tag, so a receipt names the selection
+// without it and never adds one. An exact match is required when the route reports a literal
+// `<name>[1m]` service offered beside `<name>`: that launch reached the other service.
+const launchedSelected = (selected: string, launched: string, exact = false): boolean => {
+  if (exact) return unwrapGatewayModel(launched) === unwrapGatewayModel(selected)
+  const [want, got] = [canonicalModel(selected), canonicalModel(launched)]
+  return got === want || got === want.replace(/\[1m\]$/, '')
+}
+
 function matchesIdentityFields(value: Record<string, any>, sessionId?: string, toolUseId?: string): boolean {
   for (const [field, expected] of [['session_id', sessionId], ['tool_use_id', toolUseId]] as const) {
     const actual = value[field]
@@ -83,9 +105,10 @@ export function parseRoutingExplanation(
       || !matchesRequestIdentity(value, sessionId, toolUseId)) return undefined
   const selectedModel = value.selected_model
   const summary = safeText(value.summary, 2000)
+  const aliases = explanationAliases([routedModel, ...(offeredModels ?? [])])
   if (typeof selectedModel !== 'string' || selectedModel.trim() !== selectedModel
       || !/^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,159}$/.test(selectedModel)
-      || selectedModel !== explanationModelId(routedModel) || !summary
+      || aliases.get(selectedModel) !== explanationModelId(routedModel) || !summary
       || !Array.isArray(value.models) || value.models.length < 1
       || !Array.isArray(value.task_understanding) || value.task_understanding.length > 8) return undefined
 
@@ -121,7 +144,8 @@ export function parseRoutingExplanation(
       || !models.some((model) => model.id === selectedModel && model.selected)) return undefined
   if (offeredModels) {
     const offeredIds = new Set(offeredModels.map(explanationModelId))
-    if (ids.size !== offeredIds.size || [...offeredIds].some((id) => !ids.has(id))) return undefined
+    const resolved = new Set([...ids].map((id) => aliases.get(id)))
+    if (ids.size !== offeredIds.size || [...offeredIds].some((id) => !resolved.has(id))) return undefined
   }
   const formula = value.formula === undefined ? undefined : safeText(value.formula, 500)
   if (value.formula !== undefined && !formula) return undefined
@@ -135,23 +159,28 @@ export const routedModels = {
   model(agentId?: string) {
     const child = agentId ? children.get(agentId) : undefined
     const resolved = child?.spawned?.model
-    return child && resolved && canonicalModel(resolved) === canonicalModel(child.model)
-      ? resolved : child?.model
+    // Child requests use the receipt only when it names the selection; an exact route keeps
+    // the selected literal name.
+    const same = child && resolved && (child.exactLaunch
+      ? launchedSelected(child.model, resolved, true) : canonicalModel(resolved) === canonicalModel(child.model))
+    return same ? resolved : child?.model
   },
   reset() { children.clear() },
 }
 
-const ANIMALS = [
-  'Otter', 'Panda', 'Alpaca', 'Fox', 'Badger', 'Beaver', 'Bison', 'Bobcat', 'Camel', 'Caribou',
-  'Cheetah', 'Chipmunk', 'Cougar', 'Coyote', 'Deer', 'Dingo', 'Dolphin', 'Donkey', 'Elephant', 'Elk',
-  'Ferret', 'Gazelle', 'Giraffe', 'Goat', 'Gopher', 'Gorilla', 'Hamster', 'Hare', 'Hedgehog', 'Hippo',
-  'Horse', 'Hyena', 'Ibex', 'Impala', 'Jaguar', 'Kangaroo', 'Koala', 'Lemur', 'Leopard', 'Lion',
-  'Lynx', 'Marmot', 'Meerkat', 'Mink', 'Mole', 'Mongoose', 'Moose', 'Mouse', 'Narwhal', 'Ocelot',
-  'Okapi', 'Orca', 'Pangolin', 'Platypus', 'Porcupine', 'Possum', 'Puma', 'Quokka', 'Rabbit', 'Raccoon',
-  'Reindeer', 'Rhino', 'Seal', 'Sloth', 'Squirrel', 'Tapir', 'Tiger', 'Vole', 'Walrus', 'Warthog',
-  'Weasel', 'Whale', 'Wolf', 'Wombat', 'Yak', 'Zebra', 'Albatross', 'Crane', 'Crow', 'Dove',
-  'Eagle', 'Falcon', 'Finch', 'Flamingo', 'Heron', 'Ibis', 'Jay', 'Kestrel', 'Kiwi', 'Lark',
-  'Magpie', 'Osprey', 'Owl', 'Parrot', 'Pelican', 'Penguin', 'Puffin', 'Raven', 'Robin', 'Swan',
+// Names that read as human first names or common surnames are excluded: they sit
+// next to real collaborators in a transcript and read as people, not labels.
+export const ANIMALS: readonly string[] = [
+  'Albatross', 'Alpaca', 'Antelope', 'Armadillo', 'Axolotl', 'Badger', 'Beaver', 'Bison', 'Bobcat', 'Camel',
+  'Capybara', 'Caribou', 'Cheetah', 'Chinchilla', 'Chipmunk', 'Cormorant', 'Cougar', 'Coyote', 'Crow', 'Deer',
+  'Dingo', 'Dolphin', 'Donkey', 'Eagle', 'Elephant', 'Elk', 'Falcon', 'Ferret', 'Flamingo', 'Gazelle',
+  'Gecko', 'Giraffe', 'Goat', 'Gopher', 'Gorilla', 'Hamster', 'Hedgehog', 'Heron', 'Hippo', 'Horse',
+  'Hyena', 'Ibex', 'Ibis', 'Iguana', 'Impala', 'Jaguar', 'Kangaroo', 'Kestrel', 'Kiwi', 'Koala',
+  'Lemur', 'Leopard', 'Lion', 'Lynx', 'Magpie', 'Manatee', 'Marmot', 'Meerkat', 'Mink', 'Mole',
+  'Mongoose', 'Moose', 'Mouse', 'Narwhal', 'Ocelot', 'Okapi', 'Orca', 'Osprey', 'Otter', 'Owl',
+  'Panda', 'Pangolin', 'Parrot', 'Pelican', 'Penguin', 'Platypus', 'Porcupine', 'Possum', 'Puffin', 'Puma',
+  'Quokka', 'Rabbit', 'Raccoon', 'Reindeer', 'Rhino', 'Seal', 'Sloth', 'Squirrel', 'Tapir', 'Tiger',
+  'Toucan', 'Vole', 'Walrus', 'Warthog', 'Weasel', 'Whale', 'Wildebeest', 'Wombat', 'Yak', 'Zebra',
 ]
 
 const shortModel = (model: string): string => {
@@ -162,22 +191,22 @@ const shortModel = (model: string): string => {
   return name.replace(/^databricks-/, '').replace(/\[1m\]$/, '')
 }
 // The selected model is only a prediction until the spawn receipt names the launched one.
-const differs = (selected: string, launched: string): boolean =>
-  canonicalModel(launched) !== canonicalModel(selected)
+const differs = (selected: string, launched: string, exact: boolean | undefined): boolean =>
+  !launchedSelected(selected, launched, exact)
 // The launch line of a card: the launched model, flagged when it is not the selected one.
-const launchNote = (selected: string, launched?: string): string => {
+const launchNote = (selected: string, launched: string | undefined, exact: boolean | undefined): string => {
   if (!launched) return 'Launch model not reported; labels cannot be verified'
-  return differs(selected, launched)
+  return differs(selected, launched, exact)
     ? `⚠ Launched Model: ${shortModel(launched)} (differs from the selected model)`
     : `Launched Model: ${shortModel(launched)}`
 }
 // Flags a launch that is not the selected model.
-const mismatchNote = (selected: string, launched: string): string =>
-  differs(selected, launched) ? ` ⚠ selected ${shortModel(selected)}` : ''
+const mismatchNote = (selected: string, launched: string, exact: boolean | undefined): string =>
+  differs(selected, launched, exact) ? ` ⚠ selected ${shortModel(selected)}` : ''
 const taskLabel = (record: RoutingRecord): string => {
   const launched = record.spawned?.model
   if (!launched) return `${record.name} — ${shortModel(record.model)} (selected, launch pending)`
-  return `${record.name} — ${shortModel(launched)}${mismatchNote(record.model, launched)}`
+  return `${record.name} — ${shortModel(launched)}${mismatchNote(record.model, launched, record.exactLaunch)}`
 }
 // The selection label is only a prediction until the spawn receipt arrives.
 const heading = (record: RoutingRecord): string =>
@@ -189,11 +218,11 @@ const taskTitle = (input: Record<string, any>): string =>
   || safeText(input.description, 60) || 'Subagent task'
 type RoutedDisplay = {
   session_id: string; agent_id: string; name: string; description: string
-  animal: string; title: string; selected: string; launched: string
+  animal: string; title: string; selected: string; launched: string; exact?: true
 }
 // The receipt-backed label: the launched model, flagged when the selection differs.
-const receiptLabel = (d: Pick<RoutedDisplay, 'animal' | 'title' | 'selected' | 'launched'>): string =>
-  `${d.animal} · ${shortModel(d.launched)} · ${d.title}${mismatchNote(d.selected, d.launched)}`
+const receiptLabel = (d: Pick<RoutedDisplay, 'animal' | 'title' | 'selected' | 'launched' | 'exact'>): string =>
+  `${d.animal} · ${shortModel(d.launched)} · ${d.title}${mismatchNote(d.selected, d.launched, d.exact)}`
 const quotedDescriptionEnd = (text: string, description: string): number => {
   const prefix = 'Agent "'
   if (!text.startsWith(prefix)) return -1
@@ -224,7 +253,8 @@ export const savedRoutedDisplay = (value: unknown, sessionId: string): RoutedDis
   const [name, description, animal, title, selected, launched] = ['name', 'description', 'animal', 'title', 'selected', 'launched']
     .map((key) => safeText((value as Record<string, unknown>)[key], key === 'description' ? 1000 : 240))
   return name && description && animal && title && selected && launched
-    ? { session_id: sessionId, agent_id: value.agent_id, name, description, animal, title, selected, launched } : undefined
+    ? { session_id: sessionId, agent_id: value.agent_id, name, description, animal, title, selected, launched,
+        ...('exact' in value && value.exact === true ? { exact: true as const } : {}) } : undefined
 }
 // Claude's own spinner glyphs, played forwards then back as Claude does.
 const SPINNER_GLYPHS = ['·', '✢', '✳', '✶', '✻', '✽']
@@ -261,8 +291,8 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
   if (record.spawned) {
     const launched = record.spawned.model
     lines.push(Box({ paddingLeft: reasonPadding, children: [Text({
-      color: launched && !differs(record.model, launched) ? undefined : 'red',
-      children: [launchNote(record.model, launched)],
+      color: launched && !differs(record.model, launched, record.exactLaunch) ? undefined : 'red',
+      children: [launchNote(record.model, launched, record.exactLaunch)],
     })] }))
   }
   if (record.rationale) {
@@ -301,6 +331,9 @@ const grouped = new Set<string>()
 const records = new Map<string, RoutingRecord>()
 // Calls the router has already been asked about, so a failed answer is not asked for again.
 const attempted = new Set<string>()
+// Refusals by tool_use_id, so a call the stream rewrite routed is still refused at tool.call;
+// each goes with its `attempted` mark when the calling agent's turn ends.
+const denials = new Map<string, { reason: string; owner: string }>()
 // The reply each batch is drawn above.
 const anchors = new Map<string, string[]>()
 // Replies already drawn before a batch was routed are never its anchor.
@@ -313,12 +346,21 @@ const cards = { unplaced: [] as string[] }
 
 // An aborted turn draws no reply, so its calls must not reach a later turn. A turn that
 // merely ends, as when the reply waits on a background agent, keeps them.
-export function endSubagentRoutingTurn(aborted: boolean): void {
-  if (aborted) cards.unplaced = []
+export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void {
+  // A refused spawn never ran, so nothing waits on it after its agent's turn. Only that
+  // agent's refusals go, together with their attempted marks, so a retry is routed again.
+  const owner = agentId ?? ''
+  for (const [id, denial] of denials) {
+    if (denial.owner !== owner) continue
+    denials.delete(id)
+    attempted.delete(id)
+  }
+  if (!aborted) return
+  cards.unplaced = []
 }
 
 // Route each call once without altering the input auto mode may have reviewed.
-async function routeCall($: any, e: any): Promise<void> {
+async function routeCall($: any, e: any): Promise<string | undefined> {
   const { options, autoModels } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
@@ -330,6 +372,7 @@ async function routeCall($: any, e: any): Promise<void> {
   const { tool, tool_use_id, agentId, ...input } = e
   if (tool_use_id) attempted.add(tool_use_id)
   let route
+  let refusal: string | undefined
   let spinner: { cancel: () => void } | undefined
   if (tool_use_id) {
     if (!names.has(tool_use_id)) {
@@ -367,6 +410,15 @@ async function routeCall($: any, e: any): Promise<void> {
     if (result.exitCode !== 0) throw new Error('Router command failed')
     // An empty response means routing is disabled or no model could be selected.
     route = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+    if (typeof route?.deny === 'string' && route.deny) {
+      refusal = route.deny
+      if (tool_use_id) denials.set(tool_use_id, { reason: route.deny, owner: agentId ?? '' })
+      route = undefined
+    }
+    if (!route) {
+      const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
+      if (warning) $.ui.log(warning[0])
+    }
     if (route !== undefined && (
         typeof route?.model !== 'string' || !route.model ||
         typeof route.rationale !== 'string')) {
@@ -388,10 +440,12 @@ async function routeCall($: any, e: any): Promise<void> {
         model: route.model,
         rationale: route.rationale,
         seconds,
+        ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
       })
     }
     $.ui.invalidate('ui.render')
   }
+  return refusal
 }
 
 // The recorded call is what auto mode reviews and what the grouped heading draws, so only
@@ -467,10 +521,11 @@ export const registerSubagentRouting = (
   routing.autoModels = autoModels
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
+  denials.clear()
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
-    await routeCall({
+    const refusal = await routeCall({
       session: { id: () => $.session.id(), model: () => $.session.model() },
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
@@ -481,6 +536,9 @@ export const registerSubagentRouting = (
       ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
     }, e)
     const { tool_use_id } = e
+    // The stream rewrite may have routed this call and recorded the refusal already.
+    const denied = refusal ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
+    if (denied !== undefined) return { deny: denied }
     // Auto mode reviewed this input; model identity belongs in the result, not its arguments.
     const result = await next(e)
     const record = tool_use_id ? records.get(tool_use_id) : undefined
@@ -516,6 +574,7 @@ export const registerSubagentRouting = (
         const saved = savedRoutedDisplay({ session_id, agent_id: result.agentId, name: taskLabel(route),
           description: safeText(e.description, 1000) || heading(route),
           animal: route.name, title: route.title, selected: route.model, launched: result.model,
+          ...(route.exactLaunch ? { exact: true } : {}),
         }, session_id)
         if (!saved) throw new Error('Invalid subagent display metadata')
         routedDisplays.sessionId ??= session_id
@@ -546,7 +605,7 @@ export const registerSubagentRouting = (
       quotedDescriptionEnd(e.props.text, spawnedLabel))
     const text = closingQuote >= 0
       ? `Agent "${receiptLabel(saved)}"${e.props.text.slice(closingQuote + 1)}` : e.props.text
-    const flagged = differs(saved.selected, saved.launched) && text === e.props.text
+    const flagged = differs(saved.selected, saved.launched, saved.exact) && text === e.props.text
       ? `${text}\n⚠ Launched on ${shortModel(saved.launched)}, not the selected ${shortModel(saved.selected)}` : text
     return flagged === e.props.text ? next(e) : next({ ...e, props: { ...e.props, text: flagged } })
   })
@@ -557,7 +616,8 @@ export const registerSubagentRouting = (
     const live = routedModels.record(e.requestId)
     const saved = routedDisplays.records.get(e.requestId)
     const display = live?.spawned?.model
-      ? { animal: live.name, title: live.title, selected: live.model, launched: live.spawned.model } : saved
+      ? { animal: live.name, title: live.title, selected: live.model, launched: live.spawned.model,
+        exact: live.exactLaunch } : saved
     return next(display ? { ...e, props: { ...e.props, label: receiptLabel(display) } } : e)
   })
 
@@ -570,7 +630,8 @@ export const registerSubagentRouting = (
       props: { ...e.props, tool: name,
         ...(showModel && record && input !== null && typeof input === 'object' && !Array.isArray(input)
           ? { input: { ...input, description: record.spawned?.model
-            ? receiptLabel({ animal: record.name, title: record.title, selected: record.model, launched: record.spawned.model })
+            ? receiptLabel({ animal: record.name, title: record.title, selected: record.model, launched: record.spawned.model,
+              exact: record.exactLaunch })
             : heading(record) } } : {}),
       },
     } : e)

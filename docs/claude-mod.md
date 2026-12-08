@@ -4,9 +4,11 @@ UG's Claude launcher loads `hooks/register.ts` through the existing launch-scope
 `ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
 newer is required.
 
-Auto requires `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0` at launch. The older
+Managed routing and `--enable-smart-routing` default to
+`subagent_orch_v0_blind_subagent_model`, with Auto and savings off.
+Select `subagent_auto_savings_v0` explicitly for Auto with savings. `subagent_auto_v0` enables Auto without savings. The older
 `subagent_auto_v0_claude_only` version remains supported for Claude.
-The launcher derives its internal Auto flag and supplies the picker only for that version.
+The launcher derives its internal Auto flag and supplies the picker only for these Auto versions.
 An inherited Auto flag, managed routing, or a saved Auto row cannot enable the feature.
 
 The existing `_write_routed_claude_plugin()` copies the packaged TypeScript entry point
@@ -166,6 +168,10 @@ existing bounded prompt preview, task digest and length. The service must descri
 decision and offered alternatives, including reasons for excluded models, without
 running another classifier or changing its selection policy.
 
+While an installed skill is directing the session, the routing hooks record it beside the
+session controls, and `tool.describe` keeps the routing guidance without the orchestrator advice.
+In orchestrated sessions a spawn of a `ug-smart-router:<role>` agent is refused while that skill is active, with the reason "an installed skill is directing this session; use its own agents or general-purpose", and the spawn does not run. Routing-only sessions keep their routed spawns.
+
 In eligible Smart Router Orchestrator launches, `tool.describe` replaces the native
 Agent/Task delegation advice with the orchestrator's instructions. It changes only the
 description, preserving the native input schema and execution. The host's `Usage notes`
@@ -193,6 +199,50 @@ Claude can recover the full workflow when its hook output is truncated.
 The old routing PreToolUse hook is no longer written, so a call is not routed twice. A
 `route-subagent` hook that an earlier UG version persisted still gets its PreToolUse
 response and plain-text notice.
+
+Routed launches install two managed settings hooks alongside that mod under the same
+`claude-router-hook` marker: a `PreToolUse` hold for `TaskOutput|BashOutput|Read|Bash`
+and a matching `PostToolUse` recorder that runs in the background (`async: true`), so
+only the hold hook can add latency.
+
+The hold hook runs before every `Read` and `Bash` call in a routed session, root session
+included. It runs the poll module directly rather than the `ug` CLI, whose import alone took
+about 230 ms per call. On a development install, measured over six runs, a call that is not a
+subagent poll now costs about 40 ms in the hook, and a subagent poll of a finished task costs
+about 200 ms because it also loads the routing gate.
+
+Inside a subagent, a poll of a *running* background task is held in the hook process
+until the task exits, the file changes past `min_hold` (60 s), or a 540 s ceiling, and
+then continues with its input unchanged. A poll is one of:
+
+- a `TaskOutput` call with `block: false` (a blocking `TaskOutput`, the default, waits
+  inside the tool call and is never held or counted);
+- a `BashOutput` call;
+- a read of the session's background-task output file `…/<session>/tasks/<id>.output`;
+- a Bash command built only from sleeps and `cat`/`tail`/`head`/`wc` of that path.
+
+The first poll of a task is never held or denied, and a finished task's output passes at
+once even past the backstop below. The poll key carries the read window or command, so
+paging through a running task's output is never held; only re-reading the same slice is.
+The hold keeps the 64 most recent reads per session, so an older read's next poll is a
+first poll again.
+
+The recorder runs after each completed poll. It counts consecutive byte-identical poll
+results (timestamps and durations stripped) per subagent, and consecutive polls of the same
+read as turns: paging through a log, which reads a new window each time, never adds turns. A
+denied call skips `PostToolUse`, so it is not counted. After 20 identical results, or 300
+turns while the output is still the one the last release saw, the next repeat of that same
+read of an already-observed running task is held for the hold ceiling and then denied with a reason
+pointing at the completion notification, so a denied loop is paced like held polls. A log
+that keeps growing is never denied on the turn limit. Reading a finished task's output clears that subagent's counters, so
+the denial lasts until the subagent reads a completed task, which is what the completion
+notification leads it to do. A task-id poll whose output file cannot be resolved is never
+denied, since its status is unknown.
+
+Both hooks fail open on any error, unknown shape, or root-session call. A session that
+turns smart routing off through its controls, or whose controls become unreadable, stops
+holding immediately. The hold ceiling stays below the hold hook's 600 s timeout, so a
+stalled hook can never gate a tool call.
 
 `constants.ts` holds the values the mod shares with UG's CLI and the gateway: the recipe
 body field, the disabled recipe, the CLI module, agent, and routing flags, and the
@@ -226,6 +276,12 @@ cannot outlast the command. The mod writes no file itself: it runs the existing
 that file atomically. Session start restores only the launch baseline, so an override saved
 before `/clear` still survives it. The live skill-toggle journey covers the real CLI write;
 native component tests stub the process calls.
+
+Set `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` before launch to skip the
+feedback requirement for `/smart-router off` and leaving Auto through `/model`.
+It defaults to `0`; unset and all values other than exactly `1` preserve the flow
+below. This does not disable manual `/isaac-feedback` submissions or change
+Omnigent's separate Codex CLI menu-state guard.
 
 Before each on-to-off change, Isaac sessions with
 `ISAAC_SMART_ROUTER_FEEDBACK=1` or `true` require a reason of at least 16 characters after
@@ -360,21 +416,69 @@ audit; that event can omit its model. Existing records are not backfilled.
 Select `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model` for
 Claude savings with blinded subagent routing and orchestration. Select
 `subagent_auto_savings_v0_claude_only` for Auto with savings; Codex stays unrouted.
+`subagent_auto_savings_v0` enables Auto and savings for both Claude and Codex.
 Other presets leave savings off.
 Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing flags
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
-`--enable-smart-routing` and managed routing select a preset; choose
-one of these savings presets to include savings.
+`--enable-smart-routing` and managed routing default to `subagent_orch_v0_blind_subagent_model`
+unless another known version is selected.
 Session off/on hides/restores the row and excludes disabled turns from its totals.
+Re-enabling starts a new introduction and requires a new reader acknowledgement
+before the explanation can collapse again.
 
-The row above the prompt shows the estimated amount and percentage saved, or the
-extra cost, using cached endpoint rates. It replaces the ordinary routing status band.
+The first savings row above the prompt shows the estimated amount and percentage saved,
+or the extra cost, using cached endpoint rates. It replaces the ordinary routing status band.
+When a status-line command appends the savings helper's output, the next prompt
+collapses that explanation into the cost line: a green `savings: $0.05` segment
+with black text, or a yellow
+`extra cost: $0.05` segment. The compact segment omits the percentage. The full row
+remains available when the status-line command does not support savings or stops
+refreshing. Commands that do not invoke the helper keep the full row.
 A toggle confirmation or validation warning takes priority until the next turn ends;
 the prompt hint still shows routing state. An active orchestrator also shows its
 skill version. Rate refresh runs in the background; failure to start its optional
 worker preserves the launch and cached prices. Each launch has separate
 controls and workspace-scoped prices in its temporary directory, removed on normal exit.
 Late refresh and validation results cannot recreate that directory.
+
+Status-line commands can append the helper's output, passing Claude's native JSON input
+on stdin. Guard the invocation so the command also works in a plain `claude` launch:
+
+```sh
+if [ -n "${UCODE_SMART_ROUTER_PYTHON:-}" ]; then
+  "$UCODE_SMART_ROUTER_PYTHON" -P -m ucode.smart_routing.claude_statusline
+fi
+```
+
+In PowerShell:
+
+```powershell
+if ($env:UCODE_SMART_ROUTER_PYTHON) {
+  & $env:UCODE_SMART_ROUTER_PYTHON -P -m ucode.smart_routing.claude_statusline
+}
+```
+
+The helper emits only the colored segment or an empty string. Merge this timing
+fragment into the existing `statusLine` settings, preserving its `command` and `type`.
+`refreshInterval` is in seconds; `2` keeps the cost line current:
+
+```json
+{"statusLine": {"refreshInterval": 2}}
+```
+
+UG refreshes its publication every second; the helper
+rejects publications older than three seconds. If a reader acknowledgement is more
+than five seconds old, the full row returns. Longer status-line refresh intervals
+can therefore make the display alternate between the compact segment and full row.
+Until the next prompt, the helper returns nothing so only the introduction appears.
+The helper reuses the existing estimate without authentication or network requests.
+Missing or stale data, disabled routing, incomplete usage and failed saves suppress
+savings in both displays. While a request or accounting update is pending, the compact
+amount is hidden. The full banner, when in use,
+keeps the last completed estimate until fresh accounting replaces it or its rates expire.
+Background model steps that finish after the parent turn refresh the estimate without
+requiring another prompt, including steps that start after the parent has finished.
+The launcher never changes the user's configured status-line command.
 
 Routed children use the main model selected when they run as their baseline.
 Auto aliases resolve to their real model, including the saved static-catalog variant;

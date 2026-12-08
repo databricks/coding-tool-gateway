@@ -44,28 +44,35 @@ class Session:
         model="claude-sonnet-4-6",
         managed_settings=None,
         extra_body='{"caller_field":"keep"}',
+        plugin_root=None,
+        tools=("Agent",),
     ):
         assert not {"env", "pluginConfigs"}.intersection(launch_settings or {}), (
             "Use env and auto_picker to configure the native session fixture"
         )
         self.root = root
-        root.mkdir()
+        root.mkdir(exist_ok=True)
         resume_args = []
         if resume is not None:
             target = root / "resume" / resume.name
             target.parent.mkdir()
             shutil.copyfile(resume, target)
             resume_args = ["--resume", str(target)]
-        self.plugin = root / "plugin"
-        _write_routed_claude_plugin(self.plugin, [])
-        shutil.copyfile(Path(__file__).with_name("observe.ts"), self.plugin / "hooks/observe.ts")
-        (self.plugin / "hooks/hooks.json").write_text('{"modules":["./observe.ts"]}')
-        skill = root / "config/skills/smart-router"
-        skill.mkdir(parents=True)
-        shutil.copyfile(
-            Path(__file__).parents[2] / "skills/smart-router/SKILL.md", skill / "SKILL.md"
-        )
+        self.plugin = plugin_root or root / "plugin"
+        if plugin_root is None:
+            _write_routed_claude_plugin(self.plugin, [])
+            shutil.copyfile(
+                Path(__file__).with_name("observe.ts"), self.plugin / "hooks/observe.ts"
+            )
+            (self.plugin / "hooks/hooks.json").write_text('{"modules":["./observe.ts"]}')
+        if plugin_root is None:
+            skill = root / "config/skills/smart-router"
+            skill.mkdir(parents=True)
+            shutil.copyfile(
+                Path(__file__).parents[2] / "skills/smart-router/SKILL.md", skill / "SKILL.md"
+            )
         if user_settings is not None:
+            (root / "config").mkdir(exist_ok=True)
             (root / "config/settings.json").write_text(json.dumps(user_settings))
         options = {
             **_claude_mod_launch_options(env),
@@ -147,12 +154,12 @@ class Session:
                 json.dumps(settings),
                 *(["--model", model] if model else []),
                 "--tools",
-                "Agent",
-                # The fixture allows Agent explicitly; auto mode adds classifier requests.
+                ",".join(tools),
+                # The fixture allows its tools explicitly; auto mode adds classifier requests.
                 "--permission-mode",
                 "default",
                 "--allowedTools",
-                "Agent",
+                ",".join(tools),
                 "--plugin-dir",
                 str(self.plugin),
             ],
@@ -174,12 +181,12 @@ class Session:
         for reader in self.readers:
             reader.start()
 
-    def send(self, prompt, *, expect_error=False):
+    def send(self, prompt, *, expect_error=False, timeout=30):
         self.proc.stdin.write(
             json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}) + "\n"
         )
         self.proc.stdin.flush()
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + timeout
         while True:
             event = json.loads(self.lines.get(timeout=max(0, deadline - time.monotonic())))
             if event.get("type") == "result":

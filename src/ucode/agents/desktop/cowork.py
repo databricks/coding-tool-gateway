@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from ucode import config_io, managed_files
+from ucode.agents.desktop import cowork_routing
 from ucode.agents.desktop.claude import claude_desktop_root_directory, desktop_mcp_configuration
 from ucode.databricks import build_mcp_proxy_argv
 from ucode.mcp_connection_login import connection_from_url
@@ -118,7 +119,9 @@ def _code_config_root() -> Path:
     )
 
 
-def configure_cowork(state: dict, mcp_servers: list[dict], *, sync_plugin: bool = True) -> bool:
+def configure_cowork(
+    state: dict, mcp_servers: list[dict], *, sync_plugin: bool = True, require_routing: bool = False
+) -> bool:
     """Register native connectors and optionally refresh the workspace plugin."""
     workspace = state.get("workspace")
     if not isinstance(workspace, str) or not workspace:
@@ -146,10 +149,22 @@ def configure_cowork(state: dict, mcp_servers: list[dict], *, sync_plugin: bool 
         use_pat=bool(state.get("use_pat")),
         custom_oauth=bool(state.get("custom_oauth")),
     )
-    with desktop_mcp_configuration(workspace, mcp_config):
+    with desktop_mcp_configuration(workspace, mcp_config) as desktop_profile:
         if not sync_plugin:
             return False
-        if not previous_state and not skill_records and not mcp_config["mcpServers"]:
+        try:
+            routing_config = cowork_routing.configuration(state, desktop_profile)
+        except RuntimeError as exc:
+            if require_routing:
+                raise
+            print_warning(f"Skipped Cowork Smart Routing: {exc}")
+            routing_config = None
+        if (
+            not previous_state
+            and not skill_records
+            and not mcp_config["mcpServers"]
+            and not routing_config
+        ):
             return False
         if not previous_state and not _cowork_sessions_root_exists():
             return False
@@ -171,6 +186,7 @@ def configure_cowork(state: dict, mcp_servers: list[dict], *, sync_plugin: bool 
             skill_records,
             list(mcp_config["mcpServers"]),
             hooks,
+            routing_config=routing_config,
         )
         config_io.atomic_write_json(
             _state_path(),
@@ -207,6 +223,7 @@ def revert_cowork() -> bool:
     if state_path.exists():
         state_path.unlink()
         changed = True
+    cowork_routing.clear_session_cache()
     return changed
 
 
@@ -435,6 +452,7 @@ def _write_marketplace(
     marketplace_name: str = MARKETPLACE_NAME,
     description: str = "Unity Gateway workspace skills and connector guidance for Cowork",
     code: bool = False,
+    routing_config: dict | None = None,
 ) -> None:
     marketplace_root.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(
@@ -452,6 +470,7 @@ def _write_marketplace(
             marketplace_name=marketplace_name,
             description=description,
             code=code,
+            routing_config=routing_config,
         )
         if backup.exists():
             shutil.rmtree(backup)
@@ -480,6 +499,7 @@ def _write_marketplace_contents(
     marketplace_name: str = MARKETPLACE_NAME,
     description: str = "Unity Gateway workspace skills and connector guidance for Cowork",
     code: bool = False,
+    routing_config: dict | None = None,
 ) -> None:
     (marketplace_root / ".claude-plugin").mkdir(parents=True)
     (plugin_root / ".claude-plugin").mkdir(parents=True)
@@ -505,6 +525,8 @@ def _write_marketplace_contents(
         _write_json(plugin_root / "hooks" / "hooks.json", hooks)
     _write_json(marketplace_root / ".claude-plugin" / "marketplace.json", marketplace)
     _write_plugin_skills(plugin_root / "skills", skill_records, connector_names, code=code)
+    if routing_config is not None and not code:
+        cowork_routing.write_plugin(plugin_root, routing_config, hooks)
     if not code:
         files = _marketplace_files(plugin_root)
         if files is None:
@@ -567,7 +589,7 @@ def _connector_hooks(
         argv.append("--use-pat")
     for name, url in urls.items():
         argv += ["--server", f"{name}={url}"]
-    command_line = subprocess_cross_os.shell_command(argv)
+    command_line = subprocess_cross_os.bash_command(argv)
     return {
         "hooks": {
             event: [{"hooks": [{"type": "command", "command": command_line, "timeout": timeout}]}]

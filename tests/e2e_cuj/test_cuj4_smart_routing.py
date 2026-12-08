@@ -19,15 +19,12 @@ from tests.integration.utils.evidence import (
 from ucode.smart_routing import routing
 from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
-    SUBAGENT_AUTO_V0,
-    SUBAGENT_AUTO_V0_CLAUDE_ONLY,
-    SUBAGENT_ONLY_V0,
-    SUBAGENT_ONLY_V1,
+    SUBAGENT_AUTO_SAVINGS_V0,
+    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
     SUBAGENT_ORCH_V0,
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
-    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY,
     SUBAGENT_ORCH_V0_CLAUDE_ONLY,
-    SUBAGENT_ORCH_V1,
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
     resolve_environment,
     subagent_model_visible,
 )
@@ -55,13 +52,8 @@ AGENTS = (CLAUDE, CODEX)
 ORCHESTRATOR_CONTEXT = "Smart Router Orchestrator is on for this session."
 SMART_ROUTER_CONFIG_VERSIONS = (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
-    SUBAGENT_ONLY_V0,
-    SUBAGENT_ONLY_V1,
     SUBAGENT_ORCH_V0,
-    SUBAGENT_ORCH_V1,
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
-    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY,
-    SUBAGENT_ORCH_V0_CLAUDE_ONLY,
 )
 
 
@@ -87,11 +79,54 @@ def _smart_router_band_hidden(tui):
     return not any(re.match(pattern, line) for line in tui.screen.display)
 
 
+def _codex_savings_matches_selection(screen, *, model_changed):
+    """Require an estimate only when routing changed a model, below the current prompt."""
+    prompts = list(re.finditer(r"(?m)^\s*›[^\n]*\n", screen))
+    if not prompts:
+        return False
+    footer = screen[prompts[-1].end() :]
+    indicator = re.search(r"(?m)^\s*smart\s+router\s+ON\s*·\s*", footer)
+    if indicator is None:
+        return False
+    segment = footer[indicator.end() :]
+    if not model_changed:
+        return re.search(r"est\.\s+(?:saved|extra\s+cost)", segment) is None
+    return (
+        re.match(
+            r"est\.\s+(?:saved|extra\s+cost)\s+<?\$[\d,]+\.\d{2}"
+            r"\s+\(\d+%\s+vs\s+main\s+model\)",
+            segment,
+        )
+        is not None
+    )
+
+
+def _claude_savings_matches_selection(screen, *, model_changed):
+    """Inspect the savings band immediately above the current native prompt, or its cost line."""
+    prompts = list(re.finditer(r"(?m)^\s*❯[^\n]*\n", screen))
+    if not prompts:
+        return False
+    prompt = prompts[-1]
+    footer = screen[prompt.end() :]
+    if not re.search(r"(?m)(?:^|·)\s*smart router ON\s*$", footer):
+        return False
+    above = screen[: prompt.start()]
+    band = re.search(
+        r"(?m)^\s*(?:💰 Est\. saved with smart routing|Smart routing cost)\s+"
+        r"<?\$[\d,]+\.\d{2}\s+(?:more\s+)?\(\d+%\)[^\n]*\n"
+        r"(?:\s*[─━]+\s*\n)?\s*\Z",
+        above,
+    )
+    compact = re.search(r"(?m)(?:^|·)\s*(?:savings|extra cost):\s+<?\$[\d,]+\.\d{2}\b", footer)
+    return bool(band or compact) == model_changed
+
+
 @dataclass(frozen=True)
 class PresetFlags:
     subagent_routed: bool
     first_prompt_routed: bool
     orchestrator_enabled: bool
+    savings_enabled: bool
 
 
 def _preset_flags(version, agent):
@@ -104,6 +139,7 @@ def _preset_flags(version, agent):
         subagent_routed=subagent_routed,
         first_prompt_routed=v2_enabled and not subagent_only,
         orchestrator_enabled=env["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "1" and subagent_routed,
+        savings_enabled=env["ENABLE_SMART_ROUTING_SAVINGS"] == "1" and subagent_routed,
     )
 
 
@@ -277,7 +313,7 @@ class TestCujAutoModelPicker(BaseCujTest):
         After switching to a manual model, selecting Auto opens the main-model chooser again.
         The synthetic Auto ID never reaches gateway inference.
         """
-        with smart_router_preset(cuj, SUBAGENT_AUTO_V0) as (session, _, recorder, configs):
+        with smart_router_preset(cuj, SUBAGENT_AUTO_SAVINGS_V0) as (session, _, recorder, configs):
             default = configs[CODEX]["default_models"]["default_model"]
             alternate = next(
                 model for model in configs[CODEX]["models"]["model_services"] if model != default
@@ -381,7 +417,7 @@ class TestCujAutoModelPicker(BaseCujTest):
         Claude without a model override. The existing
         preset journey also exercises Auto main/subagent inference and routing decisions.
         """
-        with smart_router_preset(cuj, SUBAGENT_AUTO_V0_CLAUDE_ONLY) as (
+        with smart_router_preset(cuj, SUBAGENT_AUTO_SAVINGS_V0) as (
             session,
             workspace,
             recorder,
@@ -542,9 +578,11 @@ class TestCujAutoModelPicker(BaseCujTest):
 class TestCujSmartRouting(BaseCujTest):
     WORKSPACE_URL = "https://dbc-1a9622fc-2e91.cloud.databricks.com/"
 
-    @pytest.mark.parametrize("agent", AGENTS)
     @pytest.mark.parametrize(
-        "SMART_ROUTER_CONFIG_VERSION", (*SMART_ROUTER_CONFIG_VERSIONS, SUBAGENT_AUTO_V0_CLAUDE_ONLY)
+        "SMART_ROUTER_CONFIG_VERSION, agent",
+        [(version, agent) for version in SMART_ROUTER_CONFIG_VERSIONS for agent in AGENTS]
+        + [(SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, CODEX)]
+        + [(SUBAGENT_AUTO_SAVINGS_V0, agent) for agent in AGENTS],
     )
     def test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent(
         self, cuj, agent, SMART_ROUTER_CONFIG_VERSION
@@ -563,6 +601,10 @@ class TestCujSmartRouting(BaseCujTest):
         notices or cards while the child runs or after it completes. For every Claude preset,
         /smart-router logs shows a nonempty session decision list, including when inline
         model details are hidden.
+        After the completed child and parent turns, both agents under the Auto savings
+        preset (and Codex under the blinded savings preset) show a numeric estimate when
+        routing changed a model and omit it when every routed response used the main model.
+        Savings may be zero or negative.
         The agent exits cleanly after closing the logs pane.
         """
         with smart_router_preset(cuj, SMART_ROUTER_CONFIG_VERSION) as (
@@ -796,19 +838,39 @@ class TestCujSmartRouting(BaseCujTest):
                         lambda screen: not re.search(routed_count, screen),
                         "the prompt after closing Smart Router logs",
                     )
+                if flags.savings_enabled:
+                    baseline = canonical_model(configs[agent]["default_models"]["default_model"])
+                    # Routing can keep the main model. The matched native child turns above
+                    # establish what actually ran; the prompt cannot guarantee a saving.
+                    routed_models = {canonical_model(d["requested_model"]) for d in decisions}
+                    model_changed = any(
+                        model != baseline
+                        for model in {canonical_model(expected_model), *routed_models}
+                    )
+                    tui.wait_for(
+                        lambda screen: (
+                            _claude_savings_matches_selection
+                            if agent == CLAUDE
+                            else _codex_savings_matches_selection
+                        )(screen, model_changed=model_changed),
+                        f"{agent} savings UI matching the actual routed model selection",
+                        stable_for=0.5,
+                    )
+                    # Retain the native ANSI output before /exit clears the footer.
+                    session.record(
+                        f"{agent}-savings-ui.json",
+                        {
+                            "baseline_model": baseline,
+                            "routed_models": sorted(routed_models),
+                            "estimate_expected": model_changed,
+                            "terminal": {"rows": tui.screen.lines, "columns": tui.screen.columns},
+                            "transcript": "".join(tui.output),
+                            "screen": tui.visible,
+                        },
+                    )
                 tui.exit_normally()
 
-    @pytest.mark.parametrize(
-        "SMART_ROUTER_CONFIG_VERSION",
-        (
-            FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
-            SUBAGENT_ONLY_V0,
-            SUBAGENT_ONLY_V1,
-            SUBAGENT_ORCH_V0,
-            SUBAGENT_ORCH_V1,
-            SUBAGENT_ORCH_V0_CLAUDE_ONLY,
-        ),
-    )
+    @pytest.mark.parametrize("SMART_ROUTER_CONFIG_VERSION", SMART_ROUTER_CONFIG_VERSIONS)
     def test_smart_router_preset_claude_status_band_and_hint_row_follow_launch_and_toggles(
         self, cuj, SMART_ROUTER_CONFIG_VERSION
     ):
@@ -915,6 +977,106 @@ class TestCujSmartRouting(BaseCujTest):
                 assert not any("isn't supported" in line for line in tui.screen.display)
                 tui.exit_normally()
             _assert_single_supported_validation(recorder, checkpoint, agent)
+
+    @pytest.mark.parametrize(
+        ("agent", "requested_model"),
+        # Each harness only offers its own model families on subagent routes, so the
+        # request can only be honored with a family that harness serves: sonnet for
+        # Claude (system.ai.claude-*), luna for Codex (system.ai.gpt-*).
+        [(CLAUDE, "sonnet"), (CODEX, "luna")],
+    )
+    def test_router_policies_preset_honors_an_explicit_subagent_model_request(
+        self, cuj, agent, requested_model
+    ):
+        """Scenario: under subagent_orch_v0_router_policies_v1, ask for a named-model subagent.
+
+        Expected: the subagent's routes:select request opts into the router-policies-v1
+        policy layer and carries the human's prompt as latest_user_instruction, the
+        router selects the requested model family and explains the user's explicit
+        choice, the child serves inference on the selected model, and the decision is
+        recorded with the same rationale.
+        """
+        with smart_router_preset(cuj, SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1) as (
+            session,
+            workspace,
+            recorder,
+            configs,
+        ):
+            # The user's plain words: extra scaffolding (reply-exactly clauses,
+            # markers) makes the server's explicit-model classifier bail out.
+            prompt = f"pls spawn a {requested_model} subagent to run 1+1"
+            if agent == CLAUDE:
+                # Native forks inherit their model and deliberately bypass Smart Router.
+                prompt += ' Use the Agent tool with subagent_type "general-purpose"; do not fork or resume.'
+            checkpoint = recorder.checkpoint()
+            recorder.prepare_launch()
+
+            def spawn_route():
+                requests = recorder.requests_after(checkpoint)
+                return [request for request in requests if request.path == ROUTING_PATH]
+
+            def child_inference_served():
+                requests = recorder.requests_after(checkpoint)
+                routes = [request for request in requests if request.path == ROUTING_PATH]
+                if not routes:
+                    return False
+                try:
+                    inference = task_inference_request(
+                        requests,
+                        agent,
+                        routes[0].payload["task"]["prompt"],
+                        after=routes[0].sequence,
+                    )
+                    served_inference_request(recorder, requests, inference, agent)
+                except (AssertionError, LookupError):
+                    return False
+                return True
+
+            with Terminal(session, f"router-policies-{requested_model}-{agent}", [agent]) as tui:
+                tui.boot(timeout=150)
+                tui.submit(prompt)
+                tui.wait_until(
+                    lambda: spawn_route(),
+                    f"the {requested_model} subagent's routing decision",
+                    timeout=300,
+                )
+                tui.wait_until(
+                    child_inference_served,
+                    f"the {requested_model} child's inference on the routed model",
+                    timeout=300,
+                )
+                if agent == CLAUDE:
+                    tui.wait_for_background_tasks()
+                tui.exit_normally()
+
+            requests = recorder.requests_after(checkpoint)
+            # A native retry can add calls; every recorded select is this spawn's,
+            # so the first carries the contract.
+            routes = [request for request in requests if request.path == ROUTING_PATH]
+            assert routes, (agent, requests)
+            smart_router = routes[0].payload["route_selector"]["config"]["smart_router"]
+            assert smart_router["policy_version"] == "router-policies-v1"
+            assert smart_router["latest_user_instruction"].strip() == prompt.strip(), smart_router[
+                "latest_user_instruction"
+            ]
+            response = recorder.response_for(routes[0])
+            assert response.status_code == 200
+            selections = response.payload["route_selection"]
+            assert len(selections) == 1
+            selected = canonical_model(selections[0]["route_option"]["model"])
+            assert requested_model in selected, selected
+            assert (
+                "because the current user explicitly requested this eligible model"
+                in (response.payload["rationale"])
+            )
+            inference = task_inference_request(
+                requests,
+                agent,
+                routes[0].payload["task"]["prompt"],
+                after=routes[0].sequence,
+            )
+            inference = served_inference_request(recorder, requests, inference, agent)
+            assert canonical_model(inference.payload["model"]) == selected
 
     @pytest.mark.parametrize("agent", AGENTS)
     def test_agent_completes_real_first_prompt_file_task_without_model_override(

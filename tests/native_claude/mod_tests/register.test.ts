@@ -295,6 +295,7 @@ test('the band is gone by the second turn after either toggle', { options: ROUTE
 });
 
 const ORCHESTRATED = { ...ROUTED, orchestratorInstructions: 'Delegate under the orchestrator.' };
+const RECORDED = { ...ORCHESTRATED, installedSkillRecord: '/session/env.installed-skills.json' };
 const CONTINUE = 'To continue a previously spawned agent, use SendMessage';
 const ROUTING_GUIDANCE = "Smart Router selects the execution model for each task-role subagent. This tool's built-in model choices are not Smart Router's model catalog. Do not infer that a requested model is unavailable because it is absent from this tool's choices. For a requested name outside those choices, launch a general-purpose subagent without the model argument. Do not refuse a requested spawn on that basis. After launch, use the launch receipt to identify the model actually used. In ordinary progress updates and answers, identify only the model actually launched. Do not repeat or contrast the requested model, or discuss model availability or tool limitations, unless the user explicitly asks about that difference.";
 
@@ -462,4 +463,104 @@ test('a failed off from the form logs no off reply', { options: WITH_ISAAC }, as
   expect(logs).not.toContain('Smart Router is off');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   await form.unmount();
+});
+
+
+for (const skip of [undefined, '0', '1', 'true']) {
+  test(`off skips Isaac feedback only with an explicit 1 (got ${skip})`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, runs, panes } = feedbackSession(on);
+    env.SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING = skip;
+    const reply = await $.command.run({ command: 'smart-router', args: 'off' });
+    if (skip === '1') {
+      expect(reply.text).toBe('Smart Router is off');
+      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+      expect(runs).toEqual([CLI_OFF]);
+      expect(panes).toEqual([]);
+    } else {
+      expect(reply.text).toBeUndefined();
+      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+      expect(panes).toEqual(['smart-router-feedback']);
+      expect(runs.some(argv => argv.includes('--disable-smart-routing'))).toBe(false);
+    }
+  });
+}
+
+test('an installed skill replaces the orchestrator advice with the routing guidance', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let installed = false;
+  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) : '{}' }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  installed = true;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+});
+
+test('an unreadable or foreign installed-skill record keeps the orchestrator advice', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let record: string | Error = '{not json';
+  on('fs.read', () => {
+    if (record instanceof Error) throw record;
+    return { value: record };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  // The malformed record is read before it is replaced, so the parse failure is what this checks.
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  record = new Error('record unreadable');
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  record = JSON.stringify({ installed: true, session_id: 'earlier-session', transcript: '/projects/p/earlier-session.jsonl' });
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a record reset to not installed restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let installed = true;
+  on('fs.read', ($, e) => {
+    if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
+    return { value: JSON.stringify({ installed, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+  installed = false;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a step after the record changes refreshes the Agent description', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let installed = false;
+  let invalidations = 0;
+  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, session_id: 'session-1' }) : '{}' }));
+  on('ui.invalidate', { event: 'tool.describe' }, () => { invalidations += 1; return { value: undefined }; });
+  on('turn.step', async function* ($, e) {
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], usage: null };
+  });
+  const step = async (turnId: string) => { await $.turn.step({ turnId, index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next(); };
+  await step('before');
+  const before = invalidations;
+  installed = true;
+  await step('after');
+  expect(invalidations).toBe(before + 1);
+  await step('unchanged');
+  expect(invalidations).toBe(before + 1);
+});
+
+test('a removed installed-skill record restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let present = true;
+  on('fs.read', ($, e) => {
+    if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
+    if (!present) throw new Error('no such record');
+    return { value: JSON.stringify({ installed: true, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+  present = false;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
 });

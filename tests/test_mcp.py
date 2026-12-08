@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import threading
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -137,8 +139,8 @@ class TestConfigOnlyMcpClients:
         monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
         monkeypatch.setattr(mcp, "_oauth_http_client", lambda *a, **kw: None)
         monkeypatch.setattr(mcp, "_native_oauth_http_entry", lambda *a, **kw: None)
-        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda: {})
-        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda: {})
+        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda *_a: {})
+        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *_a: {})
         monkeypatch.setattr(mcp.subprocess_cross_os, "run", lambda *a, **kw: pytest.fail("CLI ran"))
         monkeypatch.setattr(mcp, "_run_mcp_list", lambda selected: None)
         if client == "claude":
@@ -216,6 +218,75 @@ class TestAddCodexMcpServer:
         assert args[:4] == ["codex", "mcp", "add", "github"]
         assert args[4] == "--"
         assert args[5:] == _proxy_argv()
+
+
+_ADD_MCP_SERVER_HELPERS = {
+    "claude": lambda: claude.add_claude_mcp_server("exa", _proxy_argv()),
+    "claude-http": lambda: claude.add_claude_http_mcp_server("exa", GH_URL),
+    "codex": lambda: mcp.add_codex_mcp_server("exa", _proxy_argv()),
+    "gemini": lambda: mcp.add_gemini_mcp_server("exa", _proxy_argv()),
+}
+
+
+@pytest.mark.parametrize("add", _ADD_MCP_SERVER_HELPERS.values(), ids=_ADD_MCP_SERVER_HELPERS)
+@pytest.mark.parametrize("stream", ["stderr", "stdout"])
+def test_add_mcp_server_failure_includes_the_agent_cli_error(monkeypatch, add, stream):
+    cli_error = "MCP server exa already exists in user config"
+
+    def fail(args, **kwargs):
+        output = {"stderr": "", "stdout": ""}
+        output[stream] = f"\x1b[31mError: {cli_error}\x1b[0m\n"
+        raise subprocess.CalledProcessError(
+            1, args, output=output["stdout"], stderr=output["stderr"]
+        )
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="Failed to add") as raised:
+        add()
+
+    assert cli_error in str(raised.value)
+    assert "\x1b" not in str(raised.value)
+
+
+@pytest.mark.parametrize("add", _ADD_MCP_SERVER_HELPERS.values(), ids=_ADD_MCP_SERVER_HELPERS)
+def test_silent_add_mcp_server_failure_reports_the_exit_code(monkeypatch, add):
+    def fail(args, **kwargs):
+        raise subprocess.CalledProcessError(3, args, output="", stderr="\n")
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="Failed to add") as raised:
+        add()
+
+    assert "code 3" in str(raised.value)
+
+
+def test_long_add_mcp_server_failure_output_is_bounded(monkeypatch):
+    def fail(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args, output="", stderr="x" * 5000)
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="Failed to add") as raised:
+        mcp.add_codex_mcp_server("exa", _proxy_argv())
+
+    assert "xxxx" in str(raised.value)
+    assert len(str(raised.value)) < 700
+
+
+def test_add_mcp_server_failure_prefers_the_agent_cli_stderr(monkeypatch):
+    def fail(args, **kwargs):
+        raise subprocess.CalledProcessError(
+            1, args, output="Adding server exa", stderr="Error: invalid server name"
+        )
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="invalid server name") as raised:
+        claude.add_claude_mcp_server("exa", _proxy_argv())
+
+    assert "Adding server exa" not in str(raised.value)
 
 
 class TestAddGeminiMcpServer:
@@ -875,6 +946,28 @@ class TestApplyMcpServerChanges:
 
         assert changed is True
         assert removed == [("claude", "gone")]
+
+    def test_same_name_client_change_only_updates_selected_clients(self, monkeypatch):
+        writes = {"claude": [], "codex": []}
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        for client in writes:
+            monkeypatch.setattr(
+                getattr(mcp, client),
+                "write_user_mcp_servers",
+                lambda adds, removes, c=client: writes[c].append((adds, removes)),
+            )
+
+        changed = mcp.apply_mcp_server_changes(
+            [self._server("shared", ["claude", "codex"])],
+            [self._server("shared", ["claude"])],
+            ["claude", "codex"],
+            WS,
+            batch_agents=frozenset({"claude", "codex"}),
+        )
+
+        assert changed
+        assert set(writes["claude"][0][0]) == {"shared"}
+        assert writes["codex"] == [({}, {"shared"})]
 
     def test_no_ops_returns_false_without_spinner(self, monkeypatch):
         # Identical original/working, so nothing to do.
@@ -1965,6 +2058,43 @@ def _stub_location_base(monkeypatch, state):
 
 
 class TestConfigureMcpFromLocation:
+    @pytest.mark.parametrize("scope", ["empty", "local", "project", "user", "invalid"])
+    def test_initial_pat_selection_preserves_scope_cleanup(self, monkeypatch, tmp_path, scope):
+        _stub_location_base(monkeypatch, {**CLAUDE_STATE, "use_pat": True})
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        workspace = tmp_path / "repo"
+        workspace.mkdir()
+        monkeypatch.chdir(workspace)
+        path = tmp_path / ".claude.json"
+        config = {"unrelated": True}
+        if scope == "local":
+            config["projects"] = {str(workspace): {"mcpServers": {"system-ai-example": {}}}}
+        elif scope == "project":
+            (tmp_path / ".mcp.json").write_text('{"mcpServers":{"system-ai-example":{}}}')
+        elif scope == "user":
+            config["mcpServers"] = {"existing": {}}
+        path.write_text(json.dumps(config) if scope != "invalid" else "{")
+        names = {"system.ai.example", "system.ai.other"}
+        monkeypatch.setattr(
+            mcp, "list_mcp_services", lambda workspace, token, parent: (sorted(names), None)
+        )
+        monkeypatch.setattr(mcp, "save_state", lambda state: None)
+        configured = []
+        monkeypatch.setattr(
+            mcp,
+            "configure_client_mcp_server",
+            lambda client, name, *a, **kw: configured.append(name),
+        )
+        assert mcp.configure_mcp_command(services=names) == 0
+        expected = {"system-ai-example", "system-ai-other"}
+        if scope == "empty":
+            saved = json.loads(path.read_text())
+            assert saved["unrelated"] is True
+            assert set(saved["mcpServers"]) == expected
+            assert not configured
+        else:
+            assert set(configured) == expected
+
     def test_rejects_malformed_location(self, monkeypatch):
         _stub_location_base(monkeypatch, {**CLAUDE_STATE})
         monkeypatch.setattr(mcp, "list_mcp_services", lambda *a, **kw: ([], None))
@@ -3385,6 +3515,84 @@ class TestPrintSkillsSummary:
 
 
 class TestRevertMcpConfigs:
+    def test_revert_removes_delivery_from_prior_workspace(self, tmp_path, monkeypatch):
+        from ucode import state as state_mod
+
+        server = {"name": "prior-tool", "url": f"{WS}/mcp", "clients": ["claude"]}
+        state_mod.save_user_mcp_delivery(WS, [server])
+        path = tmp_path / "claude.json"
+        path.write_text(json.dumps({"mcpServers": {"prior-tool": {"command": "ug"}}}))
+        monkeypatch.setattr(mcp.claude, "CLAUDE_CODE_CONFIG_PATH", path)
+
+        result = mcp.revert_mcp_configs({"workspace": "https://other.example.com"})
+
+        assert not result.cleanup_failed
+        assert result.removed.get("claude")
+        assert json.loads(path.read_text())["mcpServers"] == {}
+
+    def test_revert_keeps_prior_workspace_delivery_if_cleanup_fails(self, monkeypatch):
+        from ucode import state as state_mod
+
+        server = {"name": "prior-tool", "url": f"{WS}/mcp", "clients": ["claude"]}
+        state_mod.save_user_mcp_delivery(WS, [server])
+        monkeypatch.setattr(
+            mcp,
+            "_batch_remove_stale_servers",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("locked")),
+        )
+
+        result = mcp.revert_mcp_configs({"workspace": "https://other.example.com"})
+
+        assert result.cleanup_failed
+        assert state_mod.load_user_mcp_delivery() == (WS, [server])
+
+    def test_revert_removes_entries_from_pending_partial_delivery(self, tmp_path, monkeypatch):
+        from ucode import state as state_mod
+
+        server = {"name": "partial-tool", "url": f"{WS}/mcp", "clients": ["claude"]}
+        state_mod.save_pending_user_mcp_delivery(WS, [server])
+        path = tmp_path / "claude.json"
+        path.write_text(json.dumps({"mcpServers": {"partial-tool": {"command": "ug"}}}))
+        monkeypatch.setattr(mcp.claude, "CLAUDE_CODE_CONFIG_PATH", path)
+
+        result = mcp.revert_mcp_configs({"workspace": WS})
+
+        assert not result.cleanup_failed
+        assert result.removed.get("claude")
+        assert json.loads(path.read_text())["mcpServers"] == {}
+
+    def test_revert_retains_pending_record_when_cleanup_fails(self, monkeypatch):
+        from ucode import state as state_mod
+
+        server = {"name": "partial-tool", "url": f"{WS}/mcp", "clients": ["claude"]}
+        state_mod.save_pending_user_mcp_delivery(WS, [server])
+        monkeypatch.setattr(
+            mcp,
+            "_batch_remove_stale_servers",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("locked")),
+        )
+
+        result = mcp.revert_mcp_configs({"workspace": WS})
+
+        assert result.cleanup_failed
+        assert state_mod.load_user_mcp_delivery() == (WS, [server])
+
+    def test_revert_reports_failed_cleanup_once(self, monkeypatch, capsys):
+        from ucode import state as state_mod
+
+        server = {"name": "partial-tool", "url": f"{WS}/mcp", "clients": ["claude"]}
+        state_mod.save_pending_user_mcp_delivery(WS, [server])
+
+        def locked(_add, _remove):
+            raise RuntimeError("Claude config is locked")
+
+        monkeypatch.setattr(mcp.claude, "write_user_mcp_servers", locked)
+
+        result = mcp.revert_mcp_configs({"workspace": WS})
+
+        assert result.cleanup_failed
+        assert _unwrap(capsys.readouterr().out).count("Claude config is locked") == 1
+
     def test_removes_cli_registered_servers_from_every_client(self, monkeypatch):
         removed: list[tuple[str, str]] = []
 
@@ -3413,7 +3621,7 @@ class TestRevertMcpConfigs:
             ("copilot", "github-mcp"),
             ("omp", "github-mcp"),
         ]
-        assert result == {
+        assert result.removed == {
             "claude": True,
             "codex": True,
             "gemini": True,
@@ -3438,7 +3646,7 @@ class TestRevertMcpConfigs:
         )
 
         assert removed == [("claude", "svc"), ("codex", "svc")]
-        assert result == {"claude": True, "codex": True}
+        assert result.removed == {"claude": True, "codex": True}
         assert (
             "Could not remove MCP server `svc` from GitHub Copilot (CLI, VS Code and app)"
             in _unwrap(capsys.readouterr().out)
@@ -3457,7 +3665,7 @@ class TestRevertMcpConfigs:
             {"mcp_servers": [{"name": "github-mcp", "clients": ["copilot"]}]}
         )
 
-        assert result == {"copilot": True}
+        assert result.removed == {"copilot": True}
         assert json.loads(user_config.read_text())["mcpServers"] == {"mine": {"x": 1}}
         assert not legacy.exists()
 
@@ -3484,7 +3692,7 @@ class TestRevertMcpConfigs:
         )
 
         assert removed == [("claude", "svc")]
-        assert result == {"claude": True}
+        assert result.removed == {"claude": True}
         assert user_config.read_text(encoding="utf-8") == jsonc
         assert "Remove the comments" in _unwrap(capsys.readouterr().out)
 
@@ -4066,6 +4274,337 @@ class TestResolveManagedMcpServers:
 
 
 class TestReconcileManagedMcpServers:
+    def test_other_agent_launch_ignores_codex_machine_conflict(self, tmp_path, monkeypatch):
+        from ucode import state as state_mod
+
+        old, current = "https://old.example.com", "https://current.example.com"
+        name = "system-ai-github"
+        path = tmp_path / "claude.json"
+        monkeypatch.setattr(mcp.claude, "CLAUDE_CODE_CONFIG_PATH", path)
+        monkeypatch.setattr(mcp, "load_state", lambda: {"workspace": current, "profile": None})
+        monkeypatch.setattr(mcp, "save_state", lambda state: None)
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "codex"])
+        monkeypatch.setattr(mcp, "configured_mcp_clients", lambda *args: ["claude", "codex"])
+        monkeypatch.setattr(
+            mcp,
+            "setup_mcp_clients",
+            lambda *args, **kwargs: (current, None, ["claude", "codex"]),
+        )
+        monkeypatch.setattr(
+            mcp,
+            "_resolve_managed_mcp_servers",
+            lambda *args: [{"name": name, "url": f"{current}/mcp", "clients": ["claude", "codex"]}],
+        )
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        monkeypatch.setattr(mcp, "_managed_connection_login_requirements", lambda *args: {})
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mcp, "machine_wide_only", lambda: False)
+        monkeypatch.setattr(
+            mcp.codex,
+            "read_managed_mcp_urls",
+            lambda workspace=None: {name: f"{old}/mcp"} if workspace is None else {},
+        )
+        codex_writes = []
+        monkeypatch.setattr(
+            mcp.codex,
+            "write_user_mcp_servers",
+            lambda *args: codex_writes.append(args),
+        )
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": [name]}},
+            {"claude", "codex"},
+            user_only=True,
+            launch_agent="claude",
+        )
+        assert name in json.loads(path.read_text())["mcpServers"]
+        assert codex_writes == []
+        assert state_mod.user_mcp_delivery_pending()
+        with pytest.raises(mcp.ManagedMcpNativeConflict, match="Run `ug configure`"):
+            mcp.reconcile_managed_mcp_servers(
+                {"mcp_servers": {"names": [name]}},
+                {"claude", "codex"},
+                user_only=True,
+                launch_agent="codex",
+            )
+
+    def test_partial_user_write_is_removed_on_workspace_switch(self, tmp_path, monkeypatch):
+        from ucode import state as state_mod
+
+        old, new = "https://old.example.com", "https://new.example.com"
+        path = tmp_path / "claude.json"
+        monkeypatch.setattr(mcp.claude, "CLAUDE_CODE_CONFIG_PATH", path)
+        monkeypatch.setattr(mcp, "load_state", lambda: {"workspace": old, "profile": None})
+        monkeypatch.setattr(mcp, "save_state", lambda state: None)
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "codex"])
+        monkeypatch.setattr(mcp, "configured_mcp_clients", lambda *args: ["claude", "codex"])
+        monkeypatch.setattr(
+            mcp,
+            "setup_mcp_clients",
+            lambda *args, **kwargs: (old, None, ["claude", "codex"]),
+        )
+        monkeypatch.setattr(
+            mcp,
+            "_resolve_managed_mcp_servers",
+            lambda *args: [
+                {"name": "old-tool", "url": f"{old}/mcp", "clients": ["claude", "codex"]}
+            ],
+        )
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        monkeypatch.setattr(mcp, "_managed_connection_login_requirements", lambda *args: {})
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mcp, "machine_wide_only", lambda: False)
+        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *args: {})
+
+        def codex_write(adds, removes):
+            if adds:
+                raise OSError("Codex write failed")
+            return removes
+
+        monkeypatch.setattr(mcp.codex, "write_user_mcp_servers", codex_write)
+        with pytest.raises(OSError, match="Codex write failed"):
+            mcp.reconcile_managed_mcp_servers(
+                {"mcp_servers": {"names": ["old-tool"]}},
+                {"claude", "codex"},
+                user_only=True,
+            )
+
+        assert "old-tool" in json.loads(path.read_text())["mcpServers"]
+        assert state_mod.user_mcp_delivery_pending()
+        assert state_mod.load_user_mcp_delivery().workspace == old
+        mcp.clear_previous_workspace_user_mcp_servers({"workspace": new})
+        assert json.loads(path.read_text())["mcpServers"] == {}
+        assert state_mod.load_user_mcp_delivery() == (new, [])
+        assert not state_mod.user_mcp_delivery_pending()
+
+    def test_failed_switch_retains_source_workspace_for_launch_cleanup(self, tmp_path, monkeypatch):
+        from ucode import state as state_mod
+
+        old, new = "https://old.example.com", "https://new.example.com"
+        old_server = {"name": "old-tool", "url": f"{old}/mcp", "clients": ["claude"]}
+        new_server = {"name": "new-tool", "url": f"{new}/mcp", "clients": ["claude"]}
+        state_mod.save_user_mcp_delivery(old, [old_server])
+        path = tmp_path / "claude.json"
+        path.write_text(json.dumps({"mcpServers": {"old-tool": {"command": "ug"}}}))
+        monkeypatch.setattr(mcp.claude, "CLAUDE_CODE_CONFIG_PATH", path)
+        monkeypatch.setattr(mcp, "load_state", lambda: {"workspace": new, "profile": None})
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude"])
+        monkeypatch.setattr(mcp, "configured_mcp_clients", lambda *args: ["claude"])
+        monkeypatch.setattr(
+            mcp, "setup_mcp_clients", lambda *args, **kwargs: (new, None, ["claude"])
+        )
+        monkeypatch.setattr(mcp, "_resolve_managed_mcp_servers", lambda *args: [new_server])
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        monkeypatch.setattr(mcp, "_managed_connection_login_requirements", lambda *args: {})
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mcp, "machine_wide_only", lambda: False)
+        monkeypatch.setattr(mcp.claude, "reconcile_managed_mcp", lambda *args, **kwargs: False)
+        apply = mcp.apply_mcp_server_changes
+        monkeypatch.setattr(
+            mcp,
+            "apply_mcp_server_changes",
+            lambda *args, **kwargs: (_ for _ in ()).throw(OSError("write failed")),
+        )
+        with pytest.raises(OSError, match="write failed"):
+            mcp.reconcile_managed_mcp_servers({"mcp_servers": {"names": ["new-tool"]}}, {"claude"})
+        assert state_mod.load_user_mcp_delivery().workspace == old
+        assert state_mod.user_mcp_delivery_pending()
+
+        monkeypatch.setattr(mcp, "apply_mcp_server_changes", apply)
+        mcp.clear_previous_workspace_user_mcp_servers({"workspace": new})
+        assert json.loads(path.read_text())["mcpServers"] == {}
+        assert state_mod.load_user_mcp_delivery() == (new, [])
+
+    def test_pending_switch_cleanup_when_returning_to_source(self, tmp_path, monkeypatch):
+        from ucode import state as state_mod
+
+        old, new = "https://old.example.com", "https://new.example.com"
+        servers = [
+            {"name": "old-tool", "url": f"{old}/mcp", "clients": ["claude"]},
+            {"name": "new-tool", "url": f"{new}/mcp", "clients": ["claude"]},
+        ]
+        state_mod.save_pending_user_mcp_delivery(old, servers, target=new)
+        path = tmp_path / "claude.json"
+        path.write_text(
+            json.dumps(
+                {"mcpServers": {name: {"command": "ug"} for name in ("old-tool", "new-tool")}}
+            )
+        )
+        monkeypatch.setattr(mcp.claude, "CLAUDE_CODE_CONFIG_PATH", path)
+
+        mcp.clear_previous_workspace_user_mcp_servers({"workspace": old})
+
+        assert json.loads(path.read_text())["mcpServers"] == {}
+        assert state_mod.load_user_mcp_delivery() == (old, [])
+        assert not state_mod.user_mcp_delivery_pending()
+
+    def test_pending_same_workspace_reapplies_after_partial_write(self, monkeypatch):
+        from ucode import state as state_mod
+
+        server = {"name": "tool", "url": f"{WS}/mcp", "clients": ["claude"]}
+        state_mod.save_pending_user_mcp_delivery(WS, [server])
+        monkeypatch.setattr(mcp, "load_state", lambda: {"workspace": WS, "profile": None})
+        monkeypatch.setattr(mcp, "save_state", lambda state: None)
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude"])
+        monkeypatch.setattr(mcp, "configured_mcp_clients", lambda *args: ["claude"])
+        monkeypatch.setattr(
+            mcp, "setup_mcp_clients", lambda *args, **kwargs: (WS, None, ["claude"])
+        )
+        monkeypatch.setattr(mcp, "_resolve_managed_mcp_servers", lambda *args: [server])
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        monkeypatch.setattr(mcp, "_managed_connection_login_requirements", lambda *args: {})
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mcp, "machine_wide_only", lambda: False)
+        applied = []
+        monkeypatch.setattr(
+            mcp,
+            "apply_mcp_server_changes",
+            lambda *args, **kwargs: applied.append(kwargs["force_reapply"]),
+        )
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["tool"]}}, {"claude"}, user_only=True
+        )
+
+        assert applied == [True]
+        assert state_mod.load_user_mcp_delivery() == (WS, [server])
+        assert not state_mod.user_mcp_delivery_pending()
+
+    def test_cross_workspace_launch_removes_user_entries_without_discovery(
+        self, tmp_path, monkeypatch
+    ):
+        old, new = "https://old.example.com", "https://new.example.com"
+        path = tmp_path / "claude.json"
+        path.write_text(json.dumps({"mcpServers": {"old-tool": {"command": "ug"}}}))
+        previous = [{"name": "old-tool", "url": f"{old}/mcp", "clients": ["claude"]}]
+        delivery = [(old, previous)]
+        monkeypatch.setattr(mcp.claude, "CLAUDE_CODE_CONFIG_PATH", path)
+        monkeypatch.setattr(mcp, "load_user_mcp_delivery", lambda: delivery[0])
+        monkeypatch.setattr(
+            mcp,
+            "save_user_mcp_delivery",
+            lambda workspace, servers: delivery.__setitem__(0, (workspace, servers)),
+        )
+
+        mcp.clear_previous_workspace_user_mcp_servers({"workspace": new})
+
+        assert json.loads(path.read_text())["mcpServers"] == {}
+        assert delivery[0] == (new, [])
+
+    def test_cross_workspace_cleanup_failure_keeps_delivery_for_retry(self, monkeypatch):
+        old, new = "https://old.example.com", "https://new.example.com"
+        previous = [{"name": "old-tool", "url": f"{old}/mcp", "clients": ["claude"]}]
+        monkeypatch.setattr(mcp, "load_user_mcp_delivery", lambda: (old, previous))
+        monkeypatch.setattr(
+            mcp,
+            "apply_mcp_server_changes",
+            lambda *args, **kwargs: (_ for _ in ()).throw(OSError("write denied")),
+        )
+        monkeypatch.setattr(
+            mcp,
+            "save_user_mcp_delivery",
+            lambda *args: pytest.fail("failed cleanup must retain the old delivery marker"),
+        )
+
+        with pytest.raises(OSError, match="write denied"):
+            mcp.clear_previous_workspace_user_mcp_servers({"workspace": new})
+
+    def test_cross_workspace_cleanup_restores_destination_name_for_other_agent(self, monkeypatch):
+        old, new = "https://old.example.com", "https://new.example.com"
+        previous = [{"name": "shared", "url": f"{old}/mcp", "clients": ["claude"]}]
+        selected = {"name": "shared", "url": f"{new}/mcp", "clients": ["codex"]}
+        writes = []
+        delivery = []
+        monkeypatch.setattr(mcp, "load_user_mcp_delivery", lambda: (old, previous))
+        monkeypatch.setattr(
+            mcp,
+            "apply_mcp_server_changes",
+            lambda before, after, *a, **kw: writes.append((before, after)),
+        )
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "codex"])
+        monkeypatch.setattr(mcp, "managed_mcp_server_names", lambda *a: set())
+        monkeypatch.setattr(
+            mcp,
+            "save_user_mcp_delivery",
+            lambda workspace, servers: delivery.append((workspace, servers)),
+        )
+
+        mcp.clear_previous_workspace_user_mcp_servers({"workspace": new, "mcp_servers": [selected]})
+
+        assert writes == [(previous, []), ([], [selected])]
+        assert delivery == [(new, [])]
+
+    def test_user_scope_tracks_shared_delivery_across_workspace_switches(
+        self, tmp_path, monkeypatch
+    ):
+        import copy
+
+        a = "https://a.example.com"
+        b = "https://b.example.com"
+        states = {
+            a: {"workspace": a, "profile": None, "managed_mcp_servers": []},
+            b: {"workspace": b, "profile": None, "managed_mcp_servers": []},
+        }
+        active = [a]
+        delivery: list[tuple[str | None, list[dict]]] = [(None, [])]
+        path = tmp_path / "claude.json"
+        monkeypatch.setattr(mcp.claude, "CLAUDE_CODE_CONFIG_PATH", path)
+        monkeypatch.setattr(mcp, "load_state", lambda: states[active[0]])
+        monkeypatch.setattr(mcp, "save_state", lambda state: None)
+        monkeypatch.setattr(mcp, "load_user_mcp_delivery", lambda: delivery[0])
+        monkeypatch.setattr(
+            mcp,
+            "save_user_mcp_delivery",
+            lambda workspace, servers: delivery.__setitem__(0, (workspace, copy.deepcopy(servers))),
+        )
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude"])
+        monkeypatch.setattr(mcp, "configured_mcp_clients", lambda *args: ["claude"])
+        monkeypatch.setattr(
+            mcp,
+            "setup_mcp_clients",
+            lambda state, *args, **kwargs: (state["workspace"], None, ["claude"]),
+        )
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        monkeypatch.setattr(mcp, "_managed_connection_login_requirements", lambda *args: {})
+        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda *args: {})
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mcp, "machine_wide_only", lambda: False)
+
+        def resolve(selector, workspace, profile, clients):
+            return [
+                {"name": "shared", "url": "https://shared.example.com/mcp", "clients": clients},
+                {
+                    "name": "a-only" if workspace == a else "b-only",
+                    "url": f"{workspace}/mcp/unique",
+                    "clients": clients,
+                },
+            ]
+
+        monkeypatch.setattr(mcp, "_resolve_managed_mcp_servers", resolve)
+        for workspace, other in ((a, "b-only"), (b, "a-only"), (a, "b-only")):
+            active[0] = workspace
+            mcp.reconcile_managed_mcp_servers(
+                {"mcp_servers": {"names": ["shared"]}}, {"claude"}, user_only=True
+            )
+            servers = json.loads(path.read_text())["mcpServers"]
+            assert set(servers) == {"shared", "a-only" if workspace == a else "b-only"}
+            assert workspace in str(servers["shared"])
+            assert other not in servers
+            assert delivery[0][0] == workspace
+
+        project_file = tmp_path / ".mcp.json"
+        project_file.write_text(
+            json.dumps({"mcpServers": {"shared": {"url": "https://project/mcp"}}})
+        )
+        monkeypatch.chdir(tmp_path)
+        active[0] = b
+        mcp.reconcile_managed_mcp_servers({}, set(), user_only=True)
+        assert json.loads(path.read_text())["mcpServers"] == {}
+        assert json.loads(project_file.read_text())["mcpServers"]["shared"] == {
+            "url": "https://project/mcp"
+        }
+        assert delivery[0] == (b, [])
+
     def _wire(self, monkeypatch, *, state, configured, resolved, applied, saved, setup_calls):
         monkeypatch.setattr(mcp, "load_state", lambda: state)
         monkeypatch.setattr(mcp, "save_state", lambda s: saved.update(s))
@@ -4089,6 +4628,105 @@ class TestReconcileManagedMcpServers:
                 prev=prev, working=working, clients=clients
             ),
         )
+
+    def test_missing_delivery_record_reapplies_saved_user_entries(self, monkeypatch):
+        server = {"name": "tool", "url": f"{WS}/mcp", "clients": ["claude"]}
+        state = {"workspace": WS, "profile": None, "managed_mcp_servers": [server]}
+        applied: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["claude"],
+            resolved=[server],
+            applied=applied,
+            saved={},
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp, "load_user_mcp_delivery", lambda: (None, []))
+        monkeypatch.setattr(
+            mcp,
+            "apply_mcp_server_changes",
+            lambda *args, **kwargs: applied.update(force_reapply=kwargs["force_reapply"]),
+        )
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github"]}},
+            {"claude"},
+            user_only=True,
+            launch_agent="claude",
+        )
+
+        assert applied["force_reapply"] is True
+
+    def test_configure_keeps_pending_record_when_cleanup_fails(self, monkeypatch, capsys):
+        previous = {"name": "tool", "url": f"{WS}/mcp", "clients": ["claude"]}
+        state = {"workspace": WS, "profile": None, "managed_mcp_servers": [previous]}
+        applied: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["claude", "codex"],
+            resolved=[previous],
+            applied=applied,
+            saved={},
+            setup_calls=[],
+        )
+        pending = []
+        completed = []
+        monkeypatch.setattr(mcp, "load_user_mcp_delivery", lambda: (WS, [previous]))
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(mcp.claude, "managed_mcp_uses_managed_file", lambda *a, **kw: True)
+        monkeypatch.setattr(mcp.codex, "managed_mcp_uses_managed_file", lambda: False)
+        monkeypatch.setattr(
+            mcp,
+            "_agent_managed_file_entries",
+            lambda *a, **kw: {"tool": {"url": previous["url"]}},
+        )
+        monkeypatch.setattr(mcp.claude, "reconcile_managed_mcp", lambda *a, **kw: True)
+        monkeypatch.setattr(mcp.codex, "reconcile_managed_mcp", lambda *a, **kw: False)
+        monkeypatch.setattr(
+            mcp.claude, "read_managed_mcp_urls", lambda *a: {"tool": previous["url"]}
+        )
+        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *a: {})
+        monkeypatch.setattr(
+            mcp,
+            "save_pending_user_mcp_delivery",
+            lambda *a, **kw: pending.append((a, kw)),
+        )
+        monkeypatch.setattr(mcp, "save_user_mcp_delivery", lambda *a: completed.append(a))
+        monkeypatch.setattr(
+            mcp,
+            "_batch_remove_stale_servers",
+            lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("Claude config locked")),
+        )
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github"]}}, {"claude", "codex"}
+        )
+
+        assert applied["working"] == [dict(previous, clients=["codex"])]
+        assert pending and not completed
+        assert "Claude config locked" in _unwrap(capsys.readouterr().out)
+
+    def test_failed_cleanup_names_every_client(self, monkeypatch):
+        monkeypatch.setattr(
+            mcp.claude,
+            "write_user_mcp_servers",
+            lambda *a: (_ for _ in ()).throw(RuntimeError("Claude config locked")),
+        )
+        monkeypatch.setattr(
+            mcp.codex,
+            "write_user_mcp_servers",
+            lambda *a: (_ for _ in ()).throw(RuntimeError("Codex config locked")),
+        )
+
+        with pytest.raises(RuntimeError) as excinfo:
+            mcp._batch_remove_stale_servers(
+                {"claude": {"tool"}, "codex": {"tool"}}, fail_closed=True
+            )
+
+        assert "Claude Code: Claude config locked" in str(excinfo.value)
+        assert "Codex: Codex config locked" in str(excinfo.value)
 
     def test_registers_for_enabled_mcp_clients(self, monkeypatch):
         # Both selector shapes reach reconcile the same way (resolution is unit-tested separately),
@@ -4114,6 +4752,284 @@ class TestReconcileManagedMcpServers:
         assert out[0]["clients"] == ["claude", "codex"]
         assert applied["prev"] == [] and applied["working"] == out
         assert saved["managed_mcp_servers"] == out
+
+    @pytest.mark.parametrize("same_url", [True, False])
+    def test_first_launch_registers_only_entries_missing_from_machine_file(
+        self, monkeypatch, same_url
+    ):
+        native_url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
+        static_url = f"{WS}/ai-gateway/mcp-services/system.ai.web_search"
+        state = {"workspace": WS, "profile": None, "managed_mcp_servers": []}
+        applied: dict = {}
+        saved: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["claude"],
+            resolved=[
+                {"name": "system-ai-github", "url": native_url},
+                {"name": "system-ai-web_search", "url": static_url},
+            ],
+            applied=applied,
+            saved=saved,
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        monkeypatch.setattr(
+            mcp.claude,
+            "read_managed_mcp_urls",
+            lambda *_a: {"system-ai-github": native_url if same_url else f"{WS}/other"},
+        )
+        monkeypatch.setattr(
+            mcp.claude,
+            "reconcile_managed_mcp",
+            lambda *args, **kwargs: pytest.fail("first launch must not write machine settings"),
+        )
+        result = mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github", "system.ai.web_search"]}},
+            {"claude"},
+            user_only=True,
+        )
+        assert len(result) == 2
+        expected = ["system-ai-github", "system-ai-web_search"]
+        assert [entry["name"] for entry in applied["working"]] == expected
+        assert [entry["name"] for entry in saved["managed_mcp_servers"]] == expected
+
+    @pytest.mark.parametrize("client", ["claude", "codex"])
+    @pytest.mark.parametrize("published", [True, False], ids=["published_config", "first_launch"])
+    @pytest.mark.parametrize("same_url", [True, False])
+    def test_user_fallback_moves_to_managed_file_only_for_matching_url(
+        self, monkeypatch, same_url, published, client
+    ):
+        url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
+        previous = {"name": "system-ai-github", "url": url, "clients": [client]}
+        state = {"workspace": WS, "profile": None, "managed_mcp_servers": [previous]}
+        applied: dict = {}
+        saved: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=[client],
+            resolved=[{"name": "system-ai-github", "url": url}],
+            applied=applied,
+            saved=saved,
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: published)
+        module = getattr(mcp, client)
+        monkeypatch.setattr(module, "managed_mcp_uses_managed_file", lambda *a, **kw: False)
+        monkeypatch.setattr(module, "reconcile_managed_mcp", lambda *a, **kw: False)
+        monkeypatch.setattr(
+            module,
+            "read_managed_mcp_urls",
+            lambda *_a: {"system-ai-github": url if same_url else f"{WS}/other"},
+        )
+        removed: list[tuple[dict, set[str]]] = []
+        monkeypatch.setattr(
+            module, "write_user_mcp_servers", lambda add, names: removed.append((add, names))
+        )
+        monkeypatch.setattr(
+            mcp,
+            "remove_client_mcp_server",
+            lambda *args: pytest.fail("managed cleanup must not remove project MCP entries"),
+        )
+
+        if client == "codex" and not published and not same_url:
+            with pytest.raises(mcp.ManagedMcpNativeConflict, match="Run `ug configure`"):
+                mcp.reconcile_managed_mcp_servers(
+                    {"mcp_servers": {"names": ["system.ai.github"]}},
+                    {client},
+                    user_only=True,
+                )
+            assert removed == []
+            return
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github"]}},
+            {client},
+            user_only=not published,
+        )
+
+        delivered_by_published_file = published and same_url
+        assert removed == ([({}, {"system-ai-github"})] if delivered_by_published_file else [])
+        expected = [] if delivered_by_published_file else [previous]
+        assert applied["working"] == expected
+        assert saved["managed_mcp_servers"] == expected
+
+    def test_unpublished_claude_machine_entry_does_not_suppress_first_launch(self, monkeypatch):
+        url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
+        state = {"workspace": WS, "profile": None, "managed_mcp_servers": []}
+        applied: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["claude"],
+            resolved=[{"name": "system-ai-github", "url": url}],
+            applied=applied,
+            saved={},
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(
+            mcp.claude, "read_managed_mcp_urls", lambda *_a: {"system-ai-github": url}
+        )
+        monkeypatch.setattr(
+            mcp.claude,
+            "reconcile_managed_mcp",
+            lambda *_a, **_kw: pytest.fail("launch writes machine file"),
+        )
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github"]}}, {"claude"}, user_only=True
+        )
+
+        assert applied["working"] == [
+            {"name": "system-ai-github", "url": url, "clients": ["claude"]}
+        ]
+
+    def test_codex_system_config_suppresses_duplicate_user_registration_on_published_configure(
+        self, monkeypatch, tmp_path
+    ):
+        gh_url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
+        ws_url = f"{WS}/api/2.0/mcp/functions/system/ai"
+        sys_cfg = tmp_path / "config.toml"
+        sys_cfg.write_text(
+            f'[mcp_servers."system-ai-github"]\nurl = "{gh_url}"\n'
+            '[mcp_servers."system-ai-web_search"]\ncommand = "/opt/ug"\n'
+            f'args = ["mcp-proxy", "--url", "{ws_url}", "--host", "{WS}"]\n',
+            encoding="utf-8",
+        )
+        state = {"workspace": WS, "profile": None, "use_pat": True, "managed_mcp_servers": []}
+        applied: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["codex"],
+            resolved=[
+                {"name": "system-ai-github", "url": gh_url},
+                {"name": "system-ai-web_search", "url": ws_url},
+            ],
+            applied=applied,
+            saved={},
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(
+            mcp.codex,
+            "published_agent_config_marker",
+            lambda: {
+                "agents": {"codex": {"mcp_servers": ["system-ai-github", "system-ai-web_search"]}}
+            },
+        )
+        monkeypatch.setattr(mcp.codex, "codex_system_config_path", lambda: sys_cfg)
+        monkeypatch.setattr(mcp.codex, "codex_managed_config_path", lambda: None)
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github", "system.ai.web_search"]}},
+            {"codex"},
+        )
+
+        assert applied["working"] == []
+
+    def test_codex_machine_entry_for_another_workspace_blocks_user_fallback(self, monkeypatch):
+        url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
+        previous = {"name": "system-ai-github", "url": url, "clients": ["codex"]}
+        state = {
+            "workspace": WS,
+            "workspace_id": "222",
+            "profile": None,
+            "managed_mcp_servers": [previous],
+        }
+        applied: dict = {}
+        saved: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["codex"],
+            resolved=[{"name": "system-ai-github", "url": url}],
+            applied=applied,
+            saved=saved,
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda *_a: {})
+        monkeypatch.setattr(
+            mcp.codex,
+            "codex_managed_config_path",
+            lambda: Path("/etc/codex/managed_config.toml"),
+        )
+        monkeypatch.setattr(
+            mcp.codex,
+            "read_managed_file",
+            lambda _path: (
+                '[mcp_servers."system-ai-github"]\ncommand = "/opt/ug"\n'
+                f'args = ["mcp-proxy", "--url", "{url}", "--host", "{WS}", '
+                '"--workspace-id", "111"]\n'
+            ),
+        )
+        removed = []
+        monkeypatch.setattr(
+            mcp.codex,
+            "write_user_mcp_servers",
+            lambda add, names: removed.append((add, names)) or set(names),
+        )
+
+        with pytest.raises(mcp.ManagedMcpNativeConflict, match="Run `ug configure`"):
+            mcp.reconcile_managed_mcp_servers(
+                {"mcp_servers": {"names": ["system.ai.github"]}}, {"codex"}, user_only=True
+            )
+
+        assert removed == []
+        assert applied == {}
+        assert saved == {}
+
+    def test_codex_native_entry_from_other_workspace_blocks_proxy_collision(self, monkeypatch):
+        current_url = f"{WS}{mcp.AIGW_MCP_SERVICES_SEGMENT}github"
+        old_url = f"https://old.example.com{mcp.AIGW_MCP_SERVICES_SEGMENT}github"
+        applied: dict = {}
+        self._wire(
+            monkeypatch,
+            state={"workspace": WS, "profile": None, "managed_mcp_servers": []},
+            configured=["codex"],
+            resolved=[{"name": "system-ai-github", "url": current_url}],
+            applied=applied,
+            saved={},
+            setup_calls=[],
+        )
+        monkeypatch.setattr(
+            mcp.codex,
+            "read_managed_mcp_urls",
+            lambda workspace=None: {"system-ai-github": old_url} if workspace is None else {},
+        )
+
+        with pytest.raises(mcp.ManagedMcpNativeConflict, match="Run `ug configure`"):
+            mcp.reconcile_managed_mcp_servers(
+                {"mcp_servers": {"names": ["system.ai.github"]}}, {"codex"}, user_only=True
+            )
+        assert applied == {}
+
+    def test_published_codex_conflict_directs_admin_to_mdm(self, monkeypatch):
+        current_url = f"{WS}{mcp.AIGW_MCP_SERVICES_SEGMENT}github"
+        old_url = f"https://old.example.com{mcp.AIGW_MCP_SERVICES_SEGMENT}github"
+        self._wire(
+            monkeypatch,
+            state={"workspace": WS, "profile": None, "managed_mcp_servers": []},
+            configured=["codex"],
+            resolved=[{"name": "system-ai-github", "url": current_url}],
+            applied={},
+            saved={},
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(
+            mcp.codex,
+            "read_managed_mcp_urls",
+            lambda workspace=None: {"system-ai-github": old_url} if workspace is None else {},
+        )
+
+        with pytest.raises(mcp.ManagedMcpNativeConflict, match="update the published MDM policy"):
+            mcp.reconcile_managed_mcp_servers(
+                {"mcp_servers": {"names": ["system.ai.github"]}}, {"codex"}, user_only=True
+            )
 
     def test_global_flag_skips_user_scope_fallback(self, monkeypatch, capsys):
         # `ug configure --global` writes no per-user MCP registrations: a server that no managed file
@@ -4248,7 +5164,11 @@ class TestReconcileManagedMcpServers:
         captured,
         claude_delivered=True,
         codex_delivered=True,
+        published=False,
     ):
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: published)
+        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda *_a: {})
+        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *_a: {})
         monkeypatch.setattr(
             mcp.claude, "managed_mcp_uses_managed_file", lambda ws, *, use_pat: claude_eligible
         )
@@ -4327,7 +5247,11 @@ class TestReconcileManagedMcpServers:
             setup_calls=setup_calls,
         )
         self._wire_managed_file(
-            monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured
+            monkeypatch,
+            claude_eligible=True,
+            codex_eligible=True,
+            captured=captured,
+            published=True,
         )
         lookups = []
         monkeypatch.setattr(
@@ -4344,6 +5268,38 @@ class TestReconcileManagedMcpServers:
         assert applied["working"] == []
         assert saved["managed_mcp_servers"] == []
         assert [s["name"] for s in out] == ["system-ai-github"]
+
+    def test_regular_configure_keeps_claude_in_user_scope(self, monkeypatch):
+        # A writable OS file is not enough: Claude does not consume managedMcpServers without a
+        # published policy. Codex can still receive its native entry on the same configure run.
+        url = f"https://host{mcp.AIGW_MCP_SERVICES_SEGMENT}github"
+        state = {"workspace": WS, "profile": None, "managed_mcp_servers": []}
+        applied: dict = {}
+        saved: dict = {}
+        captured: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["claude", "codex"],
+            resolved=[{"name": "system-ai-github", "url": url}],
+            applied=applied,
+            saved=saved,
+            setup_calls=[],
+        )
+        self._wire_managed_file(
+            monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured
+        )
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github"]}}, {"claude", "codex"}
+        )
+
+        assert captured["claude"] == {}
+        assert "system-ai-github" in captured["codex"]
+        assert applied["working"] == [
+            {"name": "system-ai-github", "url": url, "clients": ["claude"]}
+        ]
+        assert saved["managed_mcp_servers"] == applied["working"]
 
     def test_claude_non_mcp_services_url_falls_back_while_mcp_services_goes_native(
         self, monkeypatch
@@ -4370,7 +5326,11 @@ class TestReconcileManagedMcpServers:
             setup_calls=setup_calls,
         )
         self._wire_managed_file(
-            monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured
+            monkeypatch,
+            claude_eligible=True,
+            codex_eligible=True,
+            captured=captured,
+            published=True,
         )
         mcp.reconcile_managed_mcp_servers(
             {"mcp_servers": {"names": ["system.ai.github", "system.ai.custom"]}},
@@ -4438,6 +5398,7 @@ class TestReconcileManagedMcpServers:
             codex_eligible=False,
             captured=captured,
             claude_delivered=False,
+            published=True,
         )
         mcp.reconcile_managed_mcp_servers(
             {"mcp_servers": {"names": ["system.ai.github"]}}, {"claude"}
@@ -4455,7 +5416,7 @@ class TestReconcileManagedMcpServers:
         saved: dict = {}
         setup_calls: list = []
         captured: dict = {}
-        removed: list = []
+        removed: list[tuple[str, dict, set[str]]] = []
         self._wire(
             monkeypatch,
             state=state,
@@ -4466,18 +5427,28 @@ class TestReconcileManagedMcpServers:
             setup_calls=setup_calls,
         )
         self._wire_managed_file(
-            monkeypatch, claude_eligible=True, codex_eligible=True, captured=captured
+            monkeypatch,
+            claude_eligible=True,
+            codex_eligible=True,
+            captured=captured,
+            published=True,
         )
+        for client in ("claude", "codex"):
+            monkeypatch.setattr(
+                getattr(mcp, client),
+                "write_user_mcp_servers",
+                lambda add, names, c=client: removed.append((c, add, names)) or set(names),
+            )
         monkeypatch.setattr(
             mcp,
             "remove_client_mcp_server",
-            lambda client, name: removed.append((client, name)) or [],
+            lambda *args: pytest.fail("managed migration must not remove project MCP entries"),
         )
         mcp.reconcile_managed_mcp_servers(
             {"mcp_servers": {"names": ["system.ai.github"]}}, {"claude", "codex"}
         )
-        assert ("claude", "sg") in removed
-        assert ("codex", "sg") in removed
+        assert ("claude", {}, {"sg"}) in removed
+        assert ("codex", {}, {"sg"}) in removed
 
     def test_migration_preserves_a_developer_owned_same_name_server(self, monkeypatch):
         # A server the developer also added themselves shares the one user-scope entry, so migrating
@@ -4504,17 +5475,21 @@ class TestReconcileManagedMcpServers:
             setup_calls=setup_calls,
         )
         self._wire_managed_file(
-            monkeypatch, claude_eligible=True, codex_eligible=False, captured=captured
+            monkeypatch,
+            claude_eligible=True,
+            codex_eligible=False,
+            captured=captured,
+            published=True,
         )
         monkeypatch.setattr(
-            mcp,
-            "remove_client_mcp_server",
-            lambda client, name: removed.append((client, name)) or [],
+            mcp.claude,
+            "write_user_mcp_servers",
+            lambda add, names: removed.append((add, names)) or set(names),
         )
         mcp.reconcile_managed_mcp_servers(
             {"mcp_servers": {"names": ["system.ai.shared"]}}, {"claude"}
         )
-        assert ("claude", "shared") not in removed
+        assert removed == []
 
     def test_switch_to_unmanaged_clears_managed_files(self, monkeypatch):
         # A switch to an unmanaged workspace clears both managed files even when the fallback state is
@@ -4609,6 +5584,31 @@ class TestV2McpSelectors:
             }
         ]
 
+    @pytest.mark.parametrize("append", [True, False])
+    def test_v2_selector_preserves_other_registered_agents(self, monkeypatch, append):
+        url = f"{WS}/api/2.0/mcp/genie/x"
+        original = {"name": "genie-x", "url": url, "auth": "proxy", "clients": ["claude"]}
+        state = {"workspace": WS, "mcp_servers": [original]}
+        removed: list[tuple[str, str]] = []
+        saved: list[dict] = []
+        monkeypatch.setattr(mcp, "load_state", lambda: state)
+        monkeypatch.setattr(mcp, "setup_mcp_clients", lambda *a, **kw: (WS, None, ["codex"]))
+        monkeypatch.setattr(mcp, "managed_mcp_server_names", lambda *a: set())
+        monkeypatch.setattr(mcp, "_resolve_mcp_selection", lambda *a, **kw: ("genie-x", url))
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *a, **kw: None)
+        monkeypatch.setattr(mcp, "save_state", lambda value: saved.append(value.copy()))
+        monkeypatch.setattr(
+            mcp, "remove_client_mcp_server", lambda client, name: removed.append((client, name))
+        )
+        monkeypatch.setattr(mcp, "configure_client_mcp_server", lambda *a, **kw: [])
+
+        assert (
+            mcp._configure_v2_mcp_selectors(["genie-space:x"], append=append, agents={"codex"}) == 0
+        )
+
+        assert removed == []
+        assert saved[-1]["mcp_servers"][0]["clients"] == ["claude", "codex"]
+
     def test_app_add_permission_failure_is_actionable(self, monkeypatch):
         self._base_mocks(monkeypatch)
 
@@ -4669,8 +5669,10 @@ class TestManagedServersAreNotReAdded:
     """`ug mcp add` must say so, and not duplicate, when managed config already provides a server."""
 
     def _stub_managed_files(self, monkeypatch, claude_urls=None, codex_urls=None):
-        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda: dict(claude_urls or {}))
-        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda: dict(codex_urls or {}))
+        monkeypatch.setattr(
+            mcp.claude, "read_managed_mcp_urls", lambda *_a: dict(claude_urls or {})
+        )
+        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *_a: dict(codex_urls or {}))
 
     def test_enumeration_merges_state_and_managed_files_scoped_by_agent(self, monkeypatch):
         self._stub_managed_files(
@@ -4984,8 +5986,8 @@ class TestConfiguredMcpServersByName:
     @pytest.fixture(autouse=True)
     def _no_managed_files(self, monkeypatch):
         # Default: no OS-managed-file servers, so state-only cases are deterministic.
-        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", dict)
-        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", dict)
+        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda *_a: {})
+        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *_a: {})
 
     def _state(self):
         return {
@@ -5024,8 +6026,12 @@ class TestConfiguredMcpServersByName:
         # Managed servers written to the agents' OS-managed files (Claude/Codex) live in those
         # files, not state, so `ug status`/`ug mcp list` must still see them via the managed-file read.
         url = f"{WS}/ai-gateway/mcp-services/system.ai.slack"
-        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda: {"system-ai-slack": url})
-        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda: {"system-ai-slack": url})
+        monkeypatch.setattr(
+            mcp.claude, "read_managed_mcp_urls", lambda *_a: {"system-ai-slack": url}
+        )
+        monkeypatch.setattr(
+            mcp.codex, "read_managed_mcp_urls", lambda *_a: {"system-ai-slack": url}
+        )
         by_name = mcp.configured_mcp_servers_by_name({"mcp_servers": [], "managed_mcp_servers": []})
         assert "system-ai-slack" in by_name
         entry = by_name["system-ai-slack"]
@@ -5036,8 +6042,12 @@ class TestConfiguredMcpServersByName:
 
     def test_managed_file_read_respects_agents_scope(self, monkeypatch):
         url = f"{WS}/ai-gateway/mcp-services/system.ai.slack"
-        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda: {"system-ai-slack": url})
-        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda: {"system-ai-slack": url})
+        monkeypatch.setattr(
+            mcp.claude, "read_managed_mcp_urls", lambda *_a: {"system-ai-slack": url}
+        )
+        monkeypatch.setattr(
+            mcp.codex, "read_managed_mcp_urls", lambda *_a: {"system-ai-slack": url}
+        )
         by_name = mcp.configured_mcp_servers_by_name(
             {"mcp_servers": [], "managed_mcp_servers": []}, agents={"codex"}
         )
@@ -5084,10 +6094,10 @@ class TestListMcpCommand:
         monkeypatch.setattr(mcp, "query_live_mcp_status", lambda client: live.get(client, {}))
         # Keep the OS-managed-file readers hermetic: they read machine-global /etc files otherwise.
         monkeypatch.setattr(
-            mcp.claude, "read_managed_mcp_urls", lambda: managed_files.get("claude", {})
+            mcp.claude, "read_managed_mcp_urls", lambda *_a: managed_files.get("claude", {})
         )
         monkeypatch.setattr(
-            mcp.codex, "read_managed_mcp_urls", lambda: managed_files.get("codex", {})
+            mcp.codex, "read_managed_mcp_urls", lambda *_a: managed_files.get("codex", {})
         )
 
     def test_reports_configured_servers_as_a_table(self, monkeypatch, capsys):

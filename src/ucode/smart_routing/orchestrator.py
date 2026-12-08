@@ -6,15 +6,18 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 from ucode import claude_answer_delivery, skills
+from ucode.config_io import atomic_write_json
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
@@ -54,6 +57,36 @@ DISABLED_CONTEXT = (
     "requests subagents; use native tools and the current Smart Router setting for those requests. "
     "Collect results from children already running."
 )
+
+
+# A user, project or plugin skill directs the session, so the orchestrator workflow would
+# compete with its own delegation rules.
+INSTALLED_SKILL_CONTEXT = (
+    "An installed skill is directing this session; follow its delegation rules. "
+    "This supersedes earlier Smart Router Orchestrator instructions."
+)
+INSTALLED_SKILL_SPAWN_DENIAL = (
+    "an installed skill is directing this session; use its own agents or general-purpose"
+)
+# The connector guidance this package installs; it names a plugin skill, so it is exempt by name.
+_UG_CONNECTOR_SKILL = "ug:unity-gateway-connectors"
+_OWN_SKILL_NAMES = frozenset(
+    {skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL, _UG_CONNECTOR_SKILL}
+)
+# The record also names the head bytes it scanned, so a replaced file is rescanned.
+_TRANSCRIPT_HEAD_BYTES = 4096
+_OWN_PLUGIN_PREFIX = "ug-smart-router:"
+_SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+_SKILL_STATE_SUFFIX = ".installed-skills.json"
+_SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
+# Byte markers for the entries that can activate a skill; only these lines are parsed.
+_SKILL_MARKERS = (b'"Skill"', b'"invoked_skills"', b'"invokedSkill"', b"<command-name>/")
+# The user message Claude Code writes for a slash command; invokedSkill metadata is optional.
+_SLASH_COMMAND = re.compile(r"<command-name>/([^<\s]+)</command-name>")
+# A prompt that starts a slash command; the hook sees it before the transcript records it.
+_SLASH_PROMPT = re.compile(r"/([^\s/]+)")
+# Claude Code prefixes a skill's body with this line; a plain command's body lacks it.
+_SKILL_BODY_MARKER = "Base directory for this skill: "
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -113,6 +146,10 @@ def skill_version(*, agent: str) -> str | None:
         if separator and key == "version":
             return value.strip().strip("\"'") or None
     return None
+
+
+def role_names() -> tuple[str, ...]:
+    return tuple(sorted(path.stem for path in (skill_directory() / "agents").glob("*.md")))
 
 
 def add_claude_agents(plugin_dir: Path) -> None:
@@ -189,6 +226,323 @@ def _codex_owner_contract(workflow: str) -> str:
     )
 
 
+def active_context(agent: str, *, role_plugin: str | None = None, note: str = "") -> str | None:
+    from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
+
+    directory = skill_directory()
+    try:
+        entrypoint = skills.skill_entrypoint(directory, agent)
+        workflow = entrypoint.read_text(encoding="utf-8")
+        appendix = _codex_owner_contract(workflow) if agent == AGENT_CODEX else ""
+    except (OSError, UnicodeError, ValueError):
+        # An unreadable skill or corrupt owner-contract markers never activate a
+        # half-trusted workflow.
+        return None
+    if role_plugin:
+        workflow = workflow.replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{role_plugin}:")
+    guidance = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
+    context = (
+        "Smart Router Orchestrator is on for this session. Apply the workflow below.\n"
+        f"{note}"
+        f"Skill directory: {directory}\n"
+        "If the workflow is truncated and not already in context, read "
+        f"{entrypoint.name} in that directory before proceeding.\n\n"
+        f"{guidance}{workflow}"
+    )
+    if appendix:
+        context = f"{context}\n\n{appendix}"
+    return context
+
+
+def _claude_config_dir() -> Path:
+    """Claude Code's config directory: CLAUDE_CONFIG_DIR when set, else ~/.claude."""
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def _installed_skill(name: object, path: object, cwd: str) -> bool:
+    if not isinstance(name, str) or not name or name in _OWN_SKILL_NAMES:
+        return False
+    if name.startswith(_OWN_PLUGIN_PREFIX) or (
+        isinstance(path, str) and path.startswith("bundled:")
+    ):
+        return False
+    # Claude Code qualifies plugin skills with a namespace; built-ins are unqualified.
+    if ":" in name or (isinstance(path, str) and path.startswith("plugin:")):
+        return True
+    if _SKILL_NAME.fullmatch(name) is None:
+        return False
+    roots = (_claude_config_dir() / "skills", Path(cwd) / ".claude" / "skills")
+    try:
+        return any((root / name / "SKILL.md").is_file() for root in roots)
+    except OSError:
+        # A name the filesystem rejects (too long) is no installed skill, and the scan goes on.
+        return False
+
+
+def _installed_skill_by_name(name: object, cwd: str) -> bool:
+    """Whether a bare invocation name, with no native path metadata, is an installed skill.
+
+    A plugin command shares the qualified form, so a plugin name counts only when that skill
+    is in the installed plugin cache.
+    """
+    if not isinstance(name, str) or not _installed_skill(name, None, cwd):
+        return False
+    plugin, _, skill = name.partition(":")
+    if not skill:
+        return True
+    if _SKILL_NAME.fullmatch(plugin) is None or _SKILL_NAME.fullmatch(skill) is None:
+        return False
+    try:
+        cache = _claude_config_dir() / "plugins" / "cache"
+        return any(cache.glob(f"*/{plugin}/*/skills/{skill}/SKILL.md"))
+    except (OSError, RuntimeError):
+        return False
+
+
+def _prompt_invokes_installed_skill(payload: Mapping[str, Any]) -> bool:
+    """Whether a submitted prompt is a slash invocation of an installed skill."""
+    prompt = payload.get("prompt")
+    match = _SLASH_PROMPT.match(prompt.lstrip()) if isinstance(prompt, str) else None
+    if match is None:
+        return False
+    try:
+        return _installed_skill_by_name(match.group(1), payload.get("cwd") or os.getcwd())
+    except (OSError, RuntimeError, ValueError):
+        # An unresolvable home, a removed cwd or an overlong name fails open.
+        return False
+
+
+def _activates_installed_skill(entry: object, cwd: str) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    # A slash command writes this metadata on the user message it produces, before compaction.
+    invoked = entry.get("invokedSkill")
+    if isinstance(invoked, dict) and _installed_skill(
+        invoked.get("name"), invoked.get("path"), cwd
+    ):
+        return True
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    for block in content if isinstance(content, list) else ():
+        if (
+            isinstance(block, dict)
+            and block.get("type") == "tool_use"
+            and block.get("name") == "Skill"
+            and isinstance(block.get("input"), dict)
+            and _installed_skill_by_name(block["input"].get("skill"), cwd)
+        ):
+            return True
+    attachment = entry.get("attachment")
+    if not isinstance(attachment, dict) or attachment.get("type") != "invoked_skills":
+        return False
+    skills_used = attachment.get("skills")
+    return any(
+        isinstance(skill, dict) and _installed_skill(skill.get("name"), skill.get("path"), cwd)
+        for skill in (skills_used if isinstance(skills_used, list) else ())
+    )
+
+
+def _user_texts(entry: object) -> list[str]:
+    """The text blocks of a user message, in order."""
+    if not isinstance(entry, dict) or entry.get("type") != "user":
+        return []
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return [content]
+    blocks = content if isinstance(content, list) else []
+    return [
+        block["text"]
+        for block in blocks
+        if isinstance(block, dict)
+        and block.get("type") == "text"
+        and isinstance(block.get("text"), str)
+    ]
+
+
+def _slash_command(entry: object) -> str | None:
+    """The command a user slash invocation names, read from its message text."""
+    for text in _user_texts(entry):
+        command = _SLASH_COMMAND.search(text)
+        if command:
+            return command.group(1)
+    return None
+
+
+def _is_skill_body(entry: object) -> bool:
+    """Whether an entry is the meta message Claude Code writes with a skill's body."""
+    texts = _user_texts(entry)
+    return (
+        isinstance(entry, dict)
+        and entry.get("isMeta") is True
+        and bool(texts)
+        and texts[0].startswith(_SKILL_BODY_MARKER)
+    )
+
+
+def _complete_lines(transcript: Path, start: int) -> Iterator[bytes]:
+    """Yield complete lines from ``start``; a line still being written stays unread."""
+    with transcript.open("rb") as handle:
+        handle.seek(start)
+        for line in handle:
+            if not line.endswith(b"\n"):
+                return
+            yield line
+
+
+def _scan_transcript(transcript: Path, start: int, cwd: str) -> tuple[int, bool]:
+    offset = start
+    # A slash command counts only when the next entry carries a skill body, so plain
+    # commands do not; its offset is kept until that entry is written.
+    slash: tuple[str, int] | None = None
+    for line in _complete_lines(transcript, start):
+        line_start, offset = offset, offset + len(line)
+        pending, slash = slash, None
+        if pending is None and not any(marker in line for marker in _SKILL_MARKERS):
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if (
+            pending is not None
+            and _is_skill_body(entry)
+            and _installed_skill(pending[0], None, cwd)
+        ):
+            return offset, True
+        if _activates_installed_skill(entry, cwd):
+            return offset, True
+        command = _slash_command(entry)
+        slash = (command, line_start) if command else None
+    return (slash[1] if slash else offset), False
+
+
+def _read_skill_state(path: Path) -> dict[str, Any]:
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def installed_skill_record_path(controls: Path) -> Path:
+    """The sidecar that records an installed skill beside the session controls."""
+    return controls.with_suffix(_SKILL_STATE_SUFFIX)
+
+
+def _session_transcript(session_id: object) -> str | None:
+    """The main transcript Claude Code writes for a session, found by its id.
+
+    The native mod's routing request carries the session id but no transcript path.
+    """
+    if not isinstance(session_id, str) or _SESSION_ID.fullmatch(session_id) is None:
+        return None
+    try:
+        matches = sorted((_claude_config_dir() / "projects").glob(f"*/{session_id}.jsonl"))
+    except (OSError, RuntimeError):
+        return None
+    return str(matches[0]) if matches else None
+
+
+def _transcript_identity(path: Path, status: os.stat_result) -> list[Any]:
+    with path.open("rb") as handle:
+        head = handle.read(_TRANSCRIPT_HEAD_BYTES)
+    return [status.st_dev, status.st_ino, hashlib.sha256(head).hexdigest()]
+
+
+def _record_installs(state: dict[str, Any], session: str | None) -> bool:
+    """Whether a record installs a skill for this session. The native reader applies the same rule."""
+    return (
+        session is not None
+        and state.get("installed") is True
+        and state.get("session_id") == session
+    )
+
+
+def _settle_skill_record(state_path: Path, session: str | None) -> bool:
+    """Answer with what the native reader will see after a record could not be rewritten.
+
+    The stale record is removed. If it cannot be removed, the answer is whether the record
+    still installs a skill for this session; a record from another session is ignored by both
+    readers.
+    """
+    with suppress(OSError):
+        state_path.unlink(missing_ok=True)
+        return False
+    return _record_installs(_read_skill_state(state_path), session)
+
+
+def _session_identity(payload: Mapping[str, Any], transcript: str | None) -> str | None:
+    session = payload.get("session_id")
+    if isinstance(session, str) and _SESSION_ID.fullmatch(session) is not None:
+        return session
+    # Claude Code names each transcript after its session.
+    return Path(transcript).stem if transcript else None
+
+
+def installed_skill_active(payload: Mapping[str, Any]) -> bool:
+    """Whether this session's transcript has invoked an installed skill.
+
+    Only bytes appended since the last call are read, and reading stops once a skill is
+    found. A record is trusted only while its transcript keeps the same identity, is no
+    shorter than the scanned offset, and belongs to this session; otherwise the transcript is
+    scanned from its start. When the transcript is not found, the record keeps its answer;
+    when it cannot be read, or the record cannot be written, the answer is what the record on
+    disk gives the native reader.
+    """
+    try:
+        controls = session_env_path()
+    except RuntimeError:
+        return False
+    state_path = installed_skill_record_path(controls)
+    transcript = payload.get("transcript_path")
+    if not isinstance(transcript, str) or not transcript:
+        transcript = _session_transcript(payload.get("session_id"))
+    session = _session_identity(payload, transcript)
+    if transcript is None:
+        # The lookup can miss (another config directory), so the record keeps its answer.
+        return _record_installs(_read_skill_state(state_path), session)
+    cwd = payload.get("cwd")
+    if not isinstance(cwd, str) or not cwd:
+        cwd = os.getcwd()
+    try:
+        # Resolve once so the same transcript reached by two spellings shares one offset.
+        path = Path(transcript).resolve()
+        key = str(path)
+        status = path.stat()
+        identity = _transcript_identity(path, status)
+        state = _read_skill_state(state_path)
+        recorded = state.get("offset")
+        same = (
+            state.get("transcript") == key
+            and state.get("identity") == identity
+            and state.get("session_id") == session
+            and isinstance(recorded, int)
+            and 0 <= recorded <= status.st_size
+        )
+        if same and state.get("installed") is True:
+            return True
+        offset, installed = _scan_transcript(path, recorded if same else 0, cwd)
+    except (OSError, RuntimeError):
+        return _settle_skill_record(state_path, session)
+    if not (same and recorded == offset):
+        try:
+            atomic_write_json(
+                state_path,
+                {
+                    "session_id": session,
+                    "transcript": key,
+                    "identity": identity,
+                    "offset": offset,
+                    "installed": installed,
+                },
+                create_parent=False,
+            )
+        except (OSError, RuntimeError):
+            return _settle_skill_record(state_path, session)
+    return installed
+
+
 def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
@@ -199,26 +553,16 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         return None
     context = DISABLED_CONTEXT
     if enabled(agent=agent):
-        directory = skill_directory()
-        try:
-            entrypoint = skills.skill_entrypoint(directory, agent)
-            workflow = entrypoint.read_text(encoding="utf-8")
-            appendix = _codex_owner_contract(workflow) if agent == AGENT_CODEX else ""
-        except (OSError, UnicodeError, ValueError):
-            # An unreadable skill or corrupt owner-contract markers never activate a
-            # half-trusted workflow.
+        context = active_context(agent)
+        if context is None:
             return None
-        guidance = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
-        context = (
-            "Smart Router Orchestrator is on for this session. Apply the workflow below.\n"
-            f"Skill directory: {directory}\n"
-            "If the workflow is truncated and not already in context, read "
-            f"{entrypoint.name} in that directory before proceeding.\n\n"
-            f"{guidance}{workflow}"
-        )
-        if appendix:
-            context = f"{context}\n\n{appendix}"
+        if agent == AGENT_CLAUDE and (
+            installed_skill_active(payload)
+            or (event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload))
+        ):
+            context = INSTALLED_SKILL_CONTEXT
         if agent == AGENT_CLAUDE:
+            # Answer delivery concerns the output surface, so it applies under a skill too.
             marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
             delivery = (
                 claude_answer_delivery.AVAILABLE_CONTEXT

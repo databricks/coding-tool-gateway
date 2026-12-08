@@ -122,12 +122,24 @@ def test_case_11_configured_claude_provider_discovers_models_by_default(
         timeout=240,
     )
 
-    command = [str(session.binary), "claude", "--provider", claude_provider]
+    command = [
+        str(session.binary),
+        "claude",
+        "--provider",
+        claude_provider,
+        "--",
+        "--debug-file",
+        str(session.home / "claude-discovery-debug.log"),
+    ]
     with AgentTerminal(session, "claude", command, "case-11-provider-default") as tui:
-        tui.boot()
-        screen = tui.open_model_picker(
-            model_visible=_scoped_models_visible(session, [claude_provider_model])
-        )
+        try:
+            tui.boot()
+            screen = tui.open_model_picker(
+                model_visible=_scoped_models_visible(session, [claude_provider_model])
+            )
+        except AssertionError:
+            session.record_claude_gateway_diagnostics([claude_provider_model])
+            raise
         tui.exit_normally()
 
     _assert_scoped_models_in_picker(session, screen, [claude_provider_model])
@@ -154,12 +166,19 @@ def test_case_11_fresh_claude_provider_discovers_models_by_default(
         workspace,
         "--provider",
         claude_provider,
+        "--",
+        "--debug-file",
+        str(session.home / "claude-discovery-debug.log"),
     ]
     with AgentTerminal(session, "claude", command, "case-11-provider-default") as tui:
-        tui.boot()
-        screen = tui.open_model_picker(
-            model_visible=_scoped_models_visible(session, [claude_provider_model])
-        )
+        try:
+            tui.boot()
+            screen = tui.open_model_picker(
+                model_visible=_scoped_models_visible(session, [claude_provider_model])
+            )
+        except AssertionError:
+            session.record_claude_gateway_diagnostics([claude_provider_model])
+            raise
         tui.exit_normally()
 
     settings = json.loads((session.home / ".claude/ucode-settings.json").read_text())

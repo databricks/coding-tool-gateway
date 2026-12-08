@@ -804,7 +804,8 @@ class TestLaunchCodex:
                 )
                 catalogs[name] = path
         monkeypatch.setattr(v2, "custom_catalog_path", lambda: catalogs.get(catalog_source))
-        session_env_path = tmp_path / "session.env"
+        session_env_path = tmp_path / "launch" / "env.json"
+        session_env_path.parent.mkdir()
         monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: session_env_path)
         monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
 
@@ -825,8 +826,13 @@ class TestLaunchCodex:
 
             monkeypatch.setattr(v2, "write_json_file", fail_write)
 
+        launch_catalogs = {}
+
         def hand_off(argv):
             launches.append(argv)
+            config = tomllib.loads("\n".join(argv[1:-1][1::2]))
+            if catalog := config.get("model_catalog_json"):
+                launch_catalogs[catalog] = json.loads(Path(catalog).read_text())
             raise SystemExit(0)
 
         monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
@@ -862,6 +868,7 @@ class TestLaunchCodex:
             "config": config,
             "empty_discovery": empty_discovery,
             "output": session_env_path.with_suffix(".models.json"),
+            "launch_catalogs": launch_catalogs,
             "token_calls": token_calls,
             "warnings": warnings,
         }
@@ -896,7 +903,7 @@ class TestLaunchCodex:
 
         if expected_source:
             assert Path(result["config"]["model_catalog_json"]) == result["output"]
-            assert json.loads(result["output"].read_text(encoding="utf-8")) == {
+            assert result["launch_catalogs"][str(result["output"])] == {
                 "models": [
                     {
                         "slug": f"{expected_source}-model",
@@ -911,7 +918,7 @@ class TestLaunchCodex:
 
         if result["empty_discovery"]:
             assert Path(result["config"]["model_catalog_json"]) == result["output"]
-            assert json.loads(result["output"].read_text(encoding="utf-8")) == {
+            assert result["launch_catalogs"][str(result["output"])] == {
                 "models": [
                     {"slug": name, "multi_agent_tools_in_code_mode": True}
                     for name in ("gpt-start", "gpt-alternative")
@@ -921,6 +928,7 @@ class TestLaunchCodex:
             assert "model metadata is unavailable" in result["warnings"][0]
         else:
             assert result["warnings"] == []
+        assert not result["output"].parent.exists()
 
     def test_app_server_launch_builder_failure_keeps_launch_config(
         self, tmp_path, monkeypatch, native_catalog
@@ -1243,6 +1251,7 @@ class TestCustomCatalogModels:
         monkeypatch.setattr(codex, "agent_version", lambda _binary: "0.156.0")
         monkeypatch.setattr(codex, "ug_version", lambda: "test")
         launched = []
+        launch_catalogs = {}
         warnings = []
         monkeypatch.setattr(v2, "print_warning", warnings.append)
         if write_fails:
@@ -1255,6 +1264,10 @@ class TestCustomCatalogModels:
         class FakeProcess:
             def __init__(self, argv, **kwargs):
                 launched.append(argv)
+                for arg in argv:
+                    if arg.startswith("model_catalog_json="):
+                        path = json.loads(arg.split("=", 1)[1])
+                        launch_catalogs[path] = json.loads(Path(path).read_text())
 
             def wait(self, timeout=None):
                 return 0
@@ -1296,7 +1309,8 @@ class TestCustomCatalogModels:
             expected = json.loads(source_catalog.read_text())
             for model in expected["models"]:
                 model["multi_agent_tools_in_code_mode"] = True
-            assert json.loads(session_catalog.read_text()) == expected
+            assert launch_catalogs[str(session_catalog)] == expected
+            assert not session_catalog.parent.exists()
             assert warnings == []
         assert all(
             "multi_agent_tools_in_code_mode" not in row
@@ -1700,3 +1714,66 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
         ("gpt-5.6-sol", "codex"),
         ("system.ai.gpt-5-6-luna", "codex"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("tool_args", "picker"),
+    [([], True), (["resume"], False), (["--model", "gpt-pinned"], False)],
+    ids=["fresh", "resume", "pinned-model"],
+)
+@pytest.mark.parametrize("version", [None, "subagent_auto_v0", "subagent_auto_savings_v0"])
+def test_codex_session_routing_under_default_and_auto_versions(
+    tmp_path, monkeypatch, tool_args, picker, version
+):
+    """Only a fresh launch with an explicit Auto version gets the Auto picker;
+    the default, resumed and model-pinned launches keep subagent routing on."""
+    from ucode.smart_routing import codex_interposer, config, session_env
+
+    monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    if version:
+        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
+    monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: tmp_path / "s.env")
+    monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
+    monkeypatch.setattr(v2, "launch_token", lambda *a, **k: "token")
+    monkeypatch.setattr(v2, "_codex_routing_catalog", lambda *a, **k: str(tmp_path / "c.json"))
+    session_updates = []
+    monkeypatch.setattr(session_env, "set_session_environment", session_updates.append)
+    interposers = []
+
+    def start_interposer(*_args, **kwargs):
+        interposers.append(kwargs)
+        return 1234, lambda: None
+
+    monkeypatch.setattr(codex_interposer, "start_interposer_thread", start_interposer)
+
+    class Child:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: True)
+    with config.version_scope():
+        config.apply_enabled_version(agent="codex")
+        assert config.auto_mode_enabled() is (version is not None)
+        try:
+            v2.launch_codex(
+                {"workspace": WS},
+                tool_args,
+                binary="codex",
+                start_model="gpt-start",
+                render_overlay=lambda *_a, **_k: {"model_provider": "Databricks"},
+                available_models=["gpt-start"],
+            )
+        except SystemExit:
+            pass
+    [launch] = interposers
+    assert launch.get("auto_picker", False) is (picker and version is not None)
+    # Routing is never switched off for the session; subagent routing and orchestration stay on.
+    assert session_updates == []
+    assert os.environ.get("ENABLE_SMART_ROUTING_SUBAGENT_ONLY") != "0"

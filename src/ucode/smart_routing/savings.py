@@ -1,4 +1,4 @@
-"""Price the Claude mod's token sums into a smart-routing savings estimate.
+"""Price coding-agent token sums into a smart-routing savings estimate.
 
 Each routed child's tokens are compared with the main model selected when it ran.
 Unrouted children add their actual cost to both totals, without a routing saving.
@@ -37,9 +37,9 @@ _USAGE_RETENTION_SECONDS = 30 * 24 * 3600
 _CENT = Decimal("0.01")
 
 
-def usage_directory(app_dir: Path, workspace: str) -> Path:
+def usage_directory(app_dir: Path, workspace: str, *, agent: str = AGENT_CLAUDE) -> Path:
     """Durable native-session snapshots for one fully selected workspace."""
-    return app_dir / "claude-savings" / workspace_digest(workspace)
+    return app_dir / f"{agent}-savings" / workspace_digest(workspace)
 
 
 def _write_usage(path: Path, document: dict) -> None:
@@ -105,13 +105,18 @@ def _valid_token_usage(usage: object) -> bool:
     )
 
 
-def _uses_base_cache_writes(model: str) -> bool:
-    """Recognize hosted GPT Responses aliases whose cache_control is not forwarded."""
-    prefix = "anthropic-aigw-"
-    if not model.startswith(prefix):
-        return False
-    checksum, _, original = model.removesuffix("[1m]")[len(prefix) :].partition("-")
-    if original not in {
+def uses_base_cache_writes(model: str, *, native_responses: bool = False) -> bool:
+    """Recognize hosted GPT Responses models, including verified Claude aliases."""
+    if native_responses:
+        original = f"system.ai.{model_key(model)}"
+    else:
+        prefix = "anthropic-aigw-"
+        if not model.startswith(prefix):
+            return False
+        checksum, _, original = model.removesuffix("[1m]")[len(prefix) :].partition("-")
+        if checksum != hashlib.sha256(original.encode("utf-8")).hexdigest()[:8]:
+            return False
+    return original in {
         "system.ai.gpt-5-6-luna",
         "system.ai.gpt-5-6-sol",
         "system.ai.gpt-5-6-terra",
@@ -120,9 +125,7 @@ def _uses_base_cache_writes(model: str) -> bool:
         "system.ai.gpt-6-sol",
         "system.ai.gpt-6-1-sol",
         "system.ai.gpt-6-1-terra",
-    }:
-        return False
-    return checksum == hashlib.sha256(original.encode("utf-8")).hexdigest()[:8]
+    }
 
 
 def pricer_argv(*, python: str, price_cache: Path, baseline_session_start: bool) -> list[str]:
@@ -199,7 +202,7 @@ def usage_savings(
         # Hosted GPT translations drop Claude's 1h cache_control and bill base cache writes.
         # Keep unknown models conservative, and preserve every explicit TTL split.
         tokens = TokenUsage.from_message_usage(
-            usage, uncovered_writes_1h=not _uses_base_cache_writes(served)
+            usage, uncovered_writes_1h=not uses_base_cache_writes(served)
         )
         if not any(tokens):
             continue

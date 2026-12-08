@@ -12,10 +12,13 @@ Speaks MCP JSON-RPC 2.0 over stdio (newline-delimited JSON).
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import ssl
 import sys
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 from urllib import error as urllib_error
@@ -33,6 +36,46 @@ MANAGED_ENTRY_FLAG = "--managed-by-ucode"
 EXTERNAL_PROVIDER_OVERRIDE_FLAG = "--external-provider-override"
 AUTOMATIC_PROVIDER = "external-if-safe"
 _MAX_CONCURRENT_SEARCHES = 4
+_CONNECT_ATTEMPTS = 3
+_CONNECT_RETRY_BACKOFF_S = 0.5
+_CONNECT_TIMEOUT_SECONDS = 10.0
+
+
+class _ConnectRetryHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self) -> None:
+        request_timeout = self.timeout
+        self.timeout = (
+            _CONNECT_TIMEOUT_SECONDS
+            if request_timeout is None
+            else min(request_timeout, _CONNECT_TIMEOUT_SECONDS)
+        )
+        try:
+            for attempt in range(1, _CONNECT_ATTEMPTS + 1):
+                try:
+                    super().connect()
+                    if self.sock is not None:
+                        self.sock.settimeout(request_timeout)
+                    return
+                except (ssl.SSLEOFError, ConnectionRefusedError) as exc:
+                    if self.sock is not None:
+                        self.sock.close()
+                        self.sock = None
+                    if attempt == _CONNECT_ATTEMPTS:
+                        raise
+                    print(
+                        f"Responses API connect failed ({type(exc).__name__}); retrying "
+                        f"{attempt + 1}/{_CONNECT_ATTEMPTS}.",
+                        file=sys.stderr,
+                    )
+                    time.sleep(_CONNECT_RETRY_BACKOFF_S * attempt)
+        finally:
+            self.timeout = request_timeout
+
+
+class _ConnectRetryHTTPSHandler(urllib_request.HTTPSHandler):
+    def https_open(self, req: urllib_request.Request) -> http.client.HTTPResponse:
+        # Retry inside connect(): an SSL EOF during a write or response read may follow a POST.
+        return self.do_open(_ConnectRetryHTTPSConnection, req)
 
 
 def external_provider_selected() -> bool:
@@ -157,8 +200,9 @@ def _call_responses_api(query: str) -> dict[str, Any]:
             "Accept": "application/json",
         },
     )
+    opener = urllib_request.build_opener(_ConnectRetryHTTPSHandler())
     try:
-        with urllib_request.urlopen(request, timeout=180) as response:
+        with opener.open(request, timeout=180) as response:
             raw = response.read().decode("utf-8")
     except urllib_error.HTTPError as exc:
         detail = ""
@@ -166,9 +210,12 @@ def _call_responses_api(query: str) -> dict[str, Any]:
             detail = exc.read().decode("utf-8")[:500]
         except Exception:
             pass
+        finally:
+            exc.close()
         raise RuntimeError(f"Responses API returned HTTP {exc.code}: {detail}") from exc
-    except urllib_error.URLError as exc:
-        raise RuntimeError(f"Responses API request failed: {exc.reason}") from exc
+    except (urllib_error.URLError, OSError) as exc:
+        reason = exc.reason if isinstance(exc, urllib_error.URLError) else exc
+        raise RuntimeError(f"Responses API request failed: {reason}") from exc
 
     try:
         return json.loads(raw)

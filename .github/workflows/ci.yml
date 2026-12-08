@@ -8,8 +8,6 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
@@ -84,7 +82,9 @@ jobs:
           key: python-env-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
       - &setup-uv
         if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+        uses: ./.github/actions/setup-test-tools
+        with:
+          uv: 'true'
       - &install
         name: Install dependencies
         if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
@@ -174,9 +174,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      - uses: ./.github/actions/setup-test-tools
         with:
-          version: 0.13.5
+          uv: 'true'
+          uv-version: 0.13.5
       - *budget-setup-done
       - name: Inspect limits and run the bounded probe
         shell: bash
@@ -190,12 +191,61 @@ jobs:
           path: ${{ runner.temp }}/managed-quota-probe.jsonl
       - *budget-check
 
+  # Fetches the flaky-test quarantine list once per run, in a job of its own so the unit shards that
+  # run PR code never hold credentials. It never fails the run: without secrets (fork PRs) or on any
+  # error the list is empty. The hourly schedule writes an empty list on purpose so quarantined tests
+  # still run there (docs/flaky-test-quarantine.md).
+  quarantine-list:
+    name: Quarantine list
+    needs: security-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    continue-on-error: true
+    env:
+      BUDGET_WORKFLOW: ci
+      BUDGET_JOB_NAME: Quarantine list
+    steps:
+      - *budget-start
+      - *checkout
+      - *budget-setup-done
+      - name: Fetch the quarantine list
+        shell: bash
+        # Step-level env: the budget steps must not inherit these secrets. The Lakebase location
+        # is plain config in one place (no secrets); the credentials are either the M2M service
+        # principal (preferred, same secrets as the managed lanes) or the static bearer.
+        env:
+          LAKEBASE_WORKSPACE_HOST: eng-ml-inference-team-us-east-1.cloud.databricks.com
+          LAKEBASE_ENDPOINT: projects/ug-ci/branches/production/endpoints/primary
+          LAKEBASE_PG_HOST: ep-jolly-lab-d2fu17n9-pooler.database.us-east-1.cloud.databricks.com
+          LAKEBASE_PG_DATABASE: databricks_postgres
+          QUARANTINE_TABLE: quarantined_tests
+          QUARANTINE_REPO: ${{ github.repository }}
+          DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
+          # psql ships with the runner image; keep a cheap fallback in case a future image drops it.
+          command -v psql >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client; }
+          mkdir -p "$RUNNER_TEMP/quarantine"
+          disabled=()
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then disabled=(--disabled); fi
+          python3 scripts/quarantine_fetch.py "$RUNNER_TEMP/quarantine/quarantine.json" "${disabled[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine/quarantine.json
+      - *budget-check
+
   # Each shard runs its time-balanced files and chunks of the slow files (tests/shard.py), so the
   # shards together run every unit test once. Main uploads JUnit reports and coverage counts
   # so `Unit test times` can record fresh timings and prove nothing was missed.
   unit-linux:
     name: Unit tests · Linux · ${{ matrix.shard }}/24
-    needs: security-gate
+    needs: [security-gate, quarantine-list]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -225,12 +275,24 @@ jobs:
           if grep -qx tests/test_tls_https.py "$RUNNER_TEMP/files.txt"; then
             echo "tls=true" >> "$GITHUB_OUTPUT"
           fi
+      - &quarantine-download
+        name: Download the quarantine list
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
       - &unit-run
         name: Run this shard
         shell: bash
         # Only this shard's files, so it imports and collects only what it runs.
         run: |
           mapfile -t files < "$RUNNER_TEMP/files.txt"
+          # Skips quarantined tests (tests/quarantine.py); the file is absent when the download
+          # failed and holds an empty list on the hourly schedule, so those runs execute every test.
+          if [ -f "$RUNNER_TEMP/quarantine/quarantine.json" ]; then
+            export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
+          fi
           UG_TEST_SHARD_REPORT="$RUNNER_TEMP/shard-report.json" \
             "$VENV_BIN/python" -m pytest "${files[@]}" --junitxml="$RUNNER_TEMP/junit.xml"
       - &unit-report
@@ -246,7 +308,7 @@ jobs:
 
   unit-windows:
     name: Unit tests · Windows · ${{ matrix.shard }}/64
-    needs: security-gate
+    needs: [security-gate, quarantine-list]
     runs-on: windows-latest
     timeout-minutes: 10
     strategy:
@@ -281,6 +343,7 @@ jobs:
           certutil -addstore -f Root (Join-Path $directory "ca.pem")
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "UG_TEST_OS_TRUSTED_CA_DIR=$directory" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - *quarantine-download
       - *unit-run
       - *unit-report
       - *budget-check
@@ -326,7 +389,7 @@ jobs:
 
   # Checks every shard's slice added up to the whole collected suite and records per-file timings.
   # It runs wherever the shards do, and `test` requires it, so every run proves each unit test
-  # ran exactly once. Commit main's artifact to tests/unit_test_times.json when shards drift.
+  # ran exactly once. Refresh tests/unit_test_times.json from the artifact when case counts drift.
 
   unit-test-times:
     name: Unit test times
@@ -352,6 +415,7 @@ jobs:
           fi
           python3 scripts/unit_test_times.py "$RUNNER_TEMP/shards" "$RUNNER_TEMP/unit_test_times.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: ${{ !cancelled() }}
         with:
           name: unit-test-times
           path: ${{ runner.temp }}/unit_test_times.json
@@ -360,7 +424,7 @@ jobs:
   claude-mod:
     name: Claude mod · ${{ matrix.claude-version }}
     runs-on: ${{ matrix.os }}
-    needs: security-gate
+    needs: [security-gate, quarantine-list]
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -384,10 +448,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: ./.github/actions/setup-test-tools
         with:
+          node: 'true'
           node-version: 22
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+          uv: 'true'
       - name: Install Claude and prepare native tests
         env:
           MANAGED_POLICY: ${{ matrix.managed-policy }}
@@ -405,10 +470,15 @@ jobs:
           wait "$npm_pid"
           wait "$uv_pid"
       - *budget-setup-done
+      - *quarantine-download
       - name: Validate and test the mod entry point
         run: |
           export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
-          uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py -q --junitxml="$RUNNER_TEMP/junit.xml"
+          cowork_tests=()
+          if [ "${{ matrix.managed-policy }}" = true ]; then
+            cowork_tests+=(tests/native_claude/test_cowork_display.py)
+          fi
+          uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py tests/native_claude/test_poll_hold.py "${cowork_tests[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml"
       - *budget-check
 
   vscode-extension:
@@ -428,11 +498,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: ./.github/actions/setup-test-tools
         with:
+          node: 'true'
           node-version: 22
-          cache: npm
-          cache-dependency-path: vscode-extension/package-lock.json
+          node-cache: npm
+          node-cache-dependency-path: vscode-extension/package-lock.json
       - run: npm ci --no-audit --no-fund
       - *budget-setup-done
       - run: |
@@ -471,7 +542,7 @@ jobs:
   e2e-shards:
     name: ${{ matrix.name }} · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
     runs-on: ${{ matrix.os }}
-    needs: security-gate
+    needs: [security-gate, quarantine-list]
     # The merge queue runs only lint and unit tests; e2e already ran on the PR.
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     defaults:
@@ -585,24 +656,36 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-      - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
-      - name: Expose the Databricks CLI on Windows
-        if: ${{ runner.os == 'Windows' }}
-        run: |
-          test -f "$RUNNER_TEMP/.bin/databricks.exe"
-          cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          uv: 'true'
+          databricks-cli-version: 1.17.0
       - name: Install the shard's agent CLI
         id: agent-cli
-        if: ${{ matrix.package != '' }}
+        # The Gemini lane installs its pinned release below, once ucode can resolve it.
+        if: ${{ matrix.package != '' && matrix.group != 'gemini' }}
         run: |
           npm install -g "$AGENT_PACKAGE"
+          if [ "$RUNNER_OS" = Windows ] && [ "$AGENT_BINARY" = codex ]; then
+            # npm can succeed without Codex's optional native binary; require the matching payload.
+            native_package=$(node -e '
+              const path = require("node:path");
+              const metadata = require(path.join(process.argv[1], "@openai/codex/package.json"));
+              const name = "@openai/codex-win32-" + process.arch;
+              const spec = metadata.optionalDependencies[name];
+              if (!spec) throw new Error("Missing Codex native dependency: " + name);
+              console.log(name + "@" + spec);
+            ' "$(npm root -g)")
+            npm install -g "$native_package"
+          fi
           agent_executable="$(command -v "$AGENT_BINARY")"
           version=$("$agent_executable" --version)
           printf '%s\n' "$version"
           if [ "$AGENT_BINARY" = opencode ]; then
             printf 'opencode-version=%s\n' "${version//$'\r'/}" >> "$GITHUB_OUTPUT"
+          elif [ "$AGENT_BINARY" = pi ]; then
+            printf 'pi-version=%s\n' "${version//$'\r'/}" >> "$GITHUB_OUTPUT"
           fi
       - name: Prepare OpenCode plugin dependencies
         if: ${{ matrix.group == 'opencode' }}
@@ -616,15 +699,33 @@ jobs:
           uv lock
           uv tool install .
           uv sync
+      # Gemini CLI >= MAX_GEMINI_VERSION makes every launch skip, so pin below it.
+      - name: Pin the Gemini CLI to the newest supported release
+        if: ${{ matrix.group == 'gemini' }}
+        run: |
+          ceiling="$(uv run --no-sync python -c 'from ucode.agents.gemini import MAX_GEMINI_VERSION_TEXT; print(MAX_GEMINI_VERSION_TEXT)' | tr -d '\r')"
+          target="$(uv run --no-sync python -c 'from ucode.agents.gemini import latest_working_version; print(latest_working_version() or "")' | tr -d '\r')"
+          if [ -z "$target" ]; then
+            echo "::error::Could not resolve a @google/gemini-cli release below the supported ceiling (<$ceiling). Refusing to run a lane that would skip every launch."
+            exit 1
+          fi
+          npm install -g "@google/gemini-cli@$target"
+          installed="$(gemini --version | tr -d '\r')"
+          if [ "$installed" != "$target" ]; then
+            echo "::error::Installed Gemini CLI '$installed' does not match pinned $target (<$ceiling); refusing to run a lane that would skip every launch."
+            exit 1
+          fi
+          echo "Gemini CLI $target is below the supported ceiling (<$ceiling); per-model launch tests will run."
       - *budget-setup-done
+      - *quarantine-download
       # Redirect stdin so any interactive `databricks auth login --no-browser`
       # fallback EOFs instead of hanging the runner. With DATABRICKS_BEARER
       # set, the auth code path doesn't shell out at all — this is a safety
       # net for any code path we may have missed.
-      # Rerun a case once only for live-service timeouts and transient upstream errors;
-      # every other failure fails on the first attempt. `-rfER` lists reruns in the summary.
+      # Show redacted first-attempt diagnostics when pytest retries a failed case.
       - env:
           UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
+          UG_CI_PI_VERSION: ${{ steps.agent-cli.outputs.pi-version }}
         run: |
           if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
             export NPM_CONFIG_CACHE="$UG_INTEGRATION_NPM_CACHE"
@@ -632,14 +733,9 @@ jobs:
           selection=(tests/test_e2e.py)
           if [ -n "$TEST_TARGET" ]; then selection=($TEST_TARGET); elif [ -n "$TEST_KEYWORD" ]; then selection+=(-k "$TEST_KEYWORD"); fi
           UG_E2E_SHARD_REPORT="$RUNNER_TEMP/e2e-shard-report.json" \
-          uv run --no-sync pytest "${selection[@]}" -v -rfER \
-            --junitxml="$RUNNER_TEMP/junit.xml" \
-            --reruns 1 --reruns-delay 5 \
-            --only-rerun TimeoutExpired \
-            --only-rerun 'timed out after [0-9]+s' \
-            --only-rerun 'TIMEOUT after' \
-            --only-rerun TEMPORARILY_UNAVAILABLE \
-            --only-rerun REQUEST_LIMIT_EXCEEDED \
+          uv run --no-sync python -m pytest "${selection[@]}" -v -rfER \
+            --rerun-show-tracebacks --junitxml="$RUNNER_TEMP/junit.xml" \
+            --reruns-delay 5 \
             < /dev/null
       - name: Check this shard ran exactly its cases
         # The report exists only when the collection hook planned this shard, and its
@@ -659,8 +755,17 @@ jobs:
           path: |
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/e2e-shard-report.json
+      - name: Upload Pi launch diagnostics
+        if: ${{ always() && matrix.group == 'pi' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: pi-launch-diagnostics-${{ matrix.os }}
+          path: ${{ runner.temp }}/pi-launch-diagnostics.jsonl
+          if-no-files-found: warn
+          retention-days: 3
       - name: Save public OpenCode npm downloads
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !cancelled() && matrix.group == 'opencode' && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
+        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && !cancelled() && matrix.group == 'opencode' && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/opencode-npm-cache/_cacache
@@ -716,21 +821,10 @@ jobs:
 
   integration:
     name: Integration
-    needs: security-gate
+    needs: [security-gate, quarantine-list]
     # Integration needs CI secrets, so it runs only after the security gate passes.
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.security-gate.result == 'success' && !cancelled() }}
     uses: ./.github/workflows/integration.yml
-    secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
-
-  # The advisory (non-blocking) integration lanes run in their own reusable
-  # workflow, so each caller instantiates only the jobs that actually run and no
-  # mode-skipped twin rows appear on PRs. Like before (#1829), they start only
-  # after the blocking suite finishes and never gate `e2e`.
-  integration-advisory:
-    name: Integration advisory
-    needs: [security-gate, integration]
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.security-gate.result == 'success' }}
-    uses: ./.github/workflows/integration-advisory.yml
     secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
 
   # Preserve the exact contexts required by the repository's branch rules.

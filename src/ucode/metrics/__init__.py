@@ -27,6 +27,7 @@ SKILLS_REFRESH_OPERATION = "skills_refresh"
 SKILLS_REFRESH_DURATION_MS = f"{SKILLS_REFRESH_OPERATION}_duration_ms"
 COMMAND_OPERATION = "command"
 UG_CLI_ERROR = "ug_cli_error"
+CLAUDE_ANSWER_DELIVERY_OPERATION = "claude_answer_delivery"
 DATABRICKS_TOKEN_FETCH_OPERATION = "databricks_token_fetch"
 DATABRICKS_TOKEN_FETCH_DURATION_MS = f"{DATABRICKS_TOKEN_FETCH_OPERATION}_duration_ms"
 # Scope slot, not a label: `record_awaited_duration` stashes it on the measure scope and
@@ -40,13 +41,18 @@ DATABRICKS_LOGIN_OPERATION = "databricks_login"
 MODELS_LIST_OPERATION = "models_list"
 DATABRICKS_LOGIN_DURATION_MS = f"{DATABRICKS_LOGIN_OPERATION}_duration_ms"
 CODING_AGENT_CONFIG_FETCH_DURATION_MS = "coding_agent_config_fetch_duration_ms"
+MANAGED_MCP_RECONCILE_OPERATION = "managed_mcp_reconcile"
+MANAGED_MCP_RECONCILE_DURATION_MS = f"{MANAGED_MCP_RECONCILE_OPERATION}_duration_ms"
 MODEL_SERVICE_ACCESS_CHECK_DURATION_MS = "model_service_access_check_duration_ms"
-MODEL_SERVICE_DISCOVERY_DURATION_MS = "model_service_discovery_duration_ms"
+MODEL_SERVICE_DISCOVERY_OPERATION = "model_service_discovery"
+MODEL_SERVICE_DISCOVERY_DURATION_MS = f"{MODEL_SERVICE_DISCOVERY_OPERATION}_duration_ms"
+CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS = "claude_gateway_catalog_refresh_duration_ms"
 HTTP_REQUEST_DURATION_MS = "http_request_duration_ms"
 HTTP_RETRY_COUNT = "http_retry_count"
 UG_USAGE_DURATION_MS = "ug_usage_duration_ms"
 ROUTING_DECISION_DURATION_MS = "routing_decision_duration_ms"
 SAVINGS_PRICE_REFRESH_OPERATION = "savings_price_refresh"
+SAVINGS_SETUP_OPERATION = "savings_setup"
 ROUTE_VALIDATION_DURATION_MS = "route_validation_duration_ms"
 PROXY_REQUEST_OPERATION = "proxy_request"
 PROXY_REQUEST_DURATION_MS = f"{PROXY_REQUEST_OPERATION}_duration_ms"
@@ -67,8 +73,10 @@ DURATION_METRICS = frozenset(
         DATABRICKS_TOKEN_FETCH_DURATION_MS,
         DATABRICKS_LOGIN_DURATION_MS,
         CODING_AGENT_CONFIG_FETCH_DURATION_MS,
+        MANAGED_MCP_RECONCILE_DURATION_MS,
         MODEL_SERVICE_ACCESS_CHECK_DURATION_MS,
         MODEL_SERVICE_DISCOVERY_DURATION_MS,
+        CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS,
         AGENT_CONFIGURATION_DURATION_MS,
         SKILLS_REFRESH_DURATION_MS,
         ROUTING_DECISION_DURATION_MS,
@@ -167,6 +175,7 @@ class Recorder:
         self.agent_handed_off = False
         self.startup_labels: dict[str, Any] = {
             "interactive_login": False,
+            "interactive_wait": False,
             "first_time_setup": False,
             "preflight_skipped": False,
         }
@@ -621,9 +630,11 @@ def mark_login() -> None:
 
 @_best_effort
 def mark_interactive_wait() -> None:
+    if _runtime is not None and _runtime.startup:
+        _runtime.startup_labels["interactive_wait"] = True
     current = _scope.get()
     while current is not None:
-        if current["name"] == DEPENDENCY_SETUP_DURATION_MS:
+        if current["name"] in {DEPENDENCY_SETUP_DURATION_MS, AGENT_CONFIGURATION_DURATION_MS}:
             current["labels"]["interactive_wait"] = True
         current = current["parent"]
 
