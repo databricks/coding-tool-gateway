@@ -39,6 +39,8 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $records = @(Get-Content -LiteralPath $activationPath | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
         if ($records.Count -ne 1 -or $records[0].phase -ne 'button-before' -or
             $records[0].controlProcess -ne $PID -or $records[0].controlType -ne 'ControlType.Button' -or
+            $records[0].foregroundHandle -isnot [long] -or $records[0].foregroundProcess -isnot [long] -or
+            $records[0].enabled -ne $true -or $records[0].offscreen -ne $false -or $records[0].focused -isnot [bool] -or
             $records[0].patterns -notcontains 'InvokePatternIdentifiers.Pattern' -or -not $records[0].at) {
             throw 'Native folder activation metadata must serialize the observed control'
         }
