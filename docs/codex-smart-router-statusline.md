@@ -32,7 +32,7 @@ plain footer.
 
 ## Savings estimate
 
-`--enable-smart-routing` and managed routing default to
+Managed routing defaults to
 `subagent_orch_v0_blind_subagent_model`, with Auto and savings off.
 Select `subagent_auto_savings_v0` explicitly to enable Auto and add `est. saved $… (…% vs main model)` to the footer in green, or
 `est. extra cost $… (…% vs main model)` in yellow.
@@ -113,10 +113,7 @@ For a configured test workspace and an explicitly selected profile:
    Codex may add its own trust and onboarding records, such as
    `tui.screen_reader_detection_done`; compare `tui.status_line` and
    `tui.status_line_provider` independently of that bookkeeping.
-9. With an older client and explicit routing selected, verify the upgrade gate blocks
-   routed launch until the upgrade succeeds. With managed routing and no explicit
-   selection, decline the upgrade and require a warning, a completed task, and no footer.
-   `--disable-smart-routing` retains ordinary launch behavior.
+9. With an older client, verify the upgrade gate blocks launch until the upgrade succeeds.
 
 Existing native routing journeys can be run with pinned stable Codex through
 `scripts/run_integration.py --ug-version checkout --codex-version 0.171.0

@@ -61,7 +61,7 @@ def inline_feedback(tmp_path, monkeypatch):
 
 
 def off(reason=None, *, agent="codex", feedback_collected=False):
-    args = [agent, "--disable-smart-routing"]
+    args = ["smart-router-session", agent, "off"]
     if reason is not None:
         args.extend(["--smart-router-feedback", reason])
     if feedback_collected:
@@ -148,7 +148,7 @@ def test_codex_cli_on_and_repeated_off_need_no_marker(inline_feedback, monkeypat
     assert repeated.exit_code == 0, repeated.output
     assert "already off" in repeated.output
 
-    result = runner.invoke(cli.app, ["codex", "--enable-smart-routing"])
+    result = runner.invoke(cli.app, ["smart-router-session", "codex", "on"])
     assert result.exit_code == 0, result.output
     assert "Smart Router is on for this session" in " ".join(result.output.split())
     assert session_env.session_routing_enabled(controls)
@@ -198,7 +198,7 @@ def test_native_off_after_reenable_identifies_current_task(
     if reenable == "native":
         assert "is on" in native_call(native_router, "on")["message"]
     else:
-        assert runner.invoke(cli.app, [reenable, "--enable-smart-routing"]).exit_code == 0
+        assert runner.invoke(cli.app, ["smart-router-session", reenable, "on"]).exit_code == 0
     assert session_env.session_routing_enabled(controls)
     assert not native_router.pending_feedback
     next_task = str(uuid4())
@@ -231,7 +231,7 @@ def test_turning_on_needs_no_feedback(inline_feedback):
     controls, run, popen, _ = inline_feedback
     controls.write_text(json.dumps(dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")))
 
-    result = runner.invoke(cli.app, ["codex", "--enable-smart-routing"])
+    result = runner.invoke(cli.app, ["smart-router-session", "codex", "on"])
 
     assert result.exit_code == 0
     assert json.loads(controls.read_text()) == {}

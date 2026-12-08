@@ -165,7 +165,7 @@ def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp
         ("replace", errno.ENOSPC),
     ],
 )
-def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, error_number):
+def test_session_controls_control_routing_hook(tmp_path, monkeypatch, write_step, error_number):
     session_file = tmp_path / "env.json"
     session_file.write_text("{}")
     env = {
@@ -190,8 +190,8 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
     with monkeypatch.context() as denied:
         # Model a sandbox-denied read while leaving the actual controls available for comparison.
         denied.setattr(session_env, "_read", Mock(side_effect=PermissionError("sandbox denied")))
-        for flag in ("--disable-smart-routing", "--enable-smart-routing"):
-            result = runner.invoke(cli.app, ["codex", flag], env=env)
+        for flag in ("off", "on"):
+            result = runner.invoke(cli.app, ["smart-router-session", "codex", flag], env=env)
             assert result.exit_code == 1
             assert "Request native command approval" in " ".join(result.output.split())
             assert "Smart Router is" not in result.output
@@ -216,15 +216,11 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
             return original(*args, **kwargs)
 
         denied.setattr(target, attribute, fail_session_write)
-        for flag in ("--disable-smart-routing", "--enable-smart-routing"):
-            current = (
-                {}
-                if flag == "--disable-smart-routing"
-                else dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")
-            )
+        for flag in ("off", "on"):
+            current = {} if flag == "off" else dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")
             session_file.write_text(json.dumps(current))
             before = session_file.read_bytes()
-            result = runner.invoke(cli.app, ["codex", flag], env=env)
+            result = runner.invoke(cli.app, ["smart-router-session", "codex", flag], env=env)
             assert result.exit_code == 1
             output = " ".join(result.output.split())
             assert "writing Smart Router session controls" in output
@@ -237,11 +233,11 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
             assert not list(session_file.parent.glob(".env.json.*.tmp"))
 
     session_file.write_text("{}")
-    assert runner.invoke(cli.app, ["codex", "--disable-smart-routing"], env=env).exit_code == 0
+    assert runner.invoke(cli.app, ["smart-router-session", "codex", "off"], env=env).exit_code == 0
     assert runner.invoke(cli.app, hook_args, input=payload, env=env).exit_code == 0
     route.assert_not_called()
 
-    assert runner.invoke(cli.app, ["codex", "--enable-smart-routing"], env=env).exit_code == 0
+    assert runner.invoke(cli.app, ["smart-router-session", "codex", "on"], env=env).exit_code == 0
     assert runner.invoke(cli.app, hook_args, input=payload, env=env).exit_code == 0
     route.assert_called_once()
 
@@ -263,7 +259,7 @@ def test_omni_launches_turn_routing_off_without_a_reason(tmp_path, launch_mode, 
         "ISAAC_SMART_ROUTER_FEEDBACK": "1",
         "ISAAC_LAUNCH_MODE": launch_mode,
     }
-    args = ["claude", "--disable-smart-routing"]
+    args = ["smart-router-session", "claude", "off"]
     if reason is not None:
         args += ["--smart-router-feedback", reason]
 
@@ -282,12 +278,12 @@ def test_session_controls_reply_with_the_session_state(tmp_path, agent):
     replies = []
 
     for flag in (
-        "--disable-smart-routing",
-        "--disable-smart-routing",
-        "--enable-smart-routing",
-        "--enable-smart-routing",
+        "off",
+        "off",
+        "on",
+        "on",
     ):
-        result = runner.invoke(cli.app, [agent, flag], env=env)
+        result = runner.invoke(cli.app, ["smart-router-session", agent, flag], env=env)
         assert result.exit_code == 0, result.output
         replies.append(" ".join(result.output.split()))
 
