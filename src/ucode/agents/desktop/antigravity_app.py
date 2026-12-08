@@ -216,8 +216,9 @@ def relay_headers(config: dict) -> dict[str, str]:
     return headers
 
 
-def run_relay(state: dict, host: str, port: int) -> None:
-    """Serve the relay until the service is stopped."""
+def start_relay(state: dict, host: str, port: int):
+    """Bind the relay on ``port`` and return ``(server, token_cache, http_client)``; the caller
+    serves it."""
     from ucode import gateway_proxy
     from ucode.custom_oauth import launch_token
 
@@ -230,7 +231,7 @@ def run_relay(state: dict, host: str, port: int) -> None:
         current = read_relay_config().get("catalog")
         return current if isinstance(current, dict) else {}
 
-    server, _cache, _client = gateway_proxy.start_gateway_auth_proxy(
+    return gateway_proxy.start_gateway_auth_proxy(
         host,
         lambda force_refresh: launch_token(state, host, force_refresh=force_refresh),
         session_secret=secret,
@@ -244,6 +245,11 @@ def run_relay(state: dict, host: str, port: int) -> None:
         early_keepalive_s=antigravity.EARLY_KEEPALIVE_S,
         port=port,
     )
+
+
+def run_relay(state: dict, host: str, port: int) -> None:
+    """Serve the relay until the service is stopped."""
+    server, _cache, _client = start_relay(state, host, port)
     server.serve_forever()
 
 
