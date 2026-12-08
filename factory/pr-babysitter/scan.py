@@ -59,7 +59,7 @@ class Caps:
     label_lag: timedelta = timedelta(minutes=10)  # bot review -> label
     settle: timedelta = timedelta(minutes=5)  # head must be quiet before /integration-test
     missing_checks: timedelta = timedelta(minutes=30)  # required checks never appeared
-    lock_ttl: timedelta = timedelta(minutes=30)
+    lock_ttl: timedelta = timedelta(minutes=60)
 
 
 DEFAULT_CAPS = Caps()
@@ -235,12 +235,9 @@ def decide(
     def escalate(reason: str) -> dict:
         return out("escalate", reason)
 
-    fixable = not pr["cross_repo"] or pr["maintainer_can_modify"]
     approved_frozen = LABEL_FACTORY_APPROVAL in labels and pr["approved"]
 
     def fix(task: str, cap: int, reason: str, **extra: object) -> dict:
-        if not fixable:
-            return escalate(f"{reason}; fork PR without maintainer edits enabled")
         if len(_matching(events, "dispatch", task=task)) >= cap:
             return escalate(f"{reason}; {task} attempt cap ({cap}) reached")
         return out("fix", reason, task=task, **extra)
@@ -284,6 +281,9 @@ def decide(
             return out("wait", "first sighting of this head; recording it", record_seen=True)
         if age > caps.missing_checks:
             return escalate(f"required check(s) {missing} never started on the head")
+        # Hold /ug-review and /integration-test until CI has started so the request caps are
+        # not spent before the head is actually being tested.
+        return out("wait", f"required check(s) {missing} have not started yet")
     failed = [n for n in REQUIRED_CHECKS if pr["checks"].get(n) == "failure"]
     if failed:
         preexisting = [n for n in failed if n in main_failing]
@@ -482,7 +482,6 @@ def normalize_pr(node: dict) -> dict:
         ),
         "author_association": node["authorAssociation"],
         "cross_repo": node["isCrossRepository"],
-        "maintainer_can_modify": node["maintainerCanModify"],
         "mergeable": node["mergeable"],
         "labels": {label["name"] for label in node["labels"]["nodes"]},
         "approved": "APPROVED" in latest_review.values(),
@@ -527,7 +526,7 @@ def normalize_pr(node: dict) -> dict:
 
 PR_FIELDS = """
         number url title state isDraft baseRefName headRefOid mergeable authorAssociation
-        isCrossRepository maintainerCanModify
+        isCrossRepository
         author { login }
         labels(first: 50) { nodes { name } }
         files(first: 100) { nodes { path } }
@@ -769,7 +768,7 @@ def apply_entry(repo: str, entry: dict, now: datetime, trusted: set[str]) -> lis
         append_event(
             repo, number, make_event("requested", now, cmd="integration-test", sha=sha), trusted
         )
-        comment(repo, number, "/integration-test")
+        comment(repo, number, f"/integration-test {sha}")
     elif action == "rerun-failed":
         append_event(repo, number, make_event("rerun", now, sha=sha), trusted)
         for run_id in entry["run_ids"]:
@@ -839,29 +838,46 @@ def _lock_comment(repo: str, number: int, trusted: set[str]) -> dict | None:
     return next((c for c in mine if c["author"] in trusted and LOCK_RE.search(c["body"])), None)
 
 
-def set_lock(repo: str, acquire: bool, now: datetime, trusted: set[str]) -> bool:
-    """Acquire or release the cycle lock; returns False if another cycle holds it.
+def lock_token(body: str | None) -> str | None:
+    match = LOCK_RE.search(body or "")
+    return match.group(3) if match else None
+
+
+def lock_owned(repo: str, token: str, trusted: set[str]) -> bool:
+    existing = _lock_comment(repo, summary_issue_number(repo), trusted)
+    return bool(existing and token and lock_token(existing["body"]) == token)
+
+
+def acquire_lock(repo: str, now: datetime, trusted: set[str]) -> str | None:
+    """Take the cycle lock and return this cycle's token, or None if another cycle holds it.
 
     Best effort, not atomic: after writing, it re-reads the comment and gives up if another
     cycle's token won the race. Schedule overlap `skip` is the primary guard.
     """
     number = summary_issue_number(repo)
     existing = _lock_comment(repo, number, trusted)
-    if acquire and existing and lock_is_held(existing["body"], now, DEFAULT_CAPS.lock_ttl):
-        return False
-    token = uuid.uuid4().hex[:12] if acquire else ""
-    body = render_lock("held" if acquire else "free", now, token)
+    if existing and lock_is_held(existing["body"], now, DEFAULT_CAPS.lock_ttl):
+        return None
+    token = uuid.uuid4().hex[:12]
+    body = render_lock("held", now, token)
     if existing:
         path = f"repos/{repo}/issues/comments/{existing['id']}"
         gh("api", "-X", "PATCH", path, "-F", "body=@-", input_text=body)
     else:
         gh("issue", "comment", str(number), "--repo", repo, "--body-file", "-", input_text=body)
-    if not acquire:
-        return True
     time.sleep(3)
-    check = _lock_comment(repo, number, trusted)
-    match = LOCK_RE.search(check["body"]) if check else None
-    return bool(match and match.group(3) == token)
+    return token if lock_owned(repo, token, trusted) else None
+
+
+def release_lock(repo: str, token: str, now: datetime, trusted: set[str]) -> bool:
+    """Free the lock only if it still carries this cycle's token (a later cycle may own it)."""
+    number = summary_issue_number(repo)
+    existing = _lock_comment(repo, number, trusted)
+    if not existing or not token or lock_token(existing["body"]) != token:
+        return False
+    path = f"repos/{repo}/issues/comments/{existing['id']}"
+    gh("api", "-X", "PATCH", path, "-F", "body=@-", input_text=render_lock("free", now))
+    return True
 
 
 def pr_head(repo: str, number: int) -> str:
@@ -881,6 +897,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument(
         "--label", default=LABEL_OPT_IN, help="dry-run only: scan PRs with this label instead"
     )
+    scan_p.add_argument("--lock-token", default="", help="with --apply: abort if the lock is lost")
     scan_p.add_argument("--only", type=int, action="append", help="restrict to these PR numbers")
 
     mark_p = sub.add_parser("mark", help="record a fix attempt, completion, or posted command")
@@ -900,7 +917,8 @@ def build_parser() -> argparse.ArgumentParser:
     guard_p.add_argument("--start-sha", required=True)
 
     lock_p = sub.add_parser("lock", help="cycle lock held on the summary issue")
-    lock_p.add_argument("action", choices=["acquire", "release"])
+    lock_p.add_argument("action", choices=["acquire", "verify", "release"])
+    lock_p.add_argument("--token", default="", help="this cycle's token (verify, release)")
     return parser
 
 
@@ -941,9 +959,17 @@ def main(argv: list[str] | None = None) -> int:
         print("ok" if ok else f"abort: head moved {args.start_sha[:8]} -> {remote[:8]}")
         return 0 if ok else 1
     if args.command == "lock":
-        acquired = set_lock(repo, args.action == "acquire", now, trusted)
-        print("ok" if acquired else "locked: another cycle started less than 30 minutes ago")
-        return 0 if acquired else 1
+        if args.action == "acquire":
+            token = acquire_lock(repo, now, trusted)
+            print(f"ok token={token}" if token else "locked: another cycle holds the lock")
+            return 0 if token else 1
+        if args.action == "verify":
+            owned = lock_owned(repo, args.token, trusted)
+            print("ok" if owned else "lost: another cycle owns the lock; abort this cycle")
+            return 0 if owned else 1
+        released = release_lock(repo, args.token, now, trusted)
+        print("released" if released else "not released: the lock is not ours any more")
+        return 0 if released else 1
 
     if args.apply and args.label != LABEL_OPT_IN:
         parser.error("--label is dry-run only")
@@ -967,6 +993,9 @@ def main(argv: list[str] | None = None) -> int:
             if entry["action"] == "skip":
                 applied[entry["number"]] = []
                 continue
+            if args.lock_token and not lock_owned(repo, args.lock_token, trusted):
+                applied[entry["number"]] = {"error": "cycle lock lost; not acting"}
+                break
             try:
                 applied[entry["number"]] = apply_entry(repo, entry, now, trusted)
             except RuntimeError as error:  # one failing gh call must not abort the other PRs

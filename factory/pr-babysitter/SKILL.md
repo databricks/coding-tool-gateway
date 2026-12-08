@@ -33,17 +33,23 @@ command in this skill (`scan`, `lock`, `mark`, `guard`, `escalate`) from `/tmp/u
 from a PR checkout, so PR code can never change the automation.
 
 Take the cycle lock when applying (skip this in a dry run). If it prints `locked`, another cycle
-started less than 30 minutes ago: end this cycle.
+holds it (the lock expires after 60 minutes): end this cycle. Otherwise note the printed token.
 
 ```bash
-python3 factory/pr-babysitter/scan.py lock acquire   # release it at the very end, even on failure
+python3 factory/pr-babysitter/scan.py lock acquire   # prints "ok token=<TOKEN>"
 ```
+
+A cycle that outlives the TTL may lose the lock to a later cycle. Before every write-side action
+(each fix, and each `mark` or `escalate` run on your own), run
+`python3 factory/pr-babysitter/scan.py lock verify --token <TOKEN>`; if it prints `lost`, abort
+the cycle immediately and do not release. Pass the token to the scan so it checks before each PR:
+`scan --apply --lock-token <TOKEN>`.
 
 ## 2. Scan and cheap actions
 
 ```bash
 python3 factory/pr-babysitter/scan.py scan                              # dry-run: JSON plan only
-python3 factory/pr-babysitter/scan.py scan --apply --daily-summary      # execute cheap actions
+python3 factory/pr-babysitter/scan.py scan --apply --daily-summary --lock-token <TOKEN>
 ```
 
 During the dry-run rollout phase never pass `--apply`; report the plan. `--apply` executes only
@@ -63,8 +69,10 @@ unresolved bot review threads, required checks (never started for 30 minutes: es
 pre-existing on main: escalate; infra: rerun up to 2 per head; anything else: one rerun, then a
 fix), no `/ug-review` on the head, review finished without `ready-to-approve`, no
 `Fork integration` status on the head, all green. A requested `/ug-review` or
-`/integration-test` counts as pending for 45 minutes. A PR with pending checks still gets its
-`/ug-review` and `/integration-test`; only the final "ready" verdict waits for the checks. A PR
+`/integration-test` counts as pending for 45 minutes. `/ug-review` and `/integration-test` wait until `test` and `e2e` have started on the head (so
+request caps are not spent before CI runs); they are posted while those checks are still
+running, and only the final "ready" verdict waits for them to finish. `/integration-test` is
+posted pinned to the head: `/integration-test <head sha>`. A PR
 you fix this cycle gets its commands from the fixer procedure after the push, not from the plan.
 
 ## 3. Fixes
@@ -108,6 +116,7 @@ The daily summary is a comment on the single open issue titled `PR babysitter da
 
 ## 6. Finish
 
-Release the lock: `python3 factory/pr-babysitter/scan.py lock release`. Report counts per
+Release the lock with your token: `python3 factory/pr-babysitter/scan.py lock release --token <TOKEN>`.
+It refuses (prints `not released`) if another cycle owns the lock now. Report counts per
 action, what `--apply` did (including any per-PR `error` under `applied`), which fixes you made (PR, task, outcome), which PRs are merge-ready,
 and anything escalated.

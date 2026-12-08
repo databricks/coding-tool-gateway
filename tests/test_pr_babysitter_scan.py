@@ -47,7 +47,6 @@ def make_pr(**overrides) -> dict:
         "author_association": "MEMBER",
         "state_error": None,
         "cross_repo": False,
-        "maintainer_can_modify": False,
         "mergeable": "MERGEABLE",
         "labels": {"babysit", "ready-to-approve"},
         "approved": False,
@@ -141,8 +140,8 @@ class TestConflict:
         )
         assert run(pr)["action"] == "fix"
 
-    def test_fork_pr_is_never_touched_even_with_maintainer_edits(self):
-        pr = make_pr(mergeable="CONFLICTING", cross_repo=True, maintainer_can_modify=True)
+    def test_fork_pr_is_never_touched(self):
+        pr = make_pr(mergeable="CONFLICTING", cross_repo=True)
         assert run(pr)["action"] == "skip"
 
 
@@ -585,7 +584,6 @@ class TestNormalize:
             "mergeable": "MERGEABLE",
             "authorAssociation": "MEMBER",
             "isCrossRepository": False,
-            "maintainerCanModify": False,
             "author": {"login": "alice"},
             "labels": {"nodes": [{"name": "babysit"}]},
             "files": {"nodes": [{"path": "src/ucode/cli.py"}]},
@@ -690,3 +688,75 @@ class TestContextPagination:
 
     def test_no_rollup_means_no_contexts(self):
         assert scan.complete_contexts("o/r", "abc", None) == []
+
+
+class TestRequiredChecksNotStarted:
+    def test_no_review_or_integration_request_until_checks_started(self):
+        pr = make_pr(checks={}, bot_reviews=[], fork_integration=None, head_started_at=ago(10))
+        entry = run(pr)
+        assert entry["action"] == "wait"
+        assert "have not started" in entry["reason"]
+
+    def test_partially_started_checks_still_wait(self):
+        pr = make_pr(checks={"test": "pending"}, bot_reviews=[], head_started_at=ago(10))
+        assert run(pr)["action"] == "wait"
+
+    def test_review_is_requested_once_checks_have_started(self):
+        pr = make_pr(
+            checks={"test": "pending", "e2e": "pending"}, bot_reviews=[], labels={"babysit"}
+        )
+        assert run(pr)["action"] == "comment-ug-review"
+
+
+class TestPinnedIntegrationRequest:
+    def test_integration_test_is_posted_with_the_head_sha_and_recorded(self, monkeypatch):
+        posted, events = [], []
+        monkeypatch.setattr(scan, "comment", lambda repo, number, body: posted.append(body))
+        monkeypatch.setattr(
+            scan, "append_event", lambda repo, number, event, trusted: events.append(event)
+        )
+        entry = {
+            "number": 7,
+            "author": "alice",
+            "head_sha": HEAD,
+            "action": "comment-integration-test",
+            "reason": "x",
+        }
+        scan.apply_entry("o/r", entry, NOW, {ME})
+        assert posted == [f"/integration-test {HEAD}"]
+        assert (events[0]["cmd"], events[0]["sha"]) == ("integration-test", HEAD)
+
+
+class TestLockOwnership:
+    def _setup(self, monkeypatch, body):
+        writes = []
+        monkeypatch.setattr(scan, "summary_issue_number", lambda repo: 1)
+        monkeypatch.setattr(
+            scan, "_lock_comment", lambda repo, number, trusted: {"id": 9, "body": body}
+        )
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: writes.append(args) or "")
+        return writes
+
+    def test_release_frees_the_lock_when_the_token_matches(self, monkeypatch):
+        writes = self._setup(monkeypatch, scan.render_lock("held", NOW, "mine"))
+        assert scan.release_lock("o/r", "mine", NOW, {ME}) is True
+        assert len(writes) == 1
+
+    def test_release_never_frees_another_cycles_lock(self, monkeypatch):
+        writes = self._setup(monkeypatch, scan.render_lock("held", NOW, "theirs"))
+        assert scan.release_lock("o/r", "mine", NOW, {ME}) is False
+        assert writes == []
+
+    def test_release_without_a_token_does_nothing(self, monkeypatch):
+        writes = self._setup(monkeypatch, scan.render_lock("held", NOW, "theirs"))
+        assert scan.release_lock("o/r", "", NOW, {ME}) is False
+        assert writes == []
+
+    def test_lock_owned_checks_the_current_token(self, monkeypatch):
+        self._setup(monkeypatch, scan.render_lock("held", NOW, "theirs"))
+        assert scan.lock_owned("o/r", "theirs", {ME})
+        assert not scan.lock_owned("o/r", "mine", {ME})
+        assert not scan.lock_owned("o/r", "", {ME})
+
+    def test_ttl_is_an_hour(self):
+        assert scan.DEFAULT_CAPS.lock_ttl == timedelta(minutes=60)

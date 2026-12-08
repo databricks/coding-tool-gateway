@@ -22,6 +22,10 @@ All `scan.py` commands below run from the main clone `/tmp/ug-main`, never from 
 
 ## Steps
 
+0. Verify you still own the cycle lock before starting and again right before the push:
+   `cd /tmp/ug-main && python3 factory/pr-babysitter/scan.py lock verify --token <TOKEN>`. If it
+   prints `lost`, abort the whole cycle without pushing or releasing.
+
 1. Record the attempt first, so it counts even if you fail midway:
    `cd /tmp/ug-main && python3 factory/pr-babysitter/scan.py mark --pr PR --kind dispatch --task TASK --sha START_SHA`
 2. Make a separate clone for this PR: `gh repo clone databricks/unity-gateway /tmp/ug-pr-PR`,

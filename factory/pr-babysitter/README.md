@@ -33,7 +33,7 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
   removal count (the one-time `ack` is kept).
 - Gate: only PRs with the `babysit` label are read at all. There is no repo-level kill switch;
   to stop everything, pause or delete the Omnigent scheduled task. A cycle lock (a comment on
-  the daily summary issue, 30 minute TTL) additionally guards against overlapping cycles;
+  the daily summary issue, 60 minute TTL) additionally guards against overlapping cycles;
   the schedule uses overlap `skip` too.
 - Caps: 3 review-fix rounds per PR, 2 ci-fix attempts per PR, 2 conflict fixes per PR, 3 fixes
   per cycle, 3 `/ug-review` and 2 `/integration-test` requests per head.
@@ -58,13 +58,18 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
   makes that one PR skip (with the reason in the plan) instead of failing the scan.
 - Push time: a head's age is the earliest check start on it; if there are no checks yet, the
   first cycle to see the head records a `seen` event and waits. Commit dates are not used.
-- The cycle lock is best effort (re-read after write, 30 minute TTL); overlap `skip` on the
+- `/integration-test` is posted as `/integration-test <head sha>`, so a later push cannot get
+  a secret-bearing run on a commit the babysitter did not plan; the SHA is recorded in the
+  state event.
+- The cycle lock is best effort (re-read after write, 60 minute TTL, unique token per cycle).
+  Release and each write-side step verify the token, so a cycle that outlives the TTL can
+  neither free nor act under another cycle's lock; overlap `skip` on the
   schedule is the primary guard. A failing `gh` call during `--apply` is recorded under
   `applied` for that PR and does not abort the others.
 - Only a MEMBER or OWNER may trigger `/integration-test` (and `/ug-review` on PRs they do not
   own); `rohita5l` qualifies.
-- Pending required checks do not delay `/ug-review` or `/integration-test`; only the final
-  "ready" verdict waits for them.
+- `/ug-review` and `/integration-test` wait until `test` and `e2e` have started on the head
+  (escalating if they never start within 30 minutes); they do not wait for them to finish.
 
 ## Omnigent schedule (create it by hand after this merges; this PR does not)
 
