@@ -191,19 +191,33 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
 _PLATFORM = "(linux ubuntu-24.04; x86_64)"
 
 
-def _bwrap_or_skip() -> str:
-    """Absolute bubblewrap path, or skip where it or unprivileged user namespaces are missing."""
+def _bwrap_with_policy_or_skip(policy: Path) -> list[str]:
+    """A bubblewrap prefix that shows only its command ``policy`` as ``/etc/claude-code``.
+
+    ``/etc`` is rebuilt on a tmpfs from the host's entries, minus any ``claude-code``, since an
+    unprivileged sandbox can't create that mount point in the host's ``/etc``. Skips where
+    bubblewrap or unprivileged user namespaces are missing.
+    """
     bwrap = shutil.which("bwrap") if sys.platform == "linux" else None
     if bwrap is None:
         pytest.skip("Needs Linux bubblewrap to give only Claude a managed policy")
-    probe = subprocess.run(
-        [bwrap, "--unshare-user", "--bind", "/", "/", "--", "/bin/true"],
-        capture_output=True,
-        timeout=30,
-    )
+    etc = []
+    for entry in sorted(os.scandir("/etc"), key=lambda entry: entry.name):
+        if entry.name == "claude-code":
+            continue
+        if entry.is_symlink():
+            etc += ["--symlink", os.readlink(entry.path), entry.path]
+        else:
+            etc += ["--ro-bind-try", entry.path, entry.path]
+    prefix = [
+        *(bwrap, "--die-with-parent", "--unshare-user", "--unshare-pid"),
+        *("--bind", "/", "/", "--dev", "/dev", "--tmpfs", "/etc", *etc),
+        *("--ro-bind", str(policy), "/etc/claude-code"),
+    ]
+    probe = subprocess.run([*prefix, "--", "/bin/true"], capture_output=True, timeout=30)
     if probe.returncode != 0:
-        pytest.skip(f"bubblewrap can't create a user namespace: {probe.stderr.decode().strip()}")
-    return bwrap
+        pytest.skip(f"bubblewrap can't build the sandbox: {probe.stderr.decode().strip()}")
+    return prefix
 
 
 @pytest.mark.parametrize(
@@ -245,7 +259,6 @@ def _bwrap_or_skip() -> str:
 def test_user_agent_carries_the_settled_entrypoint(
     native_binary, tmp_path, mods, user_agent, environ, expected
 ):
-    bwrap = _bwrap_or_skip()
     from ucode.agents.claude import (
         CLAUDE_HEADER_MOD_ID,
         CLAUDE_ROUTER_MOD_ID,
@@ -261,6 +274,8 @@ def test_user_agent_carries_the_settled_entrypoint(
     policy = tmp_path / "managed-settings"
     policy.mkdir()
     (policy / "managed-settings.json").write_text(json.dumps(managed))
+    # Give only this process a managed policy; never write the host's /etc settings.
+    sandbox = _bwrap_with_policy_or_skip(policy)
     agents = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -282,18 +297,7 @@ def test_user_agent_carries_the_settled_entrypoint(
     try:
         result = subprocess.run(
             [
-                # Give only this process a managed policy; never write the host's /etc settings.
-                *(bwrap, "--die-with-parent", "--unshare-user", "--unshare-pid"),
-                *(
-                    "--bind",
-                    "/",
-                    "/",
-                    "--dev",
-                    "/dev",
-                    "--ro-bind",
-                    str(policy),
-                    "/etc/claude-code",
-                ),
+                *sandbox,
                 *("--", native_binary, "-p", "hi", "--setting-sources", "user"),
                 *("--model", "claude-sonnet-4-6"),
             ],
@@ -317,6 +321,8 @@ def test_user_agent_carries_the_settled_entrypoint(
         server.server_close()
     assert result.returncode == 0, result.stdout + result.stderr
     assert agents, "Claude sent no /v1/messages request"
+    # The scripted answer came back, so the request completed rather than only being sent.
+    assert result.stdout.strip() == "ok", result.stdout + result.stderr
     token = f"{expected} " if expected else ""
     for user_agent in agents:
         assert user_agent == f"ucode/1 claude/2 {token}{_PLATFORM}"

@@ -51,12 +51,16 @@ async function childStateKey($: EngineInterface, agentId: string): Promise<strin
   return `cowork:${await $.session.id()}:${agentId}`;
 }
 
-// Only the User-Agent's entrypoint token; ug-headers merges the launch headers.
+// Only the User-Agent's entrypoint token; ug-headers merges the launch headers. The token is
+// attribution only, so a failure (e.g. another policy mod denying the variable) never stops the
+// recipe, the step or the request.
 async function tagUserAgent($: EngineInterface): Promise<void> {
-  // Claude's capability scanner requires literal environment-variable names.
-  const current = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
-  const tagged = withEntrypoint(current, await $.env.get('CLAUDE_CODE_ENTRYPOINT'));
-  if (tagged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged);
+  try {
+    // Claude's capability scanner requires literal environment-variable names.
+    const current = await $.env.get('ANTHROPIC_CUSTOM_HEADERS');
+    const tagged = withEntrypoint(current, await $.env.get('CLAUDE_CODE_ENTRYPOINT'));
+    if (tagged !== undefined) await $.env.set('ANTHROPIC_CUSTOM_HEADERS', tagged);
+  } catch {}
 }
 
 async function apply($: EngineInterface, flags?: Record<string, unknown> | null, recordDisabledRecipe = false): Promise<void> {

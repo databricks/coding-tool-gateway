@@ -387,8 +387,12 @@ installed recipe mod is still the old one until `ug configure` runs again (on a 
 administrator reruns `ug configure --global`): it still writes the recipe but sends no token, and a
 smart-routed launch warns that it cannot verify the request recipe. `--user`
 after an earlier machine-wide configure leaves that managed file in place, so its mods still send
-the token. The token is the process entrypoint: Claude Desktop's per-request
-`CLAUDE_CODE_ENTRYPOINT_ON_REQUESTS` isn't reflected.
+the token. The token is the process entrypoint, Claude Code's own `CLAUDE_CODE_ENTRYPOINT` (`cli`,
+`sdk-cli`, `sdk-ts`, `mcp`, ...), which Claude settles at startup before any mod runs, so it is never
+persisted in the managed User-Agent: the mod inserts it before each request. Claude Desktop's
+per-request `CLAUDE_CODE_ENTRYPOINT_ON_REQUESTS` isn't reflected. Release prerequisite: the AI
+Gateway change that keeps the token out of the usage surfaces it records and reads it for the
+interaction mode (AIGTWY-5925) must be deployed before a ug release carries the token.
 
 Available coding agents are `codex`, `claude`, `gemini`, `opencode`,
 `kilo`, `copilot`, `pi`, and `antigravity`. `cursor` can be included in `--agents` for MCP-only setup;

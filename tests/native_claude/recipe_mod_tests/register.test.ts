@@ -40,6 +40,40 @@ test('the current entrypoint replaces an inherited token, and reapplying changes
   expect(withEntrypoint(ua, 'sdk-cli')).toBe('x-a: 1\nUser-Agent: ucode/1 claude/2 entrypoint/sdk-cli (macos 15.1; arm64)');
 });
 
+test('only the ucode User-Agent value changes: CRLF separators, other headers and spacing stay', () => {
+  const headers = 'x-a: 1\r\nUser-Agent: ucode/1 claude/2 (macos 15.1; arm64)\r\nx-b:  2 \r\n';
+  expect(withEntrypoint(headers, 'cli')).toBe(
+    'x-a: 1\r\nUser-Agent: ucode/1 claude/2 entrypoint/cli (macos 15.1; arm64)\r\nx-b:  2 \r\n',
+  );
+  expect(withEntrypoint('User-Agent:ucode/1 claude/2 (macos 15.1; arm64)', 'cli')).toBe(
+    'User-Agent:ucode/1 claude/2 entrypoint/cli (macos 15.1; arm64)',
+  );
+  expect(withEntrypoint('User-Agent:ucode/1 claude/2 entrypoint/cli\r\nx-a: 1', 'cli')).toBeUndefined();
+});
+
+test('a failed User-Agent write never stops the recipe or the step', async ($, on) => {
+  const env: Record<string, string | undefined> = {
+    ...routed, CLAUDE_CODE_EXTRA_BODY: body, CLAUDE_CODE_ENTRYPOINT: 'cli',
+    ANTHROPIC_CUSTOM_HEADERS: 'User-Agent: ucode/1 claude/2 (macos 15.1; arm64)',
+  };
+  on('env.get', ($, e) => ({ value: env[e.name] }));
+  on('env.set', ($, e) => {
+    if (e.name === 'ANTHROPIC_CUSTOM_HEADERS') throw new Error('Denied by another policy mod');
+    env[e.name] = e.value;
+    return { value: undefined };
+  });
+  on('session.start', ($, e) => ({ cwd: e.cwd }));
+  const result = { turnId: 'turn', index: 0, answer: 'Done', toolUses: [], stopReason: 'end_turn', usage: null } as const;
+  on('turn.step', async function* () { return result; });
+  expect(await $.session.start(start)).toEqual({ cwd: start.cwd });
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+  env.CLAUDE_CODE_EXTRA_BODY = body;
+  const stream = $.turn.step({ turnId: 'turn', index: 0, model: 'parent', messageCount: 1 });
+  expect(await stream.next()).toEqual({ done: true, value: result });
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+  expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe('User-Agent: ucode/1 claude/2 (macos 15.1; arm64)');
+});
+
 test('a tab-separated stale token leaves exactly one current token', () => {
   const ua = 'User-Agent: ucode/1 claude/2\tentrypoint/cli (macos 15.1; arm64)';
   expect(withEntrypoint(ua, 'sdk-cli')).toBe('User-Agent: ucode/1 claude/2 entrypoint/sdk-cli (macos 15.1; arm64)');
@@ -100,7 +134,9 @@ test('session controls override the launch flags', async ($, on) => {
   const env = setup(on, {
     ...routed, SMART_ROUTER_NAME: 'task_v3', UCODE_SESSION_ENV_FILE: '/session/env.json',
     CLAUDE_CODE_EXTRA_BODY: `{"caller_field":"keep","${RECIPE_FIELD}":"task_v3"}`,
+    CLAUDE_CODE_ENTRYPOINT: 'sdk-cli',
   });
+  const untagged = 'User-Agent: ucode/1 claude/2 (macos 15.1; arm64)';
   let enabled = false;
   on('fs.read', () => ({ value: JSON.stringify({ ENABLE_SMART_ROUTING_SUBAGENT_ONLY: enabled ? '1' : '0' }) }));
   const event = { turnId: 'parent', index: 0, model: 'parent-model', messageCount: 1 } as const;
@@ -113,12 +149,14 @@ test('session controls override the launch flags', async ($, on) => {
     enabled = value;
     // Settings can reload between steps and restore a stale body.
     env.CLAUDE_CODE_EXTRA_BODY = `{"caller_field":"keep","${RECIPE_FIELD}":"stale"}`;
+    env.ANTHROPIC_CUSTOM_HEADERS = untagged;
     const stream = $.turn.step(event);
     expect(await stream.next()).toEqual({ done: false, value: chunk });
     expect(await stream.next()).toEqual({ done: true, value: result });
     expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
       caller_field: 'keep', [RECIPE_FIELD]: value ? 'task_v3' : 'DISABLED',
     });
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).toBe('User-Agent: ucode/1 claude/2 entrypoint/sdk-cli (macos 15.1; arm64)');
   }
 });
 
