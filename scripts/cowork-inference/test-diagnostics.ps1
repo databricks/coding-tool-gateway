@@ -356,3 +356,28 @@ try {
     $env:CLAUDE_CODE_OAUTH_TOKEN = $savedOAuthToken
     $env:DATABRICKS_CLIENT_SECRET = $savedClientSecret
 }
+
+$packageProbePath = [IO.Path]::GetTempFileName()
+try {
+    $packageReport = [ordered]@{ error = 'controlled configuration failure'; configured = $false }
+    Save-CoworkPackageProbeEvidence -Line 'Desktop package probe phase: query-manifest' `
+        -Report $packageReport -OutputPath $packageProbePath
+    $capturedPackage = Get-Content -LiteralPath $packageProbePath -Raw | ConvertFrom-Json
+    if ($capturedPackage.desktopPackageProbePhase -cne 'query-manifest' -or
+        $capturedPackage.error -cne 'controlled configuration failure' -or $capturedPackage.configured -or
+        -not $capturedPackage.probeObservedAt) {
+        throw 'Package probe artifact must retain the phase and original configuration failure'
+    }
+    $beforeUnknown = Get-Content -LiteralPath $packageProbePath -Raw
+    Save-CoworkPackageProbeEvidence -Line 'Desktop package probe phase: private-unknown-value' `
+        -Report $packageReport -OutputPath $packageProbePath
+    if ((Get-Content -LiteralPath $packageProbePath -Raw) -cne $beforeUnknown) {
+        throw 'Unrecognized probe output must not enter the artifact'
+    }
+    Save-CoworkPackageProbeEvidence -Line 'Desktop package probe phase: not-observed' `
+        -Report $packageReport -OutputPath $packageProbePath
+    $missingMarker = Get-Content -LiteralPath $packageProbePath -Raw | ConvertFrom-Json
+    if ($missingMarker.desktopPackageProbePhase -cne 'not-observed') {
+        throw 'Missing native markers must remain explicit in the artifact'
+    }
+} finally { Remove-Item -LiteralPath $packageProbePath -Force }

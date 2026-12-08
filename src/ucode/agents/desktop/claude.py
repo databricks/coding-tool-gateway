@@ -380,6 +380,39 @@ def can_initialize_claude_desktop_directory(directory: Path) -> bool:
     return sys.platform == "win32" and _claude_desktop_installed()
 
 
+_DESKTOP_PACKAGE_PROBE_PHASES = {
+    "not-observed": "starting the package probe (no phase observed)",
+    "query-packages": "querying the installed Claude packages",
+    "query-manifest": "reading the Claude package manifest",
+    "check-executable": "checking the Claude executable",
+}
+
+
+def _desktop_package_probe_diagnostics(stderr: str | bytes | None) -> tuple[str, str]:
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", errors="replace")
+    phase = "not-observed"
+    errors = []
+    for line in (stderr or "").splitlines():
+        if line.startswith("UG_DESKTOP_PROBE_PHASE="):
+            candidate = line.removeprefix("UG_DESKTOP_PROBE_PHASE=")
+            if candidate in _DESKTOP_PACKAGE_PROBE_PHASES:
+                phase = candidate
+        else:
+            errors.append(line)
+    return phase, ("\n".join(errors).strip() or "No error details returned")[:500]
+
+
+def _desktop_package_probe_timeout(stderr: str | bytes | None) -> ClaudeDesktopUnavailableError:
+    phase, _ = _desktop_package_probe_diagnostics(stderr)
+    return ClaudeDesktopUnavailableError(
+        "Checking the installed Claude Desktop package timed out after 30 seconds while "
+        f"{_DESKTOP_PACKAGE_PROBE_PHASES[phase]}.\n"
+        f"Desktop package probe phase: {phase}\n"
+        "Run ug configure again"
+    )
+
+
 def _claude_desktop_installed(*, home: Path | str | None = None) -> bool:
     if sys.platform != "win32":
         home_path = Path(home) if home is not None else Path.home()
@@ -395,8 +428,11 @@ def _claude_desktop_installed(*, home: Path | str | None = None) -> bool:
     command = r"""
 $ErrorActionPreference = 'Stop'
 try {
+    [Console]::Error.WriteLine('UG_DESKTOP_PROBE_PHASE=query-packages')
     foreach ($package in Get-AppxPackage -Name Claude) {
+        [Console]::Error.WriteLine('UG_DESKTOP_PROBE_PHASE=query-manifest')
         $manifest = Get-AppxPackageManifest -Package $package.PackageFullName
+        [Console]::Error.WriteLine('UG_DESKTOP_PROBE_PHASE=check-executable')
         foreach ($app in $manifest.Package.Applications.Application) {
             if ($app.Executable -match '(^|[\\/])claude\.exe$' -and
                 (Test-Path -LiteralPath (Join-Path $package.InstallLocation $app.Executable) -PathType Leaf)) {
@@ -420,16 +456,13 @@ try {
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        raise ClaudeDesktopUnavailableError(
-            "Checking the installed Claude Desktop package timed out after 30 seconds. "
-            "Run ug configure again"
-        ) from exc
+        raise _desktop_package_probe_timeout(exc.stderr) from exc
     except OSError as exc:
         raise ClaudeDesktopUnavailableError(
             f"Could not start PowerShell to check the installed Claude Desktop package: {exc}"
         ) from exc
     if result.returncode not in (0, 3):
-        detail = (result.stderr or "No error details returned").strip()[:500]
+        _, detail = _desktop_package_probe_diagnostics(result.stderr)
         raise ClaudeDesktopUnavailableError(
             "Could not query the installed Claude Desktop package "
             f"(PowerShell exit code {result.returncode}): {detail}"
