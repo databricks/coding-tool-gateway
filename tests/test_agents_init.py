@@ -881,6 +881,21 @@ class TestResolveGeminiProviderModel:
         assert (model, error) == ("gemini-3.5-flash", None)
 
 
+def test_protocol_bootstrap_rejects_old_agent_without_prompt(monkeypatch):
+    monkeypatch.setattr(agents_mod, "install_databricks_cli", lambda **_kw: None)
+    monkeypatch.setattr(agents_mod.shutil, "which", lambda _name: "/tools/codex")
+    monkeypatch.setattr(agents_mod, "_maybe_downgrade_too_new_tool", lambda _tool: False)
+    monkeypatch.setattr(agents_mod, "_minimum_version_error", lambda _tool: "old Codex")
+    prompt = MagicMock()
+    update = MagicMock()
+    monkeypatch.setattr(agents_mod, "prompt_yes_no_default", prompt)
+    monkeypatch.setattr(agents_mod, "_update_installed_tool_binary", update)
+    with pytest.raises(RuntimeError, match="old Codex"):
+        agents_mod.ensure_bootstrap_dependencies("codex", allow_agent_upgrade=False)
+    prompt.assert_not_called()
+    update.assert_not_called()
+
+
 class TestBootstrapStdout:
     @pytest.mark.parametrize("tool", ["claude", "codex"])
     @pytest.mark.parametrize("installed", [False, True], ids=["install", "upgrade"])

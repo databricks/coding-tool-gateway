@@ -764,8 +764,10 @@ Routing-enabled responses are buffered until each model step completes.
 
 UG requires Codex **0.171.0 or newer** for native delegation and status-line provider support.
 For older versions, UG offers an upgrade and blocks launch if the update is declined or fails.
-`UG_AUTO_UPGRADE_AGENT=1` runs the upgrade without asking. An inconclusive version probe is
-retried once with a longer timeout; if it remains unknown, UG asks you to check `codex --version`.
+`UG_AUTO_UPGRADE_AGENT=1` runs the upgrade without asking. An app-server client owns its
+input stream, so UG rejects an outdated version without prompting; update Codex separately.
+An inconclusive version probe is retried once with a longer timeout; if it remains unknown,
+UG asks you to check `codex --version`.
 
 For a routed launch, UG's `-c` overrides take precedence over saved values for
 `features.multi_agent_v2.non_code_mode_only` (set to `false`),

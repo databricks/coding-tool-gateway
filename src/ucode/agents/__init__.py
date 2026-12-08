@@ -279,6 +279,7 @@ def install_tool_binary(
     tool: str,
     *,
     strict: bool = True,
+    allow_upgrade: bool = True,
 ) -> bool:
     spec = TOOL_SPECS[tool]
     binary = spec["binary"]
@@ -290,7 +291,7 @@ def install_tool_binary(
         # auto-configuring — mirroring the minimum-version gate below.
         too_new = _maybe_downgrade_too_new_tool(tool)
         ensure_minimum_version(
-            tool, lambda: _minimum_version_error(tool), allow_upgrade=not too_new
+            tool, lambda: _minimum_version_error(tool), allow_upgrade=allow_upgrade and not too_new
         )
         return True
 
@@ -423,12 +424,13 @@ def ensure_bootstrap_dependencies(
     tool: str,
     *,
     skip_cli_version_check: bool = False,
+    allow_agent_upgrade: bool = True,
 ) -> None:
     install_databricks_cli(skip_version_check=skip_cli_version_check)
-    install_tool_binary(
-        tool,
-        strict=True,
-    )
+    if allow_agent_upgrade:
+        install_tool_binary(tool, strict=True)
+    else:
+        install_tool_binary(tool, strict=True, allow_upgrade=False)
 
 
 def default_model_for_tool(tool: str, state: dict) -> str | None:

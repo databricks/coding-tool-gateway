@@ -1546,7 +1546,7 @@ def launch_codex(
         and selected_version() in CODEX_AUTO_VERSIONS
         and not app_server_launch
         and not has_explicit_model_arg(tool_args)
-        and tool_args[:1] != ["resume"]
+        and tool_args[:1] not in (["resume"], ["fork"])
     )
     try:
         catalog_path = overlay.get("model_catalog_json") or custom_catalog_path()

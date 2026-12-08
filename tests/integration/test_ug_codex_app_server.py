@@ -49,19 +49,29 @@ def test_ug_codex_app_server_client_initializes(live_session, workspace, separat
 
 
 def test_ug_codex_app_server_runs_unrouted_below_routing_floor(live_session, workspace):
-    """Scenario: with smart routing on, connect a real stdio client to ug codex app-server on a
-    Codex older than smart routing supports, as the baseline lane installs.
+    """Scenario: connect a real stdio client through the supported-version gate.
 
-    Expected: initialize returns a valid JSON-RPC result, so ug read no upgrade answer from the
-    protocol stream, and ug warns that the app-server runs without smart routing. The suite has
-    no skips, so a Codex that meets the floor returns early; the smart routing lane covers it.
+    Expected: supported clients initialize. An old Codex is rejected without prompting or
+    consuming the JSON-RPC input as an upgrade answer.
     """
     session = live_session
     version = re.search(
         r"(\d+)\.(\d+)\.(\d+)", session.run("--version", binary=session.which("codex")).stdout
     )
     assert version, "`codex --version` reported no semver"
-    if tuple(map(int, version.groups())) >= (0, 171, 0):
+    if tuple(map(int, version.groups())) < (0, 171, 0):
+        result = session.run(
+            "codex",
+            "app-server",
+            "--listen",
+            "stdio://",
+            input_text='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n',
+            ok=False,
+        )
+        assert result.returncode != 0
+        assert not result.stdout.strip()
+        assert "ug requires Codex 0.171.0 or newer" in " ".join(result.stderr.split())
+        assert "Upgrade Codex if available?" not in result.stderr
         return
     session.run(
         "configure",
@@ -80,6 +90,5 @@ def test_ug_codex_app_server_runs_unrouted_below_routing_floor(live_session, wor
     assert response["result"]["userAgent"]
     recorded = json.loads((session.artifacts / "app-server.json").read_text())
     diagnostics = " ".join("".join(recorded["stderr"]).split())
-    assert "Running the app-server without smart routing." in diagnostics, diagnostics
     assert "Upgrade Codex if available?" not in diagnostics, diagnostics
     session.assert_not_routed()

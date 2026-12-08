@@ -1139,6 +1139,30 @@ class TestSubcommandRouting:
         assert options.prepare_session_routing is expected
         assert options.launch_smart_routing is False
 
+    def test_app_server_does_not_allow_interactive_upgrade(self):
+        with (
+            _launch_policy_patches(None),
+            patch("ucode.cli.ensure_bootstrap_dependencies") as bootstrap,
+            patch("ucode.cli.redirect_output_to_stderr"),
+        ):
+            result = runner.invoke(app, ["codex", "app-server", "--listen", "stdio://"])
+        assert result.exit_code == 0, result.output
+        bootstrap.assert_called_once_with(
+            "codex", skip_cli_version_check=False, allow_agent_upgrade=False
+        )
+
+    @pytest.mark.parametrize("command", ["resume", "fork"])
+    @pytest.mark.parametrize("enabled", [False, True])
+    def test_codex_resume_and_fork_follow_managed_routing_default(
+        self, monkeypatch, command, enabled
+    ):
+        monkeypatch.setattr(cli_mod.codex_agent, "agent_version", lambda *_a, **_kw: "0.171.0")
+        managed = {"enabled_agents": {"codex": {"smart_routing_enabled": enabled}}}
+        with _launch_policy_patches(managed) as calls:
+            result = runner.invoke(app, ["codex", command, "--last"])
+        assert result.exit_code == 0, result.output
+        assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is enabled
+
     def test_managed_claude_smart_routing_remains_enabled_on_windows(self, monkeypatch):
         monkeypatch.setattr(cli_mod.os, "name", "nt")
         managed = {
