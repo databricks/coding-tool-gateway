@@ -499,10 +499,10 @@ jobs:
       - *budget-check
 
   cowork-build-wheels:
-    name: Cowork macOS build wheels
+    name: Cowork build wheels
     env:
       BUDGET_WORKFLOW: integration
-      BUDGET_JOB_NAME: Cowork macOS build wheels
+      BUDGET_JOB_NAME: Cowork build wheels
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: databricks-protected-runner-group
@@ -519,8 +519,8 @@ jobs:
         with:
           python-version: '3.12'
       - *budget-setup-done
-      # Hosted macOS cannot reach the proxy; transfer wheels without credentials.
-      - name: Download macOS build dependency wheels from the package proxy
+      # Transfer build wheels without credentials; checkout installs on desktop runners stay offline.
+      - name: Download desktop build dependency wheels from the package proxy
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$(python scripts/ci_time_budget.py --start)
@@ -531,10 +531,20 @@ jobs:
             --only-binary=:all: --platform macosx_10_13_x86_64 --python-version 3.12 \
             --implementation cp --abi cp312 --dest "$RUNNER_TEMP/cowork-build-wheels" \
             hatchling 'uv-dynamic-versioning>=0.7.0'
+          PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' python -m pip download \
+            --disable-pip-version-check --index-url https://pypi-proxy.cloud.databricks.com/simple/ \
+            --only-binary=:all: --platform win_amd64 --python-version 3.12 \
+            --implementation cp --abi cp312 --dest "$RUNNER_TEMP/cowork-windows-build-wheels" \
+            hatchling 'uv-dynamic-versioning>=0.7.0'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: cowork-macos-build-wheels
           path: ${{ runner.temp }}/cowork-build-wheels/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cowork-windows-build-wheels
+          path: ${{ runner.temp }}/cowork-windows-build-wheels/
           if-no-files-found: error
       - *budget-check
 
@@ -879,6 +889,7 @@ jobs:
       - *budget-check
 
   cowork-inference-staging:
+    needs: [cowork-build-wheels]
     name: Cowork desktop tasks · Staging Anthropic MPS · ${{ matrix.check.name }}
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
@@ -1038,6 +1049,11 @@ jobs:
         with:
           path: ${{ runner.temp }}/desktop-ug-runtime
           key: cowork-runtime-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.staging-python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+      - name: Restore Windows build dependency wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: cowork-windows-build-wheels
+          path: ${{ runner.temp }}/desktop-ug-runtime/build-wheels
       - name: Install Claude Desktop and the checkout
         id: desktop-dependencies
         shell: pwsh

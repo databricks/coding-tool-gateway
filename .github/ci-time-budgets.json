@@ -911,7 +911,7 @@
       }
     },
     "cowork-build-wheels": {
-      "Cowork macOS build wheels": {
+      "Cowork build wheels": {
         "setup": 10,
         "run": 20,
         "total": 20
@@ -3366,7 +3366,7 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/cowork-build-wheels/Cowork macOS build wheels": {
+      "integration/cowork-build-wheels/Cowork build wheels": {
         "samples": 3,
         "distinct_runs": 3,
         "source_set": "C2215",
