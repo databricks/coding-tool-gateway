@@ -2,9 +2,12 @@
 
 Quarantined tests are marked skip, not deselected, so every collected case still appears exactly
 once in JUnit reports that count cases. The file is UG_QUARANTINE_FILE, else the artifact the
-`quarantine-list` CI job downloads to $RUNNER_TEMP/quarantine/. The scheduled CI run's list is
-empty, so quarantined tests keep running there. Every pytest root loads this module: the root
-conftest.py, tests/integration/conftest.py and tests/e2e_cuj/conftest.py.
+`quarantine-list` CI job downloads to $RUNNER_TEMP/quarantine/. Every run type applies the
+list; quarantined tests run for real only in the Scheduled Flaky Test Runs workflow, which sets
+UG_QUARANTINE_ONLY to invert the plugin: everything not quarantined is deselected and the
+quarantined cases run without skip markers, producing real PASS/FAIL outcomes. Every pytest
+root loads this module: the root conftest.py, tests/integration/conftest.py and
+tests/e2e_cuj/conftest.py.
 See docs/flaky-test-quarantine.md.
 """
 
@@ -18,6 +21,7 @@ from pathlib import Path
 import pytest
 
 REASON_PREFIX = "quarantined (flaky)"
+ONLY_ENV = "UG_QUARANTINE_ONLY"
 
 
 @functools.cache
@@ -71,6 +75,16 @@ def load_quarantine(path: str | None) -> dict[str, str]:
 
 def pytest_collection_modifyitems(config, items):
     quarantined = load_quarantine(quarantine_path())
+    if os.environ.get(ONLY_ENV):
+        # Inverted mode (Scheduled Flaky Test Runs): run exactly the quarantined cases
+        # for real — no skip markers — and deselect everything else. An empty list runs
+        # nothing, which pytest reports as "no tests ran" rather than a green full pass.
+        kept = [item for item in items if canonical_test_id(item) in quarantined]
+        deselected = [item for item in items if canonical_test_id(item) not in quarantined]
+        items[:] = kept
+        if deselected:
+            config.hook.pytest_deselected(items=deselected)
+        return
     if not quarantined:
         return
     for item in items:

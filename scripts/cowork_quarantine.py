@@ -5,10 +5,10 @@ tests/quarantine.py plugin never sees them. CI passes this script one
 `<output>=<test_id>` pair per quarantinable check; it reads the same quarantine.json
 artifact the plugin does and appends a `true`/`false` flag per output to GITHUB_OUTPUT,
 so a quarantined check still runs (its evidence still uploads) but its assert step
-cannot fail the job through continue-on-error. A missing or malformed file
-quarantines nothing, and scheduled runs treat every check as unquarantined: they are
-the recovery lane that keeps the automation's un-quarantine decisions honest
-(docs/flaky-test-quarantine.md).
+cannot fail the job through continue-on-error. Every event type softens alike: the
+recovery lane that keeps the automation's un-quarantine decisions honest is the
+Scheduled Flaky Test Runs workflow, which runs quarantined checks unsoftened in its
+own lanes (docs/flaky-test-quarantine.md).
 """
 
 from __future__ import annotations
@@ -48,12 +48,7 @@ def load_quarantine(path: str | None) -> dict[str, str]:
 
 
 def main(argv: list[str]) -> int:
-    # Scheduled runs are the recovery lane; the automation reads their red builds to
-    # decide when to un-quarantine, so they must never soften a check.
-    if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
-        reasons: dict[str, str] = {}
-    else:
-        reasons = load_quarantine(quarantine_path())
+    reasons = load_quarantine(quarantine_path())
     lines = []
     for pair in argv:
         output, separator, test_id = pair.partition("=")

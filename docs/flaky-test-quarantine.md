@@ -9,7 +9,7 @@ automation owns the list: it quarantines a test that fails in at least 2 of the 
 - The list lives in the Lakebase Postgres table `quarantined_tests` in project `ug-ci`
   (workspace [eng-ml-inference-team-us-east-1](https://eng-ml-inference-team-us-east-1.cloud.databricks.com),
   branch `production`, database `databricks_postgres`). CI reads rows with
-  `repo = <this repo>` and `active = true`. Open it directly with
+  `repo = <this repo>`, `branch = main` and `active = true`. Open it directly with
   `databricks psql --project ug-ci` (see the
   [Lakebase docs](https://docs.databricks.com/aws/en/oltp/projects/authentication)).
 - The `quarantine-list` job in `.github/workflows/ci.yml` runs `scripts/quarantine_fetch.py` once per
@@ -19,7 +19,8 @@ automation owns the list: it quarantines a test that fails in at least 2 of the 
   secrets when available, else the static `DATABRICKS_BEARER` the integration tests use), asks
   `SCIM /Me` who it is, prints that identity (it is the Postgres username), and runs one read-only
   `psql` query. With no secrets (fork PRs) or on any error it writes an
-  empty list and CI runs every test (fail open).
+  empty list and CI runs every test (fail open). Each row's `failing_lanes` ride along in the
+  artifact for the recovery workflow's planner.
 - Every CI job that runs pytest downloads the artifact (`Download the quarantine list`, `continue-on-error`)
   to `$RUNNER_TEMP/quarantine/quarantine.json`; the plugin `tests/quarantine.py` reads
   `UG_QUARANTINE_FILE`, else that path, and marks matching cases `skip` with reason
@@ -33,8 +34,8 @@ automation owns the list: it quarantines a test that fails in at least 2 of the 
   `cowork-inference-staging` in `.github/workflows/integration.yml`) download the same
   artifact and run `scripts/cowork_quarantine.py`, which maps `cowork::` ids onto
   `steps.quarantine.outputs` flags. A quarantined check keeps running (its evidence still
-  uploads) but its `Assert Cowork …` steps carry `continue-on-error`, so it cannot fail PR
-  and other non-scheduled runs. The ids are:
+  uploads) but its `Assert Cowork …` steps carry `continue-on-error`, so it cannot fail any
+  CI run — the scheduled main runs included. The ids are:
   - `cowork::windows::<source.id>::<check>`, one per assert step — checks `inference`,
     `file`, `skill`, `mcp`, `routing` — with the source ids of the Windows matrix
     (`databricks`, `anthropic-relay`);
@@ -56,6 +57,7 @@ automation owns the list: it quarantines a test that fails in at least 2 of the 
 | Integration (`scripts/run_integration.py`, `live-steps` action and direct lanes) | `tests/integration/conftest.py` | download step; `run_integration.py` forwards `UG_QUARANTINE_FILE` into the isolated pytest |
 | CUJs (`tests/e2e_cuj`, `dedicated-cuj`) | `tests/e2e_cuj/conftest.py` | download step, default path |
 | Cowork desktop tasks (Windows, macOS, staging) | no plugin — `scripts/cowork_quarantine.py` | download step; `Check Cowork quarantine` step turns ids into `continue-on-error` flags |
+| Scheduled Flaky Test Runs (`scheduled-flaky-tests.yml`) | inverted plugin mode (`UG_QUARANTINE_ONLY`); Cowork lanes run unsoftened | own fail-closed `Quarantine list` fetch; `scripts/flaky_plan.py` routes ids and Cowork legs (see below) |
 
 `run_integration.py` normally fails on any skipped test. It now tolerates skips whose JUnit message
 starts with `quarantined (flaky):`; every other skip still fails the run.
@@ -64,14 +66,39 @@ Not covered: `harness-latest.yml` and `publish-skills-test.yml` run pytest in se
 that have no `quarantine-list` job, and `integration-advisory.yml` and `fork-integration.yml` call
 the integration lanes without one. There the download fails open, so every test runs.
 
-## Recovery lane
+## Recovery lane: Scheduled Flaky Test Runs
 
-The hourly `schedule` run writes an empty list, so quarantined tests still run on `main` and
-produce real results in every suite's JUnit (for example the `unit-shard-<OS>-<n>` artifacts). A quarantined test that
-fails there turns that scheduled run red like any other failure; the automation reads these results
-to decide when to un-quarantine. PR, merge-group and manual runs apply the skips. The Cowork
-lanes behave the same way: `scripts/cowork_quarantine.py` treats every `cowork::` id as
-unquarantined on schedule runs, so a quarantined Cowork check stays blocking there.
+Every CI run type — PR, merge-group, manual and the hourly main schedule — applies the skips
+alike; the schedule is no longer special-cased. Quarantined tests run for real only in the
+**Scheduled Flaky Test Runs** workflow (`.github/workflows/scheduled-flaky-tests.yml`), which
+runs every 30 minutes on `main` plus manual dispatch:
+
+- Its `Quarantine list` job fetches with `--required`: a failed fetch fails the run, because
+  an empty run must never look like a pass. An empty list (nothing quarantined) skips every
+  lane cheaply and the run stays green.
+- `scripts/flaky_plan.py` routes each quarantined id to the lane that normally runs it:
+  unit tests and the Claude mod suite on both of their `ci.yml` legs, `tests/test_e2e.py`
+  launch tests on the agent lane their class belongs to (Linux and Windows, as in
+  `e2e-shards`), and Cowork checks to the leg (platform, source) that carries them. A
+  Cowork leg keeps its full check set, because a leg's checks share one configured Desktop
+  session whose journeys depend on each other.
+- Pytest lanes run exactly the quarantined node ids with `UG_QUARANTINE_ONLY=1`, which
+  inverts `tests/quarantine.py`: everything not quarantined is deselected and the
+  quarantined cases run without skip markers, so their PASS/FAIL is real evidence. The
+  JUnit artifacts keep stable `flaky-*` names (`flaky-unit-<OS>`, `flaky-e2e-<agent>-<OS>`,
+  `flaky-claude-mod-<version>`).
+- The Cowork lanes (`Flaky Cowork desktop tasks · Windows/macOS/Staging · <leg>`) mirror the
+  Cowork jobs of `integration.yml` but run only legs with a quarantined check and no
+  `Assert Cowork …` step carries `continue-on-error`: a failing quarantined check fails the
+  job. The automation reads those step conclusions, and the pytest JUnit, to decide when to
+  un-quarantine.
+- Known gap: ids under `tests/integration/` and `tests/e2e_cuj/` are **unrouted** — those
+  lanes select cases by marker, not id, and the planner cannot name the lane from the id
+  alone. The planner logs them as unrouted and the automation treats a no-show as UNKNOWN
+  (no recovery progress, no reset), never as a pass.
+
+The old flow — reading recovery evidence from `event=schedule` runs of `ci.yml` — no longer
+exists: those runs skip quarantined tests and soften Cowork checks exactly like PR runs do.
 
 ## Manual edits
 

@@ -4950,3 +4950,105 @@ def test_unit_test_times_warns_on_materially_stale_weights(tmp_path):
     assert f"{files[0]}: recorded" in result.stdout
     assert f"measured {count}" in result.stdout
     assert output.is_file()
+
+
+# --- Scheduled Flaky Test Runs: the quarantine recovery lane ---------------------------------
+
+
+def _flaky_jobs():
+    return _jobs("scheduled-flaky-tests.yml")
+
+
+def test_flaky_workflow_runs_every_30_minutes_and_never_on_prs():
+    """The recovery lane runs only from the default branch: its unsoftened quarantined
+    checks and real pytest outcomes must never gate or execute a PR."""
+    source = _workflow("scheduled-flaky-tests.yml")
+    header = source.split("\njobs:\n", 1)[0]
+    trigger = header.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+    assert "cron: '*/30 * * * *'" in trigger
+    assert "workflow_dispatch:" in trigger
+    assert "pull_request" not in trigger and "push:" not in trigger
+    # A Cowork leg can outlast the 30-minute cadence; the next run waits rather than
+    # cancelling it mid-leg (a cancelled run is no recovery evidence).
+    assert "cancel-in-progress: false" in header
+    assert "name: Scheduled Flaky Test Runs" in header
+
+
+def test_flaky_fetch_fails_closed_like_no_other_quarantine_consumer():
+    """ci.yml fetches fail open (an unreachable table must never block CI); here the
+    opposite holds: `--required` turns a failed fetch into a red run, because an empty
+    run must never look like a pass (docs/flaky-test-quarantine.md)."""
+    jobs = _flaky_jobs()
+    assert "--required" in jobs["quarantine-list"]
+    assert "continue-on-error" not in jobs["quarantine-list"]
+    # Same Lakebase location and credentials as ci.yml's quarantine-list job.
+    ci_job = (
+        _workflow("ci.yml").split("\n  quarantine-list:\n", 1)[1].split("\n  unit-linux:", 1)[0]
+    )
+    for setting in (
+        "LAKEBASE_WORKSPACE_HOST:",
+        "LAKEBASE_ENDPOINT:",
+        "LAKEBASE_PG_HOST:",
+        "QUARANTINE_TABLE: quarantined_tests",
+        "QUARANTINE_BRANCH: main",
+        "secrets.E2E_ADMIN_SP_CLIENT_ID",
+        "secrets.E2E_ADMIN_SP_CLIENT_SECRET",
+        "secrets.DATABRICKS_BEARER",
+    ):
+        assert setting in jobs["quarantine-list"], setting
+        assert setting in ci_job, setting
+    assert "--disabled" not in _workflow("ci.yml")
+    # The planner consumes the artifact the fetch produced and every lane keys on its
+    # counts, so an empty list skips every lane and the run stays green.
+    assert "scripts/flaky_plan.py" in jobs["flaky-plan"]
+    assert re.search(r"(?m)^    needs: quarantine-list$", jobs["flaky-plan"])
+
+
+@pytest.mark.parametrize(
+    "lane",
+    ["flaky-unit", "flaky-e2e", "flaky-claude-mod"],
+)
+def test_flaky_pytest_lanes_run_only_the_quarantined_cases(lane):
+    """Each pytest lane passes the node ids the planner selected and inverts the
+    quarantine plugin (UG_QUARANTINE_ONLY), so the quarantined cases run for real and
+    everything else is deselected; JUnit uploads keep the flaky-* artifact names."""
+    job = _flaky_jobs()[lane]
+    assert "UG_QUARANTINE_ONLY=1" in job
+    assert "export UG_QUARANTINE_FILE=" in job
+    assert re.search(r"(?m)^          name: quarantine-list$", job)
+    assert re.search(r"(?m)^          name: flaky-plan$", job)
+    assert re.search(r"(?m)^    if: \$\{{ needs\.flaky-plan\.outputs\..+_count != '0' \}}$", job)
+    assert re.search(r"(?m)^          name: flaky-", job)
+    # The ids come from the planner's files, never from an untrusted matrix value.
+    assert re.search(r"mapfile -t ids < \"\$RUNNER_TEMP/flaky-plan/", job)
+
+
+@pytest.mark.parametrize(
+    ("flaky_job", "ci_job"),
+    [
+        ("flaky-cowork-windows", "cowork-inference-windows"),
+        ("flaky-cowork-macos", "cowork-inference-macos"),
+        ("flaky-cowork-staging", "cowork-inference-staging"),
+    ],
+)  # fmt: skip
+def test_flaky_cowork_lanes_mirror_ci_unsoftened(flaky_job, ci_job):
+    """The recovery lanes run the same Cowork steps as required CI, in order, but no
+    assert step is softened: a failing quarantined check fails the job, which is the
+    evidence the automation reads (docs/flaky-test-quarantine.md)."""
+    flaky = _flaky_jobs()[flaky_job]
+    ci = _integration_jobs()[ci_job]
+    flaky_steps = re.findall(r"(?m)^      - name: (.*Cowork.*)$", flaky)
+    ci_steps = re.findall(r"(?m)^      - name: (.*Cowork.*)$", ci)
+    assert flaky_steps and flaky_steps == ci_steps, (flaky_job, ci_job)
+    for name in ("Revoke the Desktop PAT", "Upload Cowork"):
+        assert name in flaky, (flaky_job, name)
+    for step in flaky.split("      - name: ")[1:]:
+        name = step.split("\n", 1)[0]
+        head = step.split("\n      - ", 1)[0]
+        # Advisory steps (rate-limit probes) may stay soft; every assert step may not.
+        if name.startswith("Assert") or name.startswith("Configure and assert"):
+            assert not re.search(r"(?m)^\s+continue-on-error:", head), (flaky_job, name)
+    # No quarantine flags soften anything: the leg matrix comes from the planner.
+    assert "Check Cowork quarantine" not in flaky
+    assert "fromJSON(needs.flaky-plan.outputs.cowork_" in flaky
+    assert "COWORK_QUARANTINE_IDS" not in flaky

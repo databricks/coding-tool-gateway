@@ -1,0 +1,1014 @@
+# The recovery lane for the flaky-test quarantine: every 30 minutes on main it fetches the
+# active quarantine list and runs ONLY those tests, unsoftened, so the automation reads real
+# PASS/FAIL outcomes to decide when to un-quarantine (docs/flaky-test-quarantine.md).
+# Pytest suites run exactly the quarantined node ids through the inverted plugin mode
+# (UG_QUARANTINE_ONLY, tests/quarantine.py); the Cowork desktop lanes run the legs with a
+# quarantined check (scripts/flaky_plan.py) with no continue-on-error, so a failure is a
+# real step failure. An empty list skips every lane cheaply and stays green; a failed list
+# fetch fails the run (`--required`), because an empty run must never look like a pass.
+name: Scheduled Flaky Test Runs
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Cowork legs can outlast the 30-minute cadence; queue the next run instead of cancelling
+# one mid-leg (a cancelled run counts as no evidence, and a mid-leg cancel can strand a
+# Desktop PAT).
+concurrency:
+  group: scheduled-flaky-tests-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: 1
+  CLAUDE_VERSION: '2.1.290'
+  CLAUDE_DESKTOP_WINDOWS_URL: https://downloads.claude.ai/releases/win32/x64/2.42304.2/Claude-af65c0e384c1657459441aac3083c6e622789afe.msix
+  CLAUDE_DESKTOP_WINDOWS_SHA256: D737861F0DA3175C6B663172AF0E602494CD99FF1B350D57DAE5910A49519FC9
+  CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/4.23118.0/Claude-8175c354eda704cea00fdeddfa69cea329dd321a.zip
+  CLAUDE_DESKTOP_MACOS_SHA256: 5B8FEE3DA0484E26BBB2995D601E97034F674AC3B76F7D0237751C46D6034B23
+  NPM_REGISTRY: https://registry.npmjs.org
+
+jobs:
+  # Same fetch as ci.yml's `quarantine-list` job, but `--required`: a failed fetch must
+  # fail the run loudly instead of quietly running nothing.
+  quarantine-list:
+    name: Quarantine list
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+      - name: Fetch the quarantine list
+        shell: bash
+        env:
+          LAKEBASE_WORKSPACE_HOST: eng-ml-inference-team-us-east-1.cloud.databricks.com
+          LAKEBASE_ENDPOINT: projects/ug-ci/branches/production/endpoints/primary
+          LAKEBASE_PG_HOST: ep-jolly-lab-d2fu17n9-pooler.database.us-east-1.cloud.databricks.com
+          LAKEBASE_PG_DATABASE: databricks_postgres
+          QUARANTINE_TABLE: quarantined_tests
+          QUARANTINE_REPO: ${{ github.repository }}
+          QUARANTINE_BRANCH: main
+          DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: |
+          # psql ships with the runner image; keep a cheap fallback in case a future image drops it.
+          command -v psql >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client; }
+          mkdir -p "$RUNNER_TEMP/quarantine"
+          python3 scripts/quarantine_fetch.py "$RUNNER_TEMP/quarantine/quarantine.json" --required
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine/quarantine.json
+
+  # Turns the list into per-lane inputs: pytest node id files and the Cowork leg matrices.
+  # Every downstream job keys on its counts, so an empty list skips all lanes and the run
+  # stays green without touching a test runner.
+  flaky-plan:
+    name: Plan flaky runs
+    needs: quarantine-list
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      - name: Plan the lanes from the quarantine list
+        shell: bash
+        run: python3 scripts/flaky_plan.py "$RUNNER_TEMP/quarantine/quarantine.json" --plan-dir "$RUNNER_TEMP/flaky-plan"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan/
+
+  # The unit lanes of ci.yml run every shard on both OSes; a quarantined unit test runs
+  # here on the same two, straight from the checkout venv.
+  flaky-unit:
+    name: Flaky unit tests · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.unit_count != '0' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.flaky-plan.outputs.unit_matrix) }}
+    env:
+      UV_INDEX_URL: https://pypi.org/simple
+      UV_PYTHON: '3.12'
+      VENV_BIN: ${{ matrix.os == 'windows-latest' && '.venv/Scripts' || '.venv/bin' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        id: python-cache
+        with:
+          path: |
+            .venv
+            ${{ runner.temp }}/uv-python-dir
+          key: python-env-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+      - uses: ./.github/actions/setup-test-tools
+        if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
+        with:
+          uv: 'true'
+      - name: Install dependencies
+        if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          uv lock
+          uv sync
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan
+      - name: Run the quarantined unit tests
+        shell: bash
+        run: |
+          mapfile -t ids < "$RUNNER_TEMP/flaky-plan/unit-ids.txt"
+          test ${#ids[@]} -gt 0
+          # Inverted quarantine mode (tests/quarantine.py): run exactly the quarantined
+          # cases for real, deselecting everything else.
+          export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
+          export UG_QUARANTINE_ONLY=1
+          "$VENV_BIN/python" -m pytest "${ids[@]}" --junitxml="$RUNNER_TEMP/junit.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: flaky-unit-${{ runner.os }}
+          path: ${{ runner.temp }}/junit.xml
+
+  # The e2e launch lanes of ci.yml run every agent group on Linux and Windows; a
+  # quarantined launch test runs here on the same two OSes with the same agent install,
+  # driven by the group its class belongs to (scripts/flaky_plan.py).
+  flaky-e2e:
+    name: Flaky agent launch tests · ${{ matrix.group }} · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.e2e_count != '0' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.flaky-plan.outputs.e2e_matrix) }}
+    env:
+      UV_INDEX_URL: https://pypi.org/simple
+      UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+      DATABRICKS_HOST: ${{ secrets.UCODE_TEST_WORKSPACE }}
+      DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+      AGENT_PACKAGE: ${{ matrix.package }}
+      AGENT_BINARY: ${{ matrix.agent }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+      - uses: ./.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          uv: 'true'
+          databricks-cli-version: 1.17.0
+      - name: Install the lane's agent CLI
+        id: agent-cli
+        # The Gemini lane installs its pinned release below, once ucode can resolve it.
+        if: ${{ matrix.package != '' && matrix.group != 'gemini' }}
+        run: |
+          npm install -g "$AGENT_PACKAGE"
+          if [ "$RUNNER_OS" = Windows ] && [ "$AGENT_BINARY" = codex ]; then
+            # npm can succeed without Codex's optional native binary; require the matching payload.
+            native_package=$(node -e '
+              const path = require("node:path");
+              const metadata = require(path.join(process.argv[1], "@openai/codex/package.json"));
+              const name = "@openai/codex-win32-" + process.arch;
+              const spec = metadata.optionalDependencies[name];
+              if (!spec) throw new Error("Missing Codex native dependency: " + name);
+              console.log(name + "@" + spec);
+            ' "$(npm root -g)")
+            npm install -g "$native_package"
+          fi
+          "$AGENT_BINARY" --version
+      - name: Prepare OpenCode plugin dependencies
+        if: ${{ matrix.group == 'opencode' }}
+        id: opencode-dependencies
+        continue-on-error: true
+        uses: ./.github/actions/opencode-dependencies
+      - name: Install ug and test dependencies
+        run: |
+          uv lock
+          uv tool install .
+          uv sync
+      # Gemini CLI >= MAX_GEMINI_VERSION makes every launch skip, so pin below it.
+      - name: Pin the Gemini CLI to the newest supported release
+        if: ${{ matrix.group == 'gemini' }}
+        run: |
+          ceiling="$(uv run --no-sync python -c 'from ucode.agents.gemini import MAX_GEMINI_VERSION_TEXT; print(MAX_GEMINI_VERSION_TEXT)' | tr -d '\r')"
+          target="$(uv run --no-sync python -c 'from ucode.agents.gemini import latest_working_version; print(latest_working_version() or "")' | tr -d '\r')"
+          if [ -z "$target" ]; then
+            echo "::error::Could not resolve a @google/gemini-cli release below the supported ceiling (<$ceiling). Refusing to run a lane that would skip every launch."
+            exit 1
+          fi
+          npm install -g "@google/gemini-cli@$target"
+          installed="$(gemini --version | tr -d '\r')"
+          if [ "$installed" != "$target" ]; then
+            echo "::error::Installed Gemini CLI '$installed' does not match pinned $target (<$ceiling); refusing to run a lane that would skip every launch."
+            exit 1
+          fi
+          echo "Gemini CLI $target is below the supported ceiling (<$ceiling); per-model launch tests will run."
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan
+      # Redirect stdin so any interactive `databricks auth login --no-browser` fallback EOFs
+      # instead of hanging the runner. With DATABRICKS_BEARER set, the auth code path
+      # doesn't shell out at all — this is a safety net for any code path we may have missed.
+      - name: Run the quarantined launch tests
+        env:
+          UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
+        run: |
+          if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
+            export NPM_CONFIG_CACHE="$UG_INTEGRATION_NPM_CACHE"
+          fi
+          mapfile -t ids < "$RUNNER_TEMP/flaky-plan/e2e-${{ matrix.group }}-ids.txt"
+          test ${#ids[@]} -gt 0
+          export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
+          export UG_QUARANTINE_ONLY=1
+          uv run --no-sync python -m pytest "${ids[@]}" -v -rfER \
+            --rerun-show-tracebacks --junitxml="$RUNNER_TEMP/junit.xml" \
+            --reruns-delay 5 \
+            < /dev/null
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: flaky-e2e-${{ matrix.group }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/junit.xml
+
+  # The Claude mod lanes of ci.yml run the native suite on both legs; a quarantined
+  # native test runs here the same way (test_cowork_display.py only runs managed).
+  flaky-claude-mod:
+    name: Flaky Claude mod tests · ${{ matrix.claude-version }}
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.claude_mod_count != '0' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - claude-version: '2.1.290'
+            os: ubuntu-latest
+            managed-policy: false
+          # The managed-policy test needs unprivileged user namespaces.
+          - claude-version: '2.1.325'
+            os: ubuntu-22.04
+            managed-policy: true
+    env:
+      UV_INDEX_URL: https://pypi.org/simple
+      UCODE_TEST_CLAUDE_VERSION: ${{ matrix.claude-version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+      - uses: ./.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22
+          uv: 'true'
+      - name: Install Claude and prepare native tests
+        env:
+          MANAGED_POLICY: ${{ matrix.managed-policy }}
+        run: |
+          npm install -g "@anthropic-ai/claude-code@$UCODE_TEST_CLAUDE_VERSION" &
+          npm_pid=$!
+          uv lock &
+          uv_pid=$!
+          if [ "$MANAGED_POLICY" = true ]; then
+            sudo apt-get update -o Acquire::Languages=none
+            sudo apt-get install -y bubblewrap
+            sudo install -d -m 755 /etc/claude-code
+            bwrap --die-with-parent --unshare-user --unshare-pid --bind / / --dev /dev --ro-bind /etc/claude-code /etc/claude-code -- python3 -c 'import secrets; secrets.token_bytes(1)'
+          fi
+          wait "$npm_pid"
+          wait "$uv_pid"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan
+      - name: Run the quarantined native Claude tests
+        run: |
+          export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
+          mapfile -t ids < "$RUNNER_TEMP/flaky-plan/claude-mod-$([ "${{ matrix.managed-policy }}" = true ] && echo managed || echo unmanaged)-ids.txt"
+          test ${#ids[@]} -gt 0
+          export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
+          export UG_QUARANTINE_ONLY=1
+          uv run pytest "${ids[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: flaky-claude-mod-${{ matrix.claude-version }}
+          path: ${{ runner.temp }}/junit.xml
+
+  # The Cowork legs below mirror the Cowork jobs of .github/workflows/integration.yml with
+  # two differences: the matrix holds only the legs with a quarantined check
+  # (scripts/flaky_plan.py), and no assert step carries continue-on-error, so a failing
+  # quarantined check fails the job. Each leg still runs its full check set: a leg's
+  # checks share one configured Desktop session whose journeys depend on each other.
+  # tests/test_integration_contract.py pins the step sequences against integration.yml.
+
+  flaky-cowork-build-wheels:
+    name: Flaky Cowork macOS build wheels
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.cowork_macos_count != '0' }}
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      # Hosted macOS cannot reach the proxy; transfer wheels without credentials.
+      - name: Download macOS build dependency wheels from the package proxy
+        run: |
+          PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' python -m pip download \
+            --disable-pip-version-check --index-url https://pypi-proxy.cloud.databricks.com/simple/ \
+            --only-binary=:all: --platform macosx_10_13_x86_64 --python-version 3.12 \
+            --implementation cp --abi cp312 --dest "$RUNNER_TEMP/cowork-build-wheels" \
+            hatchling 'uv-dynamic-versioning>=0.7.0'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cowork-macos-build-wheels
+          path: ${{ runner.temp }}/cowork-build-wheels/
+          if-no-files-found: error
+
+  flaky-cowork-windows:
+    name: Flaky Cowork desktop tasks · Windows · ${{ matrix.source.name }}
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.cowork_windows_count != '0' }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.flaky-plan.outputs.cowork_windows_matrix) }}
+    env:
+      PYTHONUTF8: 1
+      UG_COWORK_PROVIDER: ${{ matrix.source.provider }}
+      UG_COWORK_MODEL: ${{ matrix.source.model }}
+      UG_COWORK_VERIFY_MODEL: ${{ matrix.source.model }}
+      UG_COWORK_RELAY: ${{ matrix.source.relay }}
+      # configure selects this lane's MCP service (task-fixture.json mcpService).
+      UG_COWORK_MCP: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      # Test refs may differ from the workflow revision; load setup from the latter.
+      - name: Check out the live steps from the workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: .ug-ci-trusted
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          databricks-cli-version: 1.17.0
+      - name: Validate Cowork test scripts
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          foreach ($script in Get-ChildItem scripts/cowork-inference/*.ps1) {
+            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors.Count) { throw ($errors | Out-String) }
+          }
+          & ./scripts/cowork-inference/test-diagnostics.ps1
+          & ./scripts/cowork-inference/test-prepare-task.ps1
+      # The pinned installer is cached by its verified SHA256; the script still checks it.
+      - name: Cache the pinned Claude installer
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/Claude.msix
+          key: claude-desktop-windows-${{ env.CLAUDE_DESKTOP_WINDOWS_SHA256 }}
+      - name: Download and verify the approved Claude installer
+        shell: pwsh
+        run: ./scripts/cowork-inference/download-desktop.ps1
+      - name: Install UG checkout and pinned Claude CLI
+        shell: pwsh
+        run: ./scripts/cowork-inference/install-dependencies.ps1
+      - name: Configure Desktop with existing CI credentials
+        shell: pwsh
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: ./scripts/cowork-inference/configure.ps1
+      - name: Assert Cowork inference through Windows UI Automation
+        id: cowork-inference
+        shell: pwsh
+        env:
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        run: |
+          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-inference.ps1 `
+            -OutputDirectory "$env:RUNNER_TEMP/cowork-inference"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Assert Cowork file read
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        run: |
+          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            -Capability file -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/file"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Assert Cowork skill execution
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        run: |
+          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            -Capability skill -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/skill"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Assert Cowork MCP web search
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        run: |
+          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            -Capability mcp -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/mcp"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Assert Cowork Smart Routing on then off
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' }}
+        timeout-minutes: 20
+        shell: pwsh
+        env:
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6
+        run: |
+          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            -Capability routing -RoutingParentModel system.ai.claude-sonnet-4-6 `
+            -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-on"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            -Capability routing -RoutingDisabled -RoutingParentModel system.ai.claude-sonnet-4-6 `
+            -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-off"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Revoke the Desktop PAT
+        if: always()
+        shell: pwsh
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: |
+          $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
+          if (Test-Path -LiteralPath $python) {
+            & $python scripts/cowork-inference/desktop-pat.py revoke --state "$env:RUNNER_TEMP/cowork-pat-id"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Upload Cowork inference evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cowork-inference-${{ matrix.source.id }}
+          retention-days: 3
+          path: |
+            ${{ runner.temp }}/cowork-inference/*.json
+            ${{ runner.temp }}/cowork-inference/*.png
+            ${{ runner.temp }}/cowork-inference/native-*.log
+            ${{ runner.temp }}/cowork-inference/file/
+            ${{ runner.temp }}/cowork-inference/skill/
+            ${{ runner.temp }}/cowork-inference/mcp/
+            ${{ runner.temp }}/cowork-inference/routing-on/
+            ${{ runner.temp }}/cowork-inference/routing-off/
+          if-no-files-found: warn
+
+  flaky-cowork-macos:
+    name: Flaky Cowork desktop tasks · macOS · ${{ matrix.source.name }}
+    needs: [flaky-plan, flaky-cowork-build-wheels]
+    if: ${{ needs.flaky-plan.outputs.cowork_macos_count != '0' }}
+    runs-on: macos-15-intel
+    # Each source's ceiling covers the sum of its check steps plus setup margin.
+    timeout-minutes: ${{ matrix.source.timeout }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.flaky-plan.outputs.cowork_macos_matrix) }}
+    env:
+      UG_COWORK_PROVIDER: ${{ matrix.source.provider }}
+      UG_COWORK_MODEL: ${{ matrix.source.model }}
+      UG_COWORK_VERIFY_MODEL: ${{ matrix.source.model }}
+      UG_COWORK_RELAY: ${{ matrix.source.relay }}
+      # configure selects this lane's MCP service (task-fixture.json mcpService).
+      UG_COWORK_MCP: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        id: python
+        with:
+          python-version: '3.12'
+      - name: Check out the live steps from the workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: .ug-ci-trusted
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          databricks-cli-version: 1.17.0
+      - name: Restore pinned Node
+        id: cowork-node-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/node/22.19.0
+          key: cowork-node-${{ runner.os }}-${{ runner.arch }}-22.19.0
+      - name: Discard partial Node
+        if: ${{ steps.cowork-node-cache.outputs.cache-hit != 'true' && steps.cowork-node-cache.outputs.cache-matched-key != '' }}
+        run: rm -rf "$RUNNER_TOOL_CACHE/node/22.19.0"
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22.19.0
+      - name: Save pinned Node
+        if: ${{ github.ref == 'refs/heads/main' && steps.cowork-node-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/node/22.19.0
+          key: cowork-node-${{ runner.os }}-${{ runner.arch }}-22.19.0
+      # Only main can publish an installed app, after the pinned archive is verified.
+      - name: Restore verified Claude app
+        id: cowork-app-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: /Applications/Claude.app
+          key: cowork-verified-app-${{ runner.os }}-${{ runner.arch }}-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}-${{ hashFiles('scripts/cowork-inference/macos/install-desktop.sh') }}
+      - name: Discard partial Claude app
+        if: ${{ steps.cowork-app-cache.outputs.cache-hit != 'true' && steps.cowork-app-cache.outputs.cache-matched-key != '' }}
+        run: rm -rf /Applications/Claude.app
+      - name: Restore pinned Claude archive
+        if: ${{ steps.cowork-app-cache.outputs.cache-hit != 'true' }}
+        id: cowork-archive-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/Claude.zip
+          key: claude-desktop-macos-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}
+      - name: Install and verify Claude Desktop
+        env:
+          COWORK_VERIFIED_APP_CACHE_HIT: ${{ steps.cowork-app-cache.outputs.cache-hit }}
+        run: bash scripts/cowork-inference/macos/install-desktop.sh
+      - name: Save pinned Claude archive
+        if: ${{ github.ref == 'refs/heads/main' && steps.cowork-app-cache.outputs.cache-hit != 'true' && steps.cowork-archive-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/Claude.zip
+          key: claude-desktop-macos-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}
+      - name: Save verified Claude app
+        if: ${{ github.ref == 'refs/heads/main' && steps.cowork-app-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: /Applications/Claude.app
+          key: cowork-verified-app-${{ runner.os }}-${{ runner.arch }}-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}-${{ hashFiles('scripts/cowork-inference/macos/install-desktop.sh') }}
+      # Save only on trusted main, before installing the checkout or exposing test credentials.
+      - name: Restore pinned Claude CLI
+        id: cowork-cli-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cowork-claude-2.1.290
+          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.290
+      - name: Install pinned Claude CLI
+        if: ${{ steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
+        run: |
+          "$(command -v python)" scripts/ci_npm_install.py "$(command -v npm)" install \
+            --prefix "$RUNNER_TEMP/cowork-claude-2.1.290" --save-exact --no-audit --fund=false \
+            --registry https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=30000 '@anthropic-ai/claude-code@2.1.290'
+      - name: Save pinned Claude CLI
+        if: ${{ github.ref == 'refs/heads/main' && steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cowork-claude-2.1.290
+          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.290
+      - name: Restore desktop runtime dependencies
+        id: cowork-runtime-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/macos-desktop-runtime
+          key: cowork-runtime-v3-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+      - name: Discard partial desktop runtime
+        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-cache.outputs.cache-matched-key != '' }}
+        run: rm -rf "$RUNNER_TEMP/macos-desktop-runtime"
+      - name: Restore legacy desktop runtime
+        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
+        id: cowork-runtime-legacy-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/macos-desktop-runtime
+          key: cowork-runtime-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+      - name: Discard partial legacy runtime
+        if: ${{ steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-legacy-cache.outputs.cache-matched-key != '' }}
+        run: rm -rf "$RUNNER_TEMP/macos-desktop-runtime"
+      - name: Initialize desktop runtime
+        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
+        env:
+          LEGACY_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-legacy-cache.outputs.cache-hit }}
+        run: |
+          if [ "$LEGACY_RUNTIME_CACHE_HIT" != true ]; then
+            python -m venv "$RUNNER_TEMP/macos-desktop-runtime"
+          fi
+          PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip install --disable-pip-version-check uv==0.13.5 --index-url https://pypi.org/simple
+      - name: Restore build dependency wheels
+        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: cowork-macos-build-wheels
+          path: ${{ runner.temp }}/macos-desktop-runtime/build-wheels
+      - name: Install desktop runtime dependencies
+        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true' }}
+        run: |
+          "$RUNNER_TEMP/macos-desktop-runtime/bin/uv" export --frozen --no-dev --no-emit-project --no-hashes -o "$RUNNER_TEMP/cowork-requirements.txt"
+          PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip install \
+            --disable-pip-version-check --index-url https://pypi.org/simple -r "$RUNNER_TEMP/cowork-requirements.txt"
+      - name: Save desktop runtime dependencies
+        if: ${{ github.ref == 'refs/heads/main' && steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/macos-desktop-runtime
+          key: cowork-runtime-v3-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+      - name: Install UG checkout
+        env:
+          COWORK_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-cache.outputs.cache-hit }}
+        run: bash scripts/cowork-inference/macos/install-dependencies.sh
+      - name: Configure and assert Cowork inference through macOS Accessibility
+        id: cowork-inference
+        # Onboarding and the file check share one owned Desktop session; the
+        # combined journey needs the 38-minute ceiling.
+        timeout-minutes: 38
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          UG_COWORK_ROUTING_BOOTSTRAP: ${{ contains(matrix.source.checks, 'routing-on') || contains(matrix.source.checks, 'routing-off') }}
+        run: |
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability inference-file
+      - name: Assert Cowork file read
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'file') }}
+        timeout-minutes: 19
+        run: |
+          "$UG_COWORK_PYTHON" -c 'import json, pathlib; p = pathlib.Path("${{ runner.temp }}/macos-cowork-evidence/file/result.json"); assert p.exists() and json.loads(p.read_text()).get("responseAsserted") is True, "Cowork file check failed; see evidence"'
+      - name: Assert Cowork skill execution
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'skill') }}
+        timeout-minutes: 19
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        run: |
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability skill
+      - name: Assert Cowork global Smart Routing on
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'routing-on') }}
+        timeout-minutes: 38
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          UG_COWORK_MODEL: system.ai.claude-sonnet-4-6
+          UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6
+        run: |
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-on
+      - name: Assert Cowork global Smart Routing off
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'routing-off') }}
+        timeout-minutes: 38
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          UG_COWORK_MODEL: system.ai.claude-sonnet-4-6
+          UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6
+        run: |
+          # The off journey starts from routing enabled, as its standalone leg did.
+          "$(dirname "$UG_COWORK_PYTHON")/ug" cowork-smart-routing on
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-off
+      - name: Assert Cowork MCP web search
+        # The restore step below cleans the applied policy once Desktop has exited.
+        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'mcp') }}
+        timeout-minutes: 19
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        run: |
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability mcp
+      - name: Stop desktop processes
+        id: cowork-stop
+        if: always()
+        run: |
+          status=0
+          for signal in TERM KILL; do
+            pkill -"$signal" -f '^/Applications/Claude[.]app/Contents/' || test "$?" = 1
+            for _ in $(seq 1 50); do
+              status=0
+              pgrep -f '^/Applications/Claude[.]app/Contents/' >/dev/null || status=$?
+              if [ "$status" = 1 ]; then break 2; fi
+              if [ "$status" != 0 ]; then exit "$status"; fi
+              sleep 0.2
+            done
+          done
+          if [ "$status" != 1 ]; then exit 1; fi
+          pkill -x Terminal || test "$?" = 1
+      - name: Restore Cowork MCP policy
+        if: ${{ always() && contains(matrix.source.checks, 'mcp') }}
+        run: |
+          backup="$RUNNER_TEMP/cowork-desktop-policy.backup"
+          if [ -f "$backup" ]; then
+            [ '${{ steps.cowork-stop.outcome }}' = success ] || exit 1
+            "$UG_COWORK_PYTHON" scripts/cowork-inference/desktop-policy.py restore \
+              "$HOME/Library/Application Support/Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json" "$backup"
+          fi
+      - name: Revoke the Desktop PAT
+        if: always()
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: |
+          if [ -n "${UG_COWORK_PYTHON:-}" ]; then
+            "$UG_COWORK_PYTHON" scripts/cowork-inference/desktop-pat.py revoke --state "$RUNNER_TEMP/cowork-pat-id"
+          fi
+      - name: Upload Cowork inference evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cowork-inference-macos-${{ matrix.source.id }}
+          retention-days: 3
+          path: ${{ runner.temp }}/macos-cowork-evidence/
+          if-no-files-found: warn
+
+  flaky-cowork-staging:
+    name: Flaky Cowork desktop tasks · Staging Anthropic MPS · ${{ matrix.check.name }}
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.cowork_staging_count != '0' }}
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: windows-server-latest
+    # Staging rejects GitHub-hosted runners, so this lane keeps the staging MPS provider's
+    # Desktop tasks on the protected group the CLI `anthropic-mps` lane uses. The ceiling
+    # matches `cowork-inference-windows`: the step timeouts alone add up to 25 minutes.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.flaky-plan.outputs.cowork_staging_matrix) }}
+    env:
+      PYTHONUTF8: 1
+      PACKAGE_INDEX: https://pypi-proxy.cloud.databricks.com/simple
+      NPM_REGISTRY: https://npm-proxy.cloud.databricks.com
+      UCODE_TEST_WORKSPACE: https://dbc-1bb9e8f5-bf3a.staging.cloud.databricks.com
+      DATABRICKS_CLIENT_ID: 39206fba-a07b-4954-b8f9-4a1c9c069bba
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET }}
+      UG_CACHE_PINNED_NODE: 'true'
+      UG_COWORK_PROVIDER: main.ucode.dont_delete_ci_company_anthropic_mps
+      UG_COWORK_MODEL: claude-haiku-4-5-20251001
+      UG_COWORK_VERIFY_MODEL: claude-haiku-4-5-20251001
+      UG_COWORK_RELAY: false
+      # configure selects this lane's MCP service (task-fixture.json mcpService).
+      UG_COWORK_MCP: true
+      UG_COWORK_TASK: ${{ matrix.check.task }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Restore pinned Node toolcache
+        id: node-toolcache
+        if: ${{ env.UG_CACHE_PINNED_NODE == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/node/22.19.0
+          key: node-toolcache-${{ runner.os }}-${{ runner.arch }}-22.19.0
+      - name: Check out the live steps from the workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: .ug-ci-trusted
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22.19.0
+      - name: Save pinned Node toolcache
+        if: ${{ env.UG_CACHE_PINNED_NODE == 'true' && steps.node-toolcache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/node/22.19.0
+          key: node-toolcache-${{ runner.os }}-${{ runner.arch }}-22.19.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        id: staging-python
+        with:
+          python-version: '3.12'
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          uv: 'true'
+          uv-version: 0.13.5
+          uv-enable-cache: true
+      # Desktop's credential helper and the connector proxy resolve the PAT profile through
+      # `databricks auth profiles`, so the CLI must be on PATH for them — not only configure,
+      # whose in-process winget bootstrap never reaches later step processes. The staging
+      # lane has no DATABRICKS_BEARER to short-circuit that resolution with.
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          databricks-cli-version: 1.17.0
+      - name: Validate Cowork test scripts
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          foreach ($script in Get-ChildItem scripts/cowork-inference/*.ps1) {
+            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors.Count) { throw ($errors | Out-String) }
+          }
+          & ./scripts/cowork-inference/test-diagnostics.ps1
+          & ./scripts/cowork-inference/test-prepare-task.ps1
+      # The pinned installer is cached by its verified SHA256; the script still checks it.
+      - name: Cache the pinned Claude installer
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/Claude.msix
+          key: claude-desktop-windows-${{ env.CLAUDE_DESKTOP_WINDOWS_SHA256 }}
+      - name: Restore staging pinned Claude CLI
+        id: staging-cli-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cowork-claude-${{ env.CLAUDE_VERSION }}
+          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-${{ env.CLAUDE_VERSION }}
+      - name: Install staging pinned Claude CLI
+        if: ${{ steps.staging-cli-cache.outputs.cache-hit != 'true' }}
+        shell: pwsh
+        run: |
+          $python = (Get-Command python.exe -ErrorAction Stop).Source
+          $npm = (Get-Command npm.cmd -ErrorAction Stop).Source
+          & $python scripts/ci_npm_install.py $npm install `
+            --prefix "$env:RUNNER_TEMP/cowork-claude-$($env:CLAUDE_VERSION)" --save-exact --no-audit --fund=false `
+            --registry "$env:NPM_REGISTRY" --fetch-retries=0 --fetch-timeout=30000 "@anthropic-ai/claude-code@$($env:CLAUDE_VERSION)"
+          if ($LASTEXITCODE -ne 0) { throw 'Claude CLI installation failed' }
+      - name: Save staging pinned Claude CLI
+        if: ${{ github.ref == 'refs/heads/main' && steps.staging-cli-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cowork-claude-${{ env.CLAUDE_VERSION }}
+          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-${{ env.CLAUDE_VERSION }}
+      - name: Restore staging desktop runtime dependencies
+        id: staging-runtime-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/desktop-ug-runtime
+          key: cowork-runtime-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.staging-python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+      - name: Install staging desktop runtime dependencies
+        if: ${{ steps.staging-runtime-cache.outputs.cache-hit != 'true' }}
+        shell: pwsh
+        run: |
+          & python.exe -m venv "$env:RUNNER_TEMP/desktop-ug-runtime"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create UG runtime' }
+          # Export the lock, not a fresh resolution of the pyproject ranges, so the cached
+          # venv keeps matching uv.lock for the whole life of this cache key.
+          & uv export --frozen --no-dev --no-emit-project --no-hashes -o "$env:RUNNER_TEMP/cowork-requirements.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not export UG dependencies' }
+          $env:PIP_EXTRA_INDEX_URL = ''
+          & "$env:RUNNER_TEMP/desktop-ug-runtime/Scripts/python.exe" -m pip install --disable-pip-version-check `
+            --index-url "$env:PACKAGE_INDEX" -r "$env:RUNNER_TEMP/cowork-requirements.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'UG dependency installation failed' }
+      - name: Save staging desktop runtime dependencies
+        if: ${{ github.ref == 'refs/heads/main' && steps.staging-runtime-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/desktop-ug-runtime
+          key: cowork-runtime-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.staging-python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+      - name: Install Claude Desktop and the checkout
+        id: desktop-dependencies
+        shell: pwsh
+        env:
+          UG_COWORK_PACKAGE_INDEX: ${{ env.PACKAGE_INDEX }}
+          UG_COWORK_NPM_REGISTRY: ${{ env.NPM_REGISTRY }}
+        run: |
+          $desktopEnv = Join-Path $env:RUNNER_TEMP 'desktop-install-env'
+          $desktopJob = Start-Job -ArgumentList $desktopEnv -ScriptBlock {
+            param($outputEnv)
+            $env:GITHUB_ENV = $outputEnv
+            & ./scripts/cowork-inference/download-desktop.ps1
+          }
+          try {
+            ./scripts/cowork-inference/install-dependencies.ps1 -CachedDependencies
+          } finally {
+            $desktopJob | Wait-Job | Out-Null
+          }
+          # Surfaced after the try block so a checkout failure is reported even when the
+          # Desktop job failed too; its own errors rethrow here on the success path.
+          Receive-Job $desktopJob -ErrorAction Stop
+          if ($desktopJob.State -ne 'Completed') { throw 'Claude Desktop installation failed' }
+          Get-Content -LiteralPath $desktopEnv | Add-Content $env:GITHUB_ENV
+          Remove-Job $desktopJob
+          # Desktop's credential helper reruns this, so tokens outlive the one-hour M2M token.
+          $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
+          $mint = Join-Path $env:GITHUB_WORKSPACE 'scripts/cowork-inference/bearer-token.py'
+          "DATABRICKS_BEARER_COMMAND=`"$python`" `"$mint`"" | Add-Content $env:GITHUB_ENV
+      - name: Inspect staging provider rate limits
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          uv run --no-project --python 3.12 python scripts/managed_quota_diagnostics.py --provider-only \
+            > "$RUNNER_TEMP/cowork-inference/staging-provider-quota.json"
+      - name: Configure Desktop for the staging Anthropic MPS
+        id: desktop-configure
+        if: ${{ !cancelled() && steps.desktop-dependencies.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/cowork-inference/configure.ps1
+      - name: Assert Cowork inference through Windows UI Automation
+        id: desktop-inference
+        if: ${{ !cancelled() && steps.desktop-configure.outcome == 'success' }}
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $inferenceArgs = @()
+          if ($env:UG_COWORK_TASK -ne 'skill') { $inferenceArgs += '-OnboardingOnly' }
+          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-inference.ps1 `
+            -OutputDirectory "$env:RUNNER_TEMP/cowork-inference" @inferenceArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Assert Cowork ${{ matrix.check.task_name }}
+        if: ${{ !cancelled() && steps.desktop-inference.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
+            -Capability "$env:UG_COWORK_TASK" -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/$env:UG_COWORK_TASK"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Record staging Desktop model usage
+        if: ${{ !cancelled() && steps.desktop-dependencies.outcome != 'skipped' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          uv run --no-project --python 3.12 python tests/integration/utils/traffic_ledger.py \
+            "$RUNNER_TEMP/cowork-inference" --lane staging-desktop \
+            --sessions-root "$LOCALAPPDATA/Claude-3p/local-agent-mode-sessions" \
+            --since-file "$RUNNER_TEMP/cowork-inference/configuration.json" --model "$UG_COWORK_MODEL"
+      - name: Revoke the Desktop PAT
+        if: ${{ always() && steps.desktop-dependencies.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
+          & $python scripts/cowork-inference/desktop-pat.py revoke --state "$env:RUNNER_TEMP/cowork-pat-id"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Cowork evidence
+        if: ${{ !cancelled() && steps.desktop-dependencies.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cowork-inference-staging-${{ matrix.check.id }}
+          retention-days: 3
+          path: |
+            ${{ runner.temp }}/cowork-inference/*.json
+            ${{ runner.temp }}/cowork-inference/*.png
+            ${{ runner.temp }}/cowork-inference/native-*.log
+            ${{ runner.temp }}/cowork-inference/file/
+            ${{ runner.temp }}/cowork-inference/skill/
+            ${{ runner.temp }}/cowork-inference/mcp/
+          if-no-files-found: warn
