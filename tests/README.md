@@ -568,6 +568,12 @@ removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capt
 and graceful timeout termination of a real isolated subprocess. Denied process-group signals
 are tolerated only after bounded inspection finds no live members; live groups, failed
 inspection and malformed output still fail cleanup without changing the probe result.
+The same harness verifies the shared baseline/file launch checkpoint, startup before
+intentional shutdown, immediate pre-stop recheck and ordered cleanup evidence for sources
+that include routing. It also checks startup after successful routing-on/off tasks and before
+routing-on toggles. Shared-session cases cover checkpoint handoff, startup failure, missing
+checkpoint and missing shutdown evidence; standalone cases cover a pre-stop race. Native
+validation must cover the current consolidated sequencing.
 Component tests also cover
 transient OAuth and PAT-revocation retries, bounded bearer-command deadlines, and
 fail-closed authentication errors. `test_integration_runner.py` covers the CI OAuth

@@ -191,6 +191,19 @@ and then reopens Desktop against the account the leg's onboarding created. The o
 enables then disables routing before its second launch; the on check additionally checks
 off/on toggles within the same task. Their evidence is separate.
 
+For sources that include routing-on/off, the shared baseline/file launch requires current-launch
+`[VM:start] Startup complete` after the successful file task and before shutdown. Its VM-log
+checkpoint is captured before onboarding starts and carried into the file phase. The probe
+rechecks immediately before stopping Desktop, then verifies ordered startup/shutdown evidence
+through cleanup. Each routing launch requires its own full startup after the successful routing
+task; routing-on session toggles run after that gate. Missing or rotated evidence, startup
+failure, app exit, or a 600-second timeout fails the gate. Cold rootfs preparation can consume
+four minutes before guest boot. The existing 900-second probe deadline bounds each phase.
+Other sources keep their existing shared inference/file lifetime without the startup gate.
+Component coverage exercises shared-session handoff, missing evidence and startup/cleanup
+failures, as well as standalone routing-on/off gates. Native validation must cover the current
+consolidated workflow; earlier separate routing-on/off runs do not validate this sequencing.
+
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,
 offered model and requested/selected model equality. Decisions for explicitly failed or

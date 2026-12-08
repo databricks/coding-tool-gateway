@@ -443,7 +443,7 @@
    ],
    "tests/test_macos_cowork_harness.py": [
     10.59,
-    385
+    412
    ],
    "tests/test_macos_provision.py": [
     0.84,
@@ -1263,7 +1263,7 @@
    ],
    "tests/test_macos_cowork_harness.py": [
     16.74,
-    385
+    412
    ],
    "tests/test_macos_provision.py": [
     0.0,

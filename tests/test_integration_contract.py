@@ -4494,6 +4494,10 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     )[0]
     assert "timeout-minutes: 38" in inference_step
     assert "--capability inference-file\n" in inference_step
+    assert (
+        "UG_COWORK_ROUTING_BOOTSTRAP: ${{ contains(matrix.source.checks, 'routing-on') || "
+        "contains(matrix.source.checks, 'routing-off') }}"
+    ) in inference_step
     for capability, name in (
         ("file", "file read"),
         ("skill", "skill execution"),
