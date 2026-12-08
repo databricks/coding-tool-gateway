@@ -1575,7 +1575,7 @@ jobs:
           ref: ${{ inputs.ref }}
       - *budget-check
 
-  # Non-blocking, like Copilot. Needs the seat-relay Model Provider Service that
+  # Non-blocking. Needs the seat-relay Model Provider Service that
   # scripts/run_integration.py names in the test workspace, and a GitHub token with a Copilot seat.
   copilot-seat:
     name: Full journeys · Copilot seat relay · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }} (non-blocking)

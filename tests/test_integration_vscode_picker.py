@@ -1,7 +1,9 @@
 """Unit checks for how the VS Code integration helper steps through Copilot Chat's model picker."""
 
+import json
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -271,6 +273,7 @@ class ScreenedVSCode(VSCode):
 
     def __init__(self, screens: list[dict]):
         self.actions, self.states, self.started = [], [], time.monotonic()
+        self.session = SimpleNamespace(cwd=Path("/tmp/project"))
         self.screens = list(screens)
         advance = self._advance
         self.page = SimpleNamespace(
@@ -335,17 +338,48 @@ def test_wait_for_answer_refuses_a_confirmation_that_is_not_read_only():
     assert window.actions == []
 
 
+def test_wait_for_answer_fails_once_read_confirmations_pass_the_cap():
+    pending = {
+        "confirmation": READ_CONFIRMATION,
+        "request": PROMPT,
+        "response": {"busy": True, "text": "1 confirmation pending"},
+    }
+    window = ScreenedVSCode([pending] * (vscode_module.MAX_TOOL_APPROVALS + 2))
+
+    with pytest.raises(vscode_module.UnknownScreen, match="Unexpected tool confirmation"):
+        window.wait_for_answer(PROMPT)
+    assert window.actions == ["tool confirmation: Allow Once"] * vscode_module.MAX_TOOL_APPROVALS
+
+
+def _read(path: str) -> str:
+    return f"Read file Input {json.dumps({'path': path})} Allow Once Skip"
+
+
 @pytest.mark.parametrize(
-    ("text", "expected"),
+    ("text", "project", "expected"),
     [
-        (READ_CONFIRMATION, True),
-        ("Allow reading file outside of workspace? " + READ_CONFIRMATION, True),
-        ("Read input.txt Input {} Skip", False),
-        ("Edit input.txt Input {} Allow Once Skip", False),
+        (READ_CONFIRMATION, "/tmp/project", True),
+        ("Allow reading file outside of workspace? " + READ_CONFIRMATION, "/tmp/project", True),
+        (_read("/tmp/project/sub/input.txt"), "/tmp/project", True),
+        (
+            _read(r"C:\Users\r\project with spaces\input.txt"),
+            r"C:\Users\r\Project with spaces",
+            True,
+        ),
+        # Anything outside the project, such as a credential, fails the turn.
+        (_read("/home/runner/.config/gh/hosts.yml"), "/tmp/project", False),
+        (_read("~/.config/gh/hosts.yml"), "/tmp/project", False),
+        (_read("/tmp/project/../secrets.txt"), "/tmp/project", False),
+        (_read("/tmp/project-other/input.txt"), "/tmp/project", False),
+        (_read(r"C:\Users\r\.config\gh\hosts.yml"), r"C:\Users\r\project", False),
+        ('Read input.txt Input { "path": "input.txt" } Allow Once Skip', "/tmp/project", False),
+        ("Read input.txt Input not json Allow Once Skip", "/tmp/project", False),
+        ("Read input.txt Input {} Skip", "/tmp/project", False),
+        ("Edit input.txt Input {} Allow Once Skip", "/tmp/project", False),
     ],
 )
-def test_read_only_tool_confirmation(text, expected):
-    assert vscode_module.read_only_tool_confirmation(text) is expected
+def test_read_only_tool_confirmation(text, project, expected):
+    assert vscode_module.read_only_tool_confirmation(text, Path(project)) is expected
 
 
 def test_pick_model_from_picker_waits_for_the_session_to_list_the_model():

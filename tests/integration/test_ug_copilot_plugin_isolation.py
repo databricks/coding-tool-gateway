@@ -73,7 +73,9 @@ def test_ug_copilot_session_ignores_the_app_plugin(live_session, workspace, inst
     assert_completed_task_model(session, "copilot", task.value, CLAUDE_TEST_MODEL)
     extension_dir = _extension_dir(session)
     sessions_file = extension_dir / "seat-relay-sessions.json"
-    assert sessions_file.is_file(), sorted(path.name for path in extension_dir.iterdir())
+    assert sessions_file.is_file(), (
+        sorted(path.name for path in extension_dir.iterdir()) if extension_dir.is_dir() else []
+    )
     entries = json.loads(sessions_file.read_text(encoding="utf-8"))
     session.record("app-plugin-sessions.json", entries)
     assert entries and all(entry.get("redirect") == "not the app" for entry in entries), entries

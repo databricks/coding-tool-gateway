@@ -94,6 +94,9 @@ def test_ug_copilot_seat_relay_headless_task(
     session.record("seat-relay-proxy-requests.json", list(_Recorder.requests))
     proxied_loopback = [r for r in _Recorder.requests if _host(r) in _LOOPBACK_HOSTS]
     assert proxied_loopback == [], _Recorder.requests
+    # Copilot's own GitHub calls reach the proxy, so the loopback check isn't passing because
+    # Copilot ignored the proxy altogether.
+    assert _Recorder.requests, "Copilot sent nothing through the proxy named in HTTP_PROXY"
     assert_no_bearer_on_disk(session)
     _assert_token_not_in_ug_or_copilot_files(session, copilot_seat_github_token)
     assert_no_session_registry_left(session)

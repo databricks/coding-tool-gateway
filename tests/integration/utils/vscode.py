@@ -8,14 +8,16 @@ action a user would take on it, and fails on a screen it doesn't know.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
+import posixpath
 import re
 import select
 import shutil
 import subprocess
 import time
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 from .harness import WindowsJob, process_group_options, stop_process
 
@@ -676,8 +678,9 @@ class VSCode:
     def wait_for_answer(self, prompt: str) -> str:
         """Wait until the turn for ``prompt`` finishes and return its response text.
 
-        A read-only tool's confirmation is answered Allow Once, as a developer would, up to
-        MAX_TOOL_APPROVALS times a turn; any other tool confirmation or dialog fails the turn."""
+        A read-only tool's confirmation for a file in the session's project is answered Allow
+        Once, as a developer would, up to MAX_TOOL_APPROVALS times a turn; any other tool
+        confirmation or dialog fails the turn."""
         deadline = time.monotonic() + TURN_TIMEOUT_S
         idle_since = None
         approvals = 0
@@ -689,7 +692,9 @@ class VSCode:
             confirmation = screen["confirmation"]
             if confirmation is not None:
                 self.shot("confirmation")
-                if approvals < MAX_TOOL_APPROVALS and read_only_tool_confirmation(confirmation):
+                if approvals < MAX_TOOL_APPROVALS and read_only_tool_confirmation(
+                    confirmation, self.session.cwd
+                ):
                     self._approve_tool()
                     approvals += 1
                     idle_since = None
@@ -719,13 +724,49 @@ class VSCode:
         )
 
 
-def read_only_tool_confirmation(text: str) -> bool:
-    """Whether a tool confirmation's text asks to allow a tool that only reads.
+def read_only_tool_confirmation(text: str, project: PurePath) -> bool:
+    """Whether a tool confirmation asks to allow a tool that only reads, on paths under
+    ``project`` alone.
 
-    The widget reads like ``Read input.txt Input {...} Allow Once Skip``, sometimes under a question
-    such as ``Allow reading file outside of workspace?``."""
-    head = re.sub(r"^Allow [^?]*\?\s*", "", text.split(" Input ", 1)[0]).strip()
-    return "Allow Once" in text and head.split(" ", 1)[0] in READ_ONLY_TOOLS
+    The widget reads like ``Read input.txt Input { "path": "/tmp/p/input.txt" } Allow Once Skip``,
+    sometimes under a question such as ``Allow reading file outside of workspace?``. A file
+    anywhere else, such as a credential under the home folder, fails the turn."""
+    head, _, rest = text.partition(" Input ")
+    head = re.sub(r"^Allow [^?]*\?\s*", "", head).strip()
+    if "Allow Once" not in text or head.split(" ", 1)[0] not in READ_ONLY_TOOLS:
+        return False
+    try:
+        tool_input = json.loads(rest.rsplit(" Allow Once", 1)[0])
+    except ValueError:
+        return False
+    paths = [value for value in _strings(tool_input) if _is_absolute(value)]
+    return bool(paths) and all(_is_under(value, project) for value in paths)
+
+
+def _strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [item for child in value.values() for item in _strings(child)]
+    if isinstance(value, list):
+        return [item for child in value for item in _strings(child)]
+    return []
+
+
+def _is_absolute(value: str) -> bool:
+    return value.startswith(("/", "~")) or PureWindowsPath(value).is_absolute()
+
+
+def _is_under(value: str, project: PurePath) -> bool:
+    if value.startswith("~"):
+        return False
+    if PureWindowsPath(value).drive:
+        path = PureWindowsPath(ntpath.normpath(value).lower())
+        root = PureWindowsPath(ntpath.normpath(str(project)).lower())
+    else:
+        path = PurePosixPath(posixpath.normpath(value))
+        root = PurePosixPath(posixpath.normpath(project.as_posix()))
+    return path == root or root in path.parents
 
 
 def copilot_chat_version(session) -> str:
