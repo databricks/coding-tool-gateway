@@ -181,6 +181,14 @@ def route_pre_tool_use(
                 AGENT_CODEX, payload, task, decision, requested, routing_ms=routing_ms
             )
 
+    # Desktop v1 is independent of the parent policy/session controls.
+    if subagent_only:
+        policy_version = None
+        user_instruction = None
+    else:
+        policy_version = routing.configured_policy_version()
+        user_instruction = _latest_user_instruction() if policy_version else None
+
     def choose_route(task: str) -> tuple[RoutingDecision | None, str | None]:
         decision, reason = request_routing_decision(
             workspace,
@@ -189,8 +197,8 @@ def route_pre_tool_use(
             available_models,
             timeout=timeout,
             attribution_headers=attribution,
-            policy_version=None if subagent_only else policy_version,
-            latest_user_instruction=None if subagent_only else user_instruction,
+            policy_version=policy_version,
+            latest_user_instruction=user_instruction,
             **({"provider": provider} if provider else {}),
         )
         if decision is not None and native_models is not None:
@@ -204,13 +212,6 @@ def route_pre_tool_use(
         if subagent_only
         else (" [orchestrator on]" if orchestrator.enabled(agent=AGENT_CODEX) else "")
     )
-    # Desktop v1 is deliberately independent of the parent policy/session controls.
-    if subagent_only:
-        policy_version = None
-        user_instruction = None
-    else:
-        policy_version = routing.configured_policy_version()
-        user_instruction = _latest_user_instruction() if policy_version else None
     return routing.route_spawn_tool(
         payload,
         is_spawn_agent=is_spawn_agent_tool,
