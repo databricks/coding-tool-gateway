@@ -247,15 +247,28 @@ class TestConfigureFailures:
         assert str(relay["port"]) in _settings()["gateway"]["url"]
 
     def test_the_relay_record_carries_the_shell_settings_the_relay_needs(
-        self, monkeypatch, service_calls
+        self, monkeypatch, service_calls, tmp_path
     ):
-        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", "/home/u/custom.cfg")
+        config_file = tmp_path / "custom.cfg"
+        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(config_file))
 
         antigravity_app.configure(_state())
 
         assert antigravity_app.read_relay_config()["env"]["DATABRICKS_CONFIG_FILE"] == (
-            "/home/u/custom.cfg"
+            str(config_file)
         )
+
+    def test_a_relative_config_file_is_recorded_as_an_absolute_path(
+        self, monkeypatch, service_calls, tmp_path
+    ):
+        # The service starts elsewhere, so a path relative to the shell's directory would break.
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", "custom.cfg")
+
+        antigravity_app.configure(_state())
+
+        recorded = antigravity_app.read_relay_config()["env"]["DATABRICKS_CONFIG_FILE"]
+        assert recorded == str((tmp_path / "custom.cfg").absolute())
 
     def test_the_relay_service_argv_carries_the_workspace_id_on_a_shared_host(
         self, monkeypatch, service_calls

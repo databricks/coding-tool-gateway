@@ -228,7 +228,7 @@ class TestRelayServing:
 
 class TestTokenMinting:
     def test_uses_the_latest_profile_and_the_recorded_shell_settings(
-        self, monkeypatch, make_gateway
+        self, monkeypatch, make_gateway, tmp_path
     ):
         seen: list[tuple[str | None, str | None]] = []
 
@@ -242,7 +242,8 @@ class TestTokenMinting:
         started = _state(profile="old")
         antigravity_app.configure(started)
         # A later `ug configure` switched the profile and recorded the shell's config file.
-        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", "/home/u/custom.cfg")
+        config_file = str(tmp_path / "custom.cfg")
+        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", config_file)
         antigravity_app.configure(started)
         monkeypatch.delenv("DATABRICKS_CONFIG_FILE")
         relay = antigravity_app.read_relay_config()
@@ -272,7 +273,7 @@ class TestTokenMinting:
             thread.join(timeout=2)
 
         assert seen
-        assert set(seen) == {("new", "/home/u/custom.cfg")}
+        assert set(seen) == {("new", config_file)}
 
 
 @pytest.fixture
