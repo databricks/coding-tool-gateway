@@ -4,7 +4,7 @@ UG's Claude launcher loads `hooks/register.ts` through the existing launch-scope
 `ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
 newer is required.
 
-Managed routing and `--enable-smart-routing` default to
+Managed routing defaults to
 `subagent_orch_v0_blind_subagent_model`, with Auto and savings off.
 Select `subagent_auto_savings_v0` explicitly for Auto with savings. `subagent_auto_v0` enables Auto without savings. The older
 `subagent_auto_v0_claude_only` version remains supported for Claude.
@@ -272,7 +272,7 @@ child processes retain their inherited environment. No toggle writes settings or
 An explicit `/smart-router on|off` also asks UG's CLI to replace the session controls that
 routing hooks apply over the environment, so an "off" saved earlier by the CLI or the skill
 cannot outlast the command. The mod writes no file itself: it runs the existing
-`--enable-smart-routing`/`--disable-smart-routing` entry point, which validates and replaces
+`python -m ucode.smart_routing.session_toggle` entry point, which validates and replaces
 that file atomically. Session start restores only the launch baseline, so an override saved
 before `/clear` still survives it. The live skill-toggle journey covers the real CLI write;
 native component tests stub the process calls.
@@ -315,7 +315,7 @@ another launch mode, widen both checks: the one in `isaac-feedback.ts` and the o
 `_toggle_current_smart_routing_session` in `cli.py`.
 
 The Codex CLI takes the same flag. With `ISAAC_LAUNCH_MODE=omni`,
-`ucode.cli codex --disable-smart-routing` keeps routing on unless the flag is passed, whether
+`ucode.smart_routing.session_toggle codex off` keeps routing on unless the flag is passed, whether
 or not the feedback rule is on.
 
 In sessions with `ISAAC_SMART_ROUTER_FEEDBACK` enabled, `/isaac-feedback` uses the same native
@@ -420,7 +420,7 @@ Claude savings with blinded subagent routing and orchestration. Select
 Other presets leave savings off.
 Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing flags
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
-`--enable-smart-routing` and managed routing default to `subagent_orch_v0_blind_subagent_model`
+Managed routing defaults to `subagent_orch_v0_blind_subagent_model`
 unless another known version is selected.
 Session off/on hides/restores the row and excludes disabled turns from its totals.
 Re-enabling starts a new introduction and requires a new reader acknowledgement

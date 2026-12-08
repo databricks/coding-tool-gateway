@@ -163,7 +163,7 @@ def test_ug_codex_native_v2_plain_assignment_routing(
         launch_args = []
         if model_args:
             start_model = model_args[-1].removeprefix("--model=")
-            launch_args = ["--enable-smart-routing", "--", *model_args]
+            launch_args = ["--", *model_args]
         session.record("launch-model.json", {"model": start_model, "args": launch_args})
         request_checkpoint = recorder.checkpoint()
 

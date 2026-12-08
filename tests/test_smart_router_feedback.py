@@ -5,15 +5,15 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 from typer.testing import CliRunner
 
-from ucode import cli
 from ucode.constants import SMART_ROUTER_CONFIG_VERSION_ENV_VAR
-from ucode.smart_routing import feedback, route_validation, session_env, session_log
+from ucode.smart_routing import feedback, route_validation, session_env, session_log, session_toggle
 from ucode.smart_routing.codex_feedback import (
     TOOL_NAME,
     TOOL_SPEC,
@@ -62,13 +62,28 @@ def inline_feedback(tmp_path, monkeypatch):
     return controls, run, popen, calls
 
 
+def run_module(args):
+    """Run the session-toggle module in-process, as the mod's child process would."""
+    import io
+    from contextlib import redirect_stderr, redirect_stdout
+
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    try:
+        with redirect_stdout(out), redirect_stderr(err):
+            session_toggle.main(args)
+    except SystemExit as exc:
+        code = int(exc.code)
+    return SimpleNamespace(exit_code=code, output=out.getvalue() + err.getvalue())
+
+
 def off(reason=None, *, agent="codex", feedback_collected=False):
-    args = [agent, "--disable-smart-routing"]
+    args = [agent, "off"]
     if reason is not None:
         args.extend(["--smart-router-feedback", reason])
     if feedback_collected:
         args.append("--feedback-collected")
-    return runner.invoke(cli.app, args)
+    return run_module(args)
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -150,7 +165,7 @@ def test_codex_cli_on_and_repeated_off_need_no_marker(inline_feedback, monkeypat
     assert repeated.exit_code == 0, repeated.output
     assert "already off" in repeated.output
 
-    result = runner.invoke(cli.app, ["codex", "--enable-smart-routing"])
+    result = run_module(["codex", "on"])
     assert result.exit_code == 0, result.output
     assert "Smart Router is on for this session" in " ".join(result.output.split())
     assert session_env.session_routing_enabled(controls)
@@ -200,7 +215,7 @@ def test_native_off_after_reenable_identifies_current_task(
     if reenable == "native":
         assert "is on" in native_call(native_router, "on")["message"]
     else:
-        assert runner.invoke(cli.app, [reenable, "--enable-smart-routing"]).exit_code == 0
+        assert run_module([reenable, "on"]).exit_code == 0
     assert session_env.session_routing_enabled(controls)
     assert not native_router.pending_feedback
     next_task = str(uuid4())
@@ -233,7 +248,7 @@ def test_turning_on_needs_no_feedback(inline_feedback):
     controls, run, popen, _ = inline_feedback
     controls.write_text(json.dumps(dict.fromkeys(ROUTING_TOGGLE_ENV_KEYS, "0")))
 
-    result = runner.invoke(cli.app, ["codex", "--enable-smart-routing"])
+    result = run_module(["codex", "on"])
 
     assert result.exit_code == 0
     assert json.loads(controls.read_text()) == routing_toggle_values(True, agent="codex")

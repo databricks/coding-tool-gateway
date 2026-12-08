@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 from test_ug_smart_routing_hooks import _select_smart_router_version, _toggle_with_skill
@@ -290,7 +291,13 @@ def test_codex_routing_toggle_without_children_and_repeated_state(
         (controls,) = tmp_path.glob("ug-session-env-*/env.json")
         before = controls.stat().st_mtime_ns
         session.env["UCODE_SESSION_ENV_FILE"] = str(controls)
-        result = session.run("codex", "--enable-smart-routing")
+        result = session.run(
+            "-m",
+            "ucode.smart_routing.session_toggle",
+            "codex",
+            "on",
+            binary=Path(session.env["UCODE_SMART_ROUTER_PYTHON"]),
+        )
         assert "already on" in result.stdout
         assert controls.stat().st_mtime_ns == before
         tui.submit(f"Reply with only {marker}. Use no tools.")
