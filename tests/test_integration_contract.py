@@ -1023,8 +1023,8 @@ def _collect_integration_cases(expression):
 def test_live_ci_lanes_together_cover_every_blocking_live_case(agent):
     if agent == "codex":
         workflow = WORKFLOW.read_text()
-        assert re.search(r"codex_version:\n\s+description: [^\n]+\n\s+default: 0\.156\.0", workflow)
-        assert "  CODEX_VERSION: ${{ inputs.codex_version || '0.156.0' }}" in workflow
+        assert re.search(r"codex_version:\n\s+description: [^\n]+\n\s+default: 0\.171\.0", workflow)
+        assert "  CODEX_VERSION: ${{ inputs.codex_version || '0.171.0' }}" in workflow
     jobs = _integration_jobs()
     selected = []
     for name in ("smoke", "full"):
@@ -1050,13 +1050,10 @@ def test_live_ci_lanes_together_cover_every_blocking_live_case(agent):
                 f"[{model_option}]" in routing
             )
         assert any("::test_smart_routing_codex_route_subagent_hook[" in case for case in full)
-        assert (
-            "CODEX_VERSION: ${{ matrix.smart_routing && '0.171.0' || "
-            "inputs.codex_version || '0.156.0' }}"
-        ) in jobs["full"]
+        assert "CODEX_VERSION: ${{ inputs.codex_version || '0.171.0' }}" in jobs["full"]
         assert "matrix.smart_routing && '-smart-routing' || ''" in jobs["full"]
         assert "CODEX_VERSION: '0.171.0'" in jobs["managed-smart"]
-        assert "CODEX_VERSION: ${{ inputs.codex_version || '0.156.0' }}" in jobs["managed"]
+        assert "CODEX_VERSION: ${{ inputs.codex_version || '0.171.0' }}" in jobs["managed"]
         for platform in ("ubuntu-22.04", "windows-latest"):
             assert (
                 f"- os: {platform}\n            agent: codex\n            smart_routing: true"
@@ -1318,11 +1315,7 @@ def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
     assert 'UV_HTTP_TIMEOUT: "120"' in job and 'UV_HTTP_RETRIES: "6"' in job
     assert "UG_CUJ1_WORKSPACE: ${{ secrets.UG_CUJ1_WORKSPACE }}" in job
     assert '"@github/copilot@$COPILOT_VERSION"' in job
-    assert (
-        "CODEX_VERSION: ${{ (matrix.test == 'test_cuj4_smart_routing.py' || "
-        "matrix.test == 'test_cuj7_model_discovery.py') && '0.171.0' || "
-        "inputs.codex_version || '0.156.0' }}"
-    ) in job
+    assert "CODEX_VERSION: ${{ inputs.codex_version || '0.171.0' }}" in job
 
 
 def test_latest_harness_is_scheduled_and_opt_in():

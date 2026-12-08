@@ -5429,6 +5429,8 @@ def _launch_tool(
                 state["_claude_launch_provider"] = provider
         elif codex_auth is not None:
             state = state.copy()
+            if explicit_prompt and ctx.args:
+                state["_codex_interactive_session"] = True
             if parent_schema:
                 state["_codex_launch_parent_schema"] = parent_schema
             elif overriding_relay_service:

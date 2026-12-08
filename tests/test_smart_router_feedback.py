@@ -1,6 +1,7 @@
 """Codex off collection with a controlled Isaac subprocess boundary."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -11,7 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ucode import cli
-from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode.constants import SMART_ROUTER_CONFIG_VERSION_ENV_VAR
 from ucode.smart_routing import feedback, route_validation, session_env, session_log
 from ucode.smart_routing.codex_feedback import (
     TOOL_NAME,
@@ -405,6 +406,9 @@ def test_native_feedback_exemptions_skip_prompt_and_isaac(
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", flag)
     monkeypatch.setenv("ISAAC_LAUNCH_MODE", mode)
     monkeypatch.setenv("SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING", skip)
+    # The default version's on values are deterministic only without ambient routing vars.
+    for key in (*ROUTING_TOGGLE_ENV_KEYS, SMART_ROUTER_CONFIG_VERSION_ENV_VAR):
+        monkeypatch.delenv(key, raising=False)
     router = CodexSmartRouter(controls)
     router.threads[SESSION_ID] = ThreadOwnership.ROOT
     register_off_command(router)
@@ -417,10 +421,15 @@ def test_native_feedback_exemptions_skip_prompt_and_isaac(
     )
     assert response["success"], response
     assert "is off" in response["contentItems"][0]["text"]
-    assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
+    assert json.loads(controls.read_text()) == dict.fromkeys(ROUTING_TOGGLE_ENV_KEYS, "0")
     assert not controls.with_name("feedback-target.json").exists()
     assert "is on" in native_call(router, "on")["message"]
-    assert json.loads(controls.read_text()) == {}
+    # An environment without a launch preset turns on through the default version.
+    assert json.loads(controls.read_text()) == {
+        "ENABLE_SMART_ROUTING_V2": "0",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        "ENABLE_SMART_ROUTER_ORCHESTRATOR": "1",
+    }
     assert "is off" in native_call(router, "off")["message"]
     assert not router.pending_feedback
     assert not router.uploads
@@ -558,17 +567,42 @@ def test_native_invalid_calls_return_errors_without_mutation(
     popen.assert_not_called()
 
 
-def test_codex_skill_falls_back_to_exact_cli_toggles_without_the_native_tool():
+def test_relayed_codex_session_rejects_on(inline_feedback, monkeypatch):
+    import asyncio
+
+    controls, _, _, _ = inline_feedback
+    controls.write_text(json.dumps(dict.fromkeys(ROUTING_TOGGLE_ENV_KEYS, "0")))
+    monkeypatch.setenv(session_env.CODEX_RELAY_ENV_VAR, "1")
+    router = CodexSmartRouter(controls)
+    router.threads[SESSION_ID] = ThreadOwnership.ROOT
+    response = asyncio.run(router.call({"threadId": SESSION_ID, "arguments": {"action": "on"}}))
+    assert response["success"] is False
+    assert session_env.CODEX_RELAY_ROUTING_ERROR in response["contentItems"][0]["text"]
+    assert not session_env.session_routing_enabled(controls)
+
+    # The module entrypoint the mod and skill run rejects the same request.
+    completed = subprocess.run(
+        [sys.executable, "-m", "ucode.smart_routing.session_toggle", "codex", "on"],
+        env={
+            **os.environ,
+            session_env.CODEX_RELAY_ENV_VAR: "1",
+            session_env.SESSION_ENV_VAR: str(controls),
+        },
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 2
+    assert session_env.CODEX_RELAY_ROUTING_ERROR in " ".join(completed.stderr.split())
+    assert not session_env.session_routing_enabled(controls)
+
+
+def test_codex_skill_directs_fallbacks_to_an_updated_launch_without_the_native_tool():
     text = (Path(__file__).parents[1] / "skills/smart-router/SKILL.md").read_text()
-    commands = [
-        '"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing',
-        '"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing',
-    ]
     assert "ug_smart_router" in text
-    for command in commands:
-        assert f"`{command}`" in text
-        assert f"Bash({command})" in text
-    assert "-m ucode.cli codex --disable-smart-routing --" not in text
+    assert "session_toggle codex" not in text
+    assert "needs an updated Unity Gateway launch to use Smart Router" in text
     assert "sandbox_permissions" not in text
 
 
@@ -1097,7 +1131,7 @@ def test_on_checks_the_model_list_before_turning_routing_on(
 ):
     controls, *_ = inline_feedback
     if not initially_on:
-        controls.write_text(json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
+        controls.write_text(json.dumps(dict.fromkeys(ROUTING_TOGGLE_ENV_KEYS, "0")))
 
     def validate():
         if isinstance(outcome, Exception):
@@ -1126,7 +1160,7 @@ def test_on_checks_the_model_list_before_turning_routing_on(
 
 @pytest.mark.parametrize(
     ("initial", "action"),
-    [("{}", "on"), (json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")), "off")],
+    [("{}", "on"), (json.dumps(dict.fromkeys(ROUTING_TOGGLE_ENV_KEYS, "0")), "off")],
     ids=["on", "off-while-already-off"],
 )
 def test_toggling_clears_the_previous_warning(inline_feedback, session_logs, initial, action):

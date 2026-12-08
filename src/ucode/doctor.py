@@ -170,7 +170,11 @@ def _check_agent_clis() -> list[Check]:
                 )
             )
             continue
-        blocker = tool_version_error(tool)
+        try:
+            blocker = tool_version_error(tool)
+        except RuntimeError as exc:
+            checks.append(Check(display, "warn", str(exc)))
+            continue
         if blocker:
             checks.append(
                 Check(

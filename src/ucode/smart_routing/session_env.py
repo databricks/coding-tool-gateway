@@ -24,6 +24,10 @@ from ucode.smart_routing.config import ROUTING_TOGGLE_ENV_KEYS, resolve_environm
 AUTO_MODEL = "ug-auto-codex"
 SESSION_ENV_VAR = "UCODE_SESSION_ENV_FILE"
 SESSION_PYTHON_ENV_VAR = "UCODE_SMART_ROUTER_PYTHON"
+CODEX_RELAY_ENV_VAR = "UCODE_CODEX_SUBSCRIPTION_RELAY"
+CODEX_RELAY_ROUTING_ERROR = (
+    "Smart routing can't be used with a ChatGPT subscription relay. Pick another provider."
+)
 CONTROLS_READ_ATTEMPTS = 10
 CONTROLS_READ_RETRY_SECONDS = 0.1
 _ALLOWED_KEYS = frozenset(SMART_ROUTING_ENV_KEYS)
