@@ -168,6 +168,38 @@ class _StopScan:
 _STOP_SCAN = _StopScan()
 
 
+def _classify_text(text: str) -> str | None | _StopScan:
+    """Classify one human-authored raw text for the backward scan.
+
+    Shared by user entries and queued commands so the wrapper treatment
+    cannot drift: harness output skips, stop wrappers (slash commands, bash
+    lines) stop the scan, anything else is the instruction.
+    """
+    text = _SYSTEM_REMINDER_RE.sub("", text).strip()
+    if any(text.startswith(prefix) for prefix in _HARNESS_PREFIXES):
+        # Harness-generated output (task notifications, command output, interrupt
+        # markers): not a human turn, so the user's message before it stands.
+        return None
+    if not text or any(text.startswith(prefix) for prefix in _STOP_PREFIXES):
+        return _STOP_SCAN
+    return text
+
+
+def _content_text(content: object) -> str | None:
+    """The plain text of one message content, or None when it is not text-bearing.
+
+    A tool_result block marks the turn as a tool reply, not user words.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        blocks = [block for block in content if isinstance(block, dict)]
+        if any(block.get("type") == "tool_result" for block in blocks):
+            return None
+        return "\n".join(block["text"] for block in blocks if isinstance(block.get("text"), str))
+    return None
+
+
 def _user_message_text(line: str) -> str | None | _StopScan:
     """The user-authored text of one transcript entry.
 
@@ -189,45 +221,23 @@ def _user_message_text(line: str) -> str | None | _StopScan:
         # rather than a user entry; its prompt is the human's newest words.
         # Task notifications and agent hand-backs also queue as queued_command
         # attachments (their prompts are wrapper text), so the same wrapper
-        # treatment as user entries applies: harness output skips, a queued
-        # slash command or bash line stops the scan like its user-entry twin.
+        # treatment as user entries applies. A pasted block list (image + text)
+        # is handled like user content.
         attachment = entry.get("attachment")
         if isinstance(attachment, dict) and attachment.get("type") == "queued_command":
-            prompt = attachment.get("prompt")
-            if isinstance(prompt, str):
-                prompt = _SYSTEM_REMINDER_RE.sub("", prompt).strip()
-                if any(prompt.startswith(prefix) for prefix in _HARNESS_PREFIXES):
-                    return None
-                if not prompt or any(prompt.startswith(prefix) for prefix in _STOP_PREFIXES):
-                    return _STOP_SCAN
-                return prompt
+            prompt = _content_text(attachment.get("prompt"))
+            if prompt is not None:
+                return _classify_text(prompt)
         return None
     if entry.get("type") != "user":
         return None
     message = entry.get("message")
     if not isinstance(message, dict):
         return None
-    content = message.get("content")
-    if isinstance(content, list):
-        blocks = [block for block in content if isinstance(block, dict)]
-        # A tool_result block marks the turn as a tool reply, not user words.
-        if any(block.get("type") == "tool_result" for block in blocks):
-            return None
-        text = "\n".join(block["text"] for block in blocks if isinstance(block.get("text"), str))
-    elif isinstance(content, str):
-        text = content
-    else:
+    text = _content_text(message.get("content"))
+    if text is None:
         return None
-    text = _SYSTEM_REMINDER_RE.sub("", text).strip()
-    if any(text.startswith(prefix) for prefix in _HARNESS_PREFIXES):
-        # Harness-generated output (task notifications, command output, interrupt
-        # markers): not a human turn, so the user's message before it stands.
-        return None
-    if not text or any(text.startswith(prefix) for prefix in _STOP_PREFIXES):
-        # The human's newest turn is a slash command or bash transcript with no
-        # model instruction to give; an older message is not replayed.
-        return _STOP_SCAN
-    return text
+    return _classify_text(text)
 
 
 def record_session_start(payload: dict[str, Any]) -> None:

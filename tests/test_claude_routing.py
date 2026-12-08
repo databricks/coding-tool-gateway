@@ -512,6 +512,20 @@ def test_latest_user_instruction_skips_queued_task_notifications(transcript):
     assert transcript(lines) == "Use Claude Haiku for the search subagents."
 
 
+def test_latest_user_instruction_reads_a_queued_block_list_prompt(transcript):
+    # A pasted image + text message queues with a content-block prompt.
+    lines = [
+        _user("the real prompt"),
+        _queued(
+            [
+                {"type": "image", "source": {"data": "..."}},
+                {"type": "text", "text": "Use Opus instead"},
+            ]
+        ),
+    ]
+    assert transcript(lines) == "Use Opus instead"
+
+
 def test_latest_user_instruction_skips_queued_agent_messages(transcript):
     lines = [
         _user("the real prompt"),
@@ -607,3 +621,10 @@ def test_latest_user_instruction_omits_for_hostile_session_ids(monkeypatch, tmp_
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
 
     assert claude_routing.latest_user_instruction({"session_id": session_id}) is None
+
+
+def test_latest_user_instruction_survives_a_lone_surrogate(transcript):
+    # A pasted half-emoji from JSON leaves a lone surrogate in the text; the
+    # cap must not crash routing on the encode.
+    lines = [_user("Use Opus for this \ud83d")]
+    assert transcript(lines).endswith("Use Opus for this \ud83d")

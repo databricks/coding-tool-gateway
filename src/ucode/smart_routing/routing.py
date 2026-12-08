@@ -509,7 +509,9 @@ MAX_USER_INSTRUCTION_BYTES = 8192
 def capped_user_instruction(text: str) -> str:
     """Bound the latest-user instruction, keeping the tail where the instruction lives."""
     tail = text[-MAX_USER_INSTRUCTION_CHARS:]
-    encoded = tail.encode("utf-8")
+    # Transcripts can carry lone surrogates (a pasted half-emoji from JSON);
+    # "replace" keeps the encode from raising and failing the routing call.
+    encoded = tail.encode("utf-8", errors="replace")
     if len(encoded) > MAX_USER_INSTRUCTION_BYTES:
         # Byte-slicing can split a codepoint; the ignored partial is dropped.
         tail = encoded[-MAX_USER_INSTRUCTION_BYTES:].decode("utf-8", errors="ignore")
