@@ -82,6 +82,11 @@ const POLICY_ERROR_CODES = new Set(["PERMISSION_DENIED", "INVALID_PARAMETER_VALU
 const PROXY_AUTH_NEEDED = "the system proxy requires authentication.";
 const PROXY_AUTH_ERROR = /\b407\b/;
 const RELAY = "the Unity Gateway Copilot relay";
+const GITHUB_UNREACHABLE = "GITHUB_UNREACHABLE";
+const NO_HOST_MESSAGE =
+  "Unity Gateway couldn't find your GitHub Copilot API host. Sign in to GitHub Copilot again, then restart it.";
+const GITHUB_UNREACHABLE_MESSAGE =
+  "Unity Gateway couldn't reach GitHub to find your GitHub Copilot API host. If this machine reaches GitHub through a proxy, set HTTPS_PROXY (and NO_PROXY for hosts that should bypass it), then restart Copilot.";
 
 // The extension's Node trusts only its bundled CAs; a workstation behind TLS inspection needs the
 // system store too. Older Nodes lack the API, and then nothing changes.
@@ -408,12 +413,16 @@ export function createCopilotHostResolver({
     if (map.size > maxEntries) map.delete(map.keys().next().value);
   }
 
+  // `unreachable` means no answer came back at all, or the proxy refused the request.
   async function fromGitHub(authorization) {
     const credential = authorization.slice("Bearer ".length);
-    if (!GITHUB_LOOKUP_PREFIXES.some((prefix) => credential.startsWith(prefix))) return null;
+    if (!GITHUB_LOOKUP_PREFIXES.some((prefix) => credential.startsWith(prefix))) {
+      return { host: null, unreachable: false };
+    }
     const headers = { authorization, accept: "application/json" };
     if (userAgent) headers["user-agent"] = userAgent;
     let reply;
+    let answered = false;
     try {
       const target = new URL(userUrl);
       const { response } = startUpstream(target, {
@@ -424,21 +433,29 @@ export function createCopilotHostResolver({
         readTimeoutMs: timeoutMs,
       });
       reply = await response;
+      answered = true;
       reply.on("error", () => {});
       if (reply.statusCode !== 200) {
         reply.resume();
         debug("host.github", { status: reply.statusCode, host: null });
-        return null;
+        return { host: null, unreachable: reply.statusCode === 407 };
       }
       const payload = JSON.parse((await readBody(reply, GATEWAY_DENIAL_BODY_LIMIT)).toString("utf8"));
       const host = copilotApiHost(payload?.endpoints?.api);
       debug("host.github", { status: 200, host, plan: payload?.copilot_plan ?? null });
-      return host;
+      return { host, unreachable: false };
     } catch (error) {
       reply?.destroy();
       debug("host.github", { error: String(error?.code ?? error?.message ?? error), host: null });
-      return null;
+      return { host: null, unreachable: !answered };
     }
+  }
+
+  async function fallbackHost(authorization, unreachable, fields) {
+    const host = await fallback(authorization);
+    debug("host.resolve", { ...fields, host });
+    if (!host && unreachable) throw Object.assign(new Error("GitHub is unreachable"), { code: GITHUB_UNREACHABLE });
+    return host;
   }
 
   return async function copilotHost(authorization) {
@@ -450,22 +467,18 @@ export function createCopilotHostResolver({
       return known;
     }
     const missed = missedAt.get(key);
-    if (missed !== undefined && now() - missed < missTtlMs) {
-      const fromFallback = await fallback(authorization);
-      debug("host.resolve", { cache: "recent miss", host: fromFallback, credential });
-      return fromFallback;
+    if (missed !== undefined && now() - missed.at < missTtlMs) {
+      return fallbackHost(authorization, missed.unreachable, { cache: "recent miss", credential });
     }
-    const host = askGitHub ? await fromGitHub(authorization) : null;
-    if (!host) {
-      remember(missedAt, key, now());
-      const fromFallback = await fallback(authorization);
-      debug("host.resolve", { cache: "miss", askGitHub, host: fromFallback, via: "fallback", credential });
-      return fromFallback;
+    const github = askGitHub ? await fromGitHub(authorization) : { host: null, unreachable: false };
+    if (!github.host) {
+      remember(missedAt, key, { at: now(), unreachable: github.unreachable });
+      return fallbackHost(authorization, github.unreachable, { cache: "miss", askGitHub, via: "fallback", credential });
     }
-    remember(hosts, key, host);
+    remember(hosts, key, github.host);
     missedAt.delete(key);
-    debug("host.resolve", { cache: "miss", host, via: "github", credential });
-    return host;
+    debug("host.resolve", { cache: "miss", host: github.host, via: "github", credential });
+    return github.host;
   };
 }
 
@@ -811,17 +824,17 @@ export function createSeatRelay({
       return;
     }
     if (body.length === 0 && req.method === "GET") body = null;
-    const host = await Promise.resolve()
-      .then(() => copilotHost(authorization))
-      .catch(() => null);
+    let host = null;
+    let unreachable = false;
+    try {
+      host = await copilotHost(authorization);
+    } catch (error) {
+      unreachable = error?.code === GITHUB_UNREACHABLE;
+    }
     if (!host) {
       observe({ route: "rejected", method: req.method, path: call, status: 400, error: "host" });
       debug("relay.request", { route: "rejected", method: req.method, path: call, status: 400, error: "host" });
-      sendJson(
-        res,
-        400,
-        "Unity Gateway couldn't find your GitHub Copilot API host. Sign in to GitHub Copilot again, then restart it.",
-      );
+      sendJson(res, 400, unreachable ? GITHUB_UNREACHABLE_MESSAGE : NO_HOST_MESSAGE);
       return;
     }
     const target = { authorization, body, host, call, query, cancel };

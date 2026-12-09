@@ -1007,9 +1007,30 @@ test("the host resolver can skip GitHub and use only the fallback", async () => 
   assert.equal(await resolve("Bearer gho_a"), "api.business.githubcopilot.com");
 });
 
-test("the host resolver treats an unreachable GitHub as a miss", async () => {
+test("the host resolver reports an unreachable GitHub when the fallback names no host", async () => {
   const resolve = createCopilotHostResolver({ userUrl: "http://127.0.0.1:1/user", fallback: async () => null });
-  assert.equal(await resolve("Bearer gho_a"), null);
+  await assert.rejects(resolve("Bearer gho_a"), { code: "GITHUB_UNREACHABLE" });
+  await assert.rejects(resolve("Bearer gho_a"), { code: "GITHUB_UNREACHABLE" });
+});
+
+test("the host resolver's fallback still answers when GitHub is unreachable", async () => {
+  const resolve = createCopilotHostResolver({
+    userUrl: "http://127.0.0.1:1/user",
+    fallback: async () => "api.business.githubcopilot.com",
+  });
+  assert.equal(await resolve("Bearer gho_a"), "api.business.githubcopilot.com");
+});
+
+test("an unreachable GitHub with no fallback host is a 400 that names the proxy", async () => {
+  await start({
+    copilotHost: createCopilotHostResolver({ userUrl: "http://127.0.0.1:1/user", fallback: async () => null }),
+  });
+  const response = await call("/meta");
+  assert.equal(response.status, 400);
+  const message = (await json(response)).error.message;
+  assert.match(message, /couldn't reach GitHub/);
+  assert.match(message, /HTTPS_PROXY/);
+  assert.equal(gateway.requests.length, 0);
 });
 
 test("the host resolver remembers a bounded number of credentials", async () => {
