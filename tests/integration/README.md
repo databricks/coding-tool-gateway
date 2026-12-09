@@ -3166,3 +3166,10 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+The macOS Databricks Cowork lane shares one fresh launch between the installed skill and
+routing-on task. Component coverage verifies preparation before launch, one submission per
+task, strict VM gating before routing, separate skill/routing verdicts, and cleanup on failure.
+The initial cold file journey and workspace routing-off launch remain separate. Native
+reliability results must identify the tested commit; fewer launches do not establish that
+Claude Desktop's guest-handshake failure is eliminated.

@@ -664,7 +664,16 @@ def stop_desktop_processes():
     raise RuntimeError("Claude Desktop processes did not exit")
 
 
-def main(private, capability="inference", shared_app=None, mcp_state=None, vm_state=None):
+def main(
+    private,
+    capability="inference",
+    shared_app=None,
+    mcp_state=None,
+    vm_state=None,
+    *,
+    keep_app=False,
+    prepared_task=None,
+):
     global EVIDENCE
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
@@ -680,11 +689,13 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
         "taskPassed": False,
     }
     routing_bootstrap = os.environ.get(ROUTING_BOOTSTRAP_ENV) == "true" and (
-        (capability == "inference" and shared_app is None)
+        (capability == "inference" and (shared_app is None or vm_state is not None))
         or (capability == "file" and vm_state is not None)
         or capability == "skill"
     )
     startup_gate_passed = False
+    retain_app = shared_app is not None and (capability == "inference" or keep_app)
+    verify_vm_shutdown = routing_bootstrap or (capability == "routing-on" and vm_state is not None)
     app = shared_app[0] if shared_app else None
     task = None
     policy_backup = TEMP / "cowork-desktop-policy.backup"
@@ -722,7 +733,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
             model_label = json.loads((baseline_evidence / "configuration.json").read_text())[
                 "label"
             ]
-            if capability.startswith("routing-"):
+            if capability.startswith("routing-") or (capability == "skill" and keep_app):
                 model_label = configured_model_label(json.loads(profile_path.read_text()))
             if capability == "mcp" and mcp_state is None:
                 process.run(
@@ -735,7 +746,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                     ],
                     check=True,
                 )
-            task = tasks.prepare_task(capability, sys.modules[__name__])
+            task = prepared_task or tasks.prepare_task(capability, sys.modules[__name__])
             save("task.json", json.dumps(task, indent=2))
             report.update(capability=capability, passed=False, submitted=False)
         if capability == "mcp":
@@ -845,7 +856,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                     )
                 except Exception as exc:
                     report["screenshotError"] = str(exc)
-                if routing_bootstrap and startup_gate_passed:
+                if verify_vm_shutdown and (startup_gate_passed or capability == "routing-on"):
                     try:
                         wait_for_vm_startup(
                             vm_log,
@@ -859,11 +870,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                         report["vmStartupRecheckError"] = str(exc)
                         report.setdefault("failurePhase", "vm_startup")
                         report["responseAsserted"] = False
-                if (
-                    shared_app is not None
-                    and capability == "inference"
-                    and report["responseAsserted"]
-                ):
+                if retain_app and report["responseAsserted"]:
                     shared_app.append(app)
                 else:
                     try:
@@ -876,7 +883,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                         report["responseAsserted"] = False
                     if shared_app:
                         shared_app.clear()
-                if routing_bootstrap:
+                if verify_vm_shutdown and not (retain_app and report["responseAsserted"]):
                     summary = vm_event_summary(vm_log, vm_checkpoint)
                     report["vmStartupAfterCleanup"] = summary
                     try:
@@ -901,7 +908,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                 report["logError"] = str(exc)
                 report.setdefault("failurePhase", "evidence")
                 report["responseAsserted"] = False
-            if capability == "inference" and shared_app and not report["responseAsserted"]:
+            if retain_app and shared_app and not report["responseAsserted"]:
                 try:
                     report["exitCode"] = stop_app(shared_app[0])
                     if policy_backup.exists():
@@ -913,7 +920,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
             if policy_backup.exists() and "cleanupError" in report:
                 report["policyRestoreError"] = "Desktop may still be running; backup retained"
             elif policy_backup.exists() and not (
-                capability == "inference" and shared_app and report["responseAsserted"]
+                retain_app and shared_app and report["responseAsserted"]
             ):
                 try:
                     process.run(
@@ -937,7 +944,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                 except OSError as exc:
                     report["sessionCaptureError"] = str(exc)
             save("result.json", json.dumps(report, indent=2))
-            if capability == "inference" and shared_app and report["responseAsserted"]:
+            if retain_app and shared_app and report["responseAsserted"]:
                 (private / "native-offset.txt").write_text(str(raw_log.stat().st_size))
             if report["responseAsserted"]:
                 message = (
@@ -973,34 +980,56 @@ def run_inference_task(private, capability):
             or (vm_state is not None and not report["responseAsserted"])
         )
     finally:
-        if shared_app:
-            pending = sys.exception()
-            errors = []
-            try:
-                stop_app(shared_app[0])
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                errors.append(str(exc))
-            backup = TEMP / "cowork-desktop-policy.backup"
-            if backup.exists() and not errors:
-                try:
-                    stop_desktop_processes()
-                    process.run(
-                        [
-                            sys.executable,
-                            str(Path(__file__).parents[1] / "desktop-policy.py"),
-                            "restore",
-                            str(Path.home() / DESKTOP_PROFILE),
-                            str(backup),
-                        ],
-                        check=True,
-                    )
-                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-                    errors.append(str(exc))
-            if errors:
-                message = redact("Cowork cleanup failed: " + "; ".join(errors))
-                if pending is None:
-                    raise RuntimeError(message)
-                print(message, file=sys.stderr, flush=True)
+        cleanup_shared_app(shared_app)
+
+
+def run_skill_routing_task(private):
+    import tasks
+
+    shared_app = []
+    vm_state = {}
+    try:
+        routing_task = tasks.prepare_task("routing-on", sys.modules[__name__])
+        result = main(private, "skill", shared_app, vm_state=vm_state, keep_app=True)
+        if result:
+            return result
+        return main(
+            private, "routing-on", shared_app, vm_state=vm_state, prepared_task=routing_task
+        )
+    finally:
+        cleanup_shared_app(shared_app)
+
+
+def cleanup_shared_app(shared_app):
+    if not shared_app:
+        return
+    pending = sys.exception()
+    errors = []
+    try:
+        stop_app(shared_app[0])
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        errors.append(str(exc))
+    backup = TEMP / "cowork-desktop-policy.backup"
+    if backup.exists() and not errors:
+        try:
+            stop_desktop_processes()
+            process.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).parents[1] / "desktop-policy.py"),
+                    "restore",
+                    str(Path.home() / DESKTOP_PROFILE),
+                    str(backup),
+                ],
+                check=True,
+            )
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            errors.append(str(exc))
+    if errors:
+        message = redact("Cowork cleanup failed: " + "; ".join(errors))
+        if pending is None:
+            raise RuntimeError(message)
+        print(message, file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
@@ -1008,6 +1037,8 @@ if __name__ == "__main__":
     capability = sys.argv[2] if len(sys.argv) > 2 else "inference"
     if capability in {"inference-file", "inference-mcp"}:
         result = run_inference_task(private, capability.removeprefix("inference-"))
+    elif capability == "skill-routing-on":
+        result = run_skill_routing_task(private)
     else:
         result = main(private, capability)
     sys.exit(result)

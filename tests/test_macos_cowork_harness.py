@@ -418,6 +418,9 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
 
     def run_task(desktop, task, report, deadline):
         assert events == ["launch"]
+        if gated:
+            baseline = json.loads((evidence / "result.json").read_text())
+            assert baseline["vmStartupPhases"]["startup-before-stop"]["passed"] is True
         assert Path(task["expectedFile"]).read_text() == task["expected"]
         with (private / "native.log").open("a") as log:
             log.write("file-only\n")
@@ -481,16 +484,24 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     )
     assert events == ["launch", "terminate"]
     first = json.loads((evidence / "result.json").read_text())
-    assert first["responseAsserted"] is (
-        failure not in {"inference", "inference-log", "inference-log-cleanup"}
-    )
+    baseline_failed = failure in {
+        "inference",
+        "inference-log",
+        "inference-log-cleanup",
+        "gated-startup-failure",
+        "gated-missing-checkpoint",
+    }
+    assert first["responseAsserted"] is not baseline_failed
+    if failure in {"gated-startup-failure", "gated-missing-checkpoint"}:
+        assert first["taskPassed"] is True
+        assert first["failurePhase"] == "vm_startup"
     if failure == "inference-log-cleanup":
         assert first["logError"] and first["cleanupError"] == "termination failed"
-    if failure not in {"inference", "inference-log", "inference-log-cleanup"}:
+    if not baseline_failed:
         second = json.loads((evidence / "file/result.json").read_text())
         assert second["responseAsserted"] is (failure in {None, "gated-success"})
         if gated:
-            assert "vmStartupPhases" not in first
+            assert first["vmStartupPhases"]["startup-before-stop"]["passed"] is True
             if failure == "gated-success":
                 assert second["vmStartupPhases"]["startup-before-stop"]["startupState"] == "ready"
                 names = [item["event"] for item in second["vmStartupAfterCleanup"]["events"]]
@@ -1514,8 +1525,11 @@ def test_terminal_surfaces_wait_and_failure_diagnostics(harness, monkeypatch, ca
     assert "unrelated native chatter" not in console
 
 
+@pytest.mark.parametrize(
+    ("journey", "first"), [("inference-file", "inference"), ("skill-routing-on", "skill")]
+)
 @pytest.mark.parametrize("case", ["inference-timeout", "file-passes", "file-timeout"])
-def test_shared_terminal_keeps_a_timeout_per_phase(harness, monkeypatch, case):
+def test_shared_terminal_keeps_a_timeout_per_phase(harness, monkeypatch, case, journey, first):
     clock = [0]
     private = None
 
@@ -1527,7 +1541,7 @@ def test_shared_terminal_keeps_a_timeout_per_phase(harness, monkeypatch, case):
     def sleep(seconds):
         clock[0] += seconds
         if case != "inference-timeout" and clock[0] == 6:
-            (private / "output.txt").write_text("Cowork inference passed\n")
+            (private / "output.txt").write_text(f"Cowork {first} passed\n")
         if case == "file-passes" and clock[0] == 14:
             (private / "status.txt").write_text("0")
 
@@ -1537,29 +1551,35 @@ def test_shared_terminal_keeps_a_timeout_per_phase(harness, monkeypatch, case):
         harness.terminal, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
     )
     if case == "file-passes":
-        assert harness.terminal.run_terminal("inference-file") == 0
+        assert harness.terminal.run_terminal(journey) == 0
     else:
         with pytest.raises(RuntimeError, match="did not finish"):
-            harness.terminal.run_terminal("inference-file")
+            harness.terminal.run_terminal(journey)
         assert clock[0] == (10 if case == "inference-timeout" else 16)
 
 
-def test_shared_terminal_reports_both_phase_results(harness, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    ("journey", "first", "second"),
+    [("inference-file", "inference", "file"), ("skill-routing-on", "skill", "routing-on")],
+)
+def test_shared_terminal_reports_both_phase_results(
+    harness, monkeypatch, capsys, journey, first, second
+):
     def open_terminal(args, **kwargs):
         private = Path(args[-1]).parent
         (private / "output.txt").write_text(
-            "Cowork task screen ready\nCowork inference passed\n"
-            "Cowork task screen ready\nCowork file passed\n"
+            f"Cowork task screen ready\nCowork {first} passed\n"
+            f"Cowork task screen ready\nCowork {second} passed\n"
         )
         (private / "status.txt").write_text("0")
         return subprocess.CompletedProcess(args, 0)
 
     monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=open_terminal))
-    assert harness.terminal.run_terminal("inference-file") == 0
+    assert harness.terminal.run_terminal(journey) == 0
     console = capsys.readouterr().out
     assert console.count("Cowork task screen ready") == 2
-    assert console.count("Cowork inference passed") == 1
-    assert console.count("Cowork file passed") == 1
+    assert console.count(f"Cowork {first} passed") == 1
+    assert console.count(f"Cowork {second} passed") == 1
 
 
 @pytest.mark.parametrize("capability", ["file", "mcp"])
@@ -2245,6 +2265,112 @@ def test_routing_capabilities_gate_after_successful_task_before_toggles(
         assert report["vmStartupPhases"][startup_phase]["passed"] is False
         assert report["routingDisplayVerified"] is (capability == "routing-on")
         assert "startup failed" in report["error"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
+@pytest.mark.parametrize("failure", [None, "skill", "routing-on", "vm_startup", "toggles"])
+def test_skill_and_routing_share_one_owned_launch_without_replaying_tasks(
+    harness, tasks, monkeypatch, failure
+):
+    private = harness.root / "private"
+    private.mkdir(mode=0o700)
+    evidence = harness.probe.EVIDENCE
+    (evidence / "configuration.json").write_text('{"label":"baseline-model"}')
+    profile = harness.root / harness.probe.DESKTOP_PROFILE
+    profile.parent.mkdir(parents=True)
+    profile.write_text('{"inferenceModels":[]}')
+    vm_log = harness.root / harness.probe.VM_LOG
+    vm_log.parent.mkdir(parents=True)
+    vm_log.write_text("")
+    events = []
+
+    class App:
+        stopped = False
+
+        def terminate(self):
+            self.stopped = True
+            events.append("stop")
+            with vm_log.open("a") as output:
+                output.write("2026-12-09 01:02:00 [info] [VM:shutdown] App quit, stopping VM\n")
+
+        def wait(self, **_kwargs):
+            return 0
+
+        def poll(self):
+            return 0 if self.stopped else None
+
+    app = App()
+
+    def prepare(capability, _desktop):
+        events.append(f"prepare-{capability}")
+        return {"capability": capability}
+
+    def launch(*_args, **kwargs):
+        assert events == ["prepare-routing-on", "prepare-skill"]
+        events.append("launch")
+        kwargs["stdout"].write("launch-only\n")
+        return app
+
+    def run_task(_desktop, task, report, _deadline):
+        capability = task["capability"]
+        events.append(capability)
+        with (private / "native.log").open("a") as output:
+            output.write(f"{capability}-only\n")
+        if failure == capability:
+            raise RuntimeError(f"{capability} failed")
+        report["responseAsserted"] = True
+        if capability == "skill":
+            marker = "Startup failed" if failure == "vm_startup" else "Startup complete"
+            with vm_log.open("a") as output:
+                output.write(f"2026-12-09 01:01:00 [info] [VM:start] {marker}\n")
+
+    def toggles(*_args):
+        events.append("toggles")
+        if failure == "toggles":
+            raise RuntimeError("session controls failed")
+
+    monkeypatch.setenv(harness.probe.ROUTING_BOOTSTRAP_ENV, "true")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
+    monkeypatch.setattr(harness.probe.sys, "platform", "darwin")
+    monkeypatch.setattr(harness.probe, "configured_model_label", lambda _profile: "model")
+    monkeypatch.setattr(harness.probe, "select_model", lambda *_args: "model")
+    monkeypatch.setattr(harness.probe, "ui", lambda *_args, **_kwargs: "[]")
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(popen=launch, run=lambda *_args, **_kwargs: None),
+    )
+    monkeypatch.setattr(tasks, "prepare_task", prepare)
+    monkeypatch.setattr(tasks, "new_task", lambda *_args: "[]")
+    monkeypatch.setattr(tasks, "run_task", run_task)
+    monkeypatch.setattr(tasks, "run_session_toggles", toggles)
+    monkeypatch.setattr(tasks, "capture_sessions", lambda *_args: None)
+
+    assert harness.probe.run_skill_routing_task(private) == int(failure is not None)
+    assert events.count("launch") == events.count("stop") == events.count("skill") == 1
+    skill = json.loads((evidence / "skill/result.json").read_text())
+    assert skill["passed"] is (failure not in {"skill", "vm_startup"})
+    if failure in {"skill", "vm_startup"}:
+        assert "routing-on" not in events
+        assert not (evidence / "routing-on/result.json").exists()
+        assert skill["failurePhase"] == ("inference" if failure == "skill" else "vm_startup")
+        return
+    assert events.count("routing-on") == 1
+    assert events.index("skill") < events.index("routing-on") < events.index("stop")
+    assert events.count("toggles") == (0 if failure == "routing-on" else 1)
+    routing = json.loads((evidence / "routing-on/result.json").read_text())
+    assert routing["passed"] is (failure is None)
+    assert "routing-on-only" not in (evidence / "skill/native.log").read_text()
+    assert "skill-only" not in (evidence / "routing-on/native.log").read_text()
+    if failure is None:
+        assert "exitCode" not in skill
+        assert routing["exitCode"] == 0
+        assert routing["vmStartupAfterCleanup"]["eventTypes"] == [
+            "startup_complete",
+            "shutdown_started",
+        ]
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])

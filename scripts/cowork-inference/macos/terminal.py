@@ -172,6 +172,7 @@ def main():
             "inference",
             "inference-file",
             "inference-mcp",
+            "skill-routing-on",
             "file",
             "skill",
             "mcp",
@@ -210,6 +211,11 @@ def run_terminal(capability="inference"):
     command = private / "probe.command"
     failure = ""
     capability_started = False
+    shared_capabilities = {
+        "inference-file": ("inference", "file"),
+        "inference-mcp": ("inference", "mcp"),
+        "skill-routing-on": ("skill", "routing-on"),
+    }
     try:
         environment.write_text(
             json.dumps(
@@ -253,6 +259,8 @@ def run_terminal(capability="inference"):
             "Cowork inference passed",
             "Cowork file passed",
             "Cowork mcp passed",
+            "Cowork skill passed",
+            "Cowork routing-on passed",
             "Cowork probe failed; see evidence",
         }
         while time.monotonic() < deadline:
@@ -261,8 +269,8 @@ def run_terminal(capability="inference"):
                 lines = [line.rstrip("\r\n") for line in lines if line.endswith("\n")]
                 for line in lines[seen_lines:]:
                     starts_capability = (
-                        capability in {"inference-file", "inference-mcp"}
-                        and line == "Cowork inference passed"
+                        capability in shared_capabilities
+                        and line == f"Cowork {shared_capabilities[capability][0]} passed"
                         and not capability_started
                     )
                     if starts_capability:
@@ -289,10 +297,8 @@ def run_terminal(capability="inference"):
         raise
     finally:
         phase_capability = capability
-        if capability in {"inference-file", "inference-mcp"}:
-            phase_capability = (
-                capability.removeprefix("inference-") if capability_started else "inference"
-            )
+        if capability in shared_capabilities:
+            phase_capability = shared_capabilities[capability][int(capability_started)]
         errors = cleanup(private, failure, phase_capability)
     if errors:
         raise RuntimeError("Terminal probe cleanup failed; see diagnostics")

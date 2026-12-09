@@ -207,10 +207,16 @@ consolidated workflow; earlier separate routing-on/off runs do not validate this
 macOS results retain `taskPassed` when a later VM startup, session-control, or cleanup phase
 fails. `failurePhase` identifies the failed phase; each `vmStartupPhases` entry has its own
 `passed` verdict. `responseAsserted` and the process exit still require the complete journey.
-The Databricks routing lane also requires full current-launch VM startup after its intermediate
-skill task, before requesting shutdown. It reuses the baseline's ordered startup/shutdown
-checks, so native VM failure still fails the journey without replaying inference. Parent
-termination retains its original ten-second wait followed by bounded kill and reap.
+The Databricks cold journey requires full VM startup after its existing exact-answer
+arithmetic task, before submitting the file/tool task. The Databricks lane installs its account skill plugin and enables workspace routing before
+one fresh Desktop launch shared by the skill and routing-on tasks. The skill task and full
+current-launch VM startup must pass before the routing task; routing model cards, same-task
+off/on controls and logs retain their assertions. Shutdown happens after both tasks, with
+ordered startup/shutdown evidence. Workspace routing-off still uses a separate fresh launch.
+This removes a redundant VM boot without replaying inference or masking a failed startup.
+Parent termination retains its ten-second wait followed by bounded kill and reap.
+The shared driver records separate skill and routing results. Each workflow assertion applies
+its own quarantine flag; the routing assertion also requires successful driver cleanup.
 
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,

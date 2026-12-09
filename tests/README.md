@@ -554,8 +554,8 @@ Contract coverage in
 these local contracts do not establish a live macOS pass. Apple Silicon, Code-tab, MCP
 services other than `system.ai.web_search`, and file writes remain uncovered.
 `test_macos_cowork_harness.py` also checks phase-specific native verdicts after a successful
-task and failed VM startup, blocked session toggles, intermediate skill startup before shutdown,
-and bounded Desktop termination. These component checks do not establish native VM reliability.
+task and failed VM startup, blocked session toggles, skill/routing tasks sharing one launch,
+plugin/config preparation before launch, per-phase Terminal timeouts, isolated logs, and bounded Desktop termination. These component checks do not establish native VM reliability.
 
 `test_macos_cowork_harness.py` checks sanitized evidence, private raw logs, multiline prompt
 fields, exact enabled controls, bounded Accessibility retries, unambiguous model labels,

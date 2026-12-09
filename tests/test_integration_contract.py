@@ -2960,6 +2960,16 @@ def test_cowork_ci_permissions_and_required_gate(job_name):
     assert not re.search(r"(?m)^    continue-on-error:", job)
     softened = re.findall(r"(?m)^        continue-on-error: (.+)$", job)
     assert softened
+    if job_name == "cowork-inference-macos":
+        shared = job.split("      - name: Run Cowork skill and Smart Routing on", 1)[1].split(
+            "      - name: ", 1
+        )[0]
+        assert "id: cowork-skill-routing" in shared and "continue-on-error: true" in shared
+        assert softened.count("true") == 1
+        softened.remove("true")
+        for capability in ("skill", "routing-on"):
+            assert f"macos-cowork-evidence/{capability}/result.json" in job
+        assert 'test "$COWORK_SHARED_OUTCOME" = success' in job
     assert all(s.startswith("${{ steps.quarantine.outputs.") for s in softened)
     needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
     assert needs is not None
@@ -4510,16 +4520,24 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
             assert f"--capability {capability}\n" in step
         if capability == "skill":
             assert "id: cowork-skill" in step
-            assert "UG_COWORK_ROUTING_BOOTSTRAP:" in step
+            assert "COWORK_SHARED_ROUTING:" in step
+            assert "macos-cowork-evidence/skill/result.json" in step
+            assert "steps.quarantine.outputs.skill" in step
         assert "timeout-minutes: 19" in step
     for direction, capability in (("on", "routing-on"), ("off", "routing-off")):
         step = job.split(f"      - name: Assert Cowork global Smart Routing {direction}\n", 1)[
             1
         ].split("      - name: ", 1)[0]
         assert "steps.cowork-inference.outcome == 'success'" in step
-        assert "steps.cowork-skill.outcome == 'success'" in step
         assert f"contains(matrix.source.checks, '{capability}')" in step
-        assert f"--capability {capability}\n" in step
+        if direction == "on":
+            assert "macos-cowork-evidence/routing-on/result.json" in step
+            assert "steps.cowork-skill-routing.outcome" in step
+            assert 'test "$COWORK_SHARED_OUTCOME" = success' in step
+        else:
+            assert "steps.cowork-skill.outcome == 'success'" in step
+            assert "steps.cowork-skill-routing.outcome == 'success'" in step
+            assert f"--capability {capability}\n" in step
         assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in step
         assert "timeout-minutes: 38" in step
     # The off check starts from routing enabled, as its standalone leg did.
@@ -4532,10 +4550,16 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     assert routing_off_end < mcp_start
     # A failing check does not hide the others: every check step runs after
     # an earlier sibling failure and still fails the job on its own result.
-    assert job.count("if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success'") == 5
+    assert job.count("if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success'") == 6
+    shared = job.split("      - name: Run Cowork skill and Smart Routing on", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "--capability skill-routing-on\n" in shared
+    assert "UG_COWORK_ROUTING_BOOTSTRAP: true" in shared
+    assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in shared
     # Exactly one probe run per capability: the folded onboarding+file journey,
     # then one terminal session per remaining check.
-    for capability in ("inference-file", "skill", "mcp", "routing-on", "routing-off"):
+    for capability in ("inference-file", "skill", "mcp", "skill-routing-on", "routing-off"):
         assert job.count(f"--capability {capability}\n") == 1
     # The artifact name is pinned by test_cowork_ci_covers_each_claude_model_source.
     restore = job.split("      - name: Restore Cowork MCP policy\n", 1)[1].split(
