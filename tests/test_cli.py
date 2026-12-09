@@ -7533,6 +7533,164 @@ class TestConfigureAgentsSelection:
         assert installed == ["claude", "codex"]
         assert configured == ["claude", "codex"]
 
+    @pytest.mark.parametrize(
+        ("agent_args", "expected", "unavailable", "failing_tool"),
+        [
+            (["--agents", "codex,claude"], ["codex", "claude"], None, "codex"),
+            (["--agents", "claude,pi"], ["claude"], "Pi", None),
+            (["--agents", "pi"], [], "Pi", None),
+        ],
+        ids=["subset", "disabled", "no-overlap"],
+    )
+    def test_managed_config_respects_agent_selection(
+        self, monkeypatch, agent_args, expected, unavailable, failing_tool
+    ):
+        self._assert_managed_config_selection(
+            monkeypatch, agent_args, expected, unavailable, failing_tool=failing_tool
+        )
+
+    @pytest.mark.parametrize("scope", [None, "--user", "--global"])
+    def test_managed_selection_without_enabled_agents_across_scopes(self, monkeypatch, scope):
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "_require_shared_installation", lambda: None)
+        self._assert_managed_config_selection(
+            monkeypatch,
+            ["--agents", "codex", *([scope] if scope else [])],
+            [],
+            "Codex",
+            enabled_agents=("claude", "copilot"),
+            refused="`ug configure --user` can't be used" if scope == "--user" else None,
+        )
+
+    def test_managed_global_filter_excludes_skipped_per_user_agents_from_summary(self, monkeypatch):
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "_require_shared_installation", lambda: None)
+        self._assert_managed_config_selection(
+            monkeypatch,
+            ["--global"],
+            ["claude", "codex"],
+            None,
+            enabled_agents=("claude", "codex", "copilot"),
+        )
+
+    @pytest.mark.parametrize(
+        "source_args",
+        [["--model-location", "main.models"], ["--provider", "main.default.anthropic"]],
+        ids=["model-location", "provider"],
+    )
+    def test_managed_selection_still_rejects_model_source_on_no_overlap(
+        self, monkeypatch, source_args
+    ):
+        self._assert_managed_config_selection(
+            monkeypatch,
+            ["--agents", "codex", *source_args],
+            [],
+            None,
+            enabled_agents=("claude",),
+            refused="the managed config controls the model source",
+        )
+
+    def _assert_managed_config_selection(
+        self,
+        monkeypatch,
+        agent_args,
+        expected,
+        unavailable,
+        *,
+        failing_tool=None,
+        enabled_agents=("claude", "codex", "copilot"),
+        refused=None,
+    ):
+        state = {**MINIMAL_STATE, "available_tools": []}
+        enabled = {name: {} for name in enabled_agents}
+        managed = {
+            "enabled_agents": enabled,
+            "mcp_servers": {"names": ["main.default.server"]},
+            "skills": {"names": ["main.default.skill"]},
+        }
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(cli_mod, "configure_shared_state", lambda *a, **k: state)
+        monkeypatch.setattr(cli_mod, "load_state", lambda: state)
+        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (managed, False))
+        monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda *a: True)
+        monkeypatch.setattr(cli_mod, "resolve_state", lambda _m, s, _t: dict(s))
+        monkeypatch.setattr(cli_mod, "records_for_scope", lambda *_a: [])
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "_sync_claude_cowork_plugin", lambda *a, **k: None)
+        monkeypatch.setattr(
+            "ucode.agents.desktop.setup.configure_claude_desktop", lambda *a, **k: None
+        )
+        install = MagicMock(return_value=True)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", install)
+        expand = MagicMock(side_effect=lambda m, _s, _t: (m, {}))
+        monkeypatch.setattr(cli_mod, "_expand_managed_model_sources", expand)
+        configure = MagicMock(
+            side_effect=lambda s, tools, **_k: {
+                **s,
+                "available_tools": [*(s.get("available_tools") or []), *tools],
+                "last_configured_tools": [tool for tool in tools if tool != failing_tool],
+            }
+        )
+        monkeypatch.setattr(cli_mod, "configure_selected_tools", configure)
+        reconcile_mcp = MagicMock(return_value=[])
+        monkeypatch.setattr(cli_mod, "reconcile_managed_mcp_servers", reconcile_mcp)
+        reconcile_skills = MagicMock(return_value=([], []))
+        monkeypatch.setattr(cli_mod, "reconcile_managed_skills", reconcile_skills)
+        monkeypatch.setattr(
+            cli_mod, "prompt_for_tools", lambda *_a: pytest.fail("managed config must not prompt")
+        )
+
+        result = runner.invoke(
+            app, ["configure", "--workspace", "https://example.databricks.com", *agent_args]
+        )
+
+        output = " ".join(_strip_ansi(result.output).split())
+        if refused:
+            assert result.exit_code == 1, output
+            assert refused in output
+            reconcile_mcp.assert_not_called()
+            reconcile_skills.assert_not_called()
+            install.assert_not_called()
+            return
+        assert result.exit_code == 0, output
+        assert [call.args[0] for call in install.call_args_list] == list(expected)
+        assert [call.args[2] for call in expand.call_args_list] == list(expected)
+        assert [tool for call in configure.call_args_list for tool in call.args[1]] == list(
+            expected
+        )
+        assert set(managed["enabled_agents"]) == set(enabled_agents)
+        if unavailable:
+            assert (
+                "Skipping agent(s) not enabled by the workspace's published "
+                f"configuration: {unavailable}." in output
+            )
+        else:
+            assert "Skipping agent(s)" not in output
+        mcp_agents = set(enabled) & set(cli_mod.MCP_CLIENTS)
+        reconcile_mcp.assert_called_once_with(managed, mcp_agents)
+        if "--global" in agent_args:
+            reconcile_skills.assert_not_called()
+            assert "Skipped your workspace's skills" in output
+        else:
+            reconcile_skills.assert_called_once_with(managed)
+        if not expected:
+            assert "No coding agents selected — nothing to configure." in output
+            assert "Coding Agents:" not in output
+            return
+        assert "Coding Agents:" in output
+        for name in expected:
+            assert cli_mod._agent_label(name) in output
+        for name in set(enabled) - set(expected):
+            assert cli_mod._agent_label(name) not in output
+        if failing_tool:
+            configured_labels = ", ".join(
+                cli_mod._agent_label(name) for name in expected if name != failing_tool
+            )
+            assert f"Coding Agents: {configured_labels}" in output
+            assert f"Failed to configure: {cli_mod._agent_label(failing_tool)}" in output
+        else:
+            assert "Failed to configure:" not in output
+
     def test_managed_summary_separates_configured_and_failed_agents(self, capsys, monkeypatch):
         # An enabled agent that failed to configure is listed under "Failed to configure",
         # not as a configured coding agent.
