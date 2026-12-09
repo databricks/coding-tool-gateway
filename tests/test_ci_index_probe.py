@@ -1,11 +1,38 @@
 import json
 import os
+import shutil
 import socket
+import subprocess
+import sys
 import threading
+from pathlib import Path
 
 import pytest
 
 from scripts.ci_index_probe import capture
+
+
+def test_container_runner_imports_from_its_minimal_python_file_set(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    dockerfile = root / "tests/integration/utils/Dockerfile"
+    script_copy = next(
+        line for line in dockerfile.read_text().splitlines() if line.startswith("COPY scripts/")
+    )
+    *sources, destination = script_copy.split()[1:]
+    scripts = tmp_path / destination
+    scripts.mkdir(parents=True)
+    for source in sources:
+        shutil.copyfile(root / source, scripts / Path(source).name)
+    result = subprocess.run(
+        [sys.executable, str(scripts / "run_integration.py"), "--help"],
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--ug-wheel" in result.stdout
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])

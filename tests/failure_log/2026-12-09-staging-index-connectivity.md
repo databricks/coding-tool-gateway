@@ -24,3 +24,11 @@ build-wheel transfer already avoids this metadata request; it is unchanged.
 No assertions, retry limits, or successful-run deadlines change. Native Windows
 capture on recurrence is still needed. Local subprocess checks cover TCP success,
 TLS failure, refused connections, artifact privacy and nonfatal capture errors.
+
+The container COPY and dockerignore include both runner helpers; an isolated
+subprocess exercises its copied Python file set without checkout imports.
+For a minimal archive build, include scripts/ci_http_retry.py and
+scripts/ci_index_probe.py alongside scripts/run_integration.py, tests/integration
+and tests/fixtures. The existing README archive example omits helper modules;
+README changes were explicitly excluded from this investigation. A full-context
+Docker build uses the updated dockerignore. No container image was built locally.
