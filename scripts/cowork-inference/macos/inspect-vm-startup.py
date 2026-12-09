@@ -26,7 +26,12 @@ CONTROL_MARKERS = (
     "Wrr=",
     "aIi=",
     "xb=",
-    "xpt=",
+    "function Dv(",
+    "Dv=",
+    "function B6t(",
+    "function jv(",
+    "jv=",
+    "claude_desktop_config.json",
 )
 CONTEXT_BYTES = 3500
 MAX_OUTPUT_BYTES = 180_000
