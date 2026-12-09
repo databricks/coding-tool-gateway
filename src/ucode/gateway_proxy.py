@@ -328,6 +328,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     client: httpx.Client
     upstream_base: httpx.URL
     allowed_path_prefixes: tuple[str, ...] = ("/",)
+    allowed_methods: frozenset[str] | None = None
     allow_node_fetch_mode = True
     token_header = AI_GATEWAY_TOKEN_HEADER
     # Applied last so neither the agent nor an admin header can select another workspace.
@@ -400,6 +401,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     def _handle(self) -> None:
         if not _is_allowed_gateway_path(self.path, self.allowed_path_prefixes):
             self._reject(404, "Not found")
+            return
+        if self.allowed_methods is not None and self.command not in self.allowed_methods:
+            self._reject(405, "Method not allowed")
             return
         if not self._is_local_non_browser_client():
             self._reject(403, "Forbidden")
@@ -1125,15 +1129,9 @@ _BROWSER_REQUEST_HEADER_PREFIX = "sec-fetch-"
 class _OtelProxyHandler(_ProxyHandler):
     """Forwards only OTLP POSTs under ``/v1/`` from a local, non-browser client."""
 
+    allowed_path_prefixes = ("/v1/",)
+    allowed_methods = frozenset({"POST"})
     allow_node_fetch_mode = False
-
-    def _handle(self) -> None:
-        if not _is_allowed_gateway_path(self.path, ("/v1/",)):
-            self._reject(404, "Not found")
-        elif self.command != "POST":
-            self._reject(405, "Method not allowed")
-        else:
-            super()._handle()
 
 
 class _LoopbackHTTPServer(ThreadingHTTPServer):

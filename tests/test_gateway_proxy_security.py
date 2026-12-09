@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 from email.message import Message
@@ -17,10 +18,12 @@ def proxy_handler(request):
     tokens = []
     lookups = []
     outbound = []
+    expired_claims = base64.urlsafe_b64encode(json.dumps({"exp": 1}).encode()).rstrip(b"=").decode()
+    issued_tokens = iter((f"synthetic.{expired_claims}.signature",))
 
     def token_provider(force):
         tokens.append(force)
-        return "synthetic-workspace-token"
+        return next(issued_tokens, "synthetic-workspace-token")
 
     def lookup(model, token):
         lookups.append((model, token))
@@ -72,7 +75,6 @@ def proxy_handler(request):
         handler.rfile = io.BytesIO(body)
         handler.wfile = io.BytesIO()
         handler._headers_buffer = []
-        cache._expiry = 0  # A forwarded request would have to fetch a fresh token.
         tokens.clear()
         try:
             yield handler, outbound, tokens, lookups
@@ -101,6 +103,8 @@ def _status(handler):
 )
 def test_refuses_invalid_targets_before_credentials_or_outbound_http(proxy_handler, path):
     handler, outbound, tokens, lookups = proxy_handler
+    if isinstance(handler, gateway_proxy._GatewayAuthProxyHandler) and path.startswith("/v1/"):
+        path = "/ai-gateway/anthropic" + path
     handler.path = path
     handler._handle()
     assert _status(handler) == 404
