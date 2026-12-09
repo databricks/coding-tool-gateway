@@ -6,6 +6,9 @@ on:
       vm_observer:
         type: boolean
         default: false
+      cpu1:
+        type: boolean
+        default: false
       cpu3:
         type: boolean
         default: false
@@ -69,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 1
-      matrix: ${{ fromJSON(inputs.vm_observer && '{"include":[{"arm":"cpu3-observational","attempt":1}]}' || inputs.modal_diagnostic && '{"include":[{"arm":"macos26-modal-diagnostic","attempt":1}]}' || inputs.cpu3 && inputs.mcp_acceptance && '{"include":[{"arm":"cpu3-shared-lifetime-mcp","attempt":1}]}' || inputs.cpu3 && '{"include":[{"arm":"cpu3-shared-lifetime","attempt":1},{"arm":"cpu3-shared-lifetime","attempt":2},{"arm":"cpu3-shared-lifetime","attempt":3},{"arm":"cpu3-shared-lifetime","attempt":4},{"arm":"cpu3-shared-lifetime","attempt":5}]}' || inputs.cpu4 && inputs.mcp_acceptance && '{"include":[{"arm":"cpu4-shared-lifetime-mcp","attempt":1}]}' || inputs.cpu4 && '{"include":[{"arm":"cpu4-shared-lifetime","attempt":1},{"arm":"cpu4-shared-lifetime","attempt":2},{"arm":"cpu4-shared-lifetime","attempt":3},{"arm":"cpu4-shared-lifetime","attempt":4},{"arm":"cpu4-shared-lifetime","attempt":5}]}' || inputs.macos26 && inputs.mcp_acceptance && '{"include":[{"arm":"macos26-shared-lifetime-mcp","attempt":1}]}' || inputs.macos26 && '{"include":[{"arm":"macos26-shared-lifetime","attempt":1},{"arm":"macos26-shared-lifetime","attempt":2},{"arm":"macos26-shared-lifetime","attempt":3},{"arm":"macos26-shared-lifetime","attempt":4},{"arm":"macos26-shared-lifetime","attempt":5}]}' || inputs.combined && inputs.mcp_acceptance && '{"include":[{"arm":"shared-lifetime-mcp","attempt":1}]}' || inputs.combined && '{"include":[{"arm":"shared-lifetime","attempt":1},{"arm":"shared-lifetime","attempt":2},{"arm":"shared-lifetime","attempt":3},{"arm":"shared-lifetime","attempt":4},{"arm":"shared-lifetime","attempt":5}]}' || inputs.mcp_acceptance && '{"include":[{"arm":"desktop7-mcp","attempt":1}]}' || inputs.desktop7 && '{"include":[{"arm":"desktop7","attempt":1},{"arm":"desktop7","attempt":2},{"arm":"desktop7","attempt":3},{"arm":"desktop7","attempt":4},{"arm":"desktop7","attempt":5}]}' || inputs.sequencing_only && '{"include":[{"arm":"skill-startup-gated","attempt":1},{"arm":"skill-startup-gated","attempt":2},{"arm":"skill-startup-gated","attempt":3}]}' || '{"include":[{"arm":"baseline","attempt":1},{"arm":"graceful-shutdown","attempt":1},{"arm":"baseline","attempt":2},{"arm":"graceful-shutdown","attempt":2},{"arm":"baseline","attempt":3},{"arm":"graceful-shutdown","attempt":3}]}') }}
+      matrix: ${{ fromJSON(inputs.vm_observer && '{"include":[{"arm":"cpu3-observational","attempt":1}]}' || inputs.cpu1 && inputs.mcp_acceptance && '{"include":[{"arm":"cpu1-shared-lifetime-mcp","attempt":1}]}' || inputs.cpu1 && '{"include":[{"arm":"cpu1-shared-lifetime","attempt":1},{"arm":"cpu1-shared-lifetime","attempt":2},{"arm":"cpu1-shared-lifetime","attempt":3},{"arm":"cpu1-shared-lifetime","attempt":4},{"arm":"cpu1-shared-lifetime","attempt":5}]}' || inputs.modal_diagnostic && '{"include":[{"arm":"macos26-modal-diagnostic","attempt":1}]}' || inputs.cpu3 && inputs.mcp_acceptance && '{"include":[{"arm":"cpu3-shared-lifetime-mcp","attempt":1}]}' || inputs.cpu3 && '{"include":[{"arm":"cpu3-shared-lifetime","attempt":1},{"arm":"cpu3-shared-lifetime","attempt":2},{"arm":"cpu3-shared-lifetime","attempt":3},{"arm":"cpu3-shared-lifetime","attempt":4},{"arm":"cpu3-shared-lifetime","attempt":5}]}' || inputs.cpu4 && inputs.mcp_acceptance && '{"include":[{"arm":"cpu4-shared-lifetime-mcp","attempt":1}]}' || inputs.cpu4 && '{"include":[{"arm":"cpu4-shared-lifetime","attempt":1},{"arm":"cpu4-shared-lifetime","attempt":2},{"arm":"cpu4-shared-lifetime","attempt":3},{"arm":"cpu4-shared-lifetime","attempt":4},{"arm":"cpu4-shared-lifetime","attempt":5}]}' || inputs.macos26 && inputs.mcp_acceptance && '{"include":[{"arm":"macos26-shared-lifetime-mcp","attempt":1}]}' || inputs.macos26 && '{"include":[{"arm":"macos26-shared-lifetime","attempt":1},{"arm":"macos26-shared-lifetime","attempt":2},{"arm":"macos26-shared-lifetime","attempt":3},{"arm":"macos26-shared-lifetime","attempt":4},{"arm":"macos26-shared-lifetime","attempt":5}]}' || inputs.combined && inputs.mcp_acceptance && '{"include":[{"arm":"shared-lifetime-mcp","attempt":1}]}' || inputs.combined && '{"include":[{"arm":"shared-lifetime","attempt":1},{"arm":"shared-lifetime","attempt":2},{"arm":"shared-lifetime","attempt":3},{"arm":"shared-lifetime","attempt":4},{"arm":"shared-lifetime","attempt":5}]}' || inputs.mcp_acceptance && '{"include":[{"arm":"desktop7-mcp","attempt":1}]}' || inputs.desktop7 && '{"include":[{"arm":"desktop7","attempt":1},{"arm":"desktop7","attempt":2},{"arm":"desktop7","attempt":3},{"arm":"desktop7","attempt":4},{"arm":"desktop7","attempt":5}]}' || inputs.sequencing_only && '{"include":[{"arm":"skill-startup-gated","attempt":1},{"arm":"skill-startup-gated","attempt":2},{"arm":"skill-startup-gated","attempt":3}]}' || '{"include":[{"arm":"baseline","attempt":1},{"arm":"graceful-shutdown","attempt":1},{"arm":"baseline","attempt":2},{"arm":"graceful-shutdown","attempt":2},{"arm":"baseline","attempt":3},{"arm":"graceful-shutdown","attempt":3}]}') }}
     defaults:
       run:
         working-directory: harness
@@ -79,7 +82,7 @@ jobs:
       UG_COWORK_PROVIDER: ''
       UG_COWORK_MODEL: system.ai.claude-haiku-4-5
       UG_COWORK_VERIFY_MODEL: system.ai.claude-haiku-4-5
-      UG_COWORK_VM_CPU_COUNT: ${{ inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}
+      UG_COWORK_VM_CPU_COUNT: ${{ inputs.cpu1 && '1' || inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}
       UG_COWORK_RELAY: false
       UG_COWORK_MCP: true
     steps:
@@ -88,7 +91,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
-          ref: ${{ inputs.cpu3 && 'a6d03be56939ab8947642ee89dd53c12f3112c82' || inputs.cpu4 && 'b4e498552b770a5e0dac688d6636b84b041b6d25' || inputs.macos26 && 'd5640bed2d2aefeaf63e7ba61f85c7902b04973a' || inputs.combined && 'e43e1d5e2ad6b41842ac363d9735b5a0e5b1f89c' || inputs.desktop7 && '08dd8a0e3b9d2e51e3f20f3dd48f7e0cb85b33f6' || matrix.arm == 'baseline' && 'a6e09e6074ee0d8c28bba602fb5c69f848972355' || matrix.arm == 'graceful-shutdown' && '7d934541c42ad20d234b97909960bac69935447c' || github.sha }}
+          ref: ${{ inputs.cpu1 && 'e18825898c2b1d7f8f3893405ea28e8c37ea85c3' || inputs.cpu3 && 'a6d03be56939ab8947642ee89dd53c12f3112c82' || inputs.cpu4 && 'b4e498552b770a5e0dac688d6636b84b041b6d25' || inputs.macos26 && 'd5640bed2d2aefeaf63e7ba61f85c7902b04973a' || inputs.combined && 'e43e1d5e2ad6b41842ac363d9735b5a0e5b1f89c' || inputs.desktop7 && '08dd8a0e3b9d2e51e3f20f3dd48f7e0cb85b33f6' || matrix.arm == 'baseline' && 'a6e09e6074ee0d8c28bba602fb5c69f848972355' || matrix.arm == 'graceful-shutdown' && '7d934541c42ad20d234b97909960bac69935447c' || github.sha }}
           path: harness
           persist-credentials: false
       - name: Require preinstalled comparison Python on macOS 26
@@ -210,7 +213,7 @@ jobs:
           UG_COWORK_ROUTING_BOOTSTRAP: true
         run: bash ../scripts/cowork-inference/macos/experiment-phase.sh inference-file
       - name: Snapshot redacted evidence after cold journey
-        if: ${{ !cancelled() && (inputs.cpu3 || inputs.cpu4) }}
+        if: ${{ !cancelled() && (inputs.cpu1 || inputs.cpu3 || inputs.cpu4) }}
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -246,7 +249,7 @@ jobs:
             bash ../scripts/cowork-inference/macos/experiment-phase.sh skill
           fi
       - name: Snapshot redacted evidence after shared skill and routing
-        if: ${{ !cancelled() && (inputs.cpu3 || inputs.cpu4) }}
+        if: ${{ !cancelled() && (inputs.cpu1 || inputs.cpu3 || inputs.cpu4) }}
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -301,7 +304,7 @@ jobs:
         env:
           INCLUDE_MCP: ${{ inputs.mcp_acceptance }}
           FILE_ONLY: ${{ inputs.modal_diagnostic }}
-          EXPECTED_VM_CPU_COUNT: ${{ inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}
+          EXPECTED_VM_CPU_COUNT: ${{ inputs.cpu1 && '1' || inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}
         run: python ../scripts/cowork-inference/macos/experiment-summary.py "$RUNNER_TEMP/macos-cowork-evidence"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()

@@ -5194,7 +5194,7 @@ def test_modal_observer_preflight_writes_real_subprocess_text(tmp_path, monkeypa
     assert json.loads((destination / "gui-before.json").read_text()) == {"activeDisplayCount": 1}
 
 
-@pytest.mark.parametrize("expected_cpu_count", [3, 4])
+@pytest.mark.parametrize("expected_cpu_count", [1, 3, 4])
 @pytest.mark.parametrize("proof", ["missing", "wrong_cpu", "wrong_memory", "valid"])
 def test_native_cpu_comparison_summary_requires_all_actual_allocation_proofs(
     tmp_path, proof, expected_cpu_count
@@ -5234,7 +5234,7 @@ def test_cpu4_checkpoint_uploads_are_diagnostic_and_keep_required_final_artifact
         step = workflow.split(f"      - name: Snapshot redacted evidence after {name}\n", 1)[
             1
         ].split("      - name:", 1)[0]
-        assert "if: ${{ !cancelled() && (inputs.cpu3 || inputs.cpu4) }}" in step
+        assert "if: ${{ !cancelled() && (inputs.cpu1 || inputs.cpu3 || inputs.cpu4) }}" in step
         assert "continue-on-error: true" in step
         assert "timeout-minutes: 2" in step
         assert "path: ${{ runner.temp }}/macos-cowork-evidence/" in step
@@ -5249,10 +5249,10 @@ def test_cpu4_dispatch_freezes_mac15_shared_journeys_source_and_allocation_guard
     root = SCRIPTS.parents[2]
     dispatch = (root / ".github/workflows/harness-latest.yml").read_text()
     workflow = (root / ".github/workflows/cowork-native-experiment.yml").read_text()
-    assert "modal26, cpu4, cpu4-mcp, cpu3, cpu3-mcp]" in dispatch
+    assert "modal26, cpu4, cpu4-mcp, cpu3, cpu3-mcp, cpu3-observer, cpu1, cpu1-mcp]" in dispatch
     assert "cpu4: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu4') }}" in dispatch
     assert (
-        "combined: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu3') || startsWith(inputs.cowork_experiment_mode, 'cpu4') ||"
+        "combined: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu1') || startsWith(inputs.cowork_experiment_mode, 'cpu3') || startsWith(inputs.cowork_experiment_mode, 'cpu4') ||"
         in dispatch
     )
     assert (
@@ -5262,10 +5262,12 @@ def test_cpu4_dispatch_freezes_mac15_shared_journeys_source_and_allocation_guard
     assert "inputs.cpu4 && 'b4e498552b770a5e0dac688d6636b84b041b6d25' ||" in workflow
     assert "runs-on: ${{ inputs.macos26 && 'macos-26-intel' || 'macos-15-intel' }}" in workflow
     assert (
-        "UG_COWORK_VM_CPU_COUNT: ${{ inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}" in workflow
+        "UG_COWORK_VM_CPU_COUNT: ${{ inputs.cpu1 && '1' || inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}"
+        in workflow
     )
     assert (
-        "EXPECTED_VM_CPU_COUNT: ${{ inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}" in workflow
+        "EXPECTED_VM_CPU_COUNT: ${{ inputs.cpu1 && '1' || inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}"
+        in workflow
     )
     matrix = workflow.split("inputs.cpu4 && '", 1)[1].split("' ||", 1)[0]
     assert json.loads(matrix) == {
@@ -5277,20 +5279,25 @@ def test_cpu3_dispatch_freezes_mac15_shared_source_and_exact_three_cpu_guard():
     root = SCRIPTS.parents[2]
     dispatch = (root / ".github/workflows/harness-latest.yml").read_text()
     workflow = (root / ".github/workflows/cowork-native-experiment.yml").read_text()
-    assert "cpu3, cpu3-mcp]" in dispatch
+    assert "cpu3, cpu3-mcp, cpu3-observer, cpu1, cpu1-mcp]" in dispatch
     assert "cpu3: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu3') }}" in dispatch
-    assert "combined: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu3') ||" in dispatch
+    assert (
+        "combined: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu1') || startsWith(inputs.cowork_experiment_mode, 'cpu3') ||"
+        in dispatch
+    )
     assert (
         "macos26: ${{ startsWith(inputs.cowork_experiment_mode, 'combined26') || inputs.cowork_experiment_mode == 'modal26' }}"
         in dispatch
     )
-    assert "ref: ${{ inputs.cpu3 && 'a6d03be56939ab8947642ee89dd53c12f3112c82' ||" in workflow
+    assert "inputs.cpu3 && 'a6d03be56939ab8947642ee89dd53c12f3112c82' ||" in workflow
     assert "runs-on: ${{ inputs.macos26 && 'macos-26-intel' || 'macos-15-intel' }}" in workflow
     assert (
-        "UG_COWORK_VM_CPU_COUNT: ${{ inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}" in workflow
+        "UG_COWORK_VM_CPU_COUNT: ${{ inputs.cpu1 && '1' || inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}"
+        in workflow
     )
     assert (
-        "EXPECTED_VM_CPU_COUNT: ${{ inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}" in workflow
+        "EXPECTED_VM_CPU_COUNT: ${{ inputs.cpu1 && '1' || inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}"
+        in workflow
     )
     matrix = workflow.split("inputs.cpu3 && '", 1)[1].split("' ||", 1)[0]
     assert json.loads(matrix) == {
@@ -5340,3 +5347,27 @@ def test_shutdown_static_scan_bounds_app_handlers_and_excludes_vendor_modules(tm
         ".vite/build/main.js"
     ]
     assert json.loads((output / "native-api-files.json").read_text()) == []
+
+
+def test_cpu1_dispatch_freezes_single_guest_comparison_without_observer():
+    root = SCRIPTS.parents[2]
+    dispatch = (root / ".github/workflows/harness-latest.yml").read_text()
+    workflow = (root / ".github/workflows/cowork-native-experiment.yml").read_text()
+    assert "cpu1: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu1') }}" in dispatch
+    assert "vm_observer: ${{ inputs.cowork_experiment_mode == 'cpu3-observer' }}" in dispatch
+    assert "combined: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu1') ||" in dispatch
+    assert "ref: ${{ inputs.cpu1 && 'e18825898c2b1d7f8f3893405ea28e8c37ea85c3' ||" in workflow
+    assert "runs-on: ${{ inputs.macos26 && 'macos-26-intel' || 'macos-15-intel' }}" in workflow
+    for prefix in ["UG_COWORK_VM_CPU_COUNT", "EXPECTED_VM_CPU_COUNT"]:
+        assert f"{prefix}: ${{{{ inputs.cpu1 && '1' ||" in workflow
+    matrix = workflow.split("inputs.cpu1 && '", 1)[1].split("' ||", 1)[0]
+    assert json.loads(matrix) == {
+        "include": [{"arm": "cpu1-shared-lifetime", "attempt": i} for i in range(1, 6)]
+    }
+    mcp = workflow.split("inputs.cpu1 && inputs.mcp_acceptance && '", 1)[1].split("' ||", 1)[0]
+    assert json.loads(mcp) == {"include": [{"arm": "cpu1-shared-lifetime-mcp", "attempt": 1}]}
+    assert (
+        "CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/4.23118.0/"
+        in workflow
+    )
+    assert "UG_COWORK_MODEL: ${{ inputs.combined && 'system.ai.claude-sonnet-4-6'" in workflow
