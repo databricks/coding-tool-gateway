@@ -92,8 +92,10 @@ if let app = NSWorkspace.shared.runningApplications.first(where: {
         guard let pid = row[kCGWindowOwnerPID as String] as? Int else { return nil }
         let owner = NSRunningApplication(processIdentifier: pid_t(pid))
         let bundle = owner?.bundleIdentifier ?? "unknown"
-        guard pid == Int(app.processIdentifier) || bundle.lowercased().contains("openandsavepanel") else { return nil }
-        return ["pid": pid, "bundleIdentifier": bundle,
+        let ownerName = row[kCGWindowOwnerName as String] as? String ?? "unknown"
+        let panelService = bundle.lowercased().contains("openandsavepanel") || ownerName.lowercased().replacingOccurrences(of: " ", with: "").contains("openandsavepanel")
+        guard pid == Int(app.processIdentifier) || panelService else { return nil }
+        return ["pid": pid, "bundleIdentifier": bundle, "ownerName": ownerName,
                 "layer": row[kCGWindowLayer as String] ?? -1,
                 "onscreen": row[kCGWindowIsOnscreen as String] ?? false]
     }
