@@ -18,10 +18,8 @@ env:
   PYTHONUTF8: 1
 
 concurrency:
-  # A reusable-workflow call inherits the caller's github context, so when ci.yml is
-  # called (e.g. by release.yml) github.workflow is the caller's workflow name, not
-  # 'CI'. Including it keeps a release-driven run from sharing a group with — and
-  # cancelling or being cancelled by — a direct workflow_dispatch on the same ref.
+  # github.workflow is the caller's name when called, so release runs don't cancel
+  # or get cancelled by direct dispatch runs.
   group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.workflow }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 

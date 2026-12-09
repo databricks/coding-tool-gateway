@@ -110,8 +110,8 @@ def test_converting_to_draft_cancels_the_prior_pull_request_run():
     assert (
         # github.workflow is the caller's workflow name when ci.yml is called as a
         # reusable workflow (release.yml), so called runs get their own group.
-        "group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.workflow }}"
-        in concurrency
+        "group: ci-${{ github.event.pull_request.number || github.ref }}"
+        "-${{ github.workflow }}-${{ github.event_name }}" in concurrency
     )
     assert "cancel-in-progress: ${{ github.event_name != 'schedule' }}" in concurrency
     assert not _condition("e2e-shards", "pull_request", True)

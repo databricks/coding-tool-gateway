@@ -58,10 +58,12 @@ Tests live in `tests/`.
 Releases are cut by the [Release workflow](.github/workflows/release.yml): run it manually
 from `main` with the version (e.g. `0.2.2`) and a target (`pypi`, or `testpypi` for a dry
 run). It runs the full CI gate first, then builds the wheel and sdist from the tested
-commit, publishes them via PyPI Trusted Publishing (which produces PEP 740 Sigstore
-attestations), and only then tags `v<version>` and creates the GitHub Release (PyPI target
-only). Publishing to `pypi` requires a maintainer's approval on the environment. Verify a
-published wheel's attestation with:
+commit (the build environment is hash-pinned by `build-constraints.txt` — regenerate it
+when the build-system requirements in `pyproject.toml` change; see the file's header),
+publishes them via PyPI Trusted Publishing with PEP 740 attestations (`astral-sh/attest-action`
+generates them, `uv publish` uploads them), and only then tags `v<version>` and creates the
+GitHub Release (PyPI target only). Publishing to `pypi` requires a maintainer's approval on
+the environment. Verify a published wheel's attestation with:
 
 ```bash
 pypi-attestations verify pypi --repository https://github.com/databricks/unity-gateway \
