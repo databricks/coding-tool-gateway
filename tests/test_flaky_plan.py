@@ -16,7 +16,7 @@ from scripts.run_integration import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-INTEGRATION = REPO_ROOT / ".github/workflows/cowork.yml"
+COWORK_WORKFLOW = REPO_ROOT / ".github/workflows/cowork.yml"
 
 
 def _entry(test_id: str, **extra) -> dict[str, object]:
@@ -115,8 +115,8 @@ def test_route_integration_maps_each_lane_that_selects_the_id():
         "test_a[param]",
         {"live", "claude", "smoke"},
     )
-    # A live+smoke+claude case runs in the smoke lane on both OSes and (as Claude's
-    # headless journey) in the Windows headless lane.
+    # A live+smoke+claude case runs in the smoke lane on both OSes; only the one headless
+    # node also runs in the Windows headless lane.
     legs = flaky_plan.route_integration(
         "tests/integration/test_ug_claude_launch.py::test_a[param]", markers
     )
@@ -207,6 +207,37 @@ def test_route_tests_collects_markers_and_routes_integration_and_cuj_ids():
     assert list(routed["cuj_legs"]) == ["test_cuj3_mcp.py"]
 
 
+def test_main_writes_integration_lane_id_files_with_node_ids(tmp_path, monkeypatch):
+    installation_id = (
+        "tests/integration/test_installation.py::test_ug_installed_wheel_exposes_help_and_version"
+    )
+    entries, plan_dir, _stdout = _run_plan(tmp_path, [_entry(installation_id)], monkeypatch)
+    assert (plan_dir / "installation-ids.txt").read_text() == f"{installation_id}\n"
+    assert (plan_dir / "installation-windows-ids.txt").read_text() == f"{installation_id}\n"
+    assert entries["installation_count"] == "1"
+    plan = json.loads((plan_dir / "plan.json").read_text())
+    assert plan["integration"] == {
+        "installation": [installation_id],
+        "installation-windows": [installation_id],
+    }
+
+
+@pytest.mark.parametrize(
+    "test_id",
+    [
+        "cowork::macos::databricks-renamed::file",
+        # The GPT leg carries only the file check.
+        "cowork::macos::databricks-gpt::mcp",
+        "cowork::windows::anthropic-relay::routing",
+        "cowork::staging::anthropic::nope",
+    ],
+)
+def test_route_tests_reports_unknown_cowork_ids_as_unrouted(test_id):
+    routed = flaky_plan.route_tests([_entry(test_id)], REPO_ROOT, collect=False)
+    assert routed["unrouted"] == [test_id]
+    assert routed["cowork"] == []
+
+
 # --- Cowork legs ------------------------------------------------------------------------------
 
 
@@ -275,7 +306,7 @@ def test_main_writes_lane_outputs_and_id_files(tmp_path, monkeypatch):
     # The claude-mod id files exist even when the lane is skipped, so the workflow
     # never downloads a file that was never written.
     assert (plan_dir / "claude-mod-managed-ids.txt").read_text() == ""
-    assert "unrouted" not in stdout or "unrouted=0" in stdout or "unrouted=1" not in stdout
+    assert "unrouted=0" in stdout
 
 
 def test_main_with_an_empty_list_skips_every_lane(tmp_path, monkeypatch):
@@ -333,7 +364,8 @@ def test_main_fails_loudly_without_a_list(tmp_path, monkeypatch):
 
 def _cowork_default(name: str) -> list[dict[str, object]]:
     match = re.search(
-        rf"(?m)^      {name}:\n(?:        .+\n)*?        default: (.+)$", INTEGRATION.read_text()
+        rf"(?m)^      {name}:\n(?:        .+\n)*?        default: (.+)$",
+        COWORK_WORKFLOW.read_text(),
     )
     assert match is not None, name
     return json.loads(match.group(1).strip("'"))

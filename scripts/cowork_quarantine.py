@@ -55,7 +55,7 @@ def main(argv: list[str]) -> int:
         # A `+`-joined id list makes one any-of flag (the strict-mode routing bootstrap:
         # true when either routing check of the leg is quarantined).
         test_ids = ids.split("+") if ids else []
-        if not separator or not output or not test_ids:
+        if not separator or not output or not test_ids or not all(test_ids):
             raise SystemExit(f"expected <output>=<test_id>[+<test_id>...], got {pair!r}")
         matches = [(test_id, reasons[test_id]) for test_id in test_ids if test_id in reasons]
         for test_id, reason in matches:

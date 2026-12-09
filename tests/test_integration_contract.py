@@ -5218,11 +5218,14 @@ def test_live_steps_runs_exact_ids_when_the_flaky_lanes_pass_them():
     """The shared live action selects with the lane's marker unless a caller passes an
     ids file, in which case exactly those node ids run (docs/flaky-test-quarantine.md)."""
     run = LIVE_STEPS.read_text().split("    - name: Run the selected live cases", 1)[1]
-    assert 'selection=(-m "$TEST_MARKER")' in run
+    # run_integration.py takes pytest filters only after `--` (an argparse REMAINDER).
+    assert 'selection=(-- -m "$TEST_MARKER")' in run
     # The input reaches the script through env, never template expansion.
     assert "LIVE_IDS_FILE: ${{ inputs.ids_file }}" in run
     assert 'args+=(--tests-file "$LIVE_IDS_FILE")' in run
     assert "selection=()" in run
+    # A named but missing ids file fails instead of running the whole marker lane.
+    assert "::error::ids_file $LIVE_IDS_FILE does not exist" in run
     assert '"${selection[@]+"${selection[@]}"}"' in run
 
 

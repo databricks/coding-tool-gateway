@@ -281,6 +281,10 @@ ALL_INTEGRATION_LANES = [
 # dedicated-cuj pins a newer Codex for the smart-routing and model-discovery CUJ files.
 CUJ_CODEX_0171 = {"test_cuj4_smart_routing.py", "test_cuj7_model_discovery.py"}
 
+# Every agent the integration conftest knows: collection keeps all of them, so an agent
+# a lane opts into via UG_INTEGRATION_AGENTS is still visible to the planner.
+INTEGRATION_AGENTS = "claude,codex,opencode,copilot,antigravity,vscode"
+
 
 def load_tests(path: Path) -> list[dict[str, object]]:
     """The quarantine.json artifact the fetch job wrote; absent or corrupt is fatal here —
@@ -309,15 +313,24 @@ def e2e_group(test_id: str) -> tuple[str, str, str] | None:
 def collect_markers(root: Path, dump: Path, suite_args: list[str]) -> dict[str, set[str]]:
     """node id -> its markers, collected the way the lanes collect: same ini and
     confcutdir, with scripts/marker_dump.py writing the dump during collection."""
+    # A dump left by an earlier run must never stand in for this collection.
+    dump.unlink(missing_ok=True)
     result = subprocess.run(
         [sys.executable, "-m", "pytest", *suite_args, "--collect-only", "-q",
          "-p", "scripts.marker_dump"],
-        cwd=root, env={**os.environ, "MARKER_DUMP_FILE": str(dump)},
+        cwd=root,
+        env={**os.environ, "MARKER_DUMP_FILE": str(dump),
+             "UG_INTEGRATION_AGENTS": INTEGRATION_AGENTS},
         capture_output=True, text=True, timeout=600, check=False,
     )  # fmt: skip
     if result.returncode != 0:
         raise SystemExit(
             f"flaky-plan: marker collection failed ({' '.join(suite_args)}):\n"
+            f"{result.stdout}\n{result.stderr}"
+        )
+    if not dump.is_file():
+        raise SystemExit(
+            f"flaky-plan: marker collection wrote no dump ({' '.join(suite_args)}):\n"
             f"{result.stdout}\n{result.stderr}"
         )
     markers: dict[str, set[str]] = {}
@@ -439,13 +452,15 @@ def route_tests(tests: list[dict[str, object]], root: Path, collect: bool) -> di
         "claude_mod_managed_only": [],
         "cowork": [],
         "integration_legs": {},
+        "integration_ids": {},
         "cuj_legs": {},
         "unrouted": [],
     }
     for entry in tests:
         test_id = str(entry["test_id"])
         if test_id.startswith("cowork::"):
-            routed["cowork"].append(test_id)
+            # A renamed source or a check its leg does not carry runs nowhere.
+            routed["cowork" if test_id in cowork_check_ids() else "unrouted"].append(test_id)
             continue
         match = e2e_group(test_id)
         if match is not None:
@@ -486,6 +501,7 @@ def route_tests(tests: list[dict[str, object]], root: Path, collect: bool) -> di
             )  # fmt: skip
 
     integration_legs: dict[str, list[str]] = routed["integration_legs"]  # type: ignore[assignment]
+    lane_test_ids: dict[str, list[str]] = routed["integration_ids"]  # type: ignore[assignment]
     cuj_legs: dict[str, list[str]] = routed["cuj_legs"]  # type: ignore[assignment]
     for test_id in integration_ids:
         legs = route_integration(test_id, integration_markers)
@@ -493,6 +509,7 @@ def route_tests(tests: list[dict[str, object]], root: Path, collect: bool) -> di
             routed["unrouted"].append(test_id)
             continue
         for lane_id, os_names in legs.items():
+            lane_test_ids.setdefault(lane_id, []).append(test_id)
             integration_legs.setdefault(lane_id, [])
             integration_legs[lane_id].extend(
                 os_name for os_name in os_names if os_name not in integration_legs[lane_id]
@@ -504,6 +521,24 @@ def route_tests(tests: list[dict[str, object]], root: Path, collect: bool) -> di
             continue
         cuj_legs.setdefault(leg, []).append(test_id)
     return routed
+
+
+def cowork_check_ids() -> set[str]:
+    """Every Cowork id a leg of cowork.yml reports, as its COWORK_QUARANTINE_IDS name them."""
+    ids = {
+        f"cowork::windows::{source['id']}::{check}"
+        for source in COWORK_WINDOWS_SOURCES
+        for check in ("inference", "file", "skill", "mcp")
+    }
+    # The Windows routing check runs only on the Databricks Hosted source.
+    ids.add("cowork::windows::databricks::routing")
+    ids.update(
+        f"cowork::macos::{source['id']}::{check}"
+        for source in COWORK_MACOS_SOURCES
+        for check in source["checks"]  # type: ignore[union-attr]
+    )
+    ids.update(f"cowork::staging::anthropic::{check['id']}" for check in COWORK_STAGING_CHECKS)
+    return ids
 
 
 def cowork_legs(cowork_ids: list[str]) -> dict[str, list[dict[str, object]]]:
@@ -598,6 +633,7 @@ def main(argv: list[str] | None = None) -> int:
     # Integration and CUJ lanes: one id file per lane (shared across its OS legs), and
     # matrix entries per lane for the workflow's parameterized jobs.
     integration_legs: dict[str, list[str]] = routed["integration_legs"]  # type: ignore[assignment]
+    lane_test_ids: dict[str, list[str]] = routed["integration_ids"]  # type: ignore[assignment]
     cuj_legs: dict[str, list[str]] = routed["cuj_legs"]  # type: ignore[assignment]
     live_matrix = []
     managed_matrix = []
@@ -610,7 +646,7 @@ def main(argv: list[str] | None = None) -> int:
     managed_ids = {lane["id"] for lane in MANAGED_LANES}
     desktop_ids = {lane["id"] for lane in DESKTOP_LANES}
     for lane_id, os_names in sorted(integration_legs.items()):
-        lane_ids = sorted(_ids_per_lane(lane_id, integration_legs))
+        lane_ids = sorted(lane_test_ids[lane_id])
         _write_ids(plan_dir, f"{lane_id}-ids.txt", lane_ids)
         if lane_id == MANAGED_OPENCODE_LANE["id"]:
             opencode_ids = lane_ids
@@ -698,7 +734,7 @@ def main(argv: list[str] | None = None) -> int:
         "claude_mod": sorted(routed["claude_mod"] + routed["claude_mod_managed_only"]),
         "cowork": sorted(routed["cowork"]),
         "integration": {
-            lane_id: sorted(integration_legs[lane_id]) for lane_id in sorted(integration_legs)
+            lane_id: sorted(lane_test_ids[lane_id]) for lane_id in sorted(lane_test_ids)
         },
         "cuj": {test: sorted(ids) for test, ids in sorted(cuj_legs.items())},
         "unrouted": sorted(routed["unrouted"]),
@@ -720,11 +756,6 @@ def main(argv: list[str] | None = None) -> int:
     if routed["unrouted"]:
         return 1
     return 0
-
-
-def _ids_per_lane(lane_id: str, integration_legs: dict[str, list[str]]) -> list[str]:
-    """The quarantined ids routed to one integration lane."""
-    return integration_legs[lane_id]
 
 
 if __name__ == "__main__":

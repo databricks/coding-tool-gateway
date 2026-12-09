@@ -104,8 +104,14 @@ runs:
         if [[ -n "$LIVE_SHARD" ]]; then
           args+=(--test-shard "$LIVE_SHARD" --shard-lane "$LIVE_SHARD_LANE")
         fi
-        selection=(-m "$TEST_MARKER")
-        if [[ -n "${LIVE_IDS_FILE:-}" && -f "${LIVE_IDS_FILE:-}" ]]; then
+        selection=(-- -m "$TEST_MARKER")
+        if [[ -n "${LIVE_IDS_FILE:-}" ]]; then
+          # A missing ids file must not fall back to the whole marker lane: its results
+          # would be reported as the quarantined cases' evidence.
+          if [[ ! -f "$LIVE_IDS_FILE" ]]; then
+            echo "::error::ids_file $LIVE_IDS_FILE does not exist"
+            exit 1
+          fi
           args+=(--tests-file "$LIVE_IDS_FILE")
           selection=()
         fi

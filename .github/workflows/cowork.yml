@@ -194,7 +194,7 @@ jobs:
         # Non-strict (CI): a quarantined check still runs (evidence uploads) but cannot
         # fail the job. Strict (Scheduled Flaky Test Runs): the check runs unsoftened,
         # and only when it is quarantined or a later check needs its session.
-        if: ${{ inputs.strict != true || steps.quarantine.outputs.inference == 'true' || steps.quarantine.outputs.skill == 'true' || steps.quarantine.outputs.mcp == 'true' || steps.quarantine.outputs.routing == 'true' }}
+        if: ${{ inputs.strict != true || steps.quarantine.outputs.inference == 'true' || steps.quarantine.outputs.file == 'true' || steps.quarantine.outputs.skill == 'true' || steps.quarantine.outputs.mcp == 'true' || steps.quarantine.outputs.routing == 'true' }}
         continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.inference == 'true' }}
         shell: pwsh
         env:
