@@ -603,6 +603,8 @@ class TestManagedStateOverrides:
                             "system.ai.claude-opus-4-8",
                             "system.ai.gemini-3-flash",
                             "system.ai.kimi-k2-7-code",
+                            "system.ai.gpt-5-6-sol",
+                            "system.ai.gpt-oss-120b",
                         ]
                     }
                 }
@@ -613,6 +615,7 @@ class TestManagedStateOverrides:
                 "anthropic": ["system.ai.claude-opus-4-8"],
                 "gemini": ["system.ai.gemini-3-flash"],
                 "oss": ["system.ai.kimi-k2-7-code"],
+                "openai": ["system.ai.gpt-5-6-sol"],
             }
         }
 
@@ -724,16 +727,16 @@ class TestManagedUnservableModels:
             self._managed("pi", ["system.ai.kimi-k2-7-code"]), "pi"
         ) == ["system.ai.kimi-k2-7-code"]
 
-    def test_opencode_gpt_only_is_unservable(self):
-        # OpenCode has no OpenAI provider block.
-        managed = self._managed("opencode", ["system.ai.gpt-5"])
-        assert managed_unservable_models(managed, "opencode") == ["system.ai.gpt-5"]
+    def test_opencode_gpt_oss_only_is_unservable(self):
+        managed = self._managed("opencode", ["system.ai.gpt-oss-120b"])
+        assert managed_unservable_models(managed, "opencode") == ["system.ai.gpt-oss-120b"]
 
     @pytest.mark.parametrize(
         ("tool", "models"),
         [
             ("pi", ["system.ai.kimi-k2-7-code", "system.ai.claude-opus-4-8"]),
             ("opencode", ["system.ai.gpt-5", "system.ai.claude-opus-4-8"]),
+            ("opencode", ["system.ai.gpt-5"]),
         ],
     )
     def test_no_warning_when_anything_is_servable(self, tool, models):

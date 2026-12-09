@@ -163,6 +163,7 @@ class TestStaleProviderCleanup:
                     "provider": {
                         "databricks-google": {"old": True},
                         "databricks-oss": {"old": True},
+                        "databricks-openai": {"old": True},
                         "other": {"keep": True},
                     }
                 }
@@ -174,38 +175,6 @@ class TestStaleProviderCleanup:
 
         providers = json.loads(config.read_text())["provider"]
         assert set(providers) == {"databricks-anthropic", "other"}
-
-
-class TestDatabricksOpenaiRemoval:
-    """OpenCode lists databricks-openai among the stale providers; Kilo does not."""
-
-    OLD = {"provider": {"databricks-openai": {"old": True}, "other": {"keep": True}}}
-
-    def test_opencode_removes_it(self, tmp_path, monkeypatch):
-        config = tmp_path / "opencode.json"
-        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", config)
-        monkeypatch.setattr(opencode, "OPENCODE_BACKUP_PATH", tmp_path / "backup.json")
-        monkeypatch.setattr("ucode.config_io.APP_DIR", tmp_path)
-        config.write_text(json.dumps(self.OLD), encoding="utf-8")
-
-        _write(opencode, _state())
-
-        providers = json.loads(config.read_text())["provider"]
-        assert "databricks-openai" not in providers
-        assert providers["other"] == {"keep": True}
-
-    def test_kilo_leaves_it_alone(self, tmp_path, monkeypatch):
-        config = tmp_path / "kilo.json"
-        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", config)
-        monkeypatch.setattr(kilo, "KILO_BACKUP_PATH", tmp_path / "backup.json")
-        monkeypatch.setattr("ucode.config_io.APP_DIR", tmp_path)
-        config.write_text(json.dumps(self.OLD), encoding="utf-8")
-
-        _write(kilo, _state())
-
-        providers = json.loads(config.read_text())["provider"]
-        assert providers["databricks-openai"] == {"old": True}
-        assert providers["other"] == {"keep": True}
 
 
 @pytest.mark.parametrize(("agent", "tool"), AGENTS)
