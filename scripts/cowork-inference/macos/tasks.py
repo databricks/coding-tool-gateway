@@ -35,6 +35,13 @@ TOOL_PERMISSION_LABELS = (
 )
 
 
+class StartupProbeFailure(RuntimeError):
+    def __init__(self, stage, cause):
+        super().__init__(str(cause))
+        self.stage = stage
+        self.cause = cause
+
+
 def session_root():
     return Path.home() / "Library/Application Support/Claude-3p/local-agent-mode-sessions"
 
@@ -491,17 +498,26 @@ def runtime_task(task, root):
 def run_startup_probe(desktop, expected_model, candidates):
     """Verify a neutral native reply before submitting the measured Cowork task."""
     if not expected_model or not candidates:
-        raise RuntimeError("Startup probe has no pinned model inventory")
+        raise StartupProbeFailure(
+            "model", RuntimeError("Startup probe has no pinned model inventory")
+        )
     task = {
         "capability": "startup-probe",
         "platform": "macos",
         "startedAfter": datetime.now(UTC).isoformat(),
         "prompt": f"Startup probe {uuid.uuid4().hex[:8]}. Reply with only READY. Do not use tools or delegate.",
     }
-    desktop.save("startup-probe-task.json", json.dumps({**task, "expectedModel": expected_model}))
-    desktop.wait_for(NEW_TASK_PAGE, role="AXWebArea")
-    desktop.ui("type", "Write your prompt to Claude", task["prompt"])
-    desktop.ui("click", "Start task")
+    try:
+        desktop.save(
+            "startup-probe-task.json", json.dumps({**task, "expectedModel": expected_model})
+        )
+        desktop.wait_for(NEW_TASK_PAGE, role="AXWebArea")
+        desktop.ui("type", "Write your prompt to Claude", task["prompt"])
+        desktop.ui("click", "Start task")
+    except ProbeStopped:
+        raise
+    except Exception as exc:
+        raise StartupProbeFailure("ui-newtask", exc) from exc
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
     deadline = time.monotonic() + 300
     while time.monotonic() < deadline:
@@ -512,6 +528,10 @@ def run_startup_probe(desktop, expected_model, candidates):
                 records = session_evidence["read_records"](path)
             except FileNotFoundError:
                 continue
+            except ProbeStopped:
+                raise
+            except Exception as exc:
+                raise StartupProbeFailure("response", exc) from exc
             prompt_index = next(
                 (
                     index
@@ -528,7 +548,9 @@ def run_startup_probe(desktop, expected_model, candidates):
                 continue
             attempt = records[prompt_index:]
             if error := session_evidence["first_api_error"](attempt):
-                raise RuntimeError(f"Startup probe inference failed: {error}")
+                raise StartupProbeFailure(
+                    "response", RuntimeError(f"Startup probe inference failed: {error}")
+                )
             messages = [
                 record["message"]
                 for record in attempt
@@ -542,25 +564,38 @@ def run_startup_probe(desktop, expected_model, candidates):
                 for message in messages
                 for block in session_evidence["content_blocks"](message.get("content"))
             ):
-                raise RuntimeError("Startup probe used a tool or delegated")
+                raise StartupProbeFailure(
+                    "no-tools", RuntimeError("Startup probe used a tool or delegated")
+                )
             actual_models = [message.get("model") for message in replies]
             if any(
                 not session_evidence["response_matches_model"](model, expected_model, candidates)
                 for model in actual_models
             ):
-                raise RuntimeError("Startup probe response did not use the pinned model")
+                raise StartupProbeFailure(
+                    "model", RuntimeError("Startup probe response did not use the pinned model")
+                )
             answer = session_evidence["content_text"](replies[-1].get("content", [])).strip()
             if answer != "READY":
-                raise RuntimeError("Startup probe reply did not match its neutral prompt")
-            next_task_snapshot = new_task(desktop)
-            desktop.save("startup-probe-new-task-ui.json", next_task_snapshot)
-            desktop.save(
-                "startup-probe-result.json",
-                json.dumps({"passed": True, "model": expected_model, "toolCalls": 0}),
-            )
+                raise StartupProbeFailure(
+                    "response", RuntimeError("Startup probe reply did not match its neutral prompt")
+                )
+            try:
+                next_task_snapshot = new_task(desktop)
+                desktop.save("startup-probe-new-task-ui.json", next_task_snapshot)
+                desktop.save(
+                    "startup-probe-result.json",
+                    json.dumps({"passed": True, "model": expected_model, "toolCalls": 0}),
+                )
+            except ProbeStopped:
+                raise
+            except Exception as exc:
+                raise StartupProbeFailure("ui-newtask", exc) from exc
             return
         time.sleep(2)
-    raise RuntimeError("Startup probe did not complete a native reply within 300 seconds")
+    raise StartupProbeFailure(
+        "response", RuntimeError("Startup probe did not complete a native reply within 300 seconds")
+    )
 
 
 def capture_task_page(desktop, report, *, snapshot=None):

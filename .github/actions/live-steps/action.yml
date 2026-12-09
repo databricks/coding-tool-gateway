@@ -202,6 +202,13 @@ runs:
           ${{ runner.temp }}/ug-integration/*.log
           ${{ runner.temp }}/ug-integration/artifacts/
           ${{ runner.temp }}/ug-integration/wheels/
+    - name: Upload checkout build evidence
+      if: ${{ !cancelled() && env.UG_VERSION == 'checkout' }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+      with:
+        name: checkout-build-${{ env.ARTIFACT_NAME }}
+        if-no-files-found: warn
+        path: |
           ${{ runner.temp }}/ug-live-build/*.json
           ${{ runner.temp }}/ug-live-build/*.log
           ${{ runner.temp }}/ug-live-build/wheels/

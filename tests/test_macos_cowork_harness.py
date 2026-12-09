@@ -1926,8 +1926,9 @@ def tasks(monkeypatch, tmp_path):
     return module
 
 
+@pytest.mark.parametrize("fail_new_task", [False, True])
 def test_startup_probe_visibly_returns_to_new_task_before_reporting_ready(
-    tasks, tmp_path, monkeypatch
+    tasks, tmp_path, monkeypatch, fail_new_task
 ):
     session_root = tmp_path / "sessions"
     session_root.mkdir()
@@ -1996,9 +1997,22 @@ def test_startup_probe_visibly_returns_to_new_task_before_reporting_ready(
 
         def open_cowork(self):
             events.append(("open_cowork",))
+            if fail_new_task:
+                raise RuntimeError("New task control unavailable")
             return new_task_page
 
     desktop = Desktop()
+    if fail_new_task:
+        with pytest.raises(tasks.StartupProbeFailure) as raised:
+            tasks.run_startup_probe(
+                desktop,
+                "system.ai.claude-haiku-4-5",
+                ["system.ai.claude-haiku-4-5"],
+            )
+        assert raised.value.stage == "ui-newtask"
+        assert isinstance(raised.value.cause, RuntimeError)
+        assert ("save", "startup-probe-result.json") not in events
+        return
     tasks.run_startup_probe(
         desktop,
         "system.ai.claude-haiku-4-5",
@@ -2151,6 +2165,131 @@ def test_vm_startup_gate_exposes_only_checkpointed_native_sixty_second_timeout(h
     assert raised.value.summary["eventTypes"] == ["guest_vsock_timeout"]
 
 
+def test_missing_vm_log_retry_proof_requires_new_regular_file_and_original_parent(harness):
+    checkpoint_clock = {
+        "wallBeforeNs": 999_999_900,
+        "wallAfterNs": 1_000_000_000,
+        "monotonicNs": 5_000_000_000,
+    }
+    observation_clock = {
+        "wallBeforeNs": 1_999_999_900,
+        "wallAfterNs": 2_000_000_000,
+        "monotonicNs": 6_000_000_000,
+    }
+    checkpoint = {
+        "absenceProof": {
+            "checkedAtNs": checkpoint_clock["wallAfterNs"],
+            "clockSnapshot": checkpoint_clock,
+            "parentDevice": 3,
+            "parentInode": 7,
+        }
+    }
+    parent = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_dev=3, st_ino=7)
+    opened = SimpleNamespace(
+        st_mode=stat.S_IFREG | 0o600,
+        st_dev=3,
+        st_ino=11,
+        st_birthtime_ns=1_500_000_000,
+    )
+    path = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_dev=3, st_ino=11)
+
+    assert harness.probe.vm_log_file_created_after_checkpoint(
+        checkpoint, opened, path, parent, observation_clock
+    )
+    assert not harness.probe.vm_log_file_created_after_checkpoint(
+        checkpoint,
+        SimpleNamespace(**{**vars(opened), "st_birthtime_ns": 999_999_999}),
+        path,
+        parent,
+        observation_clock,
+    )
+    assert not harness.probe.vm_log_file_created_after_checkpoint(
+        checkpoint,
+        SimpleNamespace(**{**vars(opened), "st_birthtime_ns": 2_000_000_001}),
+        path,
+        parent,
+        observation_clock,
+    )
+    assert not harness.probe.vm_log_file_created_after_checkpoint(
+        checkpoint,
+        opened,
+        path,
+        SimpleNamespace(**{**vars(parent), "st_ino": 8}),
+        observation_clock,
+    )
+    assert not harness.probe.vm_log_file_created_after_checkpoint(
+        checkpoint,
+        opened,
+        SimpleNamespace(**{**vars(path), "st_ino": 12}),
+        parent,
+        observation_clock,
+    )
+    assert not harness.probe.vm_log_file_created_after_checkpoint(
+        checkpoint,
+        SimpleNamespace(**{**vars(opened), "st_mode": stat.S_IFLNK | 0o777}),
+        path,
+        parent,
+        observation_clock,
+    )
+    assert not harness.probe.vm_log_file_created_after_checkpoint(
+        checkpoint,
+        SimpleNamespace(st_mode=opened.st_mode, st_dev=3, st_ino=11),
+        path,
+        parent,
+        observation_clock,
+    )
+    forward_jump = {
+        **observation_clock,
+        "wallBeforeNs": 2_999_999_900,
+        "wallAfterNs": 3_000_000_000,
+    }
+    backward_jump = {**observation_clock, "wallBeforeNs": 899_999_900, "wallAfterNs": 900_000_000}
+    assert not harness.probe.vm_log_file_created_after_checkpoint(
+        checkpoint, opened, path, parent, forward_jump
+    )
+    assert not harness.probe.vm_log_file_created_after_checkpoint(
+        checkpoint, opened, path, parent, backward_jump
+    )
+    assert not harness.probe.vm_log_file_created_after_checkpoint(
+        {"absenceProof": None}, opened, path, parent, observation_clock
+    )
+    assert not harness.probe.vm_log_file_created_after_checkpoint(
+        checkpoint, opened, path, parent, None
+    )
+
+
+def test_missing_vm_log_checkpoint_records_absence_before_launch(harness):
+    log = harness.root / "cowork_vm_node.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint = harness.probe.vm_log_checkpoint(log)
+
+    assert checkpoint["status"] == "missing_at_checkpoint"
+    assert checkpoint["offset"] == 0
+    assert (
+        checkpoint["absenceProof"]["checkedAtNs"]
+        == checkpoint["absenceProof"]["clockSnapshot"]["wallAfterNs"]
+    )
+    assert checkpoint["absenceProof"]["clockSnapshot"]["monotonicNs"] > 0
+    assert checkpoint["absenceProof"]["parentDevice"] == log.parent.stat().st_dev
+    assert checkpoint["absenceProof"]["parentInode"] == log.parent.stat().st_ino
+
+
+def test_missing_vm_log_checkpoint_fails_closed_when_clock_snapshot_is_unavailable(
+    harness, monkeypatch
+):
+    log = harness.root / "cowork_vm_node.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+
+    def unavailable_clock():
+        raise OSError("clock unavailable")
+
+    monkeypatch.setattr(harness.probe.time, "time_ns", unavailable_clock)
+    checkpoint = harness.probe.vm_log_checkpoint(log)
+
+    assert checkpoint["status"] == "missing_at_checkpoint"
+    assert checkpoint["absenceProof"] is None
+
+
 def test_native_startup_recovery_controller_retries_only_exact_current_launch_timeout(
     harness, tmp_path
 ):
@@ -2197,6 +2336,18 @@ def test_native_startup_recovery_controller_retries_only_exact_current_launch_ti
             {"result": "passed", "passed": True},
             1,
             False,
+        ),
+        (
+            "missing-proven",
+            {
+                **timeout,
+                "checkpointStatus": "missing_at_checkpoint",
+                "launchLogProven": True,
+            },
+            {"passed": True, "result": "confirmed"},
+            {"result": "passed", "passed": True},
+            2,
+            True,
         ),
         (
             "cleanup-failure",
@@ -2278,7 +2429,7 @@ def test_startup_marker_contract_keeps_only_startup_outcomes(harness, capsys):
         "recovered": True,
         "lastResult": "passed",
         "attempts": [
-            {"result": "guest_vsock_timeout"},
+            {"result": "guest_vsock_timeout", "launchLogProven": True},
             {"result": "passed"},
         ],
     }
@@ -2309,6 +2460,19 @@ def test_startup_marker_contract_keeps_only_startup_outcomes(harness, capsys):
     )
 
 
+def test_startup_marker_does_not_attribute_unproven_timeout_to_native_vm(harness):
+    summary = {
+        "attemptCount": 1,
+        "lastResult": "guest_vsock_timeout",
+        "attempts": [{"result": "guest_vsock_timeout", "launchLogProven": False}],
+    }
+
+    record = harness.probe.startup_marker_record("routing-off", summary)
+
+    assert record["firstFailureReason"] == "other"
+    assert record["recovered"] is False
+
+
 def test_startup_marker_does_not_call_other_startup_failures_recovered(harness):
     summary = {
         "attemptCount": 2,
@@ -2329,11 +2493,13 @@ def test_startup_marker_does_not_call_other_startup_failures_recovered(harness):
 @pytest.mark.parametrize("failure", [False, True])
 def test_vm_startup_gate_checks_events_omitted_from_long_timeline(harness, failure):
     log = harness.root / "cowork_vm_node.log"
+    log.write_text("pre-launch log content\n")
     checkpoint = harness.probe.vm_log_checkpoint(log)
     prefix = "2026-12-06 01:02:03 [info] "
     wait = prefix + "Still waiting for guest connection...\n"
     middle = "[VM:start] Startup failed" if failure else "[VM:start] Startup complete"
-    log.write_text(wait * 40 + prefix + middle + "\n" + wait * 40)
+    with log.open("a") as output:
+        output.write(wait * 40 + prefix + middle + "\n" + wait * 40)
     app = SimpleNamespace(poll=lambda: None)
     if failure:
         with pytest.raises(RuntimeError, match="startup failed"):
@@ -2346,6 +2512,49 @@ def test_vm_startup_gate_checks_events_omitted_from_long_timeline(harness, failu
     assert summary["truncated"]
     error = harness.probe.vm_startup_cleanup_error(summary)
     assert error == ("VM startup failed before Desktop shutdown" if failure else None)
+
+
+def test_unproven_missing_log_timeout_is_not_reported_as_native_timeout(harness):
+    log = harness.root / "cowork_vm_node.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint = {
+        "status": "missing_at_checkpoint",
+        "offset": 0,
+        "prefixHash": "",
+        "absenceProof": None,
+    }
+    log.write_text("2026-12-06 01:01:00 [info] Connection timeout after 60s\n")
+
+    with pytest.raises(RuntimeError, match="could not be attributed to the current launch"):
+        harness.probe.wait_for_vm_startup(
+            log, checkpoint, SimpleNamespace(poll=lambda: None), {}, "startup-before-task"
+        )
+
+
+def test_startup_probe_failure_evidence_keeps_stage_and_redacts_prompt_and_bearer(
+    harness, monkeypatch
+):
+    prompt = "Startup probe a1b2c3d4. Reply with only READY. Do not use tools or delegate."
+    evidence = harness.probe.EVIDENCE
+    (evidence / "startup-probe-task.json").write_text(json.dumps({"prompt": prompt}))
+    monkeypatch.setenv("DATABRICKS_BEARER", "sensitive-test-token")
+    error = SimpleNamespace(
+        stage="ui-newtask",
+        cause=RuntimeError(f"UI transition failed for {prompt}; Bearer sensitive-test-token"),
+    )
+
+    failure = harness.probe.startup_probe_failure_evidence(error)
+    harness.probe.save("startup-probe-failure.json", json.dumps(failure))
+    artifact = (evidence / "startup-probe-failure.json").read_text()
+
+    assert failure == {
+        "stage": "startup_probe",
+        "failureStage": "ui-newtask",
+        "exceptionType": "RuntimeError",
+        "detail": "UI transition failed for [STARTUP PROMPT]; Bearer [REDACTED]",
+    }
+    assert prompt not in artifact
+    assert "sensitive-test-token" not in artifact
 
 
 @pytest.mark.parametrize(
