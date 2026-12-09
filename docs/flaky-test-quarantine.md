@@ -101,7 +101,9 @@ runs every 30 minutes on `main` plus manual dispatch:
 - The Cowork call (`strict: true`) runs the same jobs, steps and names as required CI
   but unsoftened, and a leg runs only its quarantined checks plus the journeys they
   depend on: each `Assert Cowork …` step is gated on its quarantine flag, and a failed
-  prerequisite journey leaves the dependent checks skipped (UNKNOWN), never FAIL.
+  prerequisite journey leaves the dependent checks skipped (UNKNOWN), never FAIL. A
+  prerequisite journey whose own check is not quarantined runs with continue-on-error, so
+  its failure does not turn the run red without evidence for any quarantined id.
 - Backlog is bounded: the concurrency group keeps at most one running and one pending run
   (a Cowork leg can outlast the 30-minute cadence; the next tick waits), and every job
   carries a `timeout-minutes` ceiling.

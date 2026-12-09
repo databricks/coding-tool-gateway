@@ -189,6 +189,26 @@ def test_route_integration_without_collected_markers_routes_nowhere():
     assert flaky_plan.route_integration("tests/integration/test_ug_x.py::test_z", {}) == {}
 
 
+def test_collect_markers_keeps_the_rest_of_the_suite_when_one_module_fails(tmp_path, capsys):
+    """One module that fails to collect must not cost every other lane its run: its ids
+    are missing from the dump (so they route nowhere and fail flaky-unrouted), and the
+    other modules' markers are still returned."""
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    (suite / "test_good.py").write_text(
+        "import pytest\n\n\n@pytest.mark.smoke\ndef test_ok():\n    pass\n"
+    )
+    (suite / "test_broken.py").write_text("raise ImportError('broken on purpose')\n")
+    markers = flaky_plan.collect_markers(
+        REPO_ROOT, tmp_path / "dump.jsonl", ["--rootdir", str(suite), str(suite)]
+    )
+    assert [markers[node] for node in markers if node.endswith("test_good.py::test_ok")] == [
+        {"smoke"}
+    ]
+    assert not any("test_broken.py" in node for node in markers)
+    assert "marker collection failed" in capsys.readouterr().err
+
+
 def test_route_tests_collects_markers_and_routes_integration_and_cuj_ids():
     """End to end against the real suites: the planner collects markers exactly the way
     the lanes collect, and routes two known ids to the lanes that run them today."""
@@ -426,6 +446,104 @@ def test_cowork_tables_mirror_the_shared_workflow_defaults(input_name, table):
     a leg missing here never runs its quarantined checks, and a leg added there without
     a table entry is invisible to the Scheduled Flaky Test Runs workflow."""
     assert _cowork_default(input_name) == table
+
+
+def _integration_job_legs(job: str) -> list[dict[str, str]]:
+    """The (os, agent, smart_routing) legs one integration.yml job body runs."""
+    runs_on = re.search(r"(?m)^    runs-on: (\S+)$", job)
+    literal_os = runs_on.group(1) if runs_on and not runs_on.group(1).startswith("$") else ""
+    if not literal_os and "      labels: linux-ubuntu-latest\n" in job:
+        literal_os = flaky_plan.UBUNTU
+    include = re.search(r"(?ms)^        include:\n(.*?)(?=^    \S)", job)
+    if include:
+        legs = [
+            dict(re.findall(r"(?m)^\s+([a-z_]+): (.+)$", "  " + item))
+            for item in re.split(r"(?m)^          - ", include.group(1))[1:]
+        ]
+    else:
+        oses = re.search(r"(?m)^        os: \[(.+)\]$", job)
+        agents = re.search(r"(?m)^        agent: \[(.+)\]$", job)
+        legs = [
+            {"os": os_name.strip(), "agent": agent.strip()}
+            for os_name in (oses.group(1).split(",") if oses else [""])
+            for agent in (agents.group(1).split(",") if agents else [""])
+        ]
+    for leg in legs:
+        leg.setdefault("os", "")
+        leg["os"] = leg["os"] or literal_os
+    return legs
+
+
+# lane id -> (integration.yml job, matrix agent, smart_routing) for every planner lane.
+_LANE_JOBS = {
+    "smoke-claude": [("smoke", "claude", False)],
+    "smoke-codex": [("smoke", "codex", False)],
+    "full-claude": [("full", "claude", False)],
+    "full-codex": [("full", "codex", False), ("full-codex-windows", "codex", False)],
+    "full-codex-smart": [("full", "codex", True)],
+    "codex-relay": [("codex-relay", "", False)],
+    "anthropic-mps-claude": [("anthropic-mps", "", False)],
+    "anthropic-mps-copilot": [("anthropic-mps-copilot", "", False)],
+    "antigravity": [("antigravity", "", False)],
+    "opencode": [("opencode", "", False)],
+    "copilot": [("copilot", "", False)],
+    "vscode": [("vscode", "", False)],
+    "managed-claude": [("managed", "claude", False)],
+    "managed-codex": [("managed", "codex", False)],
+    "managed-smart": [("managed-smart", "", False)],
+    "managed-opencode": [("managed-opencode", "", False)],
+    "codex-desktop-macos": [("codex-desktop-macos", "", False)],
+    "codex-desktop-windows": [("codex-desktop-windows", "", False)],
+    "headless-windows": [("headless-windows", "", False)],
+    "installation": [("installation", "", False)],
+    "installation-windows": [("installation-windows", "", False)],
+}
+
+
+def _integration_yml_jobs() -> dict[str, str]:
+    source = (REPO_ROOT / ".github/workflows/integration.yml").read_text()
+    body = source.split("\njobs:\n", 1)[1]
+    return dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", body))
+
+
+@pytest.mark.parametrize("lane", flaky_plan.ALL_INTEGRATION_LANES, ids=lambda lane: lane["id"])
+def test_integration_lanes_mirror_integration_yml_legs(lane):
+    """The planner's OS lists, protected-runner flags and Codex pins are hand copies of
+    integration.yml: an id routed to a leg the lane no longer runs would record no
+    evidence (or run on the wrong runner or Codex), so each lane must match its jobs."""
+    jobs = _integration_yml_jobs()
+    oses: set[str] = set()
+    for job_name, agent, smart in _LANE_JOBS[lane["id"]]:
+        job = jobs[job_name]
+        legs = [
+            leg
+            for leg in _integration_job_legs(job)
+            if (not agent or leg.get("agent", agent) == agent)
+            and (leg.get("smart_routing") == "true") == smart
+        ]
+        assert legs, (lane["id"], job_name)
+        oses.update(leg["os"] for leg in legs)
+        protected = "      group: databricks-protected-runner-group\n" in job
+        assert protected == bool(lane.get("protected")), (lane["id"], job_name)
+        codex = re.search(r"(?m)^      CODEX_VERSION: (.+)$", job)
+        expected = ""
+        if codex:
+            pin = re.search(r"matrix\.smart_routing && '([\d.]+)'", codex.group(1))
+            if pin:
+                expected = pin.group(1) if smart else ""
+            elif re.fullmatch(r"'[\d.]+'", codex.group(1)):
+                expected = codex.group(1).strip("'")
+        assert lane.get("codex_version", "") == expected, (lane["id"], job_name)
+    assert oses == set(lane["os"]), lane["id"]
+
+
+def test_cuj_codex_pins_mirror_integration_yml():
+    codex = re.search(r"(?m)^      CODEX_VERSION: (.+)$", _integration_yml_jobs()["dedicated-cuj"])
+    assert codex is not None
+    assert set(re.findall(r"matrix\.test == '([^']+)'", codex.group(1))) == (
+        flaky_plan.CUJ_CODEX_0171
+    )
+    assert "&& '0.171.0' ||" in codex.group(1)
 
 
 def test_integration_lanes_mirror_integration_yml_markers():

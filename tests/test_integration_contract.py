@@ -2978,9 +2978,19 @@ def test_cowork_ci_permissions_and_required_gate(job_name, matrix_input):
     softened = re.findall(r"(?m)^        continue-on-error: (.+)$", job)
     assert softened
     # Softening is caller-controlled: CI softens a quarantined check, the Scheduled
-    # Flaky Test Runs workflow never does (docs/flaky-test-quarantine.md). The plain
-    # `true` steps (staging probes) stay advisory for both; the quarantine download is
-    # advisory only outside strict mode, where a missing list would skip every check.
+    # Flaky Test Runs workflow never softens a quarantined one (docs/flaky-test-quarantine.md);
+    # it softens only the prerequisite journey when that journey's own check is not
+    # quarantined. The plain `true` steps (staging probes) stay advisory for both; the
+    # quarantine download is advisory only outside strict mode, where a missing list
+    # would skip every check.
+    prerequisite_flag = "inference" if job_name.endswith("windows") else "file"
+    prerequisite = (
+        f"${{{{ inputs.strict != true && steps.quarantine.outputs.{prerequisite_flag} == 'true' "
+        f"|| inputs.strict == true && steps.quarantine.outputs.{prerequisite_flag} != 'true' }}}}"
+    )
+    assert softened.count(prerequisite) == 1
+    strict_softened = [s for s in softened if "|| inputs.strict == true" in s]
+    assert strict_softened == [prerequisite]
     assert all(
         s.startswith("${{ inputs.strict != true && steps.quarantine.outputs.")
         for s in softened
@@ -5137,8 +5147,8 @@ def test_flaky_pytest_lanes_run_only_the_quarantined_cases(lane):
 def test_cowork_workflow_gates_check_steps_by_the_strict_input(job_name, matrix_input, axis):
     """The shared Cowork workflow runs the same steps for both callers; `strict` only
     changes the edges. CI (strict=false) runs every check and softens the quarantined
-    ones; the Scheduled Flaky Test Runs workflow (strict=true) never softens an assert
-    and runs only the quarantined checks plus the journeys they depend on
+    ones; the Scheduled Flaky Test Runs workflow (strict=true) never softens a quarantined
+    assert and runs only the quarantined checks plus the journeys they depend on
     (docs/flaky-test-quarantine.md)."""
     job = _cowork_jobs()[job_name]
     assert f"inputs.{matrix_input} != '[]'" in job

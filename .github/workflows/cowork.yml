@@ -198,10 +198,12 @@ jobs:
       - name: Assert Cowork inference through Windows UI Automation
         id: cowork-inference
         # Non-strict (CI): a quarantined check still runs (evidence uploads) but cannot
-        # fail the job. Strict (Scheduled Flaky Test Runs): the check runs unsoftened,
-        # and only when it is quarantined or a later check needs its session.
+        # fail the job. Strict (Scheduled Flaky Test Runs): the check runs only when it is
+        # quarantined or a later check needs its session, and is unsoftened only when it
+        # is itself quarantined; as a mere prerequisite its failure leaves the dependent
+        # checks skipped (no evidence) instead of failing the run.
         if: ${{ inputs.strict != true || steps.quarantine.outputs.inference == 'true' || steps.quarantine.outputs.file == 'true' || steps.quarantine.outputs.skill == 'true' || steps.quarantine.outputs.mcp == 'true' || steps.quarantine.outputs.routing == 'true' }}
-        continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.inference == 'true' }}
+        continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.inference == 'true' || inputs.strict == true && steps.quarantine.outputs.inference != 'true' }}
         shell: pwsh
         env:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
@@ -625,10 +627,12 @@ jobs:
         # Onboarding and the file check share one owned Desktop session; the
         # combined journey needs the 38-minute ceiling.
         # Non-strict (CI): a quarantined check still runs (evidence uploads) but cannot
-        # fail the job. Strict: the journey runs unsoftened when the file check is
-        # quarantined or a later check needs the session it creates.
+        # fail the job. Strict: the journey runs when the file check is quarantined or a
+        # later check needs the session it creates, and is unsoftened only when the file
+        # check is quarantined; as a mere prerequisite its failure leaves the dependent
+        # checks skipped (no evidence) instead of failing the run.
         if: ${{ inputs.strict != true || steps.quarantine.outputs.file == 'true' || steps.quarantine.outputs.skill == 'true' || steps.quarantine.outputs.mcp == 'true' || steps.quarantine.outputs.routing-on == 'true' || steps.quarantine.outputs.routing-off == 'true' }}
-        continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.file == 'true' }}
+        continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.file == 'true' || inputs.strict == true && steps.quarantine.outputs.file != 'true' }}
         timeout-minutes: 38
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}

@@ -313,27 +313,30 @@ def e2e_group(test_id: str) -> tuple[str, str, str] | None:
 
 def collect_markers(root: Path, dump: Path, suite_args: list[str]) -> dict[str, set[str]]:
     """node id -> its markers, collected the way the lanes collect: same ini and
-    confcutdir, with scripts/marker_dump.py writing the dump during collection."""
+    confcutdir, with scripts/marker_dump.py writing the dump during collection.
+
+    A module that fails to collect is missing from the dump, so its ids route nowhere and
+    fail the run through flaky-unrouted; the rest of the suite still gets its lanes. If
+    nothing was dumped, every id of the suite is unrouted the same way."""
     # A dump left by an earlier run must never stand in for this collection.
     dump.unlink(missing_ok=True)
     result = subprocess.run(
         [sys.executable, "-m", "pytest", *suite_args, "--collect-only", "-q",
-         "-p", "scripts.marker_dump"],
+         "--continue-on-collection-errors", "-p", "scripts.marker_dump"],
         cwd=root,
         env={**os.environ, "MARKER_DUMP_FILE": str(dump),
              "UG_INTEGRATION_AGENTS": INTEGRATION_AGENTS},
         capture_output=True, text=True, timeout=600, check=False,
     )  # fmt: skip
-    if result.returncode != 0:
-        raise SystemExit(
-            f"flaky-plan: marker collection failed ({' '.join(suite_args)}):\n"
-            f"{result.stdout}\n{result.stderr}"
+    if result.returncode != 0 or not dump.is_file():
+        print(
+            f"::error::flaky-plan: marker collection failed ({' '.join(suite_args)}, "
+            f"exit {result.returncode}); its uncollected ids are unrouted:\n"
+            f"{result.stdout}\n{result.stderr}",
+            file=sys.stderr,
         )
     if not dump.is_file():
-        raise SystemExit(
-            f"flaky-plan: marker collection wrote no dump ({' '.join(suite_args)}):\n"
-            f"{result.stdout}\n{result.stderr}"
-        )
+        return {}
     markers: dict[str, set[str]] = {}
     for line in dump.read_text(encoding="utf-8").splitlines():
         record = json.loads(line)
