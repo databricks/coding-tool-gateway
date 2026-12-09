@@ -7502,6 +7502,12 @@ class TestConfigureAgentsSelection:
             monkeypatch, agent_args, expected, unavailable, failing_tool=failing_tool
         )
 
+    def test_selection_emptied_by_the_machine_wide_filter_reconciles_like_no_overlap(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(cli_mod, "_machine_wide_tools", lambda tools: [])
+        self._assert_managed_config_selection(monkeypatch, ["--agents", "copilot"], [], None)
+
     def _assert_managed_config_selection(
         self, monkeypatch, agent_args, expected, unavailable, failing_tool=None
     ):
