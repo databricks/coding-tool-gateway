@@ -5110,3 +5110,53 @@ def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_w
     else:
         assert recoveries and all(page in labels for labels in recoveries)
         assert len(recoveries) <= 2
+
+
+@pytest.mark.parametrize("receipt", ["observer", "shell_only", "none"])
+def test_modal_observer_launch_requires_execution_receipt(tmp_path, monkeypatch, receipt):
+    main = runpy.run_path(str(SCRIPTS / "observe-native-modal.py"))["main"]
+    destination = tmp_path / "evidence"
+    calls = []
+    clock = [0]
+
+    def run(args, **_kwargs):
+        calls.append(args)
+        if args[0] == "/usr/bin/open":
+            if receipt != "none":
+                (destination / "shell-started").touch()
+            if receipt == "observer":
+                (destination / "observer.pid").write_text("123")
+        return SimpleNamespace(stdout='{"activeDisplayCount":1}', stderr="", returncode=0)
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setitem(
+        main.__globals__,
+        "sys",
+        SimpleNamespace(
+            platform="darwin",
+            executable=sys.executable,
+            argv=["observer", "start", "/readonly-observer", str(destination)],
+        ),
+    )
+    monkeypatch.setitem(main.__globals__, "process", SimpleNamespace(run=run))
+    monkeypatch.setitem(
+        main.__globals__,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: clock[0],
+            sleep=lambda _seconds: clock.__setitem__(0, 31),
+        ),
+    )
+    if receipt == "observer":
+        main()
+        assert not (destination / "status.json").exists()
+    else:
+        with pytest.raises(RuntimeError, match="did not start"):
+            main()
+        status = json.loads((destination / "status.json").read_text())
+        assert status["phase"] == "terminal_launch"
+        assert status["shellStarted"] is (receipt == "shell_only")
+        assert status["observedRealFolderDialog"] is False
+        assert (destination / "gui-after-launch-timeout.json").exists()
+    assert (destination / "gui-before.json").exists()
+    assert calls[0] == ["/readonly-observer", "--preflight"]

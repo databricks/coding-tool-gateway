@@ -69,6 +69,21 @@ var report: [String: Any] = ["accessibilityTrusted": AXIsProcessTrusted(),
 var displayCount: UInt32 = 0
 report["displayStatus"] = CGGetActiveDisplayList(0, nil, &displayCount).rawValue
 report["activeDisplayCount"] = displayCount
+let session = CGSessionCopyCurrentDictionary() as? [String: Any] ?? [:]
+for key in ["kCGSSessionOnConsoleKey", "kCGSessionLoginDoneKey", "CGSSessionScreenIsLocked"] {
+    if let value = session[key] as? Bool { report[key] = value }
+}
+let scopedBundles = ["com.apple.Terminal", "com.apple.dock", "com.apple.loginwindow", "com.anthropic.claudefordesktop"]
+report["scopedApplications"] = NSWorkspace.shared.runningApplications.compactMap { app -> [String: Any]? in
+    guard let bundle = app.bundleIdentifier, scopedBundles.contains(bundle) else { return nil }
+    return ["pid": Int(app.processIdentifier), "bundleIdentifier": bundle,
+            "active": app.isActive, "hidden": app.isHidden, "finishedLaunching": app.isFinishedLaunching]
+}
+if CommandLine.arguments.contains("--preflight") {
+    let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+    FileHandle.standardOutput.write(data)
+    exit(0)
+}
 if let app = NSWorkspace.shared.runningApplications.first(where: {
     $0.bundleURL?.path == "/Applications/Claude.app"
 }), AXIsProcessTrusted() {

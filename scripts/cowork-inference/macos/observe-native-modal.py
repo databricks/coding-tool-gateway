@@ -24,6 +24,11 @@ def main():
     destination.mkdir(mode=0o700, parents=True, exist_ok=True)
     pid_file = destination / "observer.pid"
     if mode == "start":
+        preflight = process.run(
+            [binary, "--preflight"], stdin=subprocess.DEVNULL, capture_output=True, timeout=15
+        )
+        (destination / "gui-before.json").write_text(preflight.stdout)
+        (destination / "gui-before.stderr").write_text(preflight.stderr)
         command = destination / "observer.command"
         invocation = [
             sys.executable,
@@ -33,7 +38,9 @@ def main():
             str(destination),
         ]
         command.write_text(
-            "#!/bin/bash\numask 077\nGITHUB_ACTIONS=true "
+            "#!/bin/bash\numask 077\n/usr/bin/touch "
+            + shlex.quote(str(destination / "shell-started"))
+            + "\nGITHUB_ACTIONS=true "
             + shlex.join(invocation)
             + " > "
             + shlex.quote(str(destination / "observer.log"))
@@ -46,7 +53,24 @@ def main():
             check=True,
             timeout=15,
         )
-        return
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if pid_file.exists():
+                return
+            time.sleep(0.1)
+        preflight = process.run(
+            [binary, "--preflight"], stdin=subprocess.DEVNULL, capture_output=True, timeout=15
+        )
+        (destination / "gui-after-launch-timeout.json").write_text(preflight.stdout)
+        (destination / "gui-after-launch-timeout.stderr").write_text(preflight.stderr)
+        status = {
+            "observedRealFolderDialog": False,
+            "phase": "terminal_launch",
+            "shellStarted": (destination / "shell-started").exists(),
+            "observerStarted": False,
+        }
+        (destination / "status.json").write_text(json.dumps(status))
+        raise RuntimeError("Terminal did not start the readonly observer within 30 seconds")
     if mode == "stop":
         if not pid_file.exists():
             return
