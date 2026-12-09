@@ -2277,7 +2277,9 @@ def test_skill_and_routing_share_one_owned_launch_without_replaying_tasks(
     private = harness.root / "private"
     private.mkdir(mode=0o700)
     evidence = harness.probe.EVIDENCE
-    (evidence / "configuration.json").write_text('{"label":"baseline-model"}')
+    (evidence / "configuration.json").write_text(
+        '{"label":"baseline-model","model":"system.ai.claude-haiku-4-5"}'
+    )
     profile = harness.root / harness.probe.DESKTOP_PROFILE
     profile.parent.mkdir(parents=True)
     profile.write_text('{"inferenceModels":[]}')
@@ -2305,7 +2307,7 @@ def test_skill_and_routing_share_one_owned_launch_without_replaying_tasks(
 
     def prepare(capability, _desktop):
         events.append(f"prepare-{capability}")
-        return {"capability": capability}
+        return {"capability": capability, "expectedModel": "system.ai.claude-sonnet-4-6"}
 
     def launch(*_args, **kwargs):
         assert events == ["prepare-routing-on", "prepare-skill"]
@@ -2315,6 +2317,12 @@ def test_skill_and_routing_share_one_owned_launch_without_replaying_tasks(
 
     def run_task(_desktop, task, report, _deadline):
         capability = task["capability"]
+        if capability == "skill":
+            assert task["expectedModel"] == "system.ai.claude-haiku-4-5"
+            assert report["model"] == "system.ai.claude-haiku-4-5"
+        else:
+            assert report["model"] == harness.probe.MODEL
+            assert task["expectedModel"] == "system.ai.claude-sonnet-4-6"
         events.append(capability)
         with (private / "native.log").open("a") as output:
             output.write(f"{capability}-only\n")
@@ -2337,7 +2345,12 @@ def test_skill_and_routing_share_one_owned_launch_without_replaying_tasks(
     monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
     monkeypatch.setattr(harness.probe.sys, "platform", "darwin")
     monkeypatch.setattr(harness.probe, "configured_model_label", lambda _profile: "model")
-    monkeypatch.setattr(harness.probe, "select_model", lambda *_args: "model")
+    selected_models = []
+    monkeypatch.setattr(
+        harness.probe,
+        "select_model",
+        lambda _snapshot, label: selected_models.append(label) or label,
+    )
     monkeypatch.setattr(harness.probe, "ui", lambda *_args, **_kwargs: "[]")
     monkeypatch.setattr(
         harness.probe,
@@ -2352,6 +2365,9 @@ def test_skill_and_routing_share_one_owned_launch_without_replaying_tasks(
 
     assert harness.probe.run_skill_routing_task(private) == int(failure is not None)
     assert events.count("launch") == events.count("stop") == events.count("skill") == 1
+    assert selected_models[0] == "baseline-model"
+    if "routing-on" in events:
+        assert selected_models[1] == "model"
     skill = json.loads((evidence / "skill/result.json").read_text())
     assert skill["passed"] is (failure not in {"skill", "vm_startup"})
     if failure in {"skill", "vm_startup"}:
@@ -5030,3 +5046,26 @@ def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_w
     else:
         assert recoveries and all(page in labels for labels in recoveries)
         assert len(recoveries) <= 2
+
+
+def test_combined_routing_preparation_failure_has_phase_local_evidence(harness, tasks, monkeypatch):
+    evidence = harness.probe.EVIDENCE
+    (evidence / "configuration.json").write_text(
+        '{"label":"Haiku","model":"system.ai.claude-haiku-4-5"}'
+    )
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+
+    def prepare(_capability, desktop):
+        desktop.save("routing-configure.txt", "configuration evidence")
+        raise RuntimeError("routing configuration failed")
+
+    monkeypatch.setattr(tasks, "prepare_task", prepare)
+    assert harness.probe.run_skill_routing_task(harness.root) == 1
+    assert (evidence / "routing-on/routing-configure.txt").read_text() == "configuration evidence"
+    assert not (evidence / "routing-configure.txt").exists()
+    for capability in ("skill", "routing-on"):
+        report = json.loads((evidence / capability / "result.json").read_text())
+        assert report["passed"] is False
+        assert report["submitted"] is False
+        assert report["failurePhase"] == "setup"
+    assert harness.probe.EVIDENCE == evidence

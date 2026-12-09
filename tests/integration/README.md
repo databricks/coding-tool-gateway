@@ -3170,6 +3170,9 @@ and repeated loss still fail. Native macOS verification is outstanding.
 The macOS Databricks Cowork lane shares one fresh launch between the installed skill and
 routing-on task. Component coverage verifies preparation before launch, one submission per
 task, strict VM gating before routing, separate skill/routing verdicts, and cleanup on failure.
+The skill keeps the baseline configured model and label (Databricks Haiku); routing uses
+its Sonnet parent. Global routing is prepared before their shared launch. Required
+routing-off fails explicitly when shared prerequisites block it, under its own quarantine.
 The initial cold file journey and workspace routing-off launch remain separate. Native
 reliability results must identify the tested commit; fewer launches do not establish that
 Claude Desktop's guest-handshake failure is eliminated.

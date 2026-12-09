@@ -8,7 +8,9 @@ import subprocess
 import sys
 import time
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 from controls import (
     NEW_TASK_PAGE,
@@ -55,7 +57,7 @@ BASE_EVIDENCE = TEMP / "macos-cowork-evidence"
 EVIDENCE = BASE_EVIDENCE
 
 
-def save(name, text):
+def save(name, text, *, directory=None):
     try:
         value = json.loads(text)
     except (ValueError, RecursionError):
@@ -63,7 +65,7 @@ def save(name, text):
     else:
         safe_value = redact_json_value(value)
         safe_text = text if safe_value == value else json.dumps(safe_value)
-    (EVIDENCE / name).write_text(safe_text)
+    ((EVIDENCE if directory is None else directory) / name).write_text(safe_text)
 
 
 def ui(*args, wait_until_enabled=True, timeout=45):
@@ -673,6 +675,7 @@ def main(
     *,
     keep_app=False,
     prepared_task=None,
+    model_configuration=None,
 ):
     global EVIDENCE
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
@@ -682,7 +685,7 @@ def main(
         EVIDENCE = baseline_evidence / capability
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     report = {
-        "model": MODEL,
+        "model": model_configuration["model"] if model_configuration else MODEL,
         "modelProvider": PROVIDER,
         "relay": RELAY,
         "responseAsserted": False,
@@ -733,7 +736,9 @@ def main(
             model_label = json.loads((baseline_evidence / "configuration.json").read_text())[
                 "label"
             ]
-            if capability.startswith("routing-") or (capability == "skill" and keep_app):
+            if model_configuration is not None:
+                model_label = model_configuration["label"]
+            elif capability.startswith("routing-"):
                 model_label = configured_model_label(json.loads(profile_path.read_text()))
             if capability == "mcp" and mcp_state is None:
                 process.run(
@@ -747,6 +752,8 @@ def main(
                     check=True,
                 )
             task = prepared_task or tasks.prepare_task(capability, sys.modules[__name__])
+            if model_configuration is not None:
+                task["expectedModel"] = model_configuration["model"]
             save("task.json", json.dumps(task, indent=2))
             report.update(capability=capability, passed=False, submitted=False)
         if capability == "mcp":
@@ -778,6 +785,7 @@ def main(
                     stdout=log,
                     stderr=log,
                 )
+        phase = "ui"
         if capability == "inference":
             snapshot = wait_for(("Get started", "Continue"), timeout=60)
             save("initial-ui.json", snapshot)
@@ -989,8 +997,46 @@ def run_skill_routing_task(private):
     shared_app = []
     vm_state = {}
     try:
-        routing_task = tasks.prepare_task("routing-on", sys.modules[__name__])
-        result = main(private, "skill", shared_app, vm_state=vm_state, keep_app=True)
+        routing_evidence = BASE_EVIDENCE / "routing-on"
+        routing_evidence.mkdir(parents=True, exist_ok=True)
+        preparation = SimpleNamespace(
+            MODEL=MODEL,
+            DESKTOP_PROFILE=DESKTOP_PROFILE,
+            save=partial(save, directory=routing_evidence),
+        )
+        try:
+            baseline_model = json.loads((BASE_EVIDENCE / "configuration.json").read_text())
+            routing_task = tasks.prepare_task("routing-on", preparation)
+        except Exception as exc:
+            for capability in ("routing-on", "skill"):
+                directory = BASE_EVIDENCE / capability
+                directory.mkdir(parents=True, exist_ok=True)
+                save(
+                    "result.json",
+                    json.dumps(
+                        {
+                            "capability": capability,
+                            "passed": False,
+                            "taskPassed": False,
+                            "submitted": False,
+                            "responseAsserted": False,
+                            "failurePhase": "setup",
+                            "error": str(exc)
+                            if capability == "routing-on"
+                            else "Routing preparation failed; skill not run",
+                        }
+                    ),
+                    directory=directory,
+                )
+            return 1
+        result = main(
+            private,
+            "skill",
+            shared_app,
+            vm_state=vm_state,
+            keep_app=True,
+            model_configuration=baseline_model,
+        )
         if result:
             return result
         return main(

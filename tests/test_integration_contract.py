@@ -4536,8 +4536,10 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
             assert "steps.cowork-skill-routing.outcome" in step
             assert 'test "$COWORK_SHARED_OUTCOME" = success' in step
         else:
-            assert "steps.cowork-skill.outcome == 'success'" in step
-            assert "steps.cowork-skill-routing.outcome == 'success'" in step
+            assert "steps.cowork-skill.outcome == 'success'" not in step
+            assert "steps.cowork-skill-routing.outcome == 'success'" not in step
+            assert 'test "$COWORK_SHARED_OUTCOME" = success' in step
+            assert 'test "$COWORK_SKILL_OUTCOME" = success' in step
             assert f"--capability {capability}\n" in step
         assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in step
         assert "timeout-minutes: 38" in step
