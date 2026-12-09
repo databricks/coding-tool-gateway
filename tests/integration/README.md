@@ -3177,6 +3177,9 @@ The initial cold file journey and workspace routing-off launch remain separate. 
 reliability results must identify the tested commit; fewer launches do not establish that
 Claude Desktop's guest-handshake failure is eliminated.
 
-The Cowork macOS workflow selects the standard `macos-26-intel` runner with the existing
-signed Desktop 4 pin. Earlier macOS 15 results are controls; current native validation must
-record the actual macOS 26 build and verify GUI, task, routing and VM behavior on that image.
+The Cowork macOS workflow keeps the standard `macos-15-intel` runner and signed Desktop 4
+pin. Only the Databricks row with routing checks requests four native guest CPUs through
+Desktop's typed `preferences.vmCpuCount`; memory remains at its default four GB. The harness
+preserves other native configuration and requires current-launch Swift allocation evidence,
+including diagnostics when cold startup fails. Fresh native batches must identify the tested
+commit and retain all failures; unit tests do not establish VM-handshake reliability.

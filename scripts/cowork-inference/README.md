@@ -317,7 +317,7 @@ outside these tests.
 
 The `cowork-inference-macos` job runs the same inference, file-read, skill, MCP web-search,
 and (for Databricks Hosted) Smart Routing journeys on a disposable
-GitHub-hosted `macos-26-intel` runner. Each model source is one leg that completes
+GitHub-hosted `macos-15-intel` runner. Each model source is one leg that completes
 onboarding and inference once and then runs its checks sequentially, as the Windows job
 does. It has the same event guards and
 required integration gate as Windows. Apple Silicon hosted runners are not covered:
@@ -384,3 +384,12 @@ model labels, and rejection of partial, incorrect, or unfinished responses. Comp
 tests cover launch, cleanup, and evidence-write failures, plus graceful termination of
 a real isolated subprocess.
 These checks do not replace running the native macOS job.
+
+
+The macOS Databricks routing row sets `UG_COWORK_VM_CPU_COUNT=4` only on disposable CI.
+After UG configuration, the harness updates the native user-data
+`claude_desktop_config.json` preference `vmCpuCount`, preserving other fields and file
+ownership. It rejects fewer than four host CPUs or a nondefault memory allocation. The
+current launch must report four CPUs and four GB in the native Swift VM log; missing,
+stale or mismatched allocation evidence fails. Failed cold-start diagnostics retain any
+observed allocation without replacing the original startup error.

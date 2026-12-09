@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import runpy
 import signal
 import subprocess
@@ -318,6 +319,35 @@ def wait_for_vm_startup(log, checkpoint, app, report, phase, timeout=VM_STARTUP_
                 f"VM startup did not complete during {phase} within {timeout}s; see vm-startup.json"
             )
         time.sleep(1)
+
+
+def verify_vm_allocation(log, checkpoint):
+    if checkpoint is None or checkpoint["status"] not in {"checkpointed", "missing_at_checkpoint"}:
+        raise RuntimeError("Native VM allocation lacks a current-launch checkpoint")
+    with log.open("rb") as source:
+        data = source.read(VM_LOG_MAX_BYTES + 1)
+    offset = checkpoint["offset"]
+    if (
+        len(data) > VM_LOG_MAX_BYTES
+        or offset > len(data)
+        or (
+            checkpoint["status"] == "checkpointed"
+            and vm_log_prefix_hash(data[:offset]) != checkpoint["prefixHash"]
+        )
+    ):
+        raise RuntimeError("Native VM allocation log changed or exceeded its read bound")
+    current = data[offset:].decode("utf-8", errors="replace")
+    cpus = [int(value) for value in re.findall(r" - CPUs: (\d+)\b", current)]
+    memory = [int(value) for value in re.findall(r" - Memory: (\d+)GB\b", current)]
+    report = {
+        "cpuCounts": cpus,
+        "memoryGB": memory,
+        "passed": bool(cpus and memory) and set(cpus) == {4} and set(memory) == {4},
+    }
+    save("vm-resource-allocation.json", json.dumps(report))
+    if not report["passed"]:
+        raise RuntimeError("Expected actual native guest allocation of four CPUs and four GB")
+    return report
 
 
 def vm_startup_cleanup_error(summary):
@@ -706,6 +736,8 @@ def main(
     policy_script = Path(__file__).parents[1] / "desktop-policy.py"
     raw_log = private / "native.log"
     native_log_offset = int((private / "native-offset.txt").read_text()) if app is not None else 0
+    resource_log = Path.home() / "Library/Logs/Claude-3p/cowork_vm_swift.log"
+    resource_checkpoint = vm_state.get("resources") if vm_state is not None else None
     vm_log = Path.home() / VM_LOG
     vm_checkpoint = vm_state.get("checkpoint") if vm_state is not None else None
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
@@ -714,6 +746,12 @@ def main(
     try:
         if capability == "inference":
             model_label = configure()
+            if os.environ.get("UG_COWORK_VM_CPU_COUNT"):
+                from resources import configure_vm_resources
+
+                resources = configure_vm_resources()
+                report["vmResourceConfiguration"] = resources
+                save("vm-resource-configuration.json", json.dumps(resources))
             print("UG gateway profile configured", flush=True)
             if mcp_state is not None:
                 import tasks
@@ -765,6 +803,10 @@ def main(
             )
         if app is None:
             phase = "launch"
+            if os.environ.get("UG_COWORK_VM_CPU_COUNT"):
+                resource_checkpoint = vm_log_checkpoint(resource_log)
+                if vm_state is not None:
+                    vm_state["resources"] = resource_checkpoint
             if (
                 routing_bootstrap
                 or vm_state is not None
@@ -824,6 +866,11 @@ def main(
                 phase = "vm_startup"
                 wait_for_vm_startup(vm_log, vm_checkpoint, app, report, "startup-before-stop")
                 startup_gate_passed = True
+            if os.environ.get("UG_COWORK_VM_CPU_COUNT"):
+                phase = "vm_resources"
+                report["vmResourceAllocation"] = verify_vm_allocation(
+                    resource_log, resource_checkpoint
+                )
             if capability == "routing-on":
                 phase = "session_controls"
                 tasks.run_session_toggles(sys.modules[__name__], task, report)
@@ -844,6 +891,11 @@ def main(
                 phase = "vm_startup"
                 wait_for_vm_startup(vm_log, vm_checkpoint, app, report, "startup-before-stop")
                 startup_gate_passed = True
+                if os.environ.get("UG_COWORK_VM_CPU_COUNT"):
+                    phase = "vm_resources"
+                    report["vmResourceAllocation"] = verify_vm_allocation(
+                        resource_log, resource_checkpoint
+                    )
     except Exception as exc:
         report["error"] = str(exc)
         report["failurePhase"] = phase
@@ -852,6 +904,17 @@ def main(
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if os.environ.get("UG_COWORK_VM_CPU_COUNT") and "vmResourceAllocation" not in report:
+            try:
+                report["vmResourceAllocation"] = verify_vm_allocation(
+                    resource_log, resource_checkpoint
+                )
+            except (OSError, RuntimeError) as exc:
+                report["vmResourceAllocationError"] = str(exc)
+                if report["responseAsserted"]:
+                    report["responseAsserted"] = False
+                    report["failurePhase"] = "vm_resources"
+                    report["error"] = str(exc)
         try:
             if app:
                 try:

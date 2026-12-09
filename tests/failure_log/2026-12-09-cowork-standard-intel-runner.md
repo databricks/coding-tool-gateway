@@ -9,3 +9,10 @@ Fewer app launches and earlier full-readiness checks do not eliminate that nativ
 Select GitHub's published standard macos-26-intel image while preserving the signed
 Desktop 4 pin, resources and strict cold, skill, routing and VM assertions. The contract
 checks this runner selection; only fresh native runs can establish its behavior.
+
+
+Superseded: macOS 26 reached full guest readiness in its first attempt but failed the
+native folder dialog. Later launch diagnostics found Terminal not finishing launch and
+no command execution receipt despite one active display and an active console session.
+The candidate returns to macOS 15 and tests the native four-CPU preference separately;
+macOS 26 is not claimed as a verified remedy.
