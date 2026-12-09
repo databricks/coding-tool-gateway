@@ -5,6 +5,8 @@ param(
   [string]$Workspace = $env:DATABRICKS_HOST,
   [string]$ClientId = $env:DATABRICKS_CLIENT_ID,
   [string]$ClientSecret = $env:DATABRICKS_CLIENT_SECRET,
+  [string]$Principal = $env:UG_PRINCIPAL,
+  [string]$Group = $env:UG_GROUPS,
   [string]$UgRef = '4504ca99115801f033149dc92d936ed80a2246f9',
   [switch]$Uninstall
 )
@@ -14,10 +16,29 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 if (-not [Environment]::Is64BitProcess) { throw 'Run this script in 64-bit PowerShell.' }
-$principal = New-Object Security.Principal.WindowsPrincipal(
+$windowsPrincipal = New-Object Security.Principal.WindowsPrincipal(
   [Security.Principal.WindowsIdentity]::GetCurrent())
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+if (-not $windowsPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   throw 'Run this script as administrator or SYSTEM.'
+}
+function Get-OverrideArgs([string]$Principal, [string]$Group) {
+  # Trim and validate the optional --principal / --group override target before installing
+  # or running ug configure. Mutually exclusive; group segments must be non-empty after
+  # trimming; spaces inside group names are preserved. Returns the ug configure flags.
+  # (Locals use distinct names: PowerShell variables are case-insensitive.)
+  $trimmedPrincipal = $Principal.Trim()
+  $trimmedGroup = $Group.Trim()
+  if ($Principal -and -not $trimmedPrincipal) { throw 'Principal must be a user email or username, not only whitespace.' }
+  if ($Group -and -not $trimmedGroup) { throw 'Group must be a comma-separated list of group names, not only whitespace.' }
+  if ($trimmedPrincipal -and $trimmedGroup) { throw 'Set either Principal or Group, not both.' }
+  if ($trimmedGroup) {
+    $names = @($trimmedGroup -split ',' | ForEach-Object { $_.Trim() })
+    if ($names -contains '') { throw 'Group must be a comma-separated list of non-empty group names.' }
+    $trimmedGroup = $names -join ','
+  }
+  if ($trimmedPrincipal) { return @('--principal', $trimmedPrincipal) }
+  if ($trimmedGroup) { return @('--group', $trimmedGroup) }
+  return @()
 }
 if (-not $Uninstall) {
   if (-not $Workspace -or -not $ClientId -or -not $ClientSecret) {
@@ -27,6 +48,7 @@ if (-not $Uninstall) {
   if (-not [Uri]::TryCreate($Workspace, [UriKind]::Absolute, [ref]$uri) -or
       $uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or
       $uri.AbsolutePath -ne '/') { throw 'Workspace must be an https:// workspace origin.' }
+  $null = Get-OverrideArgs $Principal $Group
   if (-not $UgRef) { throw 'Supply a ug release tag or commit with -UgRef.' }
   $Workspace = $Workspace.TrimEnd('/')
 }
@@ -229,7 +251,8 @@ try {
   if (-not $resp.access_token) { throw 'Token request returned no access_token.' }
   $env:DATABRICKS_BEARER = $resp.access_token
   $env:UG_SKIP_OS_SETTINGS = $null
-  $null | & (Join-Path $BinDir 'ug.exe') configure --global --mdm --workspace $Workspace --agents claude,codex
+  $override = Get-OverrideArgs $Principal $Group
+  $null | & (Join-Path $BinDir 'ug.exe') configure --global --mdm --workspace $Workspace --agents claude,codex @override
   if ($LASTEXITCODE -ne 0) { throw "ug configure failed: $LASTEXITCODE" }
 } finally {
   $env:DATABRICKS_BEARER = $previousBearer

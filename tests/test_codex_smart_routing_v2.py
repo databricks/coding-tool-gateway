@@ -14,7 +14,7 @@ import pytest
 from ucode import agents, codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
-from ucode.smart_routing import codex_interposer, codex_routing, v2
+from ucode.smart_routing import codex_first_prompt_util, codex_interposer, codex_routing, v2
 
 WS = "https://example.databricks.com"
 
@@ -758,6 +758,73 @@ class TestLaunchCodex:
         }
         assert os.environ[v2.OAUTH_TOKEN_ENV_VAR] == "token"
         assert len(validations) == (platform_name == "nt")
+
+    @pytest.mark.parametrize(
+        ("config_version", "routes_first_prompt"),
+        [("first_prompt_and_subagent_orch_v0", True), ("subagent_orch_v0", False)],
+    )
+    def test_app_server_launch_writes_the_first_prompt_route_command_for_its_launcher(
+        self, tmp_path, monkeypatch, config_version, routes_first_prompt
+    ):
+        routing_file = tmp_path / "routing.json"
+        launched_env = []
+        monkeypatch.setenv(codex_first_prompt_util.ROUTING_FILE_ENV_VAR, str(routing_file))
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", config_version)
+        monkeypatch.setenv("SMART_ROUTER_NAME", "router-m8")
+        monkeypatch.setenv("UG_HEADERS", "X-Request-Tags: automation")
+        monkeypatch.setattr(codex, "ug_version", lambda: "0.1.0")
+        monkeypatch.setattr(codex, "agent_version", lambda binary: "0.148.0")
+        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kw: "token")
+
+        def hand_off(argv):
+            launched_env.append(dict(os.environ))
+            raise SystemExit(0)
+
+        monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
+        state = {"workspace": WS, "profile": "myprof", "codex_models": ["system.ai.gpt-5-6-sol"]}
+
+        with pytest.raises(SystemExit):
+            v2.launch_codex(
+                state,
+                ["-c", 'model="gpt-5-5"', "app-server", "--listen", "ws://127.0.0.1:4310"],
+                binary="codex",
+                start_model="gpt-start",
+                render_overlay=codex.render_overlay,
+            )
+
+        # Codex and the tools it runs never see the launcher's request.
+        assert codex_first_prompt_util.ROUTING_FILE_ENV_VAR not in launched_env[0]
+        if not routes_first_prompt:
+            assert not routing_file.exists()
+            return
+        routing = json.loads(routing_file.read_text())
+        if os.name != "nt":
+            assert routing_file.stat().st_mode & 0o777 == 0o600
+        assert routing["version"] == 1
+        assert routing["command"] == [
+            sys.executable,
+            "-P",
+            "-m",
+            "ucode.entrypoint",
+            "smart-router-first-prompt-route",
+            "--host",
+            WS,
+            "--profile",
+            "myprof",
+            "--model",
+            "system.ai.gpt-5-6-sol",
+        ]
+        assert routing["env"] == {
+            "ENABLE_SMART_ROUTING_V2": "1",
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0",
+            "ENABLE_SMART_ROUTER_ORCHESTRATOR": "1",
+            "ENABLE_SMART_ROUTING_SAVINGS": "0",
+            "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
+            "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1",
+            "SMART_ROUTER_NAME": "router-m8",
+            "UCODE_SESSION_ENV_FILE": launched_env[0]["UCODE_SESSION_ENV_FILE"],
+            "UG_HEADERS": "X-Request-Tags: automation",
+        }
 
     def _run_app_server_launch_case(
         self,
@@ -1722,11 +1789,11 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
     ids=["fresh", "resume", "pinned-model"],
 )
 @pytest.mark.parametrize("version", [None, "subagent_auto_v0", "subagent_auto_savings_v0"])
-def test_codex_session_routing_under_the_auto_version(
+def test_codex_session_routing_under_default_and_auto_versions(
     tmp_path, monkeypatch, tool_args, picker, version
 ):
-    """Under an Auto version (the default or selected), a fresh Codex launch gets the Auto
-    picker; a resumed or model-pinned one skips it but keeps subagent routing on."""
+    """Only a fresh launch with an explicit Auto version gets the Auto picker;
+    the default, resumed and model-pinned launches keep subagent routing on."""
     from ucode.smart_routing import codex_interposer, config, session_env
 
     monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
@@ -1760,7 +1827,7 @@ def test_codex_session_routing_under_the_auto_version(
     monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: True)
     with config.version_scope():
         config.apply_enabled_version(agent="codex")
-        assert config.auto_mode_enabled()
+        assert config.auto_mode_enabled() is (version is not None)
         try:
             v2.launch_codex(
                 {"workspace": WS},
@@ -1773,7 +1840,7 @@ def test_codex_session_routing_under_the_auto_version(
         except SystemExit:
             pass
     [launch] = interposers
-    assert launch.get("auto_picker", False) is picker
+    assert launch.get("auto_picker", False) is (picker and version is not None)
     # Routing is never switched off for the session; subagent routing and orchestration stay on.
     assert session_updates == []
     assert os.environ.get("ENABLE_SMART_ROUTING_SUBAGENT_ONLY") != "0"

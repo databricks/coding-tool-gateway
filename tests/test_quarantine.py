@@ -120,17 +120,25 @@ def test_mint_pg_password_posts_the_endpoint_name(monkeypatch):
 
 def test_parse_rows_reads_psql_csv():
     text = (
-        'test_id,reason\ntests/test_a.py::T::case[x],"said ""2 of 10"" runs"\ntests/test_b.py::t,\n'
+        "test_id,reason,failing_lanes\n"
+        'tests/test_a.py::T::case[x],"said ""2 of 10"" runs","{unit-linux,unit-windows}"\n'
+        "tests/test_b.py::t,,{unit-linux}\n"
+        "tests/test_c.py::t,r,\n"
     )
     assert quarantine_fetch.parse_rows(text) == [
-        {"test_id": "tests/test_a.py::T::case[x]", "reason": 'said "2 of 10" runs'},
-        {"test_id": "tests/test_b.py::t", "reason": "no reason recorded"},
-    ]
+        {
+            "test_id": "tests/test_a.py::T::case[x]",
+            "reason": 'said "2 of 10" runs',
+            "failing_lanes": ["unit-linux", "unit-windows"],
+        },
+        {"test_id": "tests/test_b.py::t", "reason": "no reason recorded", "failing_lanes": ["unit-linux"]},
+        {"test_id": "tests/test_c.py::t", "reason": "r", "failing_lanes": []},
+    ]  # fmt: skip
 
 
 def test_parse_rows_empty_and_bare_output():
     assert quarantine_fetch.parse_rows("") == []
-    assert quarantine_fetch.parse_rows("test_id,reason\n") == []
+    assert quarantine_fetch.parse_rows("test_id,reason,failing_lanes\n") == []
 
 
 def _fake_psql(monkeypatch, stdout="", returncode=0):
@@ -144,16 +152,19 @@ def _fake_psql(monkeypatch, stdout="", returncode=0):
     return calls
 
 
-def test_run_query_passes_repo_as_a_psql_variable(monkeypatch):
-    calls = _fake_psql(monkeypatch, stdout="test_id,reason\ntests/t.py::a,3/10 failed\n")
+def test_run_query_passes_repo_and_branch_as_psql_variables(monkeypatch):
+    calls = _fake_psql(
+        monkeypatch, stdout="test_id,reason,failing_lanes\ntests/t.py::a,3/10 failed,{}\n"
+    )
     env = {
         "LAKEBASE_PG_HOST": "pg.example.com",
         "LAKEBASE_PG_DATABASE": "databricks_postgres",
         "QUARANTINE_TABLE": "quarantined_tests",
         "QUARANTINE_REPO": "databricks/unity-gateway",
+        "QUARANTINE_BRANCH": "main",
     }
     rows = quarantine_fetch.run_query(env, "app-uuid", "pg-tok")
-    assert rows == [{"test_id": "tests/t.py::a", "reason": "3/10 failed"}]
+    assert rows == [{"test_id": "tests/t.py::a", "reason": "3/10 failed", "failing_lanes": []}]
     command = calls["command"]
     assert command[0] == "psql" and "--csv" in command
     assert command[command.index("--host") + 1] == "pg.example.com"
@@ -161,8 +172,26 @@ def test_run_query_passes_repo_as_a_psql_variable(monkeypatch):
     assert command[command.index("--username") + 1] == "app-uuid"
     assert "--command" not in command  # :'var' only expands in stdin input, not -c
     assert ":'repo'" in calls["input"] and "databricks/unity-gateway" not in calls["input"]
+    # Rows are keyed (repo, branch, test_id); the branch binds as a psql variable too.
+    assert ":'branch'" in calls["input"] and "main" not in calls["input"]
+    assert "branch=main" in command
     assert calls["env"]["PGPASSWORD"] == "pg-tok"
     assert calls["env"]["PGSSLMODE"] == "require"  # libpq defaults to sslmode=prefer
+
+
+def test_run_query_defaults_to_main_without_an_explicit_branch(monkeypatch):
+    calls = _fake_psql(monkeypatch, stdout="test_id,reason,failing_lanes\n")
+    quarantine_fetch.run_query(
+        {
+            "LAKEBASE_PG_HOST": "pg.example.com",
+            "LAKEBASE_PG_DATABASE": "db",
+            "QUARANTINE_TABLE": "t",
+            "QUARANTINE_REPO": "o/r",
+        },
+        "u",
+        "p",
+    )
+    assert "branch=main" in calls["command"]
 
 
 def test_run_query_raises_on_psql_failure(monkeypatch):
@@ -201,7 +230,7 @@ def test_fetch_prints_the_identity_and_passes_it_to_psql(monkeypatch, capsys):
     )
     monkeypatch.setattr(quarantine_fetch, "mint_workspace_token", lambda _env, source: "ws-tok")
     monkeypatch.setattr(quarantine_fetch, "mint_pg_password", lambda _b, _t, _e: "pg-tok")
-    calls = _fake_psql(monkeypatch, stdout="test_id,reason\n")
+    calls = _fake_psql(monkeypatch, stdout="test_id,reason,failing_lanes\n")
     assert quarantine_fetch.fetch(_fetch_env()) == []
     out = capsys.readouterr().out
     assert "workspace ws.example.com" in out
@@ -222,7 +251,7 @@ def test_fetch_falls_back_to_bearer_when_m2m_fails(monkeypatch, capsys):
     _capture_urlopen(monkeypatch, {"userName": "ci-bot@databricks.com"})
     monkeypatch.setattr(quarantine_fetch, "mint_workspace_token", fake_mint)
     monkeypatch.setattr(quarantine_fetch, "mint_pg_password", lambda _b, _t, _e: "pg-tok")
-    calls = _fake_psql(monkeypatch, stdout="test_id,reason\n")
+    calls = _fake_psql(monkeypatch, stdout="test_id,reason,failing_lanes\n")
     assert quarantine_fetch.fetch(_fetch_env()) == []
     assert sources_tried == ["m2m", "bearer"]
     out = capsys.readouterr().out
@@ -272,13 +301,30 @@ def test_main_fails_open_on_network_error(tmp_path, monkeypatch):
     assert json.loads(output.read_text()) == {"tests": []}
 
 
-def test_disabled_writes_empty_list(tmp_path):
+def test_required_fails_loudly_when_the_fetch_fails(tmp_path, monkeypatch):
+    # The Scheduled Flaky Test Runs workflow must not turn an unreachable list into a
+    # green run of nothing, so --required turns the fetch error into a nonzero exit.
+    for name in (
+        "LAKEBASE_WORKSPACE_HOST",
+        "LAKEBASE_ENDPOINT",
+        "LAKEBASE_PG_HOST",
+        "LAKEBASE_PG_DATABASE",
+        "QUARANTINE_TABLE",
+        "QUARANTINE_REPO",
+    ):
+        monkeypatch.setenv(name, name)
+    monkeypatch.setenv("DATABRICKS_BEARER", "tok")
+
+    def boom(*_args, **_kwargs):
+        raise OSError("unreachable")
+
+    monkeypatch.setattr(quarantine_fetch.urllib.request, "urlopen", boom)
     output = tmp_path / "q.json"
-    assert quarantine_fetch.main([str(output), "--disabled"]) == 0
-    assert json.loads(output.read_text()) == {"tests": []}
+    assert quarantine_fetch.main([str(output), "--required"]) == 1
+    assert not output.exists()
 
 
-def _run_inner(tmp_path, quarantine_file):
+def _run_inner(tmp_path, quarantine_file, only=False):
     """Run a throwaway suite with the plugin loaded in a fresh pytest process."""
     (tmp_path / "test_inner.py").write_text(
         textwrap.dedent(
@@ -296,6 +342,8 @@ def _run_inner(tmp_path, quarantine_file):
         )
     )
     env = {"PATH": "", "UG_QUARANTINE_FILE": str(quarantine_file)} if quarantine_file else {}
+    if only:
+        env["UG_QUARANTINE_ONLY"] = "1"
     return subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "tests.quarantine", "-p", "no:cacheprovider",
          "-n", "0", "-rs", "-q", str(tmp_path / "test_inner.py"), "--rootdir", str(tmp_path)],
@@ -318,6 +366,29 @@ def test_plugin_skips_only_listed_ids(tmp_path):
     result = _run_inner(tmp_path, listing)
     assert "2 passed, 1 skipped" in result.stdout, result.stdout
     assert "quarantined (flaky): 3/10 failed" in result.stdout
+
+
+def test_plugin_only_mode_runs_exactly_the_listed_ids(tmp_path):
+    # UG_QUARANTINE_ONLY inverts the plugin for the Scheduled Flaky Test Runs workflow:
+    # the listed case runs for real (no skip marker, so its outcome is evidence) and
+    # everything else is deselected.
+    ids = ["test_inner.py::TestK::test_case[a]", "test_inner.py::test_plain"]
+    listing = tmp_path / "q.json"
+    listing.write_text(json.dumps({"tests": [{"test_id": ids[0], "reason": "3/10 failed"}]}))
+    result = _run_inner(tmp_path, listing, only=True)
+    assert "1 passed, 2 deselected" in result.stdout, result.stdout + result.stderr
+    assert "skipped" not in result.stdout
+    assert "quarantined (flaky)" not in result.stdout
+
+
+def test_plugin_only_mode_with_an_empty_list_runs_nothing(tmp_path):
+    # An empty list in only mode deselects everything; pytest then reports "no tests
+    # ran" and exits nonzero, so an empty run can never masquerade as a green full pass.
+    listing = tmp_path / "q.json"
+    listing.write_text(json.dumps({"tests": []}))
+    result = _run_inner(tmp_path, listing, only=True)
+    assert "3 deselected" in result.stdout, result.stdout + result.stderr
+    assert result.returncode == 5  # "no tests ran": never a green full pass
 
 
 def test_plugin_ignores_missing_or_corrupt_file(tmp_path):
@@ -433,3 +504,92 @@ def test_real_conftests_load_the_plugin():
     for path in ("tests/integration/conftest.py", "tests/e2e_cuj/conftest.py"):
         assert 'import_plugin("tests.quarantine")' in (REPO_ROOT / path).read_text()
     assert "tests.quarantine" in (REPO_ROOT / "conftest.py").read_text()
+
+
+# --- Cowork desktop lanes: the script that replaces the pytest plugin -----------------------
+
+
+_COWORK_DEFAULT_PAIRS = (
+    "inference=cowork::windows::databricks::inference",
+    "file=cowork::windows::databricks::file",
+)
+
+
+def _cowork_output(monkeypatch, tmp_path, listing, event="push", pairs=_COWORK_DEFAULT_PAIRS):
+    """Run the Cowork flag script against one quarantine listing; return its GITHUB_OUTPUT."""
+    quarantine_dir = tmp_path / "quarantine"
+    quarantine_dir.mkdir(exist_ok=True)
+    listing_file = quarantine_dir / "quarantine.json"
+    if listing is None:
+        listing_file.unlink(missing_ok=True)
+    else:
+        listing_file.write_text(listing)
+    output = tmp_path / "github-output"
+    output.write_text("")
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    result = subprocess.run(
+        [sys.executable, "scripts/cowork_quarantine.py", *pairs],
+        capture_output=True, text=True, cwd=REPO_ROOT, env=_base_env(), check=False,
+    )  # fmt: skip
+    assert result.returncode == 0, result.stderr
+    return result.stdout, output.read_text()
+
+
+def test_cowork_script_any_of_flag_is_true_when_any_listed_id_is_quarantined(monkeypatch, tmp_path):
+    # cowork.yml's routing bootstrap joins both routing checks of a leg with `+`.
+    listing = json.dumps({"tests": [{"test_id": "cowork::macos::databricks::routing-off"}]})
+    pair = (
+        "routing-bootstrap=cowork::macos::databricks::routing-on"
+        "+cowork::macos::databricks::routing-off"
+    )
+    _, outputs = _cowork_output(monkeypatch, tmp_path, listing, pairs=(pair,))
+    assert outputs == "routing-bootstrap=true\n"
+    _, outputs = _cowork_output(monkeypatch, tmp_path, json.dumps({"tests": []}), pairs=(pair,))
+    assert outputs == "routing-bootstrap=false\n"
+
+
+@pytest.mark.parametrize("pair", ["a=+b", "a=b+", "a=b++c", "a=", "=b", "a"])
+def test_cowork_script_rejects_malformed_pairs(tmp_path, pair):
+    result = subprocess.run(
+        [sys.executable, "scripts/cowork_quarantine.py", pair],
+        capture_output=True, text=True, cwd=REPO_ROOT, env=_base_env(), check=False,
+    )  # fmt: skip
+    assert result.returncode != 0
+    assert "expected <output>=<test_id>" in result.stderr
+
+
+def test_cowork_script_flags_only_quarantined_checks(monkeypatch, tmp_path):
+    listing = json.dumps(
+        {
+            "tests": [
+                {"test_id": "cowork::windows::databricks::inference", "reason": "2/10 failed"},
+                {"test_id": "cowork::windows::databricks::file", "reason": ""},
+            ]
+        }
+    )
+    stdout, outputs = _cowork_output(monkeypatch, tmp_path, listing)
+    assert stdout == (
+        "::warning::Cowork check quarantined: cowork::windows::databricks::inference (2/10 failed)\n"
+        "::warning::Cowork check quarantined: cowork::windows::databricks::file "
+        "(no reason recorded)\n"
+    )
+    assert outputs == "inference=true\nfile=true\n"
+
+
+def test_cowork_script_fails_open_without_the_quarantined_ids(monkeypatch, tmp_path):
+    listing = json.dumps({"tests": [{"test_id": "cowork::macos::databricks::skill"}]})
+    for source in (listing, "{not json", None):
+        _, outputs = _cowork_output(monkeypatch, tmp_path, source)
+        assert outputs == "inference=false\nfile=false\n"
+
+
+def test_cowork_script_treats_scheduled_runs_like_any_other(monkeypatch, tmp_path):
+    # Every event type softens quarantined checks alike: real recovery outcomes come only
+    # from the Scheduled Flaky Test Runs workflow, whose lanes never soften a check.
+    listing = json.dumps(
+        {"tests": [{"test_id": "cowork::windows::databricks::inference", "reason": "2/10 failed"}]}
+    )
+    _, outputs = _cowork_output(monkeypatch, tmp_path, listing, event="schedule")
+    assert outputs == "inference=true\nfile=false\n"

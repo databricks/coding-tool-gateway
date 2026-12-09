@@ -5,9 +5,11 @@ import json
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
+from tests.integration.utils.agents.codex import completed_smart_router_results
 from tests.integration.utils.evidence import (
     FileTask,
     agent_sessions,
@@ -16,7 +18,7 @@ from tests.integration.utils.evidence import (
     is_child_session,
     read_jsonl,
 )
-from ucode.smart_routing import routing
+from ucode.smart_routing import codex_first_prompt_util, routing
 from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
     SUBAGENT_AUTO_SAVINGS_V0,
@@ -24,6 +26,7 @@ from ucode.smart_routing.config import (
     SUBAGENT_ORCH_V0,
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
     SUBAGENT_ORCH_V0_CLAUDE_ONLY,
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
     resolve_environment,
     subagent_model_visible,
 )
@@ -100,24 +103,58 @@ def _codex_savings_matches_selection(screen, *, model_changed):
     )
 
 
-def _claude_savings_matches_selection(screen, *, model_changed):
-    """Inspect the savings band immediately above the current native prompt, or its cost line."""
-    prompts = list(re.finditer(r"(?m)^\s*❯[^\n]*\n", screen))
-    if not prompts:
+def _claude_usage_report_is_visible(screen, *, model_changed, routed_models):
+    """Require usage and request rows consistent with the observed routing decisions."""
+    docked = [line.partition("│")[2] for line in screen.splitlines() if "│" in line]
+    if any("Actual estimated cost:" in line for line in docked):
+        # Native Claude can place a full pane beside the conversation and prompt.
+        # Only the pane may supply the report's costs and routed model names.
+        screen = "\n".join(docked)
+    if re.search(r"(?m)^\s*❯", screen):
         return False
-    prompt = prompts[-1]
-    footer = screen[prompt.end() :]
-    if not re.search(r"(?m)(?:^|·)\s*smart router ON\s*$", footer):
-        return False
-    above = screen[: prompt.start()]
-    band = re.search(
-        r"(?m)^\s*(?:💰 Est\. saved with smart routing|Smart routing cost)\s+"
-        r"<?\$[\d,]+\.\d{2}\s+(?:more\s+)?\(\d+%\)[^\n]*\n"
-        r"(?:\s*[─━]+\s*\n)?\s*\Z",
-        above,
+    patterns = (
+        r"Actual estimated cost:\s+<?\$[\d,]+\.\d{4}\b",
+        r"Baseline estimated cost:\s+<?\$[\d,]+\.\d{4}\b",
+        r"Smart Routing\s+Est\.\s+(?:saved|extra cost)\s+<?\$[\d,]+\.\d{2}\s+\(\d+%\)",
+        r"Open Claude's Usage screen",
+        r"Requests\s+\(completed responses; newest last\)",
     )
-    compact = re.search(r"(?m)(?:^|·)\s*(?:savings|extra cost):\s+<?\$[\d,]+\.\d{2}\b", footer)
-    return bool(band or compact) == model_changed
+    if not all(re.search(pattern, screen) for pattern in patterns):
+        return False
+    if not model_changed and not re.search(
+        r"Smart Routing\s+Est\.\s+saved\s+\$0\.00\s+\(0%\)", screen
+    ):
+        return False
+    history = re.split(r"Requests\s+\(completed responses; newest last\)", screen, maxsplit=1)[1]
+    history = re.split(r"Usage\s+by\s+model", history, maxsplit=1)[0]
+    return all(model.removeprefix("system.ai.") in history.split() for model in routed_models)
+
+
+def _completed_codex_usage_reports(session, previous_records):
+    """Require new native tool results and the completed answer that displays them."""
+    reports = []
+    for path, records in agent_sessions(session, CODEX).items():
+        if is_child_session(CODEX, path, records):
+            continue
+        new_records = records[previous_records.get(path, 0) :]
+        turns = {}
+        for record in new_records:
+            if turn := record.get("payload", {}).get("turn_id"):
+                turns.setdefault(turn, []).append(record)
+        for turn_records in turns.values():
+            results = completed_smart_router_results(turn_records, "usage")
+            if not results:
+                continue
+            answers = assistant_answers(CODEX, turn_records)
+            if not answers:
+                return []
+            new_reports = [result.get("report") for result in results]
+            assert all(isinstance(report, str) and report.strip() for report in new_reports), (
+                results
+            )
+            assert answers[-1].strip() == f"```text\n{new_reports[-1]}\n```", answers[-1]
+            reports.extend(new_reports)
+    return reports
 
 
 @dataclass(frozen=True)
@@ -149,6 +186,7 @@ def smart_router_preset(cuj, version):
     previous = session.env.get("SMART_ROUTER_CONFIG_VERSION")
     session.env["SMART_ROUTER_CONFIG_VERSION"] = version
     try:
+        session.forget_claude_auto_main_model()
         configs = _assert_published_config_matches_expectations(workspace.config())
         recorder.configure_session(session, ["configure", "--disable-databricks-ai-tools"])
         yield session, workspace, recorder, configs
@@ -572,6 +610,8 @@ class TestCujAutoModelPicker(BaseCujTest):
                 check_main_model_turn(tui)
                 tui.exit_normally()
             assert MANAGED_PATHS[0].read_bytes() == managed_before
+            # Proves the reset the next preset (or a rerun) relies on finds Claude's saved choice.
+            assert session.forget_claude_auto_main_model() == 1
 
 
 class TestCujSmartRouting(BaseCujTest):
@@ -580,7 +620,7 @@ class TestCujSmartRouting(BaseCujTest):
     @pytest.mark.parametrize(
         "SMART_ROUTER_CONFIG_VERSION, agent",
         [(version, agent) for version in SMART_ROUTER_CONFIG_VERSIONS for agent in AGENTS]
-        + [(SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, CODEX)]
+        + [(SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, agent) for agent in AGENTS]
         + [(SUBAGENT_AUTO_SAVINGS_V0, agent) for agent in AGENTS],
     )
     def test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent(
@@ -600,11 +640,14 @@ class TestCujSmartRouting(BaseCujTest):
         notices or cards while the child runs or after it completes. For every Claude preset,
         /smart-router logs shows a nonempty session decision list, including when inline
         model details are hidden.
-        After the completed child and parent turns, both agents under the Auto savings
-        preset (and Codex under the blinded savings preset) show a numeric estimate when
-        routing changed a model and omit it when every routed response used the main model.
-        Savings may be zero or negative.
-        The agent exits cleanly after closing the logs pane.
+        Claude's savings presets open /smart-router usage before the first task with
+        an empty state and no inference. After the completed child and parent turns,
+        the pane shows numeric costs, savings and request history. Codex invokes
+        $smart-router usage through its native skill before and after the tasks, returning
+        the empty state and then a priced report that excludes the requesting turn.
+        Its Auto and blinded savings presets show a footer estimate when routing changed a model
+        and omit it when every routed response used the main model. Savings may be zero
+        or negative. The agent exits cleanly after closing its panes.
         """
         with smart_router_preset(cuj, SMART_ROUTER_CONFIG_VERSION) as (
             session,
@@ -633,6 +676,66 @@ class TestCujSmartRouting(BaseCujTest):
             )
             with Terminal(session, f"{SMART_ROUTER_CONFIG_VERSION}-{agent}", launch) as tui:
                 tui.boot(timeout=150)
+                if agent == CLAUDE and flags.savings_enabled:
+                    usage_checkpoint = recorder.checkpoint()
+                    tui.submit("/smart-router usage")
+                    tui.wait_for(
+                        lambda screen: (
+                            "No completed requests yet." in " ".join(screen.split())
+                            and "Open Claude's Usage screen" in screen
+                        ),
+                        "Smart Router usage before the first task",
+                        stable_for=0.5,
+                    )
+                    assert "Actual estimated cost:" not in tui.visible
+                    assert "Baseline estimated cost:" not in tui.visible
+                    session.record(
+                        f"{SMART_ROUTER_CONFIG_VERSION}-claude-savings-startup-ui.json",
+                        {
+                            "preset": SMART_ROUTER_CONFIG_VERSION,
+                            "terminal": {"rows": tui.screen.lines, "columns": tui.screen.columns},
+                            "transcript": "".join(tui.output),
+                            "screen": tui.visible,
+                        },
+                    )
+                    tui.send("\x1b", "close empty Smart Router usage")
+                    tui.wait_for(
+                        lambda screen: "Open Claude's Usage screen" not in screen,
+                        "the prompt after closing empty Smart Router usage",
+                    )
+                    assert not any(
+                        request.path == INFERENCE_PATHS[CLAUDE]
+                        for request in recorder.requests_after(usage_checkpoint)
+                    ), "The local usage command must not make a model request"
+                elif agent == CODEX and flags.savings_enabled:
+                    usage_records = {
+                        path: len(records)
+                        for path, records in agent_sessions(session, agent).items()
+                    }
+                    tui.submit("$smart-router usage")
+                    tui.wait_until(
+                        lambda: bool(_completed_codex_usage_reports(session, usage_records)),
+                        "the completed native Codex usage command before the first task",
+                    )
+                    reports = _completed_codex_usage_reports(session, usage_records)
+                    for report in reports:
+                        assert "No completed requests yet." in report
+                        assert "current command excluded" in report
+                        assert "$" not in report
+                    tui.wait_for(
+                        lambda screen: "No completed requests yet." in " ".join(screen.split()),
+                        "the empty Codex usage report",
+                    )
+                    session.record(
+                        f"{SMART_ROUTER_CONFIG_VERSION}-codex-savings-startup-ui.json",
+                        {
+                            "preset": SMART_ROUTER_CONFIG_VERSION,
+                            "reports": reports,
+                            "terminal": {"rows": tui.screen.lines, "columns": tui.screen.columns},
+                            "transcript": "".join(tui.output),
+                            "screen": tui.visible,
+                        },
+                    )
                 tui.submit(task.prompt)
                 tui.task(evidence, task)
                 requests = recorder.requests_after(checkpoint)
@@ -846,27 +949,72 @@ class TestCujSmartRouting(BaseCujTest):
                         model != baseline
                         for model in {canonical_model(expected_model), *routed_models}
                     )
-                    tui.wait_for(
-                        lambda screen: (
-                            _claude_savings_matches_selection
-                            if agent == CLAUDE
-                            else _codex_savings_matches_selection
-                        )(screen, model_changed=model_changed),
-                        f"{agent} savings UI matching the actual routed model selection",
-                        stable_for=0.5,
-                    )
+                    if agent == CLAUDE:
+                        tui.submit("/smart-router usage")
+                        tui.wait_for(
+                            lambda screen: _claude_usage_report_is_visible(
+                                screen, model_changed=model_changed, routed_models=routed_models
+                            ),
+                            "Smart Router usage matching the routed models and unchanged cost",
+                            stable_for=0.5,
+                        )
+                    else:
+                        tui.wait_for(
+                            lambda screen: _codex_savings_matches_selection(
+                                screen, model_changed=model_changed
+                            ),
+                            "Codex savings footer matching the actual routed model selection",
+                            stable_for=0.5,
+                        )
+                        usage_records = {
+                            path: len(records)
+                            for path, records in agent_sessions(session, agent).items()
+                        }
+                        tui.submit("$smart-router usage")
+                        tui.wait_until(
+                            lambda: bool(_completed_codex_usage_reports(session, usage_records)),
+                            "the completed native Codex usage command after routed work",
+                        )
+                        for report in _completed_codex_usage_reports(session, usage_records):
+                            assert "current command excluded" in report
+                            assert re.search(r"Actual estimated cost:\s+<?\$[\d,]+\.\d{4}", report)
+                            assert re.search(
+                                r"Baseline estimated cost:\s+<?\$[\d,]+\.\d{4}", report
+                            )
+                            assert re.search(
+                                r"Est\. (?:saved|extra cost): <?\$[\d,]+\.\d{2} \(\d+%\)", report
+                            )
+                            assert "Requests (newest last)" in report
+                            model_usage = report.split("Usage by model\n", 1)[1]
+                            assert all(
+                                model.removeprefix("system.ai.") in model_usage
+                                for model in routed_models
+                            ), report
+                            if not model_changed:
+                                assert "Est. saved: $0.00 (0%)" in report
+                        tui.wait_for(
+                            lambda screen: "Actual estimated cost:" in screen,
+                            "the priced Codex usage report",
+                        )
                     # Retain the native ANSI output before /exit clears the footer.
                     session.record(
-                        f"{agent}-savings-ui.json",
+                        f"{SMART_ROUTER_CONFIG_VERSION}-{agent}-savings-ui.json",
                         {
+                            "preset": SMART_ROUTER_CONFIG_VERSION,
                             "baseline_model": baseline,
                             "routed_models": sorted(routed_models),
-                            "estimate_expected": model_changed,
+                            "estimate_expected": agent == CLAUDE or model_changed,
                             "terminal": {"rows": tui.screen.lines, "columns": tui.screen.columns},
                             "transcript": "".join(tui.output),
                             "screen": tui.visible,
                         },
                     )
+                    if agent == CLAUDE:
+                        tui.send("\x1b", "close Smart Router usage")
+                        tui.wait_for(
+                            lambda screen: "Open Claude's Usage screen" not in screen,
+                            "the prompt after closing Smart Router usage",
+                        )
                 tui.exit_normally()
 
     @pytest.mark.parametrize("SMART_ROUTER_CONFIG_VERSION", SMART_ROUTER_CONFIG_VERSIONS)
@@ -976,6 +1124,150 @@ class TestCujSmartRouting(BaseCujTest):
                 assert not any("isn't supported" in line for line in tui.screen.display)
                 tui.exit_normally()
             _assert_single_supported_validation(recorder, checkpoint, agent)
+
+    @pytest.mark.parametrize(
+        ("agent", "requested_model"),
+        # Each harness only offers its own model families on subagent routes, so the
+        # request can only be honored with a family that harness serves: sonnet for
+        # Claude (system.ai.claude-*), luna for Codex (system.ai.gpt-*).
+        [(CLAUDE, "sonnet"), (CODEX, "luna")],
+    )
+    def test_router_policies_preset_honors_an_explicit_subagent_model_request(
+        self, cuj, agent, requested_model
+    ):
+        """Scenario: under subagent_orch_v0_router_policies_v1, ask for a named-model subagent.
+
+        Expected: the subagent's routes:select request opts into the router-policies-v1
+        policy layer and carries the human's prompt as latest_user_instruction, the
+        router selects the requested model family and explains the user's explicit
+        choice, the child serves inference on the selected model, and the decision is
+        recorded with the same rationale.
+        """
+        with smart_router_preset(cuj, SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1) as (
+            session,
+            workspace,
+            recorder,
+            configs,
+        ):
+            # The user's plain words: extra scaffolding (reply-exactly clauses,
+            # markers) makes the server's explicit-model classifier bail out.
+            prompt = f"pls spawn a {requested_model} subagent to run 1+1"
+            if agent == CLAUDE:
+                # Native forks inherit their model and deliberately bypass Smart Router.
+                prompt += ' Use the Agent tool with subagent_type "general-purpose"; do not fork or resume.'
+            checkpoint = recorder.checkpoint()
+            recorder.prepare_launch()
+
+            def spawn_route():
+                requests = recorder.requests_after(checkpoint)
+                return [request for request in requests if request.path == ROUTING_PATH]
+
+            def child_inference_served():
+                requests = recorder.requests_after(checkpoint)
+                routes = [request for request in requests if request.path == ROUTING_PATH]
+                if not routes:
+                    return False
+                try:
+                    inference = task_inference_request(
+                        requests,
+                        agent,
+                        routes[0].payload["task"]["prompt"],
+                        after=routes[0].sequence,
+                    )
+                    served_inference_request(recorder, requests, inference, agent)
+                except (AssertionError, LookupError):
+                    return False
+                return True
+
+            with Terminal(session, f"router-policies-{requested_model}-{agent}", [agent]) as tui:
+                tui.boot(timeout=150)
+                tui.submit(prompt)
+                tui.wait_until(
+                    lambda: spawn_route(),
+                    f"the {requested_model} subagent's routing decision",
+                    timeout=300,
+                )
+                tui.wait_until(
+                    child_inference_served,
+                    f"the {requested_model} child's inference on the routed model",
+                    timeout=300,
+                )
+                if agent == CLAUDE:
+                    tui.wait_for_background_tasks()
+                tui.exit_normally()
+
+            requests = recorder.requests_after(checkpoint)
+            # A native retry can add calls; every recorded select is this spawn's,
+            # so the first carries the contract.
+            routes = [request for request in requests if request.path == ROUTING_PATH]
+            assert routes, (agent, requests)
+            smart_router = routes[0].payload["route_selector"]["config"]["smart_router"]
+            assert smart_router["policy_version"] == "router-policies-v1"
+            assert smart_router["latest_user_instruction"].strip() == prompt.strip(), smart_router[
+                "latest_user_instruction"
+            ]
+            response = recorder.response_for(routes[0])
+            assert response.status_code == 200
+            selections = response.payload["route_selection"]
+            assert len(selections) == 1
+            selected = canonical_model(selections[0]["route_option"]["model"])
+            assert requested_model in selected, selected
+            assert (
+                "because the current user explicitly requested this eligible model"
+                in (response.payload["rationale"])
+            )
+            inference = task_inference_request(
+                requests,
+                agent,
+                routes[0].payload["task"]["prompt"],
+                after=routes[0].sequence,
+            )
+            inference = served_inference_request(recorder, requests, inference, agent)
+            assert canonical_model(inference.payload["model"]) == selected
+
+    @pytest.mark.parametrize("version", (FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0, SUBAGENT_ORCH_V0))
+    def test_codex_app_server_route_command_prints_the_routers_first_prompt_pick(
+        self, cuj, monkeypatch, version
+    ):
+        """Scenario: launch `ug codex app-server` with a routing file path, then run its command.
+
+        Expected: a preset that routes Codex's first prompt writes the file. Its command, run
+        with a prompt on stdin and only the file's env selecting the preset, sends one
+        routes:select request for that prompt with Codex route options and prints the router's
+        selection as the Codex model. A preset that leaves the first prompt unrouted writes no file.
+        """
+        with smart_router_preset(cuj, version) as (session, _, recorder, _):
+            routing_file = session.home / f"{version}-first-prompt-routing.json"
+            with monkeypatch.context() as patch:
+                patch.setitem(
+                    session.env, codex_first_prompt_util.ROUTING_FILE_ENV_VAR, str(routing_file)
+                )
+                session.app_server_handshake(
+                    ["app-server", "--listen", "stdio://"], name=f"first-prompt-route-{version}"
+                )
+            if not _preset_flags(version, CODEX).first_prompt_routed:
+                assert not routing_file.exists()
+                return
+            route = json.loads(routing_file.read_text())
+            task = FileTask(session)
+            checkpoint = recorder.checkpoint()
+            with monkeypatch.context() as patch:
+                # The client didn't launch ug, so only the file's env may select the preset.
+                patch.delitem(session.env, "SMART_ROUTER_CONFIG_VERSION")
+                for name, value in route["env"].items():
+                    patch.setitem(session.env, name, value)
+                printed = session.run(
+                    *route["command"][1:], binary=Path(route["command"][0]), input_text=task.prompt
+                ).stdout
+            [request] = [r for r in recorder.requests_after(checkpoint) if r.path == ROUTING_PATH]
+            assert request.payload["task"]["prompt"] == task.prompt
+            assert all(option["harness"] == CODEX for option in request.payload["route_options"])
+            response = recorder.response_for(request)
+            assert response.status_code == 200
+            [selection] = response.payload["route_selection"]
+            assert canonical_model(printed.strip()) == canonical_model(
+                selection["route_option"]["model"]
+            )
 
     @pytest.mark.parametrize("agent", AGENTS)
     def test_agent_completes_real_first_prompt_file_task_without_model_override(

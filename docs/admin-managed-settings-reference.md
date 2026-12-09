@@ -94,15 +94,31 @@ written as given, including `null` for Claude Code. Codex drops `null` values, b
 ## Command
 
 ```bash
-ug configure --global --workspace https://<workspace> [--agents claude,codex] [--dry-run] [--from-file draft.json]
+ug configure --global --workspace https://<workspace> [--agents claude,codex] [--principal <user> | --group <g1,g2>] [--dry-run] [--from-file draft.json]
 ```
 
 | Option | Effect |
 | --- | --- |
 | `--workspace` | The workspace. `UG_WORKSPACE`, `--profile`, or the marker file can supply it instead |
 | `--agents` | The agents to rebuild. The default is every supported agent. Other agents are skipped. When the workspace differs from the last run's, every supported agent is rebuilt |
+| `--principal` | With `--global`, resolve the configuration with the overrides that match this user email or username; the user's groups are resolved server-side |
+| `--group` | With `--global`, resolve the configuration with the overrides that match a comma-separated list of group names. Cannot be combined with `--principal` |
 | `--dry-run` | Lists each file the run would create, replace, or remove, prints the new contents and the report, and writes nothing |
 | `--from-file` | With `--dry-run`, reads a draft agent configuration in the format that `ug export` writes |
+
+`--principal` and `--group` require `--global` (they resolve the machine-wide policy for another
+principal), so they exit 2 with `--user` or a bare `ug configure`.
+
+All matching overrides compose onto the base configuration in top-down priority order, with earlier
+entries winning conflicts. Without `--principal` or `--group`, `ug configure` — including `--user`,
+`UG_SKIP_OS_SETTINGS=1`, an OS without machine policy, and non-`--mdm` `--global` — resolves the
+signed-in caller's overrides (`UserContext`) and falls back to the base configuration on any
+resolution error. `--global --mdm` without either option skips the resolve and applies the base
+configuration, so a provisioning service principal never matches overrides meant for users.
+`--principal` and `--group` fail with a nonzero exit, instead of falling back, when overrides are
+turned off for the workspace, the gateway doesn't support them, or the read is refused. Both exit 2
+together, and with `--from-file`. The `overrides` themselves are never written to the machine-wide
+or per-user settings files.
 
 These options exit 2 in a managed run: `--use-pat`,
 `--client-id`, `--mcp`, `--provider`, `--model-location`, `--enable-databricks-ai-tools`, and
@@ -238,7 +254,7 @@ Check the tables for the `ug` version that your fleet runs.
 | Key | Class | Feature | Written by Unity Gateway | Value | Note |
 | --- | --- | --- | --- | --- | --- |
 | `model_provider` | Reserved |  | No |  | Unity Gateway sets it in requirements.toml, so a value here has no effect. |
-| `model_providers.Databricks` | Reserved |  | No |  | Unity Gateway sets it in requirements.toml, so a value here has no effect. |
+| `model_providers.Databricks` | Reserved |  | No |  | Unity Gateway sets it in requirements.toml, so a value here has no effect. For a model list containing subscription relay destinations, configure can relax unchanged provider-selection locks ug introduced before the user signs in, retaining gateway authentication, unrelated settings and independently managed policy. |
 | `model` | Reserved |  | Yes |  | The default model comes from `default_models.default_model`. |
 | `model_catalog_json` | Reserved |  | No |  | Use `models.sources`. Unity Gateway names its model catalog in managed_config.toml. |
 | `mcp_servers` | Shared table |  | Yes |  | Unity Gateway writes the Databricks MCP servers from `mcp_servers` in the agent configuration. Your entries with the same names are dropped. |

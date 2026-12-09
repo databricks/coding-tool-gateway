@@ -99,3 +99,7 @@ def otel_headers_main() -> None:
     """`ug-otel-headers`: Codex runs it with no arguments, so it is `ug codex-otel-headers`."""
     sys.argv[1:] = ["codex-otel-headers"]
     main()
+
+
+if __name__ == "__main__":
+    main()
