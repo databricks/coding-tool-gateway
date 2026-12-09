@@ -10466,6 +10466,7 @@ class TestWarmClaudeLaunchGatewayVerification:
         *,
         relayed=False,
         late_native_deny=False,
+        mcp_retry_during_reconciliation=False,
         exercise_writer=False,
     ):
         real_save_state(
@@ -10588,7 +10589,13 @@ class TestWarmClaudeLaunchGatewayVerification:
         )
         monkeypatch.setattr(cli_mod, "configure_tool", configure_tool)
         monkeypatch.setattr(cli_mod, "launch_agent", launch_agent)
-        monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", lambda *_a, **_k: None)
+
+        def reconcile_managed_mcp(state, *_args, **_kwargs):
+            if mcp_retry_during_reconciliation:
+                retry = {"key": "reconcile-key", "after": 123, "failures": 1}
+                cli_mod._save_mcp_retry(state, retry)
+
+        monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", reconcile_managed_mcp)
         monkeypatch.setattr(cli_mod, "refresh_downloaded_skills_on_launch", lambda *_a, **_k: None)
         monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
 
@@ -10620,6 +10627,7 @@ class TestWarmClaudeLaunchGatewayVerification:
             monkeypatch,
             tmp_path,
             late_native_deny=True,
+            mcp_retry_during_reconciliation=True,
             exercise_writer=True,
         )
 
@@ -10629,6 +10637,11 @@ class TestWarmClaudeLaunchGatewayVerification:
         assert configured_models == [None, "system.ai.gpt-5"]
         saved_state = state_mod.load_state()
         assert saved_state["web_search_model"] == "system.ai.gpt-5"
+        assert saved_state[cli_mod.MANAGED_MCP_RETRY_KEY] == {
+            "key": "reconcile-key",
+            "after": 123,
+            "failures": 1,
+        }
         assert "_claude_launch_provider" not in saved_state
         assert launched["recovered_state"]["_claude_launch_provider"] == "main.default.provider"
         assert (
