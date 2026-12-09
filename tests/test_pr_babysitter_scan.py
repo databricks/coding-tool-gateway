@@ -240,8 +240,11 @@ class TestFailedChecks:
         ]
         assert run(make_pr(**self.failed, events=events))["action"] == "escalate"
 
-    def test_failing_on_main_escalates_instead_of_fixing(self):
+    def test_failing_on_main_gets_one_rerun_to_confirm_then_escalates(self):
         entry = run(make_pr(**self.failed), main_failing={"test"})
+        assert (entry["action"], entry["run_ids"]) == ("rerun-failed", [99])
+        pr = make_pr(**self.failed, events=[acked(), ev("rerun", 30, sha=HEAD)])
+        entry = run(pr, main_failing={"test"})
         assert entry["action"] == "escalate"
         assert "pre-existing on main" in entry["reason"]
 
@@ -271,7 +274,7 @@ class TestFailedChecks:
         pr = make_pr(mergeable="CONFLICTING", threads=[bot_thread()], **self.failed)
         assert run(pr)["task"] == "conflict"
         pr = make_pr(threads=[bot_thread()], **self.failed)
-        assert run(pr)["task"] == "review-fix"
+        assert run(pr)["task"] == "review-ci-fix"
 
 
 class TestMissingChecks:
@@ -1287,3 +1290,184 @@ class TestSummaryIssueNumber:
         monkeypatch.setattr(scan, "gh", fake_gh)
         assert scan.summary_issue_number("o/r", {ME}) == 42
         assert [c[:2] for c in calls] == [("api", "--paginate"), ("issue", "create")]
+
+
+JOB = "Unit tests · Linux · 17/24"
+
+
+def failing_pr(**overrides) -> dict:
+    """Head whose required roll-up fails because one job fails, with run ids for both."""
+    base = {
+        "checks": {"test": "failure", "e2e": "success", JOB: "failure"},
+        "failed_runs": {"test": 99, JOB: 99},
+    }
+    base.update(overrides)
+    return make_pr(**base)
+
+
+class TestCombinedFix:
+    def test_threads_and_completed_failing_ci_plan_one_combined_fix(self):
+        entry = run(failing_pr(threads=[bot_thread()]), failure_classes={JOB: "other"})
+        assert (entry["action"], entry["task"]) == ("fix", "review-ci-fix")
+        assert entry["thread_ids"] == ["T1"]
+        assert entry["failed_checks"] == [JOB]
+
+    def test_threads_with_running_ci_plan_review_fix_only(self):
+        pr = failing_pr(
+            threads=[bot_thread()],
+            checks={"test": "failure", "e2e": "pending", JOB: "failure"},
+        )
+        entry = run(pr, failure_classes={JOB: "other"})
+        assert (entry["action"], entry["task"]) == ("fix", "review-fix")
+
+    def test_ci_failing_only_on_the_pr_plans_ci_fix(self):
+        pr = failing_pr(events=[acked(), ev("rerun", 30, sha=HEAD)])
+        entry = run(pr, failure_classes={JOB: "other"})
+        assert (entry["action"], entry["task"]) == ("fix", "ci-fix")
+        assert entry["failed_checks"] == [JOB]
+
+    def test_infra_only_failures_are_rerun_not_fixed_alongside_threads(self):
+        entry = run(
+            failing_pr(threads=[bot_thread()]), failure_classes={JOB: "infra", "test": "infra"}
+        )
+        assert entry["task"] == "review-fix"
+
+    def test_combined_fix_counts_against_the_review_cap(self):
+        events = [acked(), dispatch("review-fix", 300), dispatch("review-ci-fix", 200)]
+        entry = run(
+            failing_pr(threads=[bot_thread()], events=events),
+            failure_classes={JOB: "other"},
+            caps=scan.Caps(review_fix_rounds=2),
+        )
+        assert entry["action"] == "escalate" and "review-fix attempt cap" in entry["reason"]
+
+    def test_combined_fix_counts_against_the_ci_cap(self):
+        events = [acked(), dispatch("ci-fix", 300), dispatch("review-ci-fix", 200)]
+        entry = run(
+            failing_pr(threads=[bot_thread()], events=events),
+            failure_classes={JOB: "other"},
+            caps=scan.Caps(ci_fix_attempts=2),
+        )
+        assert entry["action"] == "escalate" and "ci-fix attempt cap" in entry["reason"]
+
+    def test_plain_review_fix_also_counts_combined_rounds(self):
+        events = [acked(), dispatch("review-ci-fix", 200)]
+        entry = run(
+            make_pr(threads=[bot_thread()], events=events), caps=scan.Caps(review_fix_rounds=1)
+        )
+        assert entry["action"] == "escalate"
+
+    def test_discarded_combined_fix_does_not_count(self):
+        events = [
+            acked(),
+            dispatch("review-ci-fix", 300),
+            ev("fixer-done", 250, task="review-ci-fix", sha=OLD_HEAD, outcome="author-pushed"),
+        ]
+        entry = run(
+            failing_pr(threads=[bot_thread()], events=events),
+            failure_classes={JOB: "other"},
+            caps=scan.Caps(review_fix_rounds=1, ci_fix_attempts=1),
+        )
+        assert (entry["action"], entry["task"]) == ("fix", "review-ci-fix")
+
+
+class TestPreExistingBaseline:
+    def test_check_also_failing_on_main_gets_one_rerun_then_escalates(self):
+        pr = failing_pr()
+        entry = run(pr, main_failing={"test", JOB})
+        assert entry["action"] == "rerun-failed"
+        pr = failing_pr(events=[acked(), ev("rerun", 30, sha=HEAD)])
+        entry = run(pr, main_failing={"test", JOB})
+        assert entry["action"] == "escalate"
+        assert "pre-existing on main" in entry["reason"]
+
+    def test_pre_existing_failure_plus_threads_is_fixed_as_review_only(self):
+        pr = failing_pr(threads=[bot_thread()])
+        entry = run(pr, main_failing={"test", JOB})
+        assert (entry["action"], entry["task"]) == ("fix", "review-fix")
+
+    def test_pr_changing_ci_config_keeps_failures_its_own(self):
+        pr = failing_pr(
+            changed_files=[".github/workflows/cowork.yml"],
+            events=[acked(), ev("rerun", 30, sha=HEAD)],
+        )
+        entry = run(pr, failure_classes={JOB: "other"}, main_failing={"test", JOB})
+        assert (entry["action"], entry["task"]) == ("fix", "ci-fix")
+        assert entry["failed_checks"] == [JOB]
+
+    def test_non_required_failure_on_main_does_not_block(self):
+        pr = make_pr(
+            checks={"test": "success", "e2e": "success", JOB: "failure"}, failed_runs={JOB: 9}
+        )
+        assert run(pr, main_failing={JOB})["action"] == "merge-ready"
+
+    def test_leaf_jobs_are_reported_not_the_roll_up(self):
+        own, pre = scan.ci_failures(failing_pr(), main_failing=set())
+        assert own == [JOB] and pre == []
+
+
+class TestRepeatFailure:
+    def test_same_tests_on_a_new_head_skip_the_rerun(self):
+        events = [acked(), ev("rerun", 60, sha=OLD_HEAD, tests="tests/x.py::test_a")]
+        pr = make_pr(
+            checks={"test": "failure", "e2e": "success"}, failed_runs={"test": 99}, events=events
+        )
+        entry = run(
+            pr,
+            failure_classes={"test": "other"},
+            failure_tests={"test": ["tests/x.py::test_a"]},
+        )
+        assert (entry["action"], entry["task"]) == ("fix", "ci-fix")
+
+    def test_different_tests_still_get_the_rerun_first(self):
+        events = [acked(), ev("rerun", 60, sha=OLD_HEAD, tests="tests/x.py::test_a")]
+        pr = make_pr(
+            checks={"test": "failure", "e2e": "success"}, failed_runs={"test": 99}, events=events
+        )
+        entry = run(
+            pr,
+            failure_classes={"test": "other"},
+            failure_tests={"test": ["tests/x.py::test_b"]},
+        )
+        assert entry["action"] == "rerun-failed"
+
+    def test_fixer_reported_pushed_red_on_this_head_goes_straight_to_ci_fix(self):
+        events = [
+            acked(),
+            ev(
+                "fixer-done",
+                10,
+                task="review-fix",
+                sha=OLD_HEAD,
+                pushed_sha=HEAD,
+                outcome="pushed-red",
+            ),
+        ]
+        pr = make_pr(
+            checks={"test": "failure", "e2e": "success"}, failed_runs={"test": 99}, events=events
+        )
+        entry = run(
+            pr, failure_classes={"test": "other"}, failure_tests={"test": ["tests/x.py::t"]}
+        )
+        assert (entry["action"], entry["task"]) == ("fix", "ci-fix")
+
+    def test_failed_test_ids_are_read_from_the_pytest_summary(self):
+        log = "x FAILED tests/a.py::test_x - KeyError: 'k'\nFAILED tests/a.py::test_x - again\n"
+        assert scan.failed_test_ids(log) == ["tests/a.py::test_x"]
+
+    def test_rerun_records_its_failed_tests(self, monkeypatch):
+        events, calls = [], []
+        monkeypatch.setattr(
+            scan, "append_event", lambda repo, n, event, trusted: events.append(event)
+        )
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: calls.append(args) or "")
+        entry = {
+            "number": 7,
+            "author": "alice",
+            "head_sha": HEAD,
+            "action": "rerun-failed",
+            "run_ids": [5],
+            "tests": "tests/a.py::test_x",
+        }
+        scan.apply_entry("o/r", entry, NOW, {ME})
+        assert events[0]["kind"] == "rerun" and events[0]["tests"] == "tests/a.py::test_x"

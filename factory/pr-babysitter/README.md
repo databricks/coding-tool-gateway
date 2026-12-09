@@ -39,11 +39,17 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
   per cycle, 3 `/ug-review` and 2 `/integration-test` requests per head, 1 `update-branch` per
   head and 2 per PR per 24 hours. A fix attempt the author's push made moot (`fixer-done` with
   `author-pushed`) is not counted against its cap.
-- CI failures: a required check that also fails in main's newest completed run is escalated as
-  pre-existing. Runner/setup failures (runner lost or shut down, setup or package download
+- CI failures are judged against main, not against the PR's earlier heads. A failing check is
+  the PR's to fix unless main's latest completed run of the same job also fails (then it is
+  pre-existing: one rerun to confirm, then escalation with a "pre-existing on main" reason). The
+  baseline is not used when the PR changes `.github/` or `scripts/`: those failures stay the
+  PR's. Only the jobs are judged, not the required roll-ups. Runner/setup failures (runner lost or shut down, setup or package download
   failures, startup failure, GitHub internal error) are infra: `gh run rerun --failed`, up to 2
   per head. Any other failure gets one rerun per head (pytest already reruns once, so this is a
-  cheap second chance), then a fix attempt (max 2), then escalation. Network or server errors
+  cheap second chance), then a fix attempt (max 2), then escalation. The rerun is skipped when
+  the same test ids (from pytest's `FAILED` lines) already failed on an earlier head, or when the
+  fixer reported `pushed-red` on this head. When there are review threads and the CI has
+  finished with failures the branch owns, one `review-ci-fix` push covers both. Network or server errors
   inside a test run are not treated as infra. CI itself skips quarantined tests
   (docs/flaky-test-quarantine.md), so they need no handling here. If the `CI` workflow never
   starts on a head within 30 minutes, it escalates; once `CI` runs, missing `test`/`e2e` (they
