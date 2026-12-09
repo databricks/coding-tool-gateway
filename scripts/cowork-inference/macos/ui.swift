@@ -4,13 +4,14 @@ import ApplicationServices
 var childStatuses: [String: Int] = [:]
 var descriptionStatuses: [String: Int] = [:]
 var captureChildStatuses = false
+var captureDescriptionStatuses = false
 var activeNewTaskTitleSeen = false
 var textAreaCount = 0
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var result: CFTypeRef?
     let status = AXUIElementCopyAttributeValue(element, name as CFString, &result)
-    if captureChildStatuses && name == "AXDescription" {
+    if captureDescriptionStatuses && name == "AXDescription" {
         let key = String(status.rawValue)
         descriptionStatuses[key] = min((descriptionStatuses[key] ?? 0) + 1, 1_000_000)
     }
@@ -70,7 +71,13 @@ if operation == "pid" {
 
 let controls = windows.flatMap { descendants($0) }
 let sheets = controls.filter { field($0, "AXRole") == "AXSheet" }
-let activeControls = sheets.last.map { descendants($0) } ?? controls
+let activeControls: [AXUIElement]
+if let sheet = sheets.last {
+    if captureChildStatuses { childStatuses.removeAll() }
+    activeControls = descendants(sheet)
+} else {
+    activeControls = controls
+}
 
 if operation == "snapshot" {
     let rows = activeControls.map { element in
@@ -96,6 +103,7 @@ let matchingControls = activeControls.filter { element in
     }
     return role == "AXButton" && labelAttributes.contains(where: { field(element, $0) == label })
 }
+captureDescriptionStatuses = captureChildStatuses
 let fallbackControl = activeControls.first { element in
     labelAttributes.contains(where: { field(element, $0) == label })
 }

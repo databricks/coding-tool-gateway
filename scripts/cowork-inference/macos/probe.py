@@ -10,7 +10,6 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ax_diagnostics import record_prompt_failure
 from controls import (
     NEW_TASK_PAGE,
     claude_unavailable_details,
@@ -18,7 +17,7 @@ from controls import (
     matches_labels,
     model_option_label,
 )
-from diagnostics import ProbeStopped, redact
+from diagnostics import ProbeStopped, record_prompt_failure, redact
 from terminal import PROBE_TIMEOUT_SECONDS
 
 from ucode.os_compatibility import subprocess_cross_os as process
