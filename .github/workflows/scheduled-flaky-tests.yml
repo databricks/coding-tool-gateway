@@ -268,6 +268,8 @@ jobs:
           printf '%s\n' "$version"
           if [ "$AGENT_BINARY" = opencode ]; then
             printf 'opencode-version=%s\n' "${version//$'\r'/}" >> "$GITHUB_OUTPUT"
+          elif [ "$AGENT_BINARY" = pi ]; then
+            printf 'pi-version=%s\n' "${version//$'\r'/}" >> "$GITHUB_OUTPUT"
           fi
       - name: Prepare OpenCode plugin dependencies
         if: ${{ matrix.group == 'opencode' }}
@@ -312,6 +314,7 @@ jobs:
       - name: Run the quarantined launch tests
         env:
           UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
+          UG_CI_PI_VERSION: ${{ steps.agent-cli.outputs.pi-version }}
           # Passed through env, never interpolated into the script below.
           LANE_GROUP: ${{ matrix.group }}
         run: |
@@ -330,6 +333,15 @@ jobs:
         with:
           name: flaky-e2e-${{ matrix.group }}-${{ matrix.os }}
           path: ${{ runner.temp }}/junit.xml
+      - name: Upload Pi launch diagnostics
+        if: ${{ always() && matrix.group == 'pi' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: flaky-pi-launch-diagnostics-${{ matrix.os }}
+          path: ${{ runner.temp }}/pi-launch-diagnostics.jsonl
+          if-no-files-found: warn
+          retention-days: 3
 
   # The Claude mod lanes of ci.yml run the native suite on both legs; a quarantined
   # native test runs here the same way (test_cowork_display.py only runs managed).

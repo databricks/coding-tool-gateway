@@ -209,29 +209,17 @@ def test_collect_markers_keeps_the_rest_of_the_suite_when_one_module_fails(tmp_p
     assert "marker collection failed" in capsys.readouterr().err
 
 
-def test_route_tests_collects_markers_and_routes_integration_and_cuj_ids():
-    """End to end against the real suites: the planner collects markers exactly the way
-    the lanes collect, and routes two known ids to the lanes that run them today."""
-    routed = flaky_plan.route_tests(
-        [
-            _entry("tests/integration/test_installation.py::test_ug_installed_wheel_exposes_help_and_version"),
-            _entry("tests/e2e_cuj/test_cuj3_mcp.py::TestMcpRegistration::test_mcp_list_reports_managed_fixture_servers"),
-        ],
-        REPO_ROOT,
-        collect=True,
-    )  # fmt: skip
-    assert routed["integration_legs"] == {
-        "installation": ["ubuntu-22.04"],
-        "installation-windows": ["windows-latest"],
-    }
-    assert list(routed["cuj_legs"]) == ["test_cuj3_mcp.py"]
-
-
-def test_main_writes_integration_lane_id_files_with_node_ids(tmp_path, monkeypatch):
+def test_main_collects_markers_and_writes_integration_and_cuj_id_files(tmp_path, monkeypatch):
+    """The one end-to-end case against the real suites: the planner collects markers
+    exactly the way the lanes collect, and routes two known ids to the lanes that run
+    them today. Every other planner test skips collection."""
     installation_id = (
         "tests/integration/test_installation.py::test_ug_installed_wheel_exposes_help_and_version"
     )
-    entries, plan_dir, _stdout = _run_plan(tmp_path, [_entry(installation_id)], monkeypatch)
+    cuj_id = "tests/e2e_cuj/test_cuj3_mcp.py::TestMcpRegistration::test_mcp_list_reports_managed_fixture_servers"
+    entries, plan_dir, _stdout = _run_plan(
+        tmp_path, [_entry(installation_id), _entry(cuj_id)], monkeypatch
+    )
     assert (plan_dir / "installation-ids.txt").read_text() == f"{installation_id}\n"
     assert (plan_dir / "installation-windows-ids.txt").read_text() == f"{installation_id}\n"
     assert entries["installation_count"] == "1"
@@ -240,6 +228,8 @@ def test_main_writes_integration_lane_id_files_with_node_ids(tmp_path, monkeypat
         "installation": [installation_id],
         "installation-windows": [installation_id],
     }
+    assert (plan_dir / "cuj-test_cuj3_mcp.py-ids.txt").read_text() == f"{cuj_id}\n"
+    assert entries["cuj_count"] == "1"
 
 
 def test_main_writes_one_id_file_per_lane_os_leg(tmp_path, monkeypatch):
@@ -573,3 +563,60 @@ def test_integration_lanes_mirror_integration_yml_markers():
                 )
             marker = templated if templated in workflow else marker
         assert marker in workflow, (lane["id"], marker)
+
+
+# --- Build pins hand-copied from ci.yml / integration.yml ---------------------------------
+
+
+def _workflow_jobs(name: str) -> dict[str, str]:
+    source = (REPO_ROOT / ".github/workflows" / name).read_text()
+    body = source.split("\njobs:\n", 1)[1]
+    return dict(re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", body))
+
+
+def _job_env(job: str, key: str) -> str:
+    match = re.search(rf"(?m)^      {key}: (.+)$", job)
+    assert match is not None, key
+    return match.group(1)
+
+
+def test_codex_desktop_app_pins_mirror_integration_yml():
+    """Recovery must drive the same ChatGPT build the integration lanes pin, or a bump
+    there silently moves the quarantined desktop ids onto a different app."""
+    integration = _integration_yml_jobs()
+    flaky = _workflow_jobs("scheduled-flaky-tests.yml")["flaky-codex-desktop"]
+    for key in ("CHATGPT_APP_VERSION", "CHATGPT_APP_SHA256"):
+        windows = _job_env(integration["codex-desktop-windows"], key)
+        macos = _job_env(integration["codex-desktop-macos"], key)
+        expected = f"${{{{ matrix.os == 'windows-latest' && '{windows}' || '{macos}' }}}}"
+        assert _job_env(flaky, key) == expected, key
+
+
+def _matrix_include(job: str) -> str:
+    match = re.search(r"(?ms)^        include:\n(.*?)^    env:\n", job)
+    assert match is not None
+    return match.group(1)
+
+
+def test_claude_mod_legs_mirror_ci_yml():
+    """The recovery claude-mod legs (Claude versions, OS, managed policy) match ci.yml's."""
+    ci = _workflow_jobs("ci.yml")["claude-mod"]
+    flaky = _workflow_jobs("scheduled-flaky-tests.yml")["flaky-claude-mod"]
+    assert _matrix_include(flaky) == _matrix_include(ci)
+
+
+def test_e2e_classes_mirror_ci_yml_e2e_shards():
+    """Each E2E_CLASSES entry keeps the group and npm package ci.yml's e2e-shards installs
+    for that class, so a recovery run launches the same agent CLI."""
+    shards = _workflow_jobs("ci.yml")["e2e-shards"]
+    legs = [
+        dict(re.findall(r"(?m)^\s+([a-z_]+): (.+)$", "  " + item))
+        for item in re.split(r"(?m)^          - ", _matrix_include(shards))[1:]
+    ]
+    expected: dict[str, tuple[str, str]] = {}
+    for leg in legs:
+        if "keyword" not in leg or leg["group"] == "gateway":
+            continue
+        for test_class in leg["keyword"].split(" or "):
+            expected[test_class.strip()] = (leg["group"], leg["package"].strip("'"))
+    assert expected == flaky_plan.E2E_CLASSES
