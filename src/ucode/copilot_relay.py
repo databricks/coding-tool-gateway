@@ -22,12 +22,15 @@ Security invariants:
 
 from __future__ import annotations
 
+import enum
+import functools
 import hashlib
 import hmac
 import json
 import os
 import re
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -97,6 +100,7 @@ _GITHUB_COPILOT_USER_URL = "https://api.github.com/copilot_internal/user"
 _GITHUB_LOOKUP_TIMEOUT = httpx.Timeout(10.0)
 # A GitHub lookup that failed isn't retried for this long, so every request doesn't wait on it.
 _GITHUB_MISS_TTL_S = 60.0
+_GITHUB_UNREACHABLE_MISS_TTL_S = 10.0
 _GITHUB_ORIGIN = "https://api.github.com/"
 _WINDOWS_PROXY_TIMEOUT_S = 10.0
 _WINDOWS_PROXY_SCRIPT = (
@@ -111,6 +115,10 @@ _GITHUB_UNREACHABLE_MESSAGE = (
     "Unity Gateway couldn't reach GitHub to find your GitHub Copilot API host. If this machine "
     "reaches GitHub through a proxy, set HTTPS_PROXY (and NO_PROXY for hosts that should bypass "
     "it), then run ug copilot again."
+)
+_GITHUB_PROXY_AUTH_MESSAGE = (
+    "Unity Gateway couldn't reach GitHub to find your GitHub Copilot API host: the proxy requires "
+    "authentication. Set HTTPS_PROXY with the proxy's credentials, then run ug copilot again."
 )
 
 
@@ -196,11 +204,19 @@ def cached_copilot_api_host(cache_file: Path | None = None) -> str | None:
 class GitHubUnreachableError(Exception):
     """GitHub couldn't be asked for the Copilot API host, and the local cache names none."""
 
+    def __init__(self, *, proxy_auth: bool = False) -> None:
+        super().__init__()
+        self.proxy_auth = proxy_auth
+
 
 def _http_proxy_url(proxy: str) -> str | None:
+    if "://" not in proxy:
+        # httpx and urllib read a scheme-less proxy such as proxy.corp:8080 as plain HTTP.
+        proxy = f"http://{proxy}"
     return proxy.rstrip("/") if proxy.startswith(("http://", "https://")) else None
 
 
+@functools.cache
 def _windows_system_proxy() -> str | None:
     # .NET's system proxy evaluates PAC files and auto-detect, which urllib can't.
     powershell = windows_system32_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"
@@ -227,13 +243,28 @@ def _github_proxy() -> str | None:
     """The proxy for GitHub, read the way ug's Databricks calls read it: urllib's environment and
     OS settings, honouring NO_PROXY. Windows then asks the system proxy, for PAC-only setups."""
     proxies = urllib_request.getproxies()
-    if proxy := proxies.get("https"):
+    if proxy := proxies.get("https") or proxies.get("all"):
         if urllib_request.proxy_bypass("api.github.com"):
             return None
         return _http_proxy_url(proxy)
     if sys.platform == "win32":
         return _windows_system_proxy()
     return None
+
+
+class _GitHubMiss(enum.Enum):
+    NO_HOST = enum.auto()
+    UNREACHABLE = enum.auto()
+    PROXY_AUTH = enum.auto()
+
+
+def _is_tls_failure(exc: BaseException) -> bool:
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, ssl.SSLError):
+            return True
+        cause = cause.__cause__
+    return False
 
 
 class CopilotHostResolver:
@@ -251,8 +282,8 @@ class CopilotHostResolver:
         self._client = client
         self._cache_file = cache_file
         self._hosts: dict[str, str] = {}
-        # Per credential: when GitHub last failed, and whether that failure was a network one.
-        self._missed: dict[str, tuple[float, bool]] = {}
+        # Per credential: when GitHub last failed, and how.
+        self._missed: dict[str, tuple[float, _GitHubMiss]] = {}
         self._lock = threading.Lock()
 
     def __call__(self, authorization: str) -> str | None:
@@ -262,24 +293,24 @@ class CopilotHostResolver:
             missed = self._missed.get(key)
         if known:
             return known
-        if missed is not None and time.monotonic() - missed[0] < _GITHUB_MISS_TTL_S:
-            return self._from_cache_file(github_unreachable=missed[1])
-        host, unreachable = self._from_github(authorization)
-        if host is None:
-            # The cache file can hold another account's newest entry, so it is never remembered
-            # for this credential; a later GitHub answer can still replace it.
+        if missed is not None and time.monotonic() - missed[0] < _miss_ttl_s(missed[1]):
+            return self._from_cache_file(missed[1])
+        answer = self._from_github(authorization)
+        if isinstance(answer, str):
             with self._lock:
-                self._missed[key] = (time.monotonic(), unreachable)
-            return self._from_cache_file(github_unreachable=unreachable)
+                self._hosts[key] = answer
+                self._missed.pop(key, None)
+            return answer
+        # The cache file can hold another account's newest entry, so it is never remembered
+        # for this credential; a later GitHub answer can still replace it.
         with self._lock:
-            self._hosts[key] = host
-            self._missed.pop(key, None)
-        return host
+            self._missed[key] = (time.monotonic(), answer)
+        return self._from_cache_file(answer)
 
-    def _from_github(self, authorization: str) -> tuple[str | None, bool]:
-        """The host GitHub names, and whether GitHub couldn't be reached at all."""
+    def _from_github(self, authorization: str) -> str | _GitHubMiss:
+        """The host GitHub names, or how the lookup missed."""
         if not authorization.startswith(("Bearer gho_", "Bearer ghu_", "Bearer github_pat_")):
-            return None, False
+            return _GitHubMiss.NO_HOST
         headers = {AUTHORIZATION_HEADER: authorization, "Accept": "application/json"}
         proxy: str | None = None
         try:
@@ -287,37 +318,42 @@ class CopilotHostResolver:
                 response = self._client.get(_GITHUB_COPILOT_USER_URL, headers=headers)
             else:
                 proxy = _github_proxy()
+                # A transport given explicitly skips httpx's environment proxies (already resolved
+                # above) but keeps SSL_CERT_FILE / SSL_CERT_DIR.
                 with httpx.Client(
                     timeout=_GITHUB_LOOKUP_TIMEOUT,
                     follow_redirects=False,
-                    trust_env=False,
-                    proxy=proxy,
+                    transport=httpx.HTTPTransport(proxy=proxy),
                 ) as client:
                     response = client.get(_GITHUB_COPILOT_USER_URL, headers=headers)
         except httpx.TransportError as exc:
             log_proxy_diagnostic(
                 "copilot_host_github", error=type(exc).__name__, proxied=proxy is not None
             )
-            return None, True
+            return _GitHubMiss.NO_HOST if _is_tls_failure(exc) else _GitHubMiss.UNREACHABLE
         except httpx.HTTPError:
-            return None, False
+            return _GitHubMiss.NO_HOST
         if response.status_code == 407:
-            return None, True
+            return _GitHubMiss.PROXY_AUTH
         if response.status_code != 200:
-            return None, False
+            return _GitHubMiss.NO_HOST
         try:
             payload = response.json()
         except ValueError:
-            return None, False
+            return _GitHubMiss.NO_HOST
         endpoints = payload.get("endpoints") if isinstance(payload, dict) else None
         host = copilot_api_host(endpoints.get("api")) if isinstance(endpoints, dict) else None
-        return host, False
+        return host or _GitHubMiss.NO_HOST
 
-    def _from_cache_file(self, *, github_unreachable: bool) -> str | None:
+    def _from_cache_file(self, miss: _GitHubMiss) -> str | None:
         host = cached_copilot_api_host(self._cache_file)
-        if host is None and github_unreachable:
-            raise GitHubUnreachableError()
+        if host is None and miss is not _GitHubMiss.NO_HOST:
+            raise GitHubUnreachableError(proxy_auth=miss is _GitHubMiss.PROXY_AUTH)
         return host
+
+
+def _miss_ttl_s(miss: _GitHubMiss) -> float:
+    return _GITHUB_MISS_TTL_S if miss is _GitHubMiss.NO_HOST else _GITHUB_UNREACHABLE_MISS_TTL_S
 
 
 def _is_normalized(path: str) -> bool:
@@ -399,8 +435,10 @@ class _CopilotRelayHandler(_ProxyHandler):
             return
         try:
             host = self.copilot_host(authorization)
-        except GitHubUnreachableError:
-            self._reject(400, _GITHUB_UNREACHABLE_MESSAGE)
+        except GitHubUnreachableError as exc:
+            self._reject(
+                400, _GITHUB_PROXY_AUTH_MESSAGE if exc.proxy_auth else _GITHUB_UNREACHABLE_MESSAGE
+            )
             return
         if host is None:
             self._reject(400, _NO_COPILOT_HOST_MESSAGE)

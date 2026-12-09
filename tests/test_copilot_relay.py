@@ -6,6 +6,7 @@ import contextlib
 import http.client
 import json
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -1081,7 +1082,19 @@ class TestGitHubProxy:
             copilot_relay.urllib_request, "proxy_bypass", lambda host: state["bypass"]
         )
         monkeypatch.setattr(sys, "platform", "linux")
-        return state
+        copilot_relay._windows_system_proxy.cache_clear()
+        yield state
+        copilot_relay._windows_system_proxy.cache_clear()
+
+    def test_a_scheme_less_proxy_is_http(self, proxies):
+        proxies["proxies"] = {"https": "proxy.corp:8080"}
+
+        assert copilot_relay._github_proxy() == "http://proxy.corp:8080"
+
+    def test_all_proxy_is_used_when_there_is_no_https_proxy(self, proxies):
+        proxies["proxies"] = {"all": "http://proxy.corp:8080/"}
+
+        assert copilot_relay._github_proxy() == "http://proxy.corp:8080"
 
     def test_uses_the_https_proxy_urllib_reads(self, proxies):
         proxies["proxies"] = {"https": "http://proxy.corp:8080"}
@@ -1153,30 +1166,35 @@ class TestGitHubProxy:
 
         assert copilot_relay._github_proxy() is None
 
-    def test_the_lookup_client_takes_the_proxy_and_ignores_the_environment(
+    def test_the_lookup_client_takes_the_proxy_and_keeps_the_ca_settings(
         self, tmp_path, monkeypatch
     ):
         monkeypatch.setattr(copilot_relay, "_github_proxy", lambda: "http://proxy.corp:8080")
-        seen: list[dict] = []
-        real_client = httpx.Client
+        transports: list[dict] = []
+        real_transport = httpx.HTTPTransport
+
+        def transport(**kwargs):
+            transports.append(kwargs)
+            return real_transport(**kwargs)
 
         def handle(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"endpoints": {"api": f"https://{COPILOT_HOST}"}})
 
+        real_client = httpx.Client
+
         def client(**kwargs):
-            seen.append(kwargs)
             return real_client(
                 transport=httpx.MockTransport(handle),
                 timeout=kwargs["timeout"],
                 follow_redirects=False,
             )
 
+        monkeypatch.setattr(copilot_relay.httpx, "HTTPTransport", transport)
         monkeypatch.setattr(copilot_relay.httpx, "Client", client)
         resolver = copilot_relay.CopilotHostResolver(cache_file=tmp_path / "missing.json")
 
         assert resolver(f"Bearer {GITHUB_TOKEN}") == COPILOT_HOST
-        assert seen[0]["proxy"] == "http://proxy.corp:8080"
-        assert seen[0]["trust_env"] is False
+        assert transports == [{"proxy": "http://proxy.corp:8080"}]
 
 
 class TestGitHubUnreachable:
@@ -1200,6 +1218,25 @@ class TestGitHubUnreachable:
 
         with pytest.raises(copilot_relay.GitHubUnreachableError):
             resolver(f"Bearer {GITHUB_TOKEN}")
+
+    def test_a_proxy_refusal_says_the_proxy_needs_credentials(self, tmp_path):
+        resolver = self._resolver(tmp_path, lambda request: httpx.Response(407))
+
+        with pytest.raises(copilot_relay.GitHubUnreachableError) as caught:
+            resolver(f"Bearer {GITHUB_TOKEN}")
+
+        assert caught.value.proxy_auth is True
+
+    def test_a_tls_failure_is_not_reported_as_unreachable(self, tmp_path):
+        def handle(request):
+            try:
+                raise ssl.SSLError("CERTIFICATE_VERIFY_FAILED")
+            except ssl.SSLError as exc:
+                raise httpx.ConnectError("certificate verify failed") from exc
+
+        resolver = self._resolver(tmp_path, handle)
+
+        assert resolver(f"Bearer {GITHUB_TOKEN}") is None
 
     def test_a_github_answer_without_a_host_is_not_unreachable(self, tmp_path):
         resolver = self._resolver(tmp_path, lambda request: httpx.Response(401))
@@ -1240,6 +1277,25 @@ class TestGitHubUnreachable:
             with pytest.raises(copilot_relay.GitHubUnreachableError):
                 resolver(f"Bearer {GITHUB_TOKEN}")
         assert len(calls) == 1
+
+    def test_an_unreachable_miss_is_asked_again_after_its_short_ttl(self, tmp_path, monkeypatch):
+        calls: list = []
+
+        def handle(request):
+            calls.append(request)
+            raise httpx.ConnectError("refused")
+
+        resolver = self._resolver(tmp_path, handle)
+        clock = [1000.0]
+        monkeypatch.setattr(
+            copilot_relay, "time", types.SimpleNamespace(monotonic=lambda: clock[0])
+        )
+        for _ in range(2):
+            with pytest.raises(copilot_relay.GitHubUnreachableError):
+                resolver(f"Bearer {GITHUB_TOKEN}")
+            clock[0] += copilot_relay._GITHUB_UNREACHABLE_MISS_TTL_S + 1
+
+        assert len(calls) == 2
 
     def test_the_relay_answers_with_the_proxy_advice(self, gateway, github):
         def unreachable(authorization):

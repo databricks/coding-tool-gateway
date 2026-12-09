@@ -1021,6 +1021,21 @@ test("the host resolver's fallback still answers when GitHub is unreachable", as
   assert.equal(await resolve("Bearer gho_a"), "api.business.githubcopilot.com");
 });
 
+test("a GitHub lookup the proxy refuses with 407 is a proxy-auth miss, not an unreachable one", async () => {
+  const github = new Upstream();
+  await github.listen();
+  github.reply = (req, res) => {
+    res.writeHead(407, { "proxy-authenticate": "Basic realm=corp", "content-length": "0" });
+    res.end();
+  };
+  const resolve = createCopilotHostResolver({ userUrl: `${github.base}/user`, fallback: async () => null });
+  try {
+    await assert.rejects(resolve("Bearer gho_a"), { code: "GITHUB_PROXY_AUTH" });
+  } finally {
+    await github.close();
+  }
+});
+
 test("an unreachable GitHub with no fallback host is a 400 that names the proxy", async () => {
   await start({
     copilotHost: createCopilotHostResolver({ userUrl: "http://127.0.0.1:1/user", fallback: async () => null }),
