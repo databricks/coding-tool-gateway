@@ -676,8 +676,37 @@ class TestReconcileManagedSkills:
         assert (tmp_path / present / "triage/SKILL.md").exists()
         assert not (tmp_path / absent / "triage").exists()
 
+    @pytest.mark.parametrize(
+        ("own_root", "other_root", "selected"),
+        [
+            (".claude/skills", ".agents/skills", ["claude", "codex"]),
+            (".agents/skills", ".claude/skills", ["claude"]),
+        ],
+    )
     def test_selected_download_skips_a_developers_own_skill_with_the_same_name(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, capsys, own_root, other_root, selected
+    ):
+        own = tmp_path / own_root / "triage/SKILL.md"
+        own.parent.mkdir(parents=True)
+        own.write_bytes(b"mine")
+        monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: ([ref("triage")], None))
+        monkeypatch.setattr(
+            sd, "fetch_skill_bundle", lambda *a: pytest.fail("a developer's skill must be kept")
+        )
+
+        written, _ = sd.reconcile_managed_skills(
+            {"skills": {"unity_catalog_location": "main.default"}}, selected
+        )
+
+        assert written == []
+        assert own.read_bytes() == b"mine"
+        assert not (tmp_path / other_root / "triage").exists()
+        out = " ".join(capsys.readouterr().out.split())
+        assert "Skipping `main.default.triage`: your own skill at" in out
+        assert "has the same name" in out
+
+    def test_selected_download_is_silent_when_a_developers_skill_covers_the_selection(
+        self, tmp_path, monkeypatch, capsys
     ):
         own = tmp_path / ".claude/skills/triage/SKILL.md"
         own.parent.mkdir(parents=True)
@@ -688,12 +717,11 @@ class TestReconcileManagedSkills:
         )
 
         written, _ = sd.reconcile_managed_skills(
-            {"skills": {"unity_catalog_location": "main.default"}}, ["claude", "codex"]
+            {"skills": {"unity_catalog_location": "main.default"}}, ["claude"]
         )
 
         assert written == []
-        assert own.read_bytes() == b"mine"
-        assert not (tmp_path / ".agents/skills/triage").exists()
+        assert "Skipping" not in capsys.readouterr().out
 
     def test_selected_download_refreshes_other_root_copy_and_removal_covers_both(
         self, tmp_path, monkeypatch

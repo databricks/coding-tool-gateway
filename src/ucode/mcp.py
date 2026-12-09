@@ -1342,13 +1342,18 @@ def _previous_delivery_for_workspace(
     """The prior user-scope delivery that belongs to this workspace.
 
     A delivery record names its workspace. Legacy state without one counts only servers whose URL
-    still matches this workspace's resolved server, so a same-named server saved for another
-    workspace is not taken for this one's.
+    host still matches this workspace's resolved server of the same name, so a same-named server
+    saved for another workspace is not taken for this one's, while a URL the admin moved within
+    the workspace still counts.
     """
     if delivery_workspace is not None:
         return previous if delivery_workspace == workspace_key else []
-    current = {(_server_name(server), server.get("url")) for server in working}
-    return [server for server in previous if (_server_name(server), server.get("url")) in current]
+    current = {(_server_name(server), _mcp_entry_url_host(server)) for server in working}
+    return [
+        server
+        for server in previous
+        if (_server_name(server), _mcp_entry_url_host(server)) in current
+    ]
 
 
 def _existing_registrations(

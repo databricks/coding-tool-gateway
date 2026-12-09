@@ -1796,16 +1796,16 @@ def _configure_workspace_command(
             )
         # The latest configured copy also contains agent-written state absent from `state`.
         # Save it once with the successful tools' accumulated expansions.
-        if latest_configured is not None:
-            persisted = dict(latest_configured)
-            persisted.pop("last_configured_tools", None)
-            if MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY in state:
-                persisted[MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY] = state[
-                    MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY
-                ]
-            else:
-                persisted.pop(MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY, None)
-            save_state(persisted)
+        assert latest_configured is not None
+        persisted = dict(latest_configured)
+        persisted.pop("last_configured_tools", None)
+        if MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY in state:
+            persisted[MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY] = state[
+                MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY
+            ]
+        else:
+            persisted.pop(MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY, None)
+        save_state(persisted)
         registered_mcps: list[str] = []
         if not is_dry_run():
             resolved_mcps, skills_configured = _reconcile_managed_shared_settings(
