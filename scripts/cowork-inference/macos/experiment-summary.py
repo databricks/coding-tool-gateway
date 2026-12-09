@@ -7,16 +7,17 @@ from datetime import datetime
 from pathlib import Path
 
 
-def summarize(root):
+def summarize(root, include_mcp=False):
     phases = {}
-    for name in (
+    names = (
         "file",
         "skill",
         "routing-on",
         "routing-on/session-off",
         "routing-on/session-on",
         "routing-off",
-    ):
+    )
+    for name in (*names, "mcp") if include_mcp else names:
         path = root / name / "result.json"
         if not path.exists():
             phases[name] = {"status": "not_run"}
@@ -69,7 +70,7 @@ def summarize(root):
 if __name__ == "__main__":
     evidence = Path(sys.argv[1])
     evidence.mkdir(parents=True, exist_ok=True)
-    result = summarize(evidence)
+    result = summarize(evidence, include_mcp=os.environ.get("INCLUDE_MCP") == "true")
     rendered = json.dumps(result, indent=2)
     (evidence / "experiment-summary.json").write_text(rendered + "\n")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):

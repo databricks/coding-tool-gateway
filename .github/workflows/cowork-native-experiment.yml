@@ -3,6 +3,9 @@ name: Cowork native lifecycle comparison
 on:
   workflow_call:
     inputs:
+      mcp_acceptance:
+        type: boolean
+        default: false
       desktop7:
         type: boolean
         default: false
@@ -48,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 1
-      matrix: ${{ fromJSON(inputs.desktop7 && '{"include":[{"arm":"desktop7","attempt":1},{"arm":"desktop7","attempt":2},{"arm":"desktop7","attempt":3},{"arm":"desktop7","attempt":4},{"arm":"desktop7","attempt":5}]}' || inputs.sequencing_only && '{"include":[{"arm":"skill-startup-gated","attempt":1},{"arm":"skill-startup-gated","attempt":2},{"arm":"skill-startup-gated","attempt":3}]}' || '{"include":[{"arm":"baseline","attempt":1},{"arm":"graceful-shutdown","attempt":1},{"arm":"baseline","attempt":2},{"arm":"graceful-shutdown","attempt":2},{"arm":"baseline","attempt":3},{"arm":"graceful-shutdown","attempt":3}]}') }}
+      matrix: ${{ fromJSON(inputs.mcp_acceptance && '{"include":[{"arm":"desktop7-mcp","attempt":1}]}' || inputs.desktop7 && '{"include":[{"arm":"desktop7","attempt":1},{"arm":"desktop7","attempt":2},{"arm":"desktop7","attempt":3},{"arm":"desktop7","attempt":4},{"arm":"desktop7","attempt":5}]}' || inputs.sequencing_only && '{"include":[{"arm":"skill-startup-gated","attempt":1},{"arm":"skill-startup-gated","attempt":2},{"arm":"skill-startup-gated","attempt":3}]}' || '{"include":[{"arm":"baseline","attempt":1},{"arm":"graceful-shutdown","attempt":1},{"arm":"baseline","attempt":2},{"arm":"graceful-shutdown","attempt":2},{"arm":"baseline","attempt":3},{"arm":"graceful-shutdown","attempt":3}]}') }}
     defaults:
       run:
         working-directory: harness
@@ -195,6 +198,13 @@ jobs:
         run: |
           "$(dirname "$UG_COWORK_PYTHON")/ug" cowork-smart-routing on
           bash ../scripts/cowork-inference/macos/experiment-phase.sh routing-off
+      - name: Assert native MCP web search on the candidate
+        if: ${{ inputs.mcp_acceptance }}
+        timeout-minutes: 19
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: bash ../scripts/cowork-inference/macos/experiment-phase.sh mcp
       - name: Revoke Desktop PAT
         if: always()
         env:
@@ -206,6 +216,8 @@ jobs:
           fi
       - name: Summarize every attempted phase
         if: always()
+        env:
+          INCLUDE_MCP: ${{ inputs.mcp_acceptance }}
         run: python ../scripts/cowork-inference/macos/experiment-summary.py "$RUNNER_TEMP/macos-cowork-evidence"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()
