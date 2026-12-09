@@ -54,6 +54,42 @@ VM_STARTUP_TIMEOUT_SECONDS = 600
 CLOCK_SNAPSHOT_MAX_SPAN_NS = 10_000_000
 CLOCK_DRIFT_TOLERANCE_PPM = 500
 CLOCK_DRIFT_BASE_TOLERANCE_NS = 1_000_000
+VM_LOG_PROOF_REASONS = {
+    "verified",
+    "opened_file_stat_unavailable",
+    "path_file_stat_unavailable",
+    "parent_stat_unavailable",
+    "log_missing_at_observation",
+    "log_unreadable_at_observation",
+    "checkpoint_absence_unproven",
+    "checkpoint_parent_unavailable",
+    "checkpoint_parent_not_directory",
+    "checkpoint_clock_unavailable",
+    "checkpoint_clock_invalid",
+    "observation_clock_unavailable",
+    "observation_clock_invalid",
+    "monotonic_clock_regressed",
+    "wall_clock_rollback",
+    "wall_monotonic_clock_gap",
+    "checkpoint_time_mismatch",
+    "checkpoint_parent_identity_unavailable",
+    "birthtime_unavailable",
+    "birthtime_before_checkpoint",
+    "birthtime_after_observation",
+    "observed_parent_not_directory",
+    "parent_identity_mismatch",
+    "opened_file_not_regular",
+    "path_file_not_regular",
+    "file_identity_mismatch",
+}
+VM_LOG_PROOF_ABSENCE_REASONS = {
+    "parent_unavailable",
+    "parent_not_directory",
+    "clock_unavailable",
+    "recorded",
+    "unknown",
+}
+VM_LOG_PROOF_MAX_INTEGER = 2**64 - 1
 ROUTING_BOOTSTRAP_ENV = "UG_COWORK_ROUTING_BOOTSTRAP"
 VM_EVENT_TYPES = {
     "vm_start_beginning",
@@ -230,7 +266,14 @@ def vm_log_checkpoint(log):
     except FileNotFoundError:
         absence_proof = None
         clock_snapshot = vm_log_clock_snapshot()
-        if parent is not None and stat.S_ISDIR(parent.st_mode) and clock_snapshot is not None:
+        if parent is None:
+            absence_proof_reason = "parent_unavailable"
+        elif not stat.S_ISDIR(parent.st_mode):
+            absence_proof_reason = "parent_not_directory"
+        elif clock_snapshot is None:
+            absence_proof_reason = "clock_unavailable"
+        else:
+            absence_proof_reason = "recorded"
             absence_proof = {
                 "checkedAtNs": clock_snapshot["wallAfterNs"],
                 "clockSnapshot": clock_snapshot,
@@ -242,6 +285,7 @@ def vm_log_checkpoint(log):
             "offset": 0,
             "prefixHash": "",
             "absenceProof": absence_proof,
+            "absenceProofReason": absence_proof_reason,
         }
     except OSError:
         return {"status": "unreadable_at_checkpoint", "offset": 0, "prefixHash": ""}
@@ -254,76 +298,189 @@ def vm_log_checkpoint(log):
     }
 
 
-def vm_log_clocks_continuous(checkpoint_snapshot, observation_snapshot):
-    snapshots = (checkpoint_snapshot, observation_snapshot)
+def vm_log_checkpoint_for_launch(log):
+    prepare_vm_log_parent(log)
+    return vm_log_checkpoint(log)
+
+
+def prepare_vm_log_parent(log):
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise RuntimeError("Could not prepare native VM log directory") from exc
+
+
+def vm_log_clock_rejection(checkpoint_snapshot, observation_snapshot):
     required_fields = {"wallBeforeNs", "wallAfterNs", "monotonicNs"}
-    if any(
-        not isinstance(snapshot, dict)
-        or set(snapshot) != required_fields
-        or any(type(snapshot[field]) is not int for field in required_fields)
-        or snapshot["wallAfterNs"] < snapshot["wallBeforeNs"]
-        or snapshot["wallAfterNs"] - snapshot["wallBeforeNs"] > CLOCK_SNAPSHOT_MAX_SPAN_NS
-        for snapshot in snapshots
-    ):
-        return False
+
+    def valid(snapshot):
+        return (
+            isinstance(snapshot, dict)
+            and set(snapshot) == required_fields
+            and all(type(snapshot[field]) is int for field in required_fields)
+            and snapshot["wallAfterNs"] >= snapshot["wallBeforeNs"]
+            and snapshot["wallAfterNs"] - snapshot["wallBeforeNs"] <= CLOCK_SNAPSHOT_MAX_SPAN_NS
+        )
+
+    if not isinstance(checkpoint_snapshot, dict):
+        return "checkpoint_clock_unavailable"
+    if not valid(checkpoint_snapshot):
+        return "checkpoint_clock_invalid"
+    if not isinstance(observation_snapshot, dict):
+        return "observation_clock_unavailable"
+    if not valid(observation_snapshot):
+        return "observation_clock_invalid"
     monotonic_elapsed_ns = observation_snapshot["monotonicNs"] - checkpoint_snapshot["monotonicNs"]
     wall_elapsed_ns = observation_snapshot["wallAfterNs"] - checkpoint_snapshot["wallAfterNs"]
-    if monotonic_elapsed_ns < 0 or wall_elapsed_ns < 0:
-        return False
+    if monotonic_elapsed_ns < 0:
+        return "monotonic_clock_regressed"
+    if wall_elapsed_ns < 0:
+        return "wall_clock_rollback"
     tolerance_ns = (
         CLOCK_DRIFT_BASE_TOLERANCE_NS
         + monotonic_elapsed_ns * CLOCK_DRIFT_TOLERANCE_PPM // 1_000_000
-        + sum(snapshot["wallAfterNs"] - snapshot["wallBeforeNs"] for snapshot in snapshots)
+        + checkpoint_snapshot["wallAfterNs"]
+        - checkpoint_snapshot["wallBeforeNs"]
+        + observation_snapshot["wallAfterNs"]
+        - observation_snapshot["wallBeforeNs"]
     )
-    return abs(wall_elapsed_ns - monotonic_elapsed_ns) <= tolerance_ns
+    if abs(wall_elapsed_ns - monotonic_elapsed_ns) > tolerance_ns:
+        return "wall_monotonic_clock_gap"
+    return None
 
 
-def vm_log_file_created_after_checkpoint(
-    checkpoint, file_stat, path_stat, parent_stat, observation_snapshot
+def vm_log_clocks_continuous(checkpoint_snapshot, observation_snapshot):
+    return vm_log_clock_rejection(checkpoint_snapshot, observation_snapshot) is None
+
+
+def vm_log_creation_proof(
+    checkpoint,
+    file_stat=None,
+    path_stat=None,
+    parent_stat=None,
+    observation_snapshot=None,
+    rejection_reason=None,
 ):
-    proof = checkpoint.get("absenceProof")
-    if not isinstance(proof, dict):
-        return False
-    checked_at_ns = proof.get("checkedAtNs")
-    parent_device = proof.get("parentDevice")
-    parent_inode = proof.get("parentInode")
-    if any(type(value) is not int for value in (checked_at_ns, parent_device, parent_inode)):
-        return False
-    checkpoint_snapshot = proof.get("clockSnapshot")
-    if (
-        not isinstance(checkpoint_snapshot, dict)
-        or checked_at_ns != checkpoint_snapshot.get("wallAfterNs")
-        or not vm_log_clocks_continuous(checkpoint_snapshot, observation_snapshot)
-    ):
-        return False
-    birthtime_ns = getattr(file_stat, "st_birthtime_ns", None)
-    if type(birthtime_ns) is not int:
+    absence_proof = checkpoint.get("absenceProof")
+    if not isinstance(absence_proof, dict):
+        absence_proof = {}
+
+    def integer(value):
+        return value if type(value) is int else None
+
+    def clock_values(snapshot):
+        if not isinstance(snapshot, dict):
+            return None
+        return {
+            name: integer(snapshot.get(name))
+            for name in ("wallBeforeNs", "wallAfterNs", "monotonicNs")
+        }
+
+    def attribute(stat_result, name):
+        return integer(getattr(stat_result, name, None)) if stat_result is not None else None
+
+    checkpoint_clock = clock_values(absence_proof.get("clockSnapshot"))
+    observation_clock = clock_values(observation_snapshot)
+    absence_reason = checkpoint.get("absenceProofReason")
+    if absence_reason not in {
+        "parent_unavailable",
+        "parent_not_directory",
+        "clock_unavailable",
+        "recorded",
+    }:
+        absence_reason = "unknown"
+    birthtime_ns = attribute(file_stat, "st_birthtime_ns")
+    if birthtime_ns is None and file_stat is not None:
         birthtime = getattr(file_stat, "st_birthtime", None)
-        if not isinstance(birthtime, (int, float)):
-            return False
-        birthtime_ns = int(birthtime * 1_000_000_000)
-    return (
-        birthtime_ns >= checked_at_ns
-        and birthtime_ns <= observation_snapshot["wallAfterNs"]
-        and stat.S_ISDIR(parent_stat.st_mode)
-        and (parent_stat.st_dev, parent_stat.st_ino) == (parent_device, parent_inode)
-        and stat.S_ISREG(file_stat.st_mode)
-        and stat.S_ISREG(path_stat.st_mode)
-        and (file_stat.st_dev, file_stat.st_ino) == (path_stat.st_dev, path_stat.st_ino)
-    )
+        if isinstance(birthtime, (int, float)):
+            birthtime_ns = int(birthtime * 1_000_000_000)
+    opened_mode = attribute(file_stat, "st_mode")
+    path_mode = attribute(path_stat, "st_mode")
+    parent_mode = attribute(parent_stat, "st_mode")
+    record = {
+        "status": "rejected",
+        "reason": "checkpoint_absence_unproven",
+        "checkpointAbsenceReason": absence_reason,
+        "checkpointClock": checkpoint_clock,
+        "observationClock": observation_clock,
+        "checkedAtNs": integer(absence_proof.get("checkedAtNs")),
+        "birthtimeNs": birthtime_ns,
+        "expectedParentDevice": integer(absence_proof.get("parentDevice")),
+        "expectedParentInode": integer(absence_proof.get("parentInode")),
+        "observedParentDevice": attribute(parent_stat, "st_dev"),
+        "observedParentInode": attribute(parent_stat, "st_ino"),
+        "parentIsDirectory": stat.S_ISDIR(parent_mode) if parent_mode is not None else None,
+        "openedFileDevice": attribute(file_stat, "st_dev"),
+        "openedFileInode": attribute(file_stat, "st_ino"),
+        "openedFileIsRegular": stat.S_ISREG(opened_mode) if opened_mode is not None else None,
+        "pathFileDevice": attribute(path_stat, "st_dev"),
+        "pathFileInode": attribute(path_stat, "st_ino"),
+        "pathFileIsRegular": stat.S_ISREG(path_mode) if path_mode is not None else None,
+    }
+    if rejection_reason is not None:
+        record["reason"] = rejection_reason
+    elif not isinstance(checkpoint.get("absenceProof"), dict):
+        record["reason"] = {
+            "parent_unavailable": "checkpoint_parent_unavailable",
+            "parent_not_directory": "checkpoint_parent_not_directory",
+            "clock_unavailable": "checkpoint_clock_unavailable",
+        }.get(absence_reason, "checkpoint_absence_unproven")
+    elif clock_rejection := vm_log_clock_rejection(
+        absence_proof.get("clockSnapshot"), observation_snapshot
+    ):
+        record["reason"] = clock_rejection
+    elif record["checkedAtNs"] != (checkpoint_clock or {}).get("wallAfterNs"):
+        record["reason"] = "checkpoint_time_mismatch"
+    elif any(record[field] is None for field in ("expectedParentDevice", "expectedParentInode")):
+        record["reason"] = "checkpoint_parent_identity_unavailable"
+    elif birthtime_ns is None:
+        record["reason"] = "birthtime_unavailable"
+    elif birthtime_ns < record["checkedAtNs"]:
+        record["reason"] = "birthtime_before_checkpoint"
+    elif birthtime_ns > (observation_clock or {}).get("wallAfterNs", 0):
+        record["reason"] = "birthtime_after_observation"
+    elif parent_mode is None or not stat.S_ISDIR(parent_mode):
+        record["reason"] = "observed_parent_not_directory"
+    elif (record["observedParentDevice"], record["observedParentInode"]) != (
+        record["expectedParentDevice"],
+        record["expectedParentInode"],
+    ):
+        record["reason"] = "parent_identity_mismatch"
+    elif opened_mode is None or not stat.S_ISREG(opened_mode):
+        record["reason"] = "opened_file_not_regular"
+    elif path_mode is None or not stat.S_ISREG(path_mode):
+        record["reason"] = "path_file_not_regular"
+    elif (record["openedFileDevice"], record["openedFileInode"]) != (
+        record["pathFileDevice"],
+        record["pathFileInode"],
+    ):
+        record["reason"] = "file_identity_mismatch"
+    else:
+        record["status"] = "proven"
+        record["reason"] = "verified"
+    record["proven"] = record["status"] == "proven"
+    return record
 
 
 def vm_log_created_after_missing_checkpoint(log, checkpoint, source):
     try:
         file_stat = os.fstat(source.fileno())
+    except OSError:
+        return vm_log_creation_proof(checkpoint, rejection_reason="opened_file_stat_unavailable")
+    try:
         path_stat = log.lstat()
+    except OSError:
+        return vm_log_creation_proof(
+            checkpoint, file_stat, rejection_reason="path_file_stat_unavailable"
+        )
+    try:
         parent_stat = log.parent.stat()
     except OSError:
-        return False
+        return vm_log_creation_proof(
+            checkpoint, file_stat, path_stat, rejection_reason="parent_stat_unavailable"
+        )
     observation_snapshot = vm_log_clock_snapshot()
-    if observation_snapshot is None:
-        return False
-    return vm_log_file_created_after_checkpoint(
+    return vm_log_creation_proof(
         checkpoint, file_stat, path_stat, parent_stat, observation_snapshot
     )
 
@@ -341,22 +498,45 @@ def vm_event_summary(log, checkpoint):
             "events": [],
             "note": "The VM log could not be checkpointed within the bounded read.",
         }
+    launch_log_proof = None
     try:
         with log.open("rb") as source:
             data = source.read(VM_LOG_MAX_BYTES + 1)
             launch_log_proven = checkpoint["status"] == "checkpointed"
             if checkpoint["status"] == "missing_at_checkpoint":
-                launch_log_proven = vm_log_created_after_missing_checkpoint(log, checkpoint, source)
+                launch_log_proof = vm_log_created_after_missing_checkpoint(log, checkpoint, source)
+                launch_log_proven = launch_log_proof["proven"]
     except FileNotFoundError:
-        return {
+        result = {
             "status": "missing",
             "events": [],
             "note": "No VM log was available; startup may not have begun or the log may be unavailable.",
         }
+        if checkpoint["status"] == "missing_at_checkpoint":
+            result["launchLogProof"] = vm_log_creation_proof(
+                checkpoint,
+                observation_snapshot=vm_log_clock_snapshot(),
+                rejection_reason="log_missing_at_observation",
+            )
+        return result
     except OSError:
-        return {"status": "unreadable", "events": [], "note": "The VM log could not be read."}
+        result = {"status": "unreadable", "events": [], "note": "The VM log could not be read."}
+        if checkpoint["status"] == "missing_at_checkpoint":
+            result["launchLogProof"] = vm_log_creation_proof(
+                checkpoint,
+                observation_snapshot=vm_log_clock_snapshot(),
+                rejection_reason="log_unreadable_at_observation",
+            )
+        return result
     if len(data) > VM_LOG_MAX_BYTES:
-        return {"status": "too_large", "events": [], "note": "The VM log exceeded the read limit."}
+        result = {
+            "status": "too_large",
+            "events": [],
+            "note": "The VM log exceeded the read limit.",
+        }
+        if launch_log_proof is not None:
+            result["launchLogProof"] = launch_log_proof
+        return result
     offset = checkpoint["offset"]
     if checkpoint["status"] == "checkpointed" and (
         offset > len(data) or vm_log_prefix_hash(data[:offset]) != checkpoint["prefixHash"]
@@ -429,6 +609,8 @@ def vm_event_summary(log, checkpoint):
         "truncated": truncated,
         "launchLogProven": launch_log_proven,
     }
+    if launch_log_proof is not None:
+        result["launchLogProof"] = launch_log_proof
     if checkpoint["status"] == "missing_at_checkpoint" and not launch_log_proven:
         result["note"] = (
             "The log appeared after an absent checkpoint without verifiable file-creation evidence."
@@ -461,9 +643,63 @@ def retryable_native_timeout(result):
         and result.get("timelineStatus") == "available"
         and result.get("appAlive") is True
         and "guest_vsock_timeout" in events
-        and not events
-        & {"startup_complete", "startup_failed", "auto_reinstall", "shutdown_started"}
+        and result.get("nativeTimelineComplete") is True
+        and retryable_native_event_sequence(result.get("nativeEvents"))
     )
+
+
+def retryable_native_event_sequence(events):
+    if not isinstance(events, list) or not events:
+        return False
+    complete, sanitized_events = bounded_native_event_sequence(
+        {"status": "available", "truncated": False, "events": events}
+    )
+    if not complete or sanitized_events != events:
+        return False
+    names = [event.get("event") for event in events if isinstance(event, dict)]
+    if len(names) != len(events):
+        return False
+    if names.count("vm_start_beginning") != 1 or names.count("guest_vsock_timeout") != 1:
+        return False
+    start = names.index("vm_start_beginning")
+    timeout = names.index("guest_vsock_timeout")
+    if start > timeout:
+        return False
+    if {"startup_complete", "shutdown_started", "already_connected"} & set(names):
+        return False
+    if {"startup_failed", "auto_reinstall"} & set(names[:timeout]):
+        return False
+    return names[timeout + 1 :] in (
+        [],
+        ["startup_failed"],
+        ["startup_failed", "auto_reinstall"],
+    )
+
+
+def bounded_native_event_sequence(timeline):
+    if not isinstance(timeline, dict) or timeline.get("status") != "available":
+        return False, []
+    raw_events = timeline.get("events")
+    if not isinstance(raw_events, list) or len(raw_events) > VM_LOG_EVENT_LIMIT:
+        return False, []
+    events = []
+    previous_at = None
+    for item in raw_events:
+        if not isinstance(item, dict) or set(item) != {"at", "event"}:
+            return False, events
+        at = item.get("at")
+        event = item.get("event")
+        if (
+            not isinstance(at, str)
+            or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}", at) is None
+            or not isinstance(event, str)
+            or event not in VM_EVENT_TYPES
+            or (previous_at is not None and at < previous_at)
+        ):
+            return False, events
+        events.append({"at": at, "event": event})
+        previous_at = at
+    return timeline.get("truncated") is False, events
 
 
 def startup_attempt_evidence(result):
@@ -502,7 +738,7 @@ def startup_attempt_evidence(result):
         "too_large_at_checkpoint",
     }:
         timeline_status = "unknown"
-    return {
+    evidence = {
         "result": result_code,
         "passed": result.get("passed") is True,
         "taskPassed": result.get("taskPassed") is True,
@@ -516,6 +752,67 @@ def startup_attempt_evidence(result):
             if isinstance(event, str) and event in VM_EVENT_TYPES
         ),
         "appAlive": result.get("appAlive") is True,
+    }
+    timeline_complete, native_events = bounded_native_event_sequence(result.get("timeline"))
+    evidence["nativeTimelineComplete"] = timeline_complete
+    evidence["nativeEvents"] = native_events
+    if proof := bounded_vm_log_proof(result.get("launchLogProof")):
+        evidence["launchLogProof"] = proof
+    return evidence
+
+
+def bounded_vm_log_proof(proof):
+    if not isinstance(proof, dict):
+        return None
+
+    def integer(value):
+        return value if type(value) is int and 0 <= value <= VM_LOG_PROOF_MAX_INTEGER else None
+
+    def clock(snapshot):
+        if not isinstance(snapshot, dict):
+            return None
+        return {
+            name: integer(snapshot.get(name))
+            for name in ("wallBeforeNs", "wallAfterNs", "monotonicNs")
+        }
+
+    status = proof.get("status")
+    reason = proof.get("reason")
+    absence_reason = proof.get("checkpointAbsenceReason")
+    if not isinstance(status, str) or status not in {"proven", "rejected"}:
+        return None
+    return {
+        "status": status,
+        "reason": reason
+        if isinstance(reason, str) and reason in VM_LOG_PROOF_REASONS
+        else "unknown",
+        "checkpointAbsenceReason": (
+            absence_reason
+            if isinstance(absence_reason, str) and absence_reason in VM_LOG_PROOF_ABSENCE_REASONS
+            else "unknown"
+        ),
+        "checkpointClock": clock(proof.get("checkpointClock")),
+        "observationClock": clock(proof.get("observationClock")),
+        "checkedAtNs": integer(proof.get("checkedAtNs")),
+        "birthtimeNs": integer(proof.get("birthtimeNs")),
+        "expectedParentDevice": integer(proof.get("expectedParentDevice")),
+        "expectedParentInode": integer(proof.get("expectedParentInode")),
+        "observedParentDevice": integer(proof.get("observedParentDevice")),
+        "observedParentInode": integer(proof.get("observedParentInode")),
+        "parentIsDirectory": proof.get("parentIsDirectory")
+        if type(proof.get("parentIsDirectory")) is bool
+        else None,
+        "openedFileDevice": integer(proof.get("openedFileDevice")),
+        "openedFileInode": integer(proof.get("openedFileInode")),
+        "openedFileIsRegular": proof.get("openedFileIsRegular")
+        if type(proof.get("openedFileIsRegular")) is bool
+        else None,
+        "pathFileDevice": integer(proof.get("pathFileDevice")),
+        "pathFileInode": integer(proof.get("pathFileInode")),
+        "pathFileIsRegular": proof.get("pathFileIsRegular")
+        if type(proof.get("pathFileIsRegular")) is bool
+        else None,
+        "proven": proof.get("proven") is True,
     }
 
 
@@ -572,6 +869,9 @@ def run_startup_recovery(attempt, cleanup, evidence_root):
         cleanup_event_types = raw_cleanup.get("eventTypes", [])
         if not isinstance(cleanup_event_types, list):
             cleanup_event_types = []
+        cleanup_timeline_complete, cleanup_native_events = bounded_native_event_sequence(
+            raw_cleanup.get("timeline")
+        )
         cleanup_result = {
             "passed": raw_cleanup.get("passed") is True,
             "result": cleanup_name
@@ -590,6 +890,8 @@ def run_startup_recovery(attempt, cleanup, evidence_root):
                 for event in cleanup_event_types
                 if isinstance(event, str) and event in VM_EVENT_TYPES
             ),
+            "nativeTimelineComplete": cleanup_timeline_complete,
+            "nativeEvents": cleanup_native_events,
         }
         (directory / "cleanup.json").write_text(json.dumps(cleanup_result, indent=2))
         if not cleanup_result["passed"]:
@@ -769,16 +1071,25 @@ def vm_startup_cleanup_error(summary):
 
 
 def vm_retry_cleanup_confirmed(before, after):
-    if before.get("status") != "available" or after.get("status") != "available":
+    if before.get("launchLogProven") is not True or after.get("launchLogProven") is not True:
         return False
-    before_events = before.get("eventTypes", [])
-    after_events = after.get("eventTypes", [])
-    try:
-        timeout = before_events.index("guest_vsock_timeout")
-        shutdown = after_events.index("shutdown_started", timeout)
-    except ValueError:
+    before_complete, before_events = bounded_native_event_sequence(before)
+    after_complete, after_events = bounded_native_event_sequence(after)
+    if (
+        not before_complete
+        or not after_complete
+        or not retryable_native_event_sequence(before_events)
+    ):
         return False
-    return shutdown > timeout
+    if after_events[: len(before_events)] != before_events:
+        return False
+    names = [event["event"] for event in after_events]
+    timeout = names.index("guest_vsock_timeout")
+    return names[timeout + 1 :] in (
+        ["shutdown_started"],
+        ["startup_failed", "shutdown_started"],
+        ["startup_failed", "auto_reinstall", "shutdown_started"],
+    )
 
 
 # Probe-wide, so a restart that starts between two waits still extends the next one.
@@ -1169,9 +1480,11 @@ def main(
     def launch_native_app(attempt_number):
         nonlocal app, raw_log, native_log_offset, vm_checkpoint
         if startup_gate_required:
-            vm_checkpoint = vm_log_checkpoint(vm_log)
+            vm_checkpoint = vm_log_checkpoint_for_launch(vm_log)
             if vm_state is not None:
                 vm_state["checkpoint"] = vm_checkpoint
+        else:
+            prepare_vm_log_parent(vm_log)
         raw_log = private / (
             "native.log" if attempt_number == 1 else f"native-attempt-{attempt_number}.log"
         )
@@ -1239,11 +1552,6 @@ def main(
             try:
                 if number == 2:
                     launch_native_app(number)
-                    snapshot = tasks.new_task(sys.modules[__name__])
-                    report["coworkActivated"] = True
-                    report["initialModel"] = select_model(snapshot, model_label)
-                    save("cowork-ui.json", snapshot)
-                    tasks.run_startup_probe(sys.modules[__name__], expected_model, candidates)
                 elif preflight:
                     tasks.run_startup_probe(sys.modules[__name__], expected_model, candidates)
             except Exception as exc:
@@ -1274,25 +1582,26 @@ def main(
                     "checkpointStatus": (exc.checkpoint or {}).get("status"),
                     "timelineStatus": exc.summary.get("status"),
                     "launchLogProven": exc.summary.get("launchLogProven") is True,
+                    "launchLogProof": exc.summary.get("launchLogProof"),
                     "eventTypes": exc.summary.get("eventTypes", []),
                     "appAlive": app is not None and app.poll() is None,
                     "timeline": exc.summary,
                 }
             except (OSError, RuntimeError, subprocess.SubprocessError):
                 capture_attempt_log(directory)
+                timeline = vm_event_summary(vm_log, vm_checkpoint)
                 return {
                     "result": "startup_evidence_failure",
                     "passed": False,
                     "taskPassed": task_passed,
                     "failurePhase": "vm_startup",
                     "checkpointStatus": (vm_checkpoint or {}).get("status"),
-                    "timelineStatus": vm_event_summary(vm_log, vm_checkpoint).get("status"),
-                    "launchLogProven": vm_event_summary(vm_log, vm_checkpoint).get(
-                        "launchLogProven"
-                    )
-                    is True,
-                    "eventTypes": vm_event_summary(vm_log, vm_checkpoint).get("eventTypes", []),
+                    "timelineStatus": timeline.get("status"),
+                    "launchLogProven": timeline.get("launchLogProven") is True,
+                    "launchLogProof": timeline.get("launchLogProof"),
+                    "eventTypes": timeline.get("eventTypes", []),
                     "appAlive": app is not None and app.poll() is None,
+                    "timeline": timeline,
                 }
             capture_attempt_log(directory)
             startup_gate_passed = True
@@ -1314,7 +1623,8 @@ def main(
             if app is None or app.poll() is not None:
                 return {"passed": False, "result": "app_not_running"}
             try:
-                stop_app(app)
+                if stop_app(app) is None:
+                    return {"passed": False, "result": "stop_or_reap_failed"}
                 stop_desktop_processes()
             except (OSError, RuntimeError, subprocess.SubprocessError):
                 return {"passed": False, "result": "stop_or_reap_failed"}
@@ -1332,6 +1642,7 @@ def main(
                 "passed": confirmed,
                 "result": "confirmed" if confirmed else "vm_cleanup_unconfirmed",
                 "eventTypes": after.get("eventTypes", []),
+                "timeline": after,
             }
 
         try:

@@ -348,6 +348,7 @@ def harness(monkeypatch, tmp_path):
         "gated-startup-failure",
         "gated-missing-checkpoint",
         "gated-missing-shutdown",
+        "gated-missing-log-parent",
     ],
 )
 def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
@@ -367,10 +368,17 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     vm_log = harness.root / harness.probe.VM_LOG
     if gated:
         monkeypatch.setenv(harness.probe.ROUTING_BOOTSTRAP_ENV, "true")
-        vm_log.parent.mkdir(parents=True)
-        vm_log.write_text("2026-12-07 01:00:00 [info] [VM:start] Startup complete\n")
+        if failure != "gated-missing-log-parent":
+            vm_log.parent.mkdir(parents=True)
+            vm_log.write_text("2026-12-07 01:00:00 [info] [VM:start] Startup complete\n")
         if failure == "gated-missing-checkpoint":
             monkeypatch.setattr(harness.probe, "vm_log_checkpoint", lambda _log: None)
+        if failure == "gated-missing-log-parent":
+            monkeypatch.setattr(
+                harness.probe,
+                "vm_log_created_after_missing_checkpoint",
+                lambda *_args: {"status": "proven", "reason": "verified", "proven": True},
+            )
 
     class App:
         stopped = False
@@ -391,6 +399,10 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
             return None if gated and not self.stopped else 0
 
     def launch(*args, **kwargs):
+        if failure == "gated-missing-log-parent":
+            assert vm_log.parent.is_dir()
+            assert not vm_log.exists()
+            events.append("prepared-log-parent")
         events.append("launch")
         kwargs["stdout"].write("inference-only\n")
         marker = "Startup failed" if failure == "gated-startup-failure" else "Startup complete"
@@ -417,7 +429,11 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
         return "[]"
 
     def run_task(desktop, task, report, deadline):
-        assert events == ["launch"]
+        assert events == (
+            ["prepared-log-parent", "launch"]
+            if failure == "gated-missing-log-parent"
+            else ["launch"]
+        )
         if gated:
             baseline = json.loads((evidence / "result.json").read_text())
             assert baseline["vmStartupPhases"]["startup-before-stop"]["passed"] is True
@@ -485,7 +501,11 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
         }
         else 0
     )
-    assert events == ["launch", "terminate"]
+    assert events == (
+        ["prepared-log-parent", "launch", "terminate"]
+        if failure == "gated-missing-log-parent"
+        else ["launch", "terminate"]
+    )
     first = json.loads((evidence / "result.json").read_text())
     baseline_failed = failure in {
         "inference",
@@ -502,9 +522,11 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
         assert first["logError"] and first["cleanupError"] == "termination failed"
     if not baseline_failed:
         second = json.loads((evidence / "file/result.json").read_text())
-        assert second["responseAsserted"] is (failure in {None, "gated-success"})
+        assert second["responseAsserted"] is (
+            failure in {None, "gated-success", "gated-missing-log-parent"}
+        )
         assert first["vmStartupPhases"]["startup-before-stop"]["passed"] is True
-        if failure in {None, "gated-success"}:
+        if failure in {None, "gated-success", "gated-missing-log-parent"}:
             assert second["vmStartupPhases"]["startup-before-stop"]["startupState"] == "ready"
             names = [item["event"] for item in second["vmStartupAfterCleanup"]["events"]]
             assert names == ["startup_complete", "shutdown_started"]
@@ -2146,7 +2168,10 @@ def test_vm_startup_gate_exposes_only_checkpointed_native_sixty_second_timeout(h
     log.write_text("2026-12-06 01:00:00 [info] old launch\n")
     checkpoint = harness.probe.vm_log_checkpoint(log)
     with log.open("a") as output:
-        output.write("2026-12-06 01:01:00 [info] Connection timeout after 60s\n")
+        output.write(
+            "2026-12-06 01:00:59 [info] [VM:start] Beginning startup\n"
+            "2026-12-06 01:01:00 [info] Connection timeout after 60s\n"
+        )
     with pytest.raises(harness.probe.NativeGuestStartupTimeout) as raised:
         harness.probe.wait_for_vm_startup(
             log, checkpoint, SimpleNamespace(poll=lambda: None), {}, "startup-before-task"
@@ -2160,9 +2185,11 @@ def test_vm_startup_gate_exposes_only_checkpointed_native_sixty_second_timeout(h
         "timelineStatus": raised.value.summary["status"],
         "eventTypes": raised.value.summary["eventTypes"],
         "appAlive": True,
+        "timeline": raised.value.summary,
     }
-    assert harness.probe.retryable_native_timeout(timeout)
-    assert raised.value.summary["eventTypes"] == ["guest_vsock_timeout"]
+    evidence = harness.probe.startup_attempt_evidence(timeout)
+    assert harness.probe.retryable_native_timeout(evidence)
+    assert raised.value.summary["eventTypes"] == ["vm_start_beginning", "guest_vsock_timeout"]
 
 
 def test_missing_vm_log_retry_proof_requires_new_regular_file_and_original_parent(harness):
@@ -2193,50 +2220,68 @@ def test_missing_vm_log_retry_proof_requires_new_regular_file_and_original_paren
     )
     path = SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_dev=3, st_ino=11)
 
-    assert harness.probe.vm_log_file_created_after_checkpoint(
-        checkpoint, opened, path, parent, observation_clock
+    assert harness.probe.vm_log_creation_proof(checkpoint, opened, path, parent, observation_clock)[
+        "proven"
+    ]
+    assert (
+        harness.probe.vm_log_creation_proof(
+            checkpoint,
+            SimpleNamespace(**{**vars(opened), "st_birthtime_ns": 999_999_999}),
+            path,
+            parent,
+            observation_clock,
+        )["reason"]
+        == "birthtime_before_checkpoint"
     )
-    assert not harness.probe.vm_log_file_created_after_checkpoint(
-        checkpoint,
-        SimpleNamespace(**{**vars(opened), "st_birthtime_ns": 999_999_999}),
-        path,
-        parent,
-        observation_clock,
+    assert (
+        harness.probe.vm_log_creation_proof(
+            checkpoint,
+            SimpleNamespace(**{**vars(opened), "st_birthtime_ns": 2_000_000_001}),
+            path,
+            parent,
+            observation_clock,
+        )["reason"]
+        == "birthtime_after_observation"
     )
-    assert not harness.probe.vm_log_file_created_after_checkpoint(
-        checkpoint,
-        SimpleNamespace(**{**vars(opened), "st_birthtime_ns": 2_000_000_001}),
-        path,
-        parent,
-        observation_clock,
+    assert (
+        harness.probe.vm_log_creation_proof(
+            checkpoint,
+            opened,
+            path,
+            SimpleNamespace(**{**vars(parent), "st_ino": 8}),
+            observation_clock,
+        )["reason"]
+        == "parent_identity_mismatch"
     )
-    assert not harness.probe.vm_log_file_created_after_checkpoint(
-        checkpoint,
-        opened,
-        path,
-        SimpleNamespace(**{**vars(parent), "st_ino": 8}),
-        observation_clock,
+    assert (
+        harness.probe.vm_log_creation_proof(
+            checkpoint,
+            opened,
+            SimpleNamespace(**{**vars(path), "st_ino": 12}),
+            parent,
+            observation_clock,
+        )["reason"]
+        == "file_identity_mismatch"
     )
-    assert not harness.probe.vm_log_file_created_after_checkpoint(
-        checkpoint,
-        opened,
-        SimpleNamespace(**{**vars(path), "st_ino": 12}),
-        parent,
-        observation_clock,
+    assert (
+        harness.probe.vm_log_creation_proof(
+            checkpoint,
+            SimpleNamespace(**{**vars(opened), "st_mode": stat.S_IFLNK | 0o777}),
+            path,
+            parent,
+            observation_clock,
+        )["reason"]
+        == "opened_file_not_regular"
     )
-    assert not harness.probe.vm_log_file_created_after_checkpoint(
-        checkpoint,
-        SimpleNamespace(**{**vars(opened), "st_mode": stat.S_IFLNK | 0o777}),
-        path,
-        parent,
-        observation_clock,
-    )
-    assert not harness.probe.vm_log_file_created_after_checkpoint(
-        checkpoint,
-        SimpleNamespace(st_mode=opened.st_mode, st_dev=3, st_ino=11),
-        path,
-        parent,
-        observation_clock,
+    assert (
+        harness.probe.vm_log_creation_proof(
+            checkpoint,
+            SimpleNamespace(st_mode=opened.st_mode, st_dev=3, st_ino=11),
+            path,
+            parent,
+            observation_clock,
+        )["reason"]
+        == "birthtime_unavailable"
     )
     forward_jump = {
         **observation_clock,
@@ -2244,17 +2289,27 @@ def test_missing_vm_log_retry_proof_requires_new_regular_file_and_original_paren
         "wallAfterNs": 3_000_000_000,
     }
     backward_jump = {**observation_clock, "wallBeforeNs": 899_999_900, "wallAfterNs": 900_000_000}
-    assert not harness.probe.vm_log_file_created_after_checkpoint(
-        checkpoint, opened, path, parent, forward_jump
+    assert (
+        harness.probe.vm_log_creation_proof(checkpoint, opened, path, parent, forward_jump)[
+            "reason"
+        ]
+        == "wall_monotonic_clock_gap"
     )
-    assert not harness.probe.vm_log_file_created_after_checkpoint(
-        checkpoint, opened, path, parent, backward_jump
+    assert (
+        harness.probe.vm_log_creation_proof(checkpoint, opened, path, parent, backward_jump)[
+            "reason"
+        ]
+        == "wall_clock_rollback"
     )
-    assert not harness.probe.vm_log_file_created_after_checkpoint(
-        {"absenceProof": None}, opened, path, parent, observation_clock
+    assert (
+        harness.probe.vm_log_creation_proof(
+            {"absenceProof": None}, opened, path, parent, observation_clock
+        )["reason"]
+        == "checkpoint_absence_unproven"
     )
-    assert not harness.probe.vm_log_file_created_after_checkpoint(
-        checkpoint, opened, path, parent, None
+    assert (
+        harness.probe.vm_log_creation_proof(checkpoint, opened, path, parent, None)["reason"]
+        == "observation_clock_unavailable"
     )
 
 
@@ -2265,12 +2320,26 @@ def test_missing_vm_log_checkpoint_records_absence_before_launch(harness):
 
     assert checkpoint["status"] == "missing_at_checkpoint"
     assert checkpoint["offset"] == 0
+    assert checkpoint["absenceProofReason"] == "recorded"
     assert (
         checkpoint["absenceProof"]["checkedAtNs"]
         == checkpoint["absenceProof"]["clockSnapshot"]["wallAfterNs"]
     )
     assert checkpoint["absenceProof"]["clockSnapshot"]["monotonicNs"] > 0
     assert checkpoint["absenceProof"]["parentDevice"] == log.parent.stat().st_dev
+    assert checkpoint["absenceProof"]["parentInode"] == log.parent.stat().st_ino
+
+
+def test_vm_log_launch_checkpoint_prepares_parent_without_creating_log(harness):
+    log = harness.root / "Library/Logs/Claude-3p/cowork_vm_node.log"
+    assert not log.parent.exists()
+
+    checkpoint = harness.probe.vm_log_checkpoint_for_launch(log)
+
+    assert log.parent.is_dir()
+    assert not log.exists()
+    assert checkpoint["status"] == "missing_at_checkpoint"
+    assert checkpoint["absenceProofReason"] == "recorded"
     assert checkpoint["absenceProof"]["parentInode"] == log.parent.stat().st_ino
 
 
@@ -2290,9 +2359,109 @@ def test_missing_vm_log_checkpoint_fails_closed_when_clock_snapshot_is_unavailab
     assert checkpoint["absenceProof"] is None
 
 
+def test_vm_startup_artifact_retains_bounded_log_proof_rejection(harness, monkeypatch):
+    log = harness.root / "cowork_vm_node.log"
+    log.write_text("2026-12-06 01:01:00 [info] [VM:start] Beginning startup\n")
+    checkpoint = {
+        "status": "missing_at_checkpoint",
+        "offset": 0,
+        "prefixHash": "",
+        "absenceProof": None,
+        "absenceProofReason": "parent_unavailable",
+    }
+    proof = harness.probe.vm_log_creation_proof(
+        checkpoint, rejection_reason="checkpoint_parent_unavailable"
+    )
+    monkeypatch.setattr(
+        harness.probe,
+        "vm_log_created_after_missing_checkpoint",
+        lambda *_args: proof,
+    )
+
+    with pytest.raises(RuntimeError, match="did not complete"):
+        harness.probe.wait_for_vm_startup(
+            log,
+            checkpoint,
+            SimpleNamespace(poll=lambda: None),
+            {},
+            "startup-before-task",
+            timeout=0,
+        )
+
+    artifact = json.loads((harness.probe.EVIDENCE / "vm-startup.json").read_text())
+    retained = artifact["startup-before-task"]["timeline"]["launchLogProof"]
+    assert retained == proof
+    assert retained["reason"] == "checkpoint_parent_unavailable"
+    assert str(harness.root) not in json.dumps(retained)
+
+
+def test_startup_attempt_artifact_keeps_sanitized_log_proof_operands(harness, tmp_path):
+    proof = {
+        "status": "rejected",
+        "reason": "parent_identity_mismatch",
+        "checkpointAbsenceReason": "recorded",
+        "checkpointClock": {
+            "wallBeforeNs": 1_000_000_000,
+            "wallAfterNs": 1_000_000_100,
+            "monotonicNs": 2_000_000_000,
+        },
+        "observationClock": {
+            "wallBeforeNs": 2_000_000_000,
+            "wallAfterNs": 2_000_000_100,
+            "monotonicNs": 3_000_000_000,
+        },
+        "checkedAtNs": 1_000_000_100,
+        "birthtimeNs": 1_500_000_000,
+        "expectedParentDevice": 3,
+        "expectedParentInode": 7,
+        "observedParentDevice": 3,
+        "observedParentInode": 8,
+        "parentIsDirectory": True,
+        "openedFileDevice": 3,
+        "openedFileInode": 11,
+        "openedFileIsRegular": True,
+        "pathFileDevice": 3,
+        "pathFileInode": 11,
+        "pathFileIsRegular": True,
+        "proven": False,
+        "path": str(tmp_path),
+    }
+    summary = harness.probe.run_startup_recovery(
+        lambda *_args: {
+            "result": "startup_evidence_failure",
+            "failurePhase": "vm_startup",
+            "launchLogProof": proof,
+        },
+        lambda *_args: pytest.fail("unproven log creation must not trigger retry"),
+        tmp_path / "attempts",
+    )
+
+    retained = summary["attempts"][0]["launchLogProof"]
+    artifact = json.loads((tmp_path / "attempts/attempt-1/result.json").read_text())[
+        "launchLogProof"
+    ]
+    assert retained == artifact
+    assert retained["reason"] == "parent_identity_mismatch"
+    assert retained["expectedParentInode"] == 7
+    assert retained["observedParentInode"] == 8
+    assert str(tmp_path) not in json.dumps(retained)
+    assert "path" not in retained
+    assert summary["attemptCount"] == 1
+
+
 def test_native_startup_recovery_controller_retries_only_exact_current_launch_timeout(
     harness, tmp_path
 ):
+    def timeline(*events, truncated=False):
+        return {
+            "status": "available",
+            "truncated": truncated,
+            "events": [
+                {"at": f"2026-12-09 21:07:{index:02d}", "event": event}
+                for index, event in enumerate(events)
+            ],
+        }
+
     timeout = {
         "result": "guest_vsock_timeout",
         "passed": False,
@@ -2302,6 +2471,33 @@ def test_native_startup_recovery_controller_retries_only_exact_current_launch_ti
         "timelineStatus": "available",
         "eventTypes": ["vm_start_beginning", "guest_vsock_timeout"],
         "appAlive": True,
+        "timeline": timeline("vm_start_beginning", "guest_vsock_timeout"),
+    }
+    cascade = {
+        **timeout,
+        "eventTypes": [
+            "vm_start_beginning",
+            "guest_vsock_timeout",
+            "startup_failed",
+            "auto_reinstall",
+        ],
+        "timeline": timeline(
+            "vm_start_beginning",
+            "guest_vsock_timeout",
+            "startup_failed",
+            "auto_reinstall",
+        ),
+    }
+    cascade_cleanup = {
+        "passed": True,
+        "result": "confirmed",
+        "timeline": timeline(
+            "vm_start_beginning",
+            "guest_vsock_timeout",
+            "startup_failed",
+            "auto_reinstall",
+            "shutdown_started",
+        ),
     }
     cases = [
         (
@@ -2348,6 +2544,97 @@ def test_native_startup_recovery_controller_retries_only_exact_current_launch_ti
             {"result": "passed", "passed": True},
             2,
             True,
+        ),
+        (
+            "timeout-reinstall-cascade",
+            cascade,
+            cascade_cleanup,
+            {"result": "passed", "passed": True},
+            2,
+            True,
+        ),
+        (
+            "cascade-cleanup-failure",
+            cascade,
+            {"passed": False, "result": "vm_cleanup_unconfirmed"},
+            {"result": "passed", "passed": True},
+            1,
+            False,
+        ),
+        (
+            "cascade-second-failure",
+            cascade,
+            cascade_cleanup,
+            cascade,
+            2,
+            False,
+        ),
+        (
+            "preexisting-startup-failure",
+            {
+                **timeout,
+                "eventTypes": ["vm_start_beginning", "startup_failed", "guest_vsock_timeout"],
+                "timeline": timeline("vm_start_beginning", "startup_failed", "guest_vsock_timeout"),
+            },
+            {"passed": True, "result": "confirmed"},
+            {"result": "passed", "passed": True},
+            1,
+            False,
+        ),
+        (
+            "unrelated-auto-reinstall",
+            {
+                **timeout,
+                "eventTypes": ["vm_start_beginning", "guest_vsock_timeout", "auto_reinstall"],
+                "timeline": timeline("vm_start_beginning", "guest_vsock_timeout", "auto_reinstall"),
+            },
+            {"passed": True, "result": "confirmed"},
+            {"result": "passed", "passed": True},
+            1,
+            False,
+        ),
+        (
+            "new-vm-start-after-cascade",
+            {
+                **cascade,
+                "eventTypes": [*cascade["eventTypes"], "vm_start_beginning"],
+                "timeline": timeline(
+                    "vm_start_beginning",
+                    "guest_vsock_timeout",
+                    "startup_failed",
+                    "auto_reinstall",
+                    "vm_start_beginning",
+                ),
+            },
+            {"passed": True, "result": "confirmed"},
+            {"result": "passed", "passed": True},
+            1,
+            False,
+        ),
+        (
+            "startup-completed-before-timeout",
+            {
+                **timeout,
+                "eventTypes": ["vm_start_beginning", "startup_complete", "guest_vsock_timeout"],
+                "timeline": timeline(
+                    "vm_start_beginning", "startup_complete", "guest_vsock_timeout"
+                ),
+            },
+            {"passed": True, "result": "confirmed"},
+            {"result": "passed", "passed": True},
+            1,
+            False,
+        ),
+        (
+            "truncated-native-timeline",
+            {
+                **timeout,
+                "timeline": timeline("vm_start_beginning", "guest_vsock_timeout", truncated=True),
+            },
+            {"passed": True, "result": "confirmed"},
+            {"result": "passed", "passed": True},
+            1,
+            False,
         ),
         (
             "cleanup-failure",
@@ -2401,6 +2688,19 @@ def test_native_startup_recovery_controller_retries_only_exact_current_launch_ti
         if name == "second-timeout":
             assert summary["lastResult"] == "guest_vsock_timeout"
             assert not any(call[0] == "attempt" and call[1] == 3 for call in calls)
+        if name == "timeout-reinstall-cascade":
+            first = json.loads((evidence / "attempt-1/result.json").read_text())
+            cleanup_artifact = json.loads((evidence / "attempt-1/cleanup.json").read_text())
+            assert [item["event"] for item in first["nativeEvents"][-3:]] == [
+                "guest_vsock_timeout",
+                "startup_failed",
+                "auto_reinstall",
+            ]
+            assert [item["event"] for item in cleanup_artifact["nativeEvents"][-1:]] == [
+                "shutdown_started"
+            ]
+        if name == "cascade-second-failure":
+            assert not any(call[0] == "attempt" and call[1] == 3 for call in calls)
 
 
 def test_native_startup_recovery_controller_does_not_retry_generic_attempt_errors(
@@ -2420,6 +2720,39 @@ def test_native_startup_recovery_controller_does_not_retry_generic_attempt_error
     assert calls == [1]
     assert summary["attemptCount"] == 1
     assert summary["lastResult"] == "attempt_error"
+
+
+def test_vm_retry_cleanup_requires_proven_cascade_and_ordered_shutdown(harness):
+    def summary(events, *, proven=True, truncated=False):
+        return {
+            "status": "available",
+            "launchLogProven": proven,
+            "truncated": truncated,
+            "events": [
+                {"at": f"2026-12-09 21:07:{index:02d}", "event": event}
+                for index, event in enumerate(events)
+            ],
+        }
+
+    before_names = [
+        "vm_start_beginning",
+        "guest_vsock_timeout",
+        "startup_failed",
+        "auto_reinstall",
+    ]
+    before = summary(before_names)
+    confirmed = summary([*before_names, "shutdown_started"])
+
+    assert harness.probe.vm_retry_cleanup_confirmed(before, confirmed)
+    assert not harness.probe.vm_retry_cleanup_confirmed(before, summary(before_names))
+    assert not harness.probe.vm_retry_cleanup_confirmed(
+        before,
+        summary([*before_names, "vm_start_beginning", "shutdown_started"]),
+    )
+    assert not harness.probe.vm_retry_cleanup_confirmed(before, summary(before_names, proven=False))
+    assert not harness.probe.vm_retry_cleanup_confirmed(
+        before, summary([*before_names, "shutdown_started"], truncated=True)
+    )
 
 
 def test_startup_marker_contract_keeps_only_startup_outcomes(harness, capsys):
@@ -2781,19 +3114,27 @@ def test_routing_bootstrap_gates_baseline_startup_through_intentional_close(
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
 @pytest.mark.parametrize(
-    ("capability", "task_succeeds", "startup_succeeds", "toggles"),
+    ("capability", "task_succeeds", "startup_succeeds", "toggles", "startup_retry"),
     [
-        ("routing-on", True, True, True),
-        ("routing-off", True, True, False),
-        ("routing-on", False, True, False),
-        ("routing-on", True, False, False),
-        ("routing-off", True, False, False),
-        ("skill", True, True, False),
-        ("skill", False, True, False),
+        ("routing-on", True, True, True, False),
+        ("routing-off", True, True, False, False),
+        ("routing-on", False, True, False, False),
+        ("routing-on", True, False, False, False),
+        ("routing-off", True, False, False, False),
+        ("skill", True, True, False, False),
+        ("skill", False, True, False, False),
+        ("routing-off", True, True, False, True),
     ],
 )
 def test_routing_capabilities_pass_native_preflight_before_measured_task(
-    harness, tasks, monkeypatch, capability, task_succeeds, startup_succeeds, toggles
+    harness,
+    tasks,
+    monkeypatch,
+    capability,
+    task_succeeds,
+    startup_succeeds,
+    toggles,
+    startup_retry,
 ):
     private = harness.root / "private"
     private.mkdir(mode=0o700)

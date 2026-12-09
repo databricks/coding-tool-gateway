@@ -192,21 +192,26 @@ enables then disables routing before its second launch; the on check additionall
 off/on toggles within the same task. Their evidence is separate.
 
 Every macOS file journey requires current-launch `[VM:start] Startup complete` after the
-successful arithmetic task and before the file task. The VM-log checkpoint is captured before
-onboarding and carried into the file phase. Skill and routing journeys first run a neutral native
+successful arithmetic task and before the file task. The VM-log parent directory is prepared
+before launch without creating a log file or Desktop state; the checkpoint is captured before
+onboarding and carried into the file phase. If the log is absent at checkpoint, recovery requires
+paired clock/birth-time bounds, unchanged parent identity, and matching regular-file identities.
+Skill and routing journeys first run a neutral native
 startup probe that requires a completed reply from the selected model and no tool use. Routing-off
 uses this probe before its real routing task on its fresh launch. The shared skill/routing-on
 journey passes the gate before the measured skill task, then keeps that app for the Sonnet routing
 task and its classifier, child-model, display, and session-control assertions. Routing-off remains
 a separate launch. Each measured routing task also retains its post-task startup check.
 
-One recovery is allowed only when the completed arithmetic or neutral probe is followed by a
-checkpointed, current-launch `guest_vsock_timeout` event while Desktop remains alive. The harness
-stops and reaps Desktop, confirms the VM shutdown marker, then makes one fresh launch and runs a
-neutral startup probe before any remaining measured task. It never repeats the arithmetic, skill,
-file, or routing task. A failed probe, model/assertion error, generic timeout, missing or rotated
-log, app exit, other startup event, cleanup error, or evidence-write error blocks recovery. Each
-readiness phase stores separate `startup-recovery-attempts/attempt-1/` and
+One recovery is allowed only for a complete, proven current-launch `guest_vsock_timeout` while
+Desktop remains alive. The same ordered log may show `startup_failed`, optionally followed by
+`auto_reinstall`, after that timeout; earlier failure/completion, shutdown, another VM start, or
+unrelated events block recovery. The harness stops and reaps Desktop, then requires an ordered VM
+shutdown marker before one fresh launch and its current-launch startup check. It never repeats the
+arithmetic, skill, file, or routing task. A failed probe, model/assertion error,
+generic timeout, missing or rotated/unreadable log, app exit, incomplete timeline, cleanup error,
+or evidence-write error blocks recovery. Each readiness phase stores separate
+`startup-recovery-attempts/attempt-1/` and
 `startup-recovery-attempts/attempt-2/` evidence, plus `attemptCount`,
 `firstAttemptPassed`, `recovered`, and `lastResult` in its phase result. A second startup failure
 keeps the job red. Cold rootfs preparation can consume four minutes before guest boot; the existing
