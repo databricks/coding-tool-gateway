@@ -43,8 +43,9 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
   per head. Any other failure gets one rerun per head (pytest already reruns once, so this is a
   cheap second chance), then a fix attempt (max 2), then escalation. Network or server errors
   inside a test run are not treated as infra. CI itself skips quarantined tests
-  (docs/flaky-test-quarantine.md), so they need no handling here. Required checks that never
-  start for 30 minutes escalate.
+  (docs/flaky-test-quarantine.md), so they need no handling here. If the `CI` workflow never
+  starts on a head within 30 minutes, it escalates; once `CI` runs, missing `test`/`e2e` (they
+  appear only when the jobs they need finish) escalate only after 3 hours.
 - Pushes are plain `git push` after confirming the head is unchanged and contains the start
   SHA; a rejection means the author pushed, and the work is discarded.
 - A decline-only review fix (all threads resolved, nothing pushed) re-posts `/ug-review` once on
@@ -73,8 +74,13 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
   `applied` for that PR and does not abort the others.
 - Only a MEMBER or OWNER may trigger `/integration-test` (and `/ug-review` on PRs they do not
   own); `rohita5l` qualifies.
-- `/ug-review` and `/integration-test` wait until `test` and `e2e` have started on the head
-  (escalating if they never start within 30 minutes); they do not wait for them to finish.
+- `/ug-review` and `/integration-test` wait until the `CI` workflow has started on the head
+  (escalating if it never starts within 30 minutes); they do not wait for `test` and `e2e` to
+  report or finish.
+- While GitHub reports mergeability as `UNKNOWN`, a head waits up to 30 minutes, then the later
+  steps run, each gated on its own; merge-ready still needs `MERGEABLE`.
+- A `Fork integration` status left pending for 2 hours (a run that died before reporting) counts
+  as failed: it is requested again, within the same per-head cap.
 
 ## Omnigent schedule (create it by hand after this merges; this PR does not)
 

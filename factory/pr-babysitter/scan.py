@@ -32,6 +32,9 @@ SUMMARY_ISSUE_TITLE = "PR babysitter daily summary"
 
 BOT_LOGIN = "github-actions"
 REQUIRED_CHECKS = ("test", "e2e")
+# The workflow that reports REQUIRED_CHECKS. They are aggregator jobs that GitHub creates only
+# once every job they need has finished, often 15-30 minutes into the run.
+CI_WORKFLOW = "CI"
 FORK_INTEGRATION_CONTEXT = "Fork integration"
 
 LABEL_OPT_IN = "babysit"
@@ -58,7 +61,10 @@ class Caps:
     request_pending: timedelta = timedelta(minutes=45)  # ug-review 30 min; fork integration 11-24
     label_lag: timedelta = timedelta(minutes=10)  # bot review -> label
     settle: timedelta = timedelta(minutes=5)  # head must be quiet before /integration-test
-    missing_checks: timedelta = timedelta(minutes=30)  # required checks never appeared
+    missing_checks: timedelta = timedelta(minutes=30)  # CI never started on the head
+    ci_report_deadline: timedelta = timedelta(hours=3)  # CI started, required checks never reported
+    mergeable_unknown: timedelta = timedelta(minutes=30)  # GitHub still computing mergeability
+    integration_stuck: timedelta = timedelta(hours=2)  # Fork integration pending (runs ~20 min)
 
 
 DEFAULT_CAPS = Caps()
@@ -248,6 +254,20 @@ def decide(
     # 2. merge conflict (allowed even on approved PRs)
     if pr["mergeable"] == "CONFLICTING":
         return fix("conflict", caps.conflict_fix_attempts, "merge conflict with main")
+    if pr["mergeable"] != "MERGEABLE":
+        # UNKNOWN until GitHub finishes computing it, which reading the PR starts. A head that
+        # stays unknown falls through after a while rather than escalating: every later step is
+        # gated on its own (CI can't run on a conflict, merge-ready needs MERGEABLE), and a
+        # conflict GitHub reports later is fixed on that cycle.
+        age = head_age()
+        if age is None:
+            return out(
+                "wait",
+                f"mergeability is {pr['mergeable']}; recording first sighting of this head",
+                record_seen=True,
+            )
+        if age < caps.mergeable_unknown:
+            return out("wait", f"mergeability is {pr['mergeable']}; GitHub is still computing it")
 
     # 3. unresolved bot review threads
     bot_threads = [t for t in pr["threads"] if not t["resolved"] and t["author"] == BOT_LOGIN]
@@ -263,12 +283,24 @@ def decide(
 
     # 4. required checks: never started, or failed
     missing = [n for n in REQUIRED_CHECKS if n not in pr["checks"]]
+    ci_started = pr.get("ci_started_at")
+    if missing and ci_started is not None:
+        # CI is running: the required checks appear only when the jobs they need finish, so
+        # their absence is not "never started", and holding /ug-review until then only delays it.
+        if now - ci_started > caps.ci_report_deadline:
+            return escalate(
+                f"required check(s) {missing} never reported, {CI_WORKFLOW} started "
+                f"{int((now - ci_started).total_seconds() // 60)} minutes ago"
+            )
+        missing = []
     if missing:
         age = head_age()
         if age is None:
             return out("wait", "first sighting of this head; recording it", record_seen=True)
         if age > caps.missing_checks:
-            return escalate(f"required check(s) {missing} never started on the head")
+            return escalate(
+                f"required check(s) {missing} never started on the head: {CI_WORKFLOW} did not run"
+            )
         # Hold /ug-review and /integration-test until CI has started so the request caps are
         # not spent before the head is actually being tested.
         return out("wait", f"required check(s) {missing} have not started yet")
@@ -323,7 +355,12 @@ def decide(
     # 7. fork integration on the final head
     state = pr["fork_integration"]
     integration_requests = requests("integration-test")
-    if state is None or state in ("failure", "error"):
+    status_at = pr.get("fork_integration_at")
+    # A run that dies before its report job leaves the status pending forever.
+    stuck = (
+        state == "pending" and status_at is not None and now - status_at > caps.integration_stuck
+    )
+    if state is None or state in ("failure", "error") or stuck:
         age = head_age()
         if state is None and (age is None or age < caps.settle):
             return out("wait", "head just pushed; letting it settle", record_seen=age is None)
@@ -338,7 +375,7 @@ def decide(
             "comment-integration-test",
             "no Fork integration status on the head"
             if state is None
-            else f"Fork integration {state}; retrying",
+            else f"Fork integration {'stuck pending' if stuck else state}; retrying",
         )
     if state == "pending":
         return out("wait", "Fork integration running")
@@ -412,6 +449,11 @@ def _status_state(state: str) -> str:
     return {"SUCCESS": "success", "PENDING": "pending", "EXPECTED": "pending"}.get(state, "failure")
 
 
+def _workflow(check_run: dict) -> str | None:
+    run = (check_run.get("checkSuite") or {}).get("workflowRun") or {}
+    return (run.get("workflow") or {}).get("name")
+
+
 def normalize_pr(node: dict) -> dict:
     commit_node = (node["commits"]["nodes"] or [{}])[0].get("commit", {})
     contexts = ((commit_node.get("statusCheckRollup") or {}).get("contexts") or {}).get("nodes", [])
@@ -419,6 +461,7 @@ def normalize_pr(node: dict) -> dict:
     failed_runs: dict[str, int] = {}
     failed_conclusions: dict[str, str] = {}
     fork_integration = None
+    fork_integration_at = None
     latest: dict[str, datetime] = {}
     for ctx in contexts:
         if ctx["__typename"] == "CheckRun":
@@ -439,6 +482,7 @@ def normalize_pr(node: dict) -> dict:
                     failed_runs[name] = int(match.group(1))
         elif ctx.get("context") == FORK_INTEGRATION_CONTEXT:
             fork_integration = _status_state(ctx["state"])
+            fork_integration_at = _ts(ctx["createdAt"]) if ctx.get("createdAt") else None
 
     latest_review: dict[str, str] = {}
     for review in node["reviews"]["nodes"]:
@@ -465,6 +509,16 @@ def normalize_pr(node: dict) -> dict:
                 _ts(c["startedAt"])
                 for c in contexts
                 if c["__typename"] == "CheckRun" and c.get("startedAt")
+            ),
+            default=None,
+        ),
+        "ci_started_at": min(
+            (
+                _ts(c["startedAt"])
+                for c in contexts
+                if c["__typename"] == "CheckRun"
+                and c.get("startedAt")
+                and _workflow(c) == CI_WORKFLOW
             ),
             default=None,
         ),
@@ -502,6 +556,7 @@ def normalize_pr(node: dict) -> dict:
         "failed_runs": failed_runs,
         "failed_conclusions": failed_conclusions,
         "fork_integration": fork_integration,
+        "fork_integration_at": fork_integration_at,
         "events": [],
         "state_comment_id": None,
         "state_error": None,
@@ -526,8 +581,9 @@ PR_FIELDS = """
           pageInfo { hasNextPage endCursor }
           nodes {
           __typename
-          ... on CheckRun { name status conclusion startedAt detailsUrl }
-          ... on StatusContext { context state }
+          ... on CheckRun { name status conclusion startedAt detailsUrl
+                            checkSuite { workflowRun { workflow { name } } } }
+          ... on StatusContext { context state createdAt }
         } } } } } }
 """
 
@@ -567,8 +623,9 @@ query($owner: String!, $name: String!, $oid: GitObjectID!, $cursor: String) {
       pageInfo { hasNextPage endCursor }
       nodes {
         __typename
-        ... on CheckRun { name status conclusion startedAt detailsUrl }
-        ... on StatusContext { context state }
+        ... on CheckRun { name status conclusion startedAt detailsUrl
+                          checkSuite { workflowRun { workflow { name } } } }
+        ... on StatusContext { context state createdAt }
       }
     } } } }
   }

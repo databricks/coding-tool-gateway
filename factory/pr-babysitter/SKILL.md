@@ -73,13 +73,14 @@ posts the daily summary once per UTC day. It never pushes code.
 | `fix` (`task` = `conflict`, `review-fix`, `ci-fix`) | needs code changes | you, section 3 |
 
 Decision order, first match wins, one action per PR per run: skip rules, merge conflict,
-unresolved bot review threads, required checks (never started for 30 minutes: escalate; failed:
+mergeability still `UNKNOWN` (wait, at most 30 minutes),
+unresolved bot review threads, required checks (`CI` never started for 30 minutes: escalate;
+`CI` running but `test`/`e2e` unreported for 3 hours: escalate; failed:
 pre-existing on main: escalate; infra: rerun up to 2 per head; anything else: one rerun, then a
 fix), no `/ug-review` on the head, review finished without `ready-to-approve`, no
 `Fork integration` status on the head, all green. A requested `/ug-review` or
-`/integration-test` counts as pending for 45 minutes. `/ug-review` and `/integration-test` wait until `test` and `e2e` have started on the head (so
-request caps are not spent before CI runs); they are posted while those checks are still
-running, and only the final "ready" verdict waits for them to finish. `/integration-test` is
+`/integration-test` counts as pending for 45 minutes. `/ug-review` and `/integration-test` wait until the `CI` workflow has started on the head (so
+request caps are not spent before CI runs); they are posted while it is still running, and only the final "ready" verdict waits for `test` and `e2e` to finish. `/integration-test` is
 posted pinned to the head: `/integration-test <head sha>`. A PR
 you fix this cycle gets its commands from the fixer procedure after the push, not from the plan.
 

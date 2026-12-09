@@ -651,6 +651,26 @@ class TestNormalize:
         assert pr["fork_integration"] == "success"
         assert pr["touches_cli_py"] is True
 
+    def test_ci_start_and_fork_integration_time(self):
+        ci = self._check(None, "2026-12-08T10:05:00Z", name="Checks")
+        ci["checkSuite"] = {"workflowRun": {"workflow": {"name": "CI"}}}
+        other = self._check("SUCCESS", "2026-12-08T10:01:00Z", name="zizmor")
+        other["checkSuite"] = {"workflowRun": {"workflow": {"name": "zizmor"}}}
+        status = {
+            "__typename": "StatusContext",
+            "context": "Fork integration",
+            "state": "PENDING",
+            "createdAt": "2026-12-08T10:02:00Z",
+        }
+        pr = scan.normalize_pr(self._node([ci, other, status]))
+        assert pr["ci_started_at"] == datetime(2026, 12, 8, 10, 5, tzinfo=UTC)
+        assert pr["head_started_at"] == datetime(2026, 12, 8, 10, 1, tzinfo=UTC)
+        assert pr["fork_integration_at"] == datetime(2026, 12, 8, 10, 2, tzinfo=UTC)
+
+    def test_no_ci_check_runs_means_ci_not_started(self):
+        other = self._check("SUCCESS", "2026-12-08T10:01:00Z", name="zizmor")
+        assert scan.normalize_pr(self._node([other]))["ci_started_at"] is None
+
     def test_rerun_attempt_supersedes_older_failure(self):
         contexts = [
             self._check("SUCCESS", "2026-12-08T11:00:00Z"),
@@ -729,6 +749,79 @@ class TestRequiredChecksNotStarted:
             checks={"test": "pending", "e2e": "pending"}, bot_reviews=[], labels={"babysit"}
         )
         assert run(pr)["action"] == "comment-ug-review"
+
+
+class TestUnknownMergeability:
+    def test_fresh_head_waits_instead_of_counting_as_conflict_free(self):
+        pr = make_pr(
+            mergeable="UNKNOWN", bot_reviews=[], labels={"babysit"}, head_started_at=ago(5)
+        )
+        entry = run(pr)
+        assert entry["action"] == "wait"
+        assert "still computing" in entry["reason"]
+
+    def test_unseen_head_records_its_first_sighting(self):
+        entry = run(make_pr(mergeable="UNKNOWN", head_started_at=None))
+        assert entry["action"] == "wait" and entry["record_seen"] is True
+
+    def test_persistent_unknown_falls_through_instead_of_wedging(self):
+        pr = make_pr(
+            mergeable="UNKNOWN", bot_reviews=[], labels={"babysit"}, head_started_at=ago(45)
+        )
+        assert run(pr)["action"] == "comment-ug-review"
+
+    def test_persistent_unknown_is_never_merge_ready(self):
+        entry = run(make_pr(mergeable="UNKNOWN", head_started_at=ago(45)))
+        assert entry["action"] == "wait" and "mergeability is UNKNOWN" in entry["reason"]
+
+    def test_conflict_still_wins(self):
+        assert run(make_pr(mergeable="CONFLICTING"))["task"] == "conflict"
+
+
+class TestRequiredChecksWhileCiRuns:
+    def test_review_is_requested_before_the_aggregator_checks_report(self):
+        pr = make_pr(
+            checks={"test": "success"},
+            bot_reviews=[],
+            labels={"babysit"},
+            head_started_at=ago(45),
+            ci_started_at=ago(44),
+        )
+        assert run(pr)["action"] == "comment-ug-review"
+
+    def test_slow_ci_is_not_escalated_as_never_started(self):
+        pr = make_pr(checks={}, head_started_at=ago(90), ci_started_at=ago(89))
+        entry = run(pr)
+        assert entry["action"] == "wait" and entry["reason"] == "required checks pending"
+
+    def test_required_checks_that_never_report_escalate_eventually(self):
+        pr = make_pr(checks={"test": "success"}, head_started_at=ago(200), ci_started_at=ago(190))
+        entry = run(pr)
+        assert entry["action"] == "escalate" and "never reported" in entry["reason"]
+
+    def test_head_whose_ci_never_ran_escalates(self):
+        # e.g. a head the babysitter pushed, or a PR whose workflow files don't load.
+        entry = run(make_pr(checks={}, head_started_at=ago(45), ci_started_at=None))
+        assert entry["action"] == "escalate" and "did not run" in entry["reason"]
+
+
+class TestStuckForkIntegration:
+    def test_recent_pending_waits(self):
+        pr = make_pr(fork_integration="pending", fork_integration_at=ago(30))
+        assert run(pr)["action"] == "wait"
+
+    def test_pending_past_the_limit_is_retried(self):
+        pr = make_pr(fork_integration="pending", fork_integration_at=ago(150))
+        entry = run(pr)
+        assert entry["action"] == "comment-integration-test"
+        assert "stuck pending" in entry["reason"]
+
+    def test_stuck_pending_retries_are_capped(self):
+        reqs = [requested("integration-test", 300), requested("integration-test", 200)]
+        pr = make_pr(
+            fork_integration="pending", fork_integration_at=ago(150), events=[acked(), *reqs]
+        )
+        assert run(pr)["action"] == "escalate"
 
 
 class TestPinnedIntegrationRequest:
