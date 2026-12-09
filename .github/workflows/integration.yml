@@ -75,8 +75,8 @@ env:
   PACKAGE_INDEX: ${{ inputs.default_index || 'https://pypi.org/simple' }}
   CLAUDE_DESKTOP_WINDOWS_URL: https://downloads.claude.ai/releases/win32/x64/2.42304.2/Claude-af65c0e384c1657459441aac3083c6e622789afe.msix
   CLAUDE_DESKTOP_WINDOWS_SHA256: D737861F0DA3175C6B663172AF0E602494CD99FF1B350D57DAE5910A49519FC9
-  CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/4.23118.0/Claude-8175c354eda704cea00fdeddfa69cea329dd321a.zip
-  CLAUDE_DESKTOP_MACOS_SHA256: 5b8feee3da048e26bbb29a5d601e97034f674ac3b76f7d0237751c46d6034b23
+  CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/7.37095.0/Claude-bc368c812ec26d3a5740519cc4d5cb69bbe43025.zip
+  CLAUDE_DESKTOP_MACOS_SHA256: 800806556cacece6bdacbb9f3aef1849a9ed8d6fc2ee0eb2ed881a098d094eab
   NPM_REGISTRY: https://registry.npmjs.org
 
 jobs:

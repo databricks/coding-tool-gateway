@@ -31,7 +31,7 @@ fi
 grep -Fx 'TeamIdentifier=Q6L2SF6YDW' "$evidence/signature.txt"
 /usr/sbin/spctl --assess --type execute --verbose=2 /Applications/Claude.app
 /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/Claude.app/Contents/Info.plist > "$evidence/version.txt"
-test "$(cat "$evidence/version.txt")" = 4.23118.0
+test "$(cat "$evidence/version.txt")" = 7.37095.0
 sw_vers > "$evidence/os.txt"
 uname -m >> "$evidence/os.txt"
 /usr/bin/sudo /usr/bin/env GITHUB_ACTIONS="$GITHUB_ACTIONS" \
