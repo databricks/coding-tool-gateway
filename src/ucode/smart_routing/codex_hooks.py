@@ -11,6 +11,8 @@ from ucode.smart_routing import hooks
 from ucode.workspace import workspace_id_args
 
 ROUTING_HOOK_COMMAND_MARKER = "codex-router-hook"
+# One routing decision per user prompt, before the root's first call.
+ROUTE_ORCH_PROMPT_EVENT = "route-orch-prompt"
 
 
 def routing_models(state: dict) -> list[str]:
@@ -37,7 +39,7 @@ def remove_smart_routing_hooks(doc: dict) -> bool:
 def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
     session_argv = _routing_hook_argv(state, "session-start")
     subagent_argv = _routing_hook_argv(state, "record-subagent")
-    return {
+    groups = {
         "PreToolUse": [_pre_tool_use_hook_group(state)],
         "SessionStart": [
             {
@@ -51,6 +53,9 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
             }
         ],
     }
+    prompt_argv = _routing_hook_argv(state, ROUTE_ORCH_PROMPT_EVENT)
+    groups["UserPromptSubmit"] = [{"hooks": [_routing_command_hook(prompt_argv)]}]
+    return groups
 
 
 def merge_pre_tool_use_hooks(
@@ -89,7 +94,7 @@ def _routing_hook_argv(
         ROUTING_HOOK_COMMAND_MARKER,
         event,
     ]
-    if event != "route-subagent":
+    if event not in ("route-subagent", ROUTE_ORCH_PROMPT_EVENT):
         return argv
     models = available_models if available_models is not None else routing_models(state)
     return [*argv, *route_args(state, models)]

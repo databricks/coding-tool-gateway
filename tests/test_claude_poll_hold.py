@@ -1319,7 +1319,10 @@ def test_enabling_installs_marker_hooks_and_disabling_removes_only_them():
     assert record_handlers[0].get("async") is None
     assert record_handlers[1]["async"] is True
     assert "session-start" in str(doc["hooks"]["SessionStart"])
+    # The session-start canary is never read by a routing decision, so it never blocks.
+    assert doc["hooks"]["SessionStart"][0]["hooks"][0]["async"] is True
     assert "record-subagent" in str(doc["hooks"]["SubagentStart"])
+    assert "async" not in doc["hooks"]["SubagentStart"][0]["hooks"][0]
 
     claude_hooks.sync_smart_routing_hooks(doc, {"workspace": "https://example.com"}, enabled=False)
 

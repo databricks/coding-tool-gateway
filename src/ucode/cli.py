@@ -3769,6 +3769,52 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | N
         return None
 
 
+def _orchestrator_prompt_route(
+    payload: dict,
+    *,
+    agent: str,
+    host: str | None,
+    profile: str | None,
+    use_pat: bool,
+    models: list[str],
+    provider: str | None,
+) -> None:
+    """Route this user prompt and print the turn's hook output."""
+    import json
+    import sys
+
+    from ucode.smart_routing import orchestrator
+
+    if orchestrator.synthetic_prompt(payload.get("prompt")):
+        # A background agent's completion notice continues the current turn: no new route.
+        return
+    if not orchestrator.prompt_route_claim(payload, agent=agent):
+        # A duplicate hook for a prompt that is already being routed.
+        return
+    prompt = payload.get("prompt")
+    decision = None
+    token = _router_hook_token(host, profile, use_pat) if host else None
+    if host and token and isinstance(prompt, str) and prompt.strip():
+        if agent == AGENT_CLAUDE:
+            decision, _ = smart_routing_v2._request_claude_routing_decision(
+                host, token, prompt, models, provider
+            )
+        else:
+            from ucode.smart_routing.codex_routing import request_routing_decision
+
+            decision, _ = request_routing_decision(
+                host, token, prompt, models, **({"provider": provider} if provider else {})
+            )
+    output = orchestrator.prompt_route_output(
+        payload,
+        decision.model if decision else None,
+        decision.rationale if decision else "",
+        agent=agent,
+    )
+    if output is not None:
+        sys.stdout.write(json.dumps(output))
+
+
 @app.command("codex-router-hook", hidden=True)
 def codex_router_hook_cmd(
     event: str,
@@ -3831,6 +3877,19 @@ def codex_router_hook_cmd(
         # When matched is None the harness didn't report the subagent model —
         # the PreToolUse hook already injected the routed model, so emit nothing.
         return
+    from ucode.smart_routing.codex_hooks import ROUTE_ORCH_PROMPT_EVENT
+
+    if event == ROUTE_ORCH_PROMPT_EVENT:
+        _orchestrator_prompt_route(
+            payload,
+            agent=AGENT_CODEX,
+            host=host,
+            profile=profile,
+            use_pat=use_pat,
+            models=model or [],
+            provider=provider,
+        )
+        return
     if event != "route-subagent":
         return
     from ucode.smart_routing.codex_metadata import stamp_spawn
@@ -3854,6 +3913,11 @@ def codex_router_hook_cmd(
                 **({"provider": provider} if provider else {}),
             )
     record_spawn(payload, output, environment)
+    if (output or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
+        # A spawn the orchestrator refuses (root review, owner limit) never
+        # launches, so it carries no task stamp.
+        sys.stdout.write(json.dumps(output))
+        return
     output = stamp_spawn(payload, enabled=enabled, output=output)
     if output is not None:
         sys.stdout.write(json.dumps(output))
@@ -4074,6 +4138,19 @@ def claude_router_hook_cmd(
             )
         # When matched is None the harness didn't report the subagent model —
         # routing already injected the selected model, so emit nothing.
+        return
+    from ucode.smart_routing.claude_hooks import ROUTE_ORCH_PROMPT_EVENT
+
+    if event == ROUTE_ORCH_PROMPT_EVENT:
+        _orchestrator_prompt_route(
+            payload,
+            agent=AGENT_CLAUDE,
+            host=host,
+            profile=profile,
+            use_pat=use_pat,
+            models=model or [],
+            provider=provider,
+        )
         return
     if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return

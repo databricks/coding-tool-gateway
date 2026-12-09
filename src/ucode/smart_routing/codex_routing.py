@@ -179,25 +179,34 @@ def route_pre_tool_use(
                 AGENT_CODEX, payload, task, decision, requested, routing_ms=routing_ms
             )
 
+    orchestrator.note_spawn(payload)
+    payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)
+    available_models = orchestrator.explorer_route_models(
+        payload, available_models, agent=AGENT_CODEX
+    )
     name_suffix = " [orchestrator on]" if orchestrator.enabled(agent=AGENT_CODEX) else ""
     # The interposer records the human's latest turn beside the session controls;
     # hook subprocesses read it there. The shared state is only read when the
     # policy layer is opted into; missing state just leaves the field out.
     policy_version = routing.configured_policy_version()
     user_instruction = _latest_user_instruction() if policy_version else None
-    return routing.route_spawn_tool(
+    output = routing.route_spawn_tool(
         payload,
         is_spawn_agent=is_spawn_agent_tool,
-        decision_fn=lambda task: request_routing_decision(
-            workspace,
-            token,
-            task,
-            available_models,
-            timeout=timeout,
-            attribution_headers=attribution,
-            policy_version=policy_version,
-            latest_user_instruction=user_instruction,
-            **({"provider": provider} if provider else {}),
+        decision_fn=lambda task: (
+            (RoutingDecision(model=pinned[0], rationale=pinned[1]), None)
+            if (pinned := orchestrator.pinned_pick(payload, agent=AGENT_CODEX))
+            else request_routing_decision(
+                workspace,
+                token,
+                task,
+                available_models,
+                timeout=timeout,
+                attribution_headers=attribution,
+                policy_version=policy_version,
+                latest_user_instruction=user_instruction,
+                **({"provider": provider} if provider else {}),
+            )
         ),
         model_id_mapper=codex_model_id,
         notice_config=replace(
@@ -205,6 +214,14 @@ def route_pre_tool_use(
         ),
         record_decision=record,
     )
+    routed = ((output or {}).get("hookSpecificOutput") or {}).get("updatedInput") or {}
+    model = routed.get("model")
+    decline = (
+        orchestrator.selective_decline(payload, model, agent=AGENT_CODEX)
+        if isinstance(model, str)
+        else None
+    )
+    return orchestrator.deny_output(decline) if decline else output
 
 
 def is_spawn_agent_tool(tool_name: Any) -> bool:

@@ -77,15 +77,8 @@ def test_reinstall_replaces_changed_bundle_and_skips_unchanged_bundle(
 
 @pytest.mark.parametrize("isaac_launch_mode", [None, "omni"])
 @pytest.mark.parametrize("agent", ["claude", "codex"])
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"hook_event_name": "UserPromptSubmit"},
-        {"hook_event_name": "SessionStart", "source": "compact"},
-    ],
-)
 def test_orchestrator_injects_the_installed_agent_instructions(
-    bundled_skill, monkeypatch, agent, payload, isaac_launch_mode
+    bundled_skill, monkeypatch, agent, isaac_launch_mode
 ):
     if isaac_launch_mode is None:
         monkeypatch.delenv("ISAAC_LAUNCH_MODE", raising=False)
@@ -95,12 +88,24 @@ def test_orchestrator_injects_the_installed_agent_instructions(
     source = _write_skill(source_skill.parent, skills.SMART_ROUTER_ORCHESTRATOR_SKILL)
     source.joinpath("SKILL.md").unlink()
     for name in ("claude", "codex"):
-        source.joinpath(f"SKILL.{name}.md").write_text(f"{name} instructions")
-    installed = skills.install_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, agent, home)
+        body = f"{name} instructions"
+        if name == "codex":
+            # The compact workflow carries the marked owner contract, so the installed
+            # skill's text reaches the context through its contract.
+            body += (
+                "\n<!-- DELEGATED_OWNER_CONTRACT_BEGIN -->\n"
+                "Installed codex contract.\n"
+                "<!-- DELEGATED_OWNER_CONTRACT_END -->\n"
+            )
+        source.joinpath(f"SKILL.{name}.md").write_text(body)
+    skills.install_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, agent, home)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
     session_env.start_session()
 
+    # The routing hook supplies the prompt-time context, so the module hook's
+    # delivery surface is the compact event.
+    payload = {"hook_event_name": "SessionStart", "source": "compact"}
     settings = {}
     orchestrator.sync_hooks(settings, agent=agent)
     hook = settings["hooks"][payload["hook_event_name"]][0]["hooks"][0]
@@ -109,8 +114,12 @@ def test_orchestrator_injects_the_installed_agent_instructions(
 
     assert output is not None
     context = output["hookSpecificOutput"]["additionalContext"]
-    assert context.endswith(f"\n\n{agent} instructions")
-    assert context.endswith(installed.joinpath("SKILL.md").read_text())
+    assert orchestrator.COMPACT_WORKFLOW in context
+    # The context names the agent-specific entrypoint it read.
+    assert f"SKILL.{agent}.md" in context
+    if agent == "codex":
+        assert "Installed codex contract." in context
+        assert "<delegated_owner_contract sha256=" in context
 
     session_env.set_session_environment({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"})
     output = orchestrator.hook_output(payload, agent=agent)
