@@ -102,21 +102,29 @@ jobs:
           test -f "dist/unity_gateway-$VERSION.tar.gz" || { ls -la dist; exit 1; }
           # uv writes a .gitignore into the out-dir; count only the distributions.
           test "$(find dist -maxdepth 1 -type f -name 'unity_gateway-*' | wc -l)" = 2
+          # Same gate the central pipeline's build must satisfy.
+          uvx twine@6.2.0 check --strict dist/unity_gateway-*
       # Smoke test each distribution in isolation: `ug --version` runs the real
-      # entry point and reads the installed dist-info, so a wheel or sdist that
-      # builds but installs broken fails here, not on PyPI.
+      # entry point and reads the installed dist-info, and `ug --help` imports the
+      # CLI, so a wheel or sdist that builds but installs broken fails here, not
+      # on PyPI.
       - name: Smoke test the wheel
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          installed=$(uv run --isolated --no-project --with "dist/unity_gateway-$VERSION-py3-none-any.whl" -- ug --version)
-          test "$installed" = "$VERSION"
+          dist="dist/unity_gateway-$VERSION-py3-none-any.whl"
+          test "$(uv run --isolated --no-project --with "$dist" -- ug --version)" = "$VERSION"
+          # Assignment form: a failing ug --help aborts the step under set -e.
+          help_output=$(uv run --isolated --no-project --with "$dist" -- ug --help)
+          test -n "$help_output"
       - name: Smoke test the sdist
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          installed=$(uv run --isolated --no-project --with "dist/unity_gateway-$VERSION.tar.gz" -- ug --version)
-          test "$installed" = "$VERSION"
+          dist="dist/unity_gateway-$VERSION.tar.gz"
+          test "$(uv run --isolated --no-project --with "$dist" -- ug --version)" = "$VERSION"
+          help_output=$(uv run --isolated --no-project --with "$dist" -- ug --help)
+          test -n "$help_output"
 
   # Tagging happens last, after the CI gate and the proof build pass. No dist assets
   # are attached: the PyPI artifacts come from the central pipeline's build of this

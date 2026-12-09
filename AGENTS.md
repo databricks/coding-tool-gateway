@@ -57,8 +57,8 @@ Tests live in `tests/`.
 
 Releases are cut by the [Release workflow](.github/workflows/release.yml): run it manually
 from `main` with the version (e.g. `0.2.2`). It runs the full CI gate, proves the tag
-builds (`uv build --no-sources --build-constraint build-constraints.txt --require-hashes`
-plus wheel/sdist smoke tests; the build environment is hash-pinned by
+builds (`uv build --no-sources --build-constraint build-constraints.txt --require-hashes`,
+`twine check --strict`, and wheel/sdist smoke tests; the build environment is hash-pinned by
 `build-constraints.txt` — regenerate it when the build-system requirements in
 `pyproject.toml` change; see the file's header), and only then tags `v<version>` and
 creates the GitHub Release.
