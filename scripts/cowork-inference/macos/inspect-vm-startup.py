@@ -35,11 +35,25 @@ def archive_files(files, prefix=""):
             yield path, entry
 
 
-def inspect(archive, destination):
+def inspect(archive, destination, profile="startup"):
+    if profile not in {"startup", "shutdown"}:
+        raise ValueError("Unsupported inspection profile")
+    shutdown = profile == "shutdown"
+    strong_markers = (
+        ("SIGTERM", "before-quit", "will-quit", "onQuitCleanup", "VM:shutdown")
+        if shutdown
+        else STRONG_MARKERS
+    )
+    control_markers = (
+        ("SIGINT", "app.quit(", "app.exit(", "stopVM(", "requestStop(", "isAppQuit", "graceful")
+        if shutdown
+        else CONTROL_MARKERS
+    )
+    context_bytes = 1600 if shutdown else CONTEXT_BYTES
     destination.mkdir(parents=True, exist_ok=True)
     native_files = []
     app_root = archive.parent.parent
-    if app_root.name == "Contents" and app_root.parent.suffix == ".app":
+    if not shutdown and app_root.name == "Contents" and app_root.parent.suffix == ".app":
         for pattern in ("*.node", "*.swift", "*.h"):
             for path in app_root.rglob(pattern):
                 if "Electron Framework.framework" in str(path) or len(native_files) >= 100:
@@ -60,12 +74,14 @@ def inspect(archive, destination):
         data_offset = 8 + struct.unpack_from("<I", prefix, 4)[0]
         for path, entry in archive_files(header["files"]):
             size = entry.get("size", 0)
+            if shutdown and not path.startswith(".vite/build/"):
+                continue
             if not path.endswith((".js", ".cjs", ".mjs")) or not 0 < size < 100_000_000:
                 continue
             source.seek(data_offset + int(entry["offset"]))
             raw = source.read(size)
             code = raw.decode("utf-8", errors="replace")
-            strong = [marker for marker in STRONG_MARKERS if marker in code]
+            strong = [marker for marker in strong_markers if marker in code]
             if not strong:
                 continue
             inventory.append(
@@ -76,15 +92,17 @@ def inspect(archive, destination):
                     "markers": strong,
                 }
             )
-            spans = [(0, 10_000)] if path.endswith("index.chunk-BBUaTQ8d.js") else []
-            for marker in (*STRONG_MARKERS, *CONTROL_MARKERS):
+            spans = (
+                [(0, 10_000)] if not shutdown and path.endswith("index.chunk-BBUaTQ8d.js") else []
+            )
+            for marker in (*strong_markers, *control_markers):
                 offset = 0
-                for _ in range(8):
+                for _ in range(6 if shutdown else 8):
                     match = code.find(marker, offset)
                     if match < 0:
                         break
                     spans.append(
-                        (max(0, match - CONTEXT_BYTES), min(len(code), match + CONTEXT_BYTES))
+                        (max(0, match - context_bytes), min(len(code), match + context_bytes))
                     )
                     offset = match + len(marker)
             merged = []
@@ -100,11 +118,11 @@ def inspect(archive, destination):
                 contexts.append(snippet)
                 total += len(snippet.encode())
     (destination / "inventory.json").write_text(json.dumps(inventory, indent=2) + "\n")
-    (destination / "vm-startup-contexts.txt").write_text("".join(contexts))
+    (destination / f"vm-{profile}-contexts.txt").write_text("".join(contexts))
     if not inventory or not contexts:
-        raise ValueError("No native VM startup implementation found in the ASAR JavaScript")
+        raise ValueError(f"No native {profile} implementation found in the ASAR JavaScript")
     print(f"Saved {len(contexts)} bounded contexts from {len(inventory)} matching files")
 
 
 if __name__ == "__main__":
-    inspect(Path(sys.argv[1]), Path(sys.argv[2]))
+    inspect(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else "startup")

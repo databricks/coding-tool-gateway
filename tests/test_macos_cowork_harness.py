@@ -5304,3 +5304,39 @@ def test_cpu3_dispatch_freezes_mac15_shared_source_and_exact_three_cpu_guard():
         "include": [{"arm": "cpu3-shared-lifetime-mcp", "attempt": 1}]
     }
     assert "mcp_acceptance: ${{ endsWith(inputs.cowork_experiment_mode, '-mcp') }}" in dispatch
+
+
+def test_shutdown_static_scan_bounds_app_handlers_and_excludes_vendor_modules(tmp_path):
+    inspect = runpy.run_path(str(SCRIPTS / "inspect-vm-startup.py"))["inspect"]
+    app = b'process.on("SIGTERM",()=>app.quit());app.on("before-quit",cleanup);'
+    vendor = b'process.on("SIGTERM",unrelated_vendor_code_must_not_be_exported);'
+    header = json.dumps(
+        {
+            "files": {
+                ".vite": {
+                    "files": {"build": {"files": {"main.js": {"size": len(app), "offset": "0"}}}}
+                },
+                "node_modules": {
+                    "files": {"vendor.js": {"size": len(vendor), "offset": str(len(app))}}
+                },
+            }
+        }
+    ).encode()
+    padded = header + bytes(-len(header) % 4)
+    archive = tmp_path / "app.asar"
+    archive.write_bytes(
+        struct.pack("<IIII", 4, 8 + len(padded), 4 + len(padded), len(header))
+        + padded
+        + app
+        + vendor
+    )
+    output = tmp_path / "evidence"
+    inspect(archive, output, "shutdown")
+    contexts = (output / "vm-shutdown-contexts.txt").read_text()
+    assert app.decode() in contexts
+    assert "unrelated_vendor_code" not in contexts
+    assert len(contexts.encode()) <= 180_000
+    assert [r["path"] for r in json.loads((output / "inventory.json").read_text())] == [
+        ".vite/build/main.js"
+    ]
+    assert json.loads((output / "native-api-files.json").read_text()) == []

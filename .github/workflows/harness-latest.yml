@@ -9,6 +9,11 @@ on:
         description: Inspect bounded native VM startup definitions from the verified app cache
         type: boolean
         default: false
+      cowork_vm_diagnostic_profile:
+        description: Bounded signed-app startup or shutdown implementation contexts
+        type: choice
+        options: [startup, shutdown]
+        default: startup
       cowork_experiment:
         description: Run the isolated three-attempt Cowork lifecycle comparison
         type: boolean
@@ -249,6 +254,7 @@ jobs:
       - name: Verify cache identity and extract narrow startup definitions
         env:
           APP_CACHE_HIT: ${{ steps.app.outputs.cache-hit }}
+          DIAGNOSTIC_PROFILE: ${{ inputs.cowork_vm_diagnostic_profile || 'startup' }}
         run: |
           set -euo pipefail
           test "$APP_CACHE_HIT" = true
@@ -256,12 +262,12 @@ jobs:
           /usr/bin/codesign -dv --verbose=4 /Applications/Claude.app 2>&1 | grep -Fx 'TeamIdentifier=Q6L2SF6YDW'
           /usr/sbin/spctl --assess --type execute /Applications/Claude.app
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/Claude.app/Contents/Info.plist)" = 4.23118.0
-          /usr/bin/python3 scripts/cowork-inference/macos/inspect-vm-startup.py /Applications/Claude.app/Contents/Resources/app.asar "$RUNNER_TEMP/vm-static-diagnostic"
+          /usr/bin/python3 scripts/cowork-inference/macos/inspect-vm-startup.py /Applications/Claude.app/Contents/Resources/app.asar "$RUNNER_TEMP/vm-static-diagnostic" "$DIAGNOSTIC_PROFILE"
           git rev-parse HEAD > "$RUNNER_TEMP/vm-static-diagnostic/driver-sha.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: cowork-vm-startup-definitions
+          name: cowork-vm-${{ inputs.cowork_vm_diagnostic_profile || 'startup' }}-definitions
           path: ${{ runner.temp }}/vm-static-diagnostic/
           retention-days: 7
           if-no-files-found: error
