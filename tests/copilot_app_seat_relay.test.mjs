@@ -1036,6 +1036,48 @@ test("a GitHub lookup the proxy refuses with 407 is a proxy-auth miss, not an un
   }
 });
 
+test("a GitHub miss the fallback answers keeps the long miss TTL", async () => {
+  const github = new Upstream();
+  await github.listen();
+  github.reply = (req) => req.socket.destroy();
+  let clock = 0;
+  const resolve = createCopilotHostResolver({
+    userUrl: `${github.base}/user`,
+    now: () => clock,
+    missTtlMs: 1000,
+    unreachableMissTtlMs: 10,
+    fallback: async () => "api.business.githubcopilot.com",
+  });
+  try {
+    assert.equal(await resolve("Bearer gho_a"), "api.business.githubcopilot.com");
+    clock = 100;
+    assert.equal(await resolve("Bearer gho_a"), "api.business.githubcopilot.com");
+    assert.equal(github.requests.length, 1);
+    clock = 1000;
+    assert.equal(await resolve("Bearer gho_a"), "api.business.githubcopilot.com");
+    assert.equal(github.requests.length, 2);
+  } finally {
+    await github.close();
+  }
+});
+
+test("a certificate failure is not reported as an unreachable GitHub", async () => {
+  const agent = new http.Agent();
+  agent.createConnection = () => {
+    const socket = new net.Socket();
+    process.nextTick(() =>
+      socket.destroy(Object.assign(new Error("unable to verify"), { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" })),
+    );
+    return socket;
+  };
+  const resolve = createCopilotHostResolver({
+    userUrl: "http://127.0.0.1:1/user",
+    agentFor: async () => agent,
+    fallback: async () => null,
+  });
+  assert.equal(await resolve("Bearer gho_a"), null);
+});
+
 test("an unreachable GitHub with no fallback host is a 400 that names the proxy", async () => {
   await start({
     copilotHost: createCopilotHostResolver({ userUrl: "http://127.0.0.1:1/user", fallback: async () => null }),

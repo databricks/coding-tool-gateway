@@ -85,7 +85,7 @@ const PROXY_AUTH_ERROR = /\b407\b/;
 const RELAY = "the Unity Gateway Copilot relay";
 const GITHUB_UNREACHABLE = "GITHUB_UNREACHABLE";
 const GITHUB_PROXY_AUTH = "GITHUB_PROXY_AUTH";
-const TLS_ERROR_CODE = /CERT|SSL|TLS/;
+const TLS_ERROR_CODE = /CERT|SSL|TLS|UNABLE_TO_VERIFY|INVALID_CA|ISSUER_PUBLIC_KEY|PATH_LENGTH|INVALID_PURPOSE/;
 const NO_HOST_MESSAGE =
   "Unity Gateway couldn't find your GitHub Copilot API host. Sign in to GitHub Copilot again, then restart it.";
 const GITHUB_UNREACHABLE_MESSAGE =
@@ -461,16 +461,15 @@ export function createCopilotHostResolver({
     }
   }
 
-  // A CONNECT refused with 407 is the proxy asking for credentials. A certificate failure reached
-  // GitHub, so it isn't a network miss.
+  // 407 is the proxy asking for credentials; a certificate failure got through the network, so it
+  // isn't reported as unreachable.
   function missFor(error, answered) {
     if (PROXY_AUTH_ERROR.test(String(error?.message ?? ""))) return GITHUB_PROXY_AUTH;
     if (answered || TLS_ERROR_CODE.test(String(error?.code ?? ""))) return null;
     return GITHUB_UNREACHABLE;
   }
 
-  async function fallbackHost(authorization, miss, fields) {
-    const host = await fallback(authorization);
+  function settleHost(host, miss, fields) {
     debug("host.resolve", { ...fields, host });
     if (!host && miss) throw Object.assign(new Error("GitHub is unreachable"), { code: miss });
     return host;
@@ -485,13 +484,16 @@ export function createCopilotHostResolver({
       return known;
     }
     const missed = missedAt.get(key);
-    if (missed !== undefined && now() - missed.at < (missed.miss ? unreachableMissTtlMs : missTtlMs)) {
-      return fallbackHost(authorization, missed.miss, { cache: "recent miss", credential });
+    if (missed !== undefined && now() - missed.at < missed.ttl) {
+      return settleHost(await fallback(authorization), missed.miss, { cache: "recent miss", credential });
     }
     const github = askGitHub ? await fromGitHub(authorization) : { host: null, miss: null };
     if (!github.host) {
-      remember(missedAt, key, { at: now(), miss: github.miss });
-      return fallbackHost(authorization, github.miss, { cache: "miss", askGitHub, via: "fallback", credential });
+      const host = await fallback(authorization);
+      // A miss the fallback answers is only a slow GitHub, so it isn't asked again as soon.
+      const ttl = github.miss && !host ? unreachableMissTtlMs : missTtlMs;
+      remember(missedAt, key, { at: now(), miss: github.miss, ttl });
+      return settleHost(host, github.miss, { cache: "miss", askGitHub, via: "fallback", credential });
     }
     remember(hosts, key, github.host);
     missedAt.delete(key);

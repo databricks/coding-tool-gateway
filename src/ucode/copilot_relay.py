@@ -23,7 +23,6 @@ Security invariants:
 from __future__ import annotations
 
 import enum
-import functools
 import hashlib
 import hmac
 import json
@@ -216,8 +215,8 @@ def _http_proxy_url(proxy: str) -> str | None:
     return proxy.rstrip("/") if proxy.startswith(("http://", "https://")) else None
 
 
-@functools.cache
-def _windows_system_proxy() -> str | None:
+def _ask_windows_system_proxy() -> tuple[str | None, bool]:
+    """The .NET system proxy, and whether that answer is definite (a failed probe is not)."""
     # .NET's system proxy evaluates PAC files and auto-detect, which urllib can't.
     powershell = windows_system32_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     try:
@@ -230,18 +229,38 @@ def _windows_system_proxy() -> str | None:
         )
         reply = json.loads(completed.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-    if not isinstance(reply, dict) or reply.get("Bypassed") is True:
-        return None
+        return None, False
+    if not isinstance(reply, dict):
+        return None, False
+    if reply.get("Bypassed") is True:
+        return None, True
     proxy = reply.get("Proxy")
-    if not isinstance(proxy, str) or proxy.rstrip("/") == _GITHUB_ORIGIN.rstrip("/"):
-        return None
-    return _http_proxy_url(proxy)
+    if not isinstance(proxy, str) or not proxy or proxy.rstrip("/") == _GITHUB_ORIGIN.rstrip("/"):
+        return None, True
+    return _http_proxy_url(proxy), True
+
+
+_WINDOWS_PROXY_RETRY_S = 30.0
+_windows_proxy_lock = threading.Lock()
+# The last answer, and when it was a failed probe (None once it is definite).
+_windows_proxy_memo: tuple[str | None, float | None] | None = None
+
+
+def _windows_system_proxy() -> str | None:
+    global _windows_proxy_memo
+    with _windows_proxy_lock:
+        if _windows_proxy_memo is not None:
+            proxy, failed_at = _windows_proxy_memo
+            if failed_at is None or time.monotonic() - failed_at < _WINDOWS_PROXY_RETRY_S:
+                return proxy
+        proxy, definite = _ask_windows_system_proxy()
+        _windows_proxy_memo = (proxy, None if definite else time.monotonic())
+        return proxy
 
 
 def _github_proxy() -> str | None:
-    """The proxy for GitHub, read the way ug's Databricks calls read it: urllib's environment and
-    OS settings, honouring NO_PROXY. Windows then asks the system proxy, for PAC-only setups."""
+    """The proxy for api.github.com: urllib's environment and OS settings (HTTPS_PROXY, else
+    ALL_PROXY), honouring NO_PROXY. On Windows with neither set, the .NET system proxy."""
     proxies = urllib_request.getproxies()
     if proxy := proxies.get("https") or proxies.get("all"):
         if urllib_request.proxy_bypass("api.github.com"):
@@ -282,8 +301,8 @@ class CopilotHostResolver:
         self._client = client
         self._cache_file = cache_file
         self._hosts: dict[str, str] = {}
-        # Per credential: when GitHub last failed, and how.
-        self._missed: dict[str, tuple[float, _GitHubMiss]] = {}
+        # Per credential: when GitHub last failed, how, and how long to remember that.
+        self._missed: dict[str, tuple[float, _GitHubMiss, float]] = {}
         self._lock = threading.Lock()
 
     def __call__(self, authorization: str) -> str | None:
@@ -293,19 +312,22 @@ class CopilotHostResolver:
             missed = self._missed.get(key)
         if known:
             return known
-        if missed is not None and time.monotonic() - missed[0] < _miss_ttl_s(missed[1]):
-            return self._from_cache_file(missed[1])
+        if missed is not None and time.monotonic() - missed[0] < missed[2]:
+            return self._answer_from_cache(missed[1], cached_copilot_api_host(self._cache_file))
         answer = self._from_github(authorization)
         if isinstance(answer, str):
             with self._lock:
                 self._hosts[key] = answer
                 self._missed.pop(key, None)
             return answer
+        host = cached_copilot_api_host(self._cache_file)
         # The cache file can hold another account's newest entry, so it is never remembered
-        # for this credential; a later GitHub answer can still replace it.
+        # for this credential; a later GitHub answer can still replace it. A miss the cache
+        # answers is only a slow GitHub, so it is not asked again as soon.
+        ttl = _GITHUB_MISS_TTL_S if host is not None else _miss_ttl_s(answer)
         with self._lock:
-            self._missed[key] = (time.monotonic(), answer)
-        return self._from_cache_file(answer)
+            self._missed[key] = (time.monotonic(), answer, ttl)
+        return self._answer_from_cache(answer, host)
 
     def _from_github(self, authorization: str) -> str | _GitHubMiss:
         """The host GitHub names, or how the lookup missed."""
@@ -330,6 +352,8 @@ class CopilotHostResolver:
             log_proxy_diagnostic(
                 "copilot_host_github", error=type(exc).__name__, proxied=proxy is not None
             )
+            if _is_proxy_refusal(exc):
+                return _GitHubMiss.PROXY_AUTH
             return _GitHubMiss.NO_HOST if _is_tls_failure(exc) else _GitHubMiss.UNREACHABLE
         except httpx.HTTPError:
             return _GitHubMiss.NO_HOST
@@ -345,11 +369,16 @@ class CopilotHostResolver:
         host = copilot_api_host(endpoints.get("api")) if isinstance(endpoints, dict) else None
         return host or _GitHubMiss.NO_HOST
 
-    def _from_cache_file(self, miss: _GitHubMiss) -> str | None:
-        host = cached_copilot_api_host(self._cache_file)
+    @staticmethod
+    def _answer_from_cache(miss: _GitHubMiss, host: str | None) -> str | None:
         if host is None and miss is not _GitHubMiss.NO_HOST:
             raise GitHubUnreachableError(proxy_auth=miss is _GitHubMiss.PROXY_AUTH)
         return host
+
+
+def _is_proxy_refusal(exc: httpx.TransportError) -> bool:
+    # A CONNECT the proxy refuses with 407 raises here instead of returning a 407 response.
+    return isinstance(exc, httpx.ProxyError) and str(exc).startswith("407")
 
 
 def _miss_ttl_s(miss: _GitHubMiss) -> float:
