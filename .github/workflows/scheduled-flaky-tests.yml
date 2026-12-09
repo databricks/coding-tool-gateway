@@ -458,7 +458,7 @@ jobs:
           path: ${{ runner.temp }}/flaky-plan
       - uses: ./.ug-ci-trusted/.github/actions/live-steps
         with:
-          ids_file: ${{ runner.temp }}/flaky-plan/${{ matrix.lane }}-ids.txt
+          ids_file: ${{ runner.temp }}/flaky-plan/${{ matrix.ids_file }}
 
   # The managed lanes install both agent CLIs against the managed e2e workspace, so they
   # keep their own step list (as in integration.yml) instead of the live-steps action.
@@ -650,6 +650,7 @@ jobs:
     env:
       DEPENDENCY: ''
       LANE: ${{ matrix.lane }}
+      IDS_FILE: ${{ matrix.ids_file }}
       CHATGPT_APP_VERSION: ${{ matrix.os == 'windows-latest' && '26.1103.7773.0' || '26.1103.31037' }}
       CHATGPT_APP_SHA256: ${{ matrix.os == 'windows-latest' && 'c043c8032b7a1e6ab383252a910176405265ac3edbc909218d875fb284dea672' || '7bad147d40446192757dbfdd71e26529146823ade2bcc52b3d6e6525de816613' }}
       UG_MODEL_LEDGER: desktop
@@ -726,7 +727,7 @@ jobs:
           DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
           DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
         run: |
-          args=(--codex-version "$CODEX_VERSION" --tests-file "$RUNNER_TEMP/flaky-plan/$LANE-ids.txt")
+          args=(--codex-version "$CODEX_VERSION" --tests-file "$RUNNER_TEMP/flaky-plan/$IDS_FILE")
           uv run --no-project --python 3.12 python scripts/run_integration.py \
             --python 3.12 --ug-version "$UG_VERSION" --entry-point "$ENTRY_POINT" \
             --default-index "$PACKAGE_INDEX" --output "$RUNNER_TEMP/ug-integration" \

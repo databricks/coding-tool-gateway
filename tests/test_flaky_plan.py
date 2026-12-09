@@ -222,6 +222,43 @@ def test_main_writes_integration_lane_id_files_with_node_ids(tmp_path, monkeypat
     }
 
 
+def test_main_writes_one_id_file_per_lane_os_leg(tmp_path, monkeypatch):
+    """A lane's OS legs deselect different ids, so each leg reads only the ids routed to
+    its OS: a Linux-only id must not run, and record a bogus failure, on the Windows leg."""
+    linux_only = "tests/integration/test_ug_x.py::test_linux_only"
+    both = "tests/integration/test_ug_x.py::test_both"
+    desktop = "tests/integration/test_ug_x.py::test_desktop"
+    legs = {
+        linux_only: {"smoke-codex": [flaky_plan.UBUNTU]},
+        both: {"smoke-codex": [flaky_plan.UBUNTU, flaky_plan.WINDOWS]},
+        desktop: {"codex-desktop-windows": [flaky_plan.WINDOWS]},
+    }
+    monkeypatch.setattr(flaky_plan, "route_integration", lambda test_id, _markers: legs[test_id])
+    output = tmp_path / "github-output"
+    output.write_text("")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    listing = tmp_path / "quarantine.json"
+    listing.write_text(json.dumps({"tests": [_entry(linux_only), _entry(both), _entry(desktop)]}))
+    plan_dir = tmp_path / "plan"
+    assert flaky_plan.main([str(listing), "--plan-dir", str(plan_dir), "--no-collect"]) == 0
+    entries = dict(re.findall(r"(?ms)^([a-z0-9_]+)<<EOF\n(.*?)\nEOF$", output.read_text()))
+
+    assert (plan_dir / "smoke-codex-ubuntu-ids.txt").read_text() == f"{both}\n{linux_only}\n"
+    assert (plan_dir / "smoke-codex-windows-ids.txt").read_text() == f"{both}\n"
+    assert {leg["os"]: leg["ids_file"] for leg in json.loads(entries["integration_matrix"])} == {
+        flaky_plan.UBUNTU: "smoke-codex-ubuntu-ids.txt",
+        flaky_plan.WINDOWS: "smoke-codex-windows-ids.txt",
+    }
+    assert json.loads(entries["codex_desktop_matrix"]) == [
+        {
+            "lane": "codex-desktop-windows",
+            "os": flaky_plan.WINDOWS,
+            "ids_file": "codex-desktop-windows-windows-ids.txt",
+        }
+    ]
+    assert (plan_dir / "codex-desktop-windows-windows-ids.txt").read_text() == f"{desktop}\n"
+
+
 @pytest.mark.parametrize(
     "test_id",
     [

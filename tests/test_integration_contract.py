@@ -5203,7 +5203,8 @@ def test_flaky_integration_lanes_run_exact_ids_in_their_lanes_environment():
     job = _job_of(flaky, "flaky-integration")
     assert "runs-on: ${{ fromJSON(matrix.runner) }}" in job
     assert "LIVE_STEPS_USE" in job or "- uses: ./.ug-ci-trusted/.github/actions/live-steps" in job
-    assert "ids_file: ${{ runner.temp }}/flaky-plan/${{ matrix.lane }}-ids.txt" in job
+    # One ids file per (lane, OS) leg: the legs of a lane deselect different ids.
+    assert "ids_file: ${{ runner.temp }}/flaky-plan/${{ matrix.ids_file }}" in job
     assert "ARTIFACT_NAME: ${{ matrix.artifact }}" in job
     # The staging MPS legs authenticate against the staging workspace; every other
     # leg uses the CI workspace bearer.

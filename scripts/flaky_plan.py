@@ -454,6 +454,7 @@ def route_tests(tests: list[dict[str, object]], root: Path, collect: bool) -> di
         "cowork": [],
         "integration_legs": {},
         "integration_ids": {},
+        "integration_os_ids": {},
         "cuj_legs": {},
         "unrouted": [],
     }
@@ -505,6 +506,7 @@ def route_tests(tests: list[dict[str, object]], root: Path, collect: bool) -> di
 
     integration_legs: dict[str, list[str]] = routed["integration_legs"]  # type: ignore[assignment]
     lane_test_ids: dict[str, list[str]] = routed["integration_ids"]  # type: ignore[assignment]
+    leg_test_ids: dict[str, dict[str, list[str]]] = routed["integration_os_ids"]  # type: ignore[assignment]
     cuj_legs: dict[str, list[str]] = routed["cuj_legs"]  # type: ignore[assignment]
     for test_id in integration_ids:
         legs = route_integration(test_id, integration_markers)
@@ -513,6 +515,8 @@ def route_tests(tests: list[dict[str, object]], root: Path, collect: bool) -> di
             continue
         for lane_id, os_names in legs.items():
             lane_test_ids.setdefault(lane_id, []).append(test_id)
+            for os_name in os_names:
+                leg_test_ids.setdefault(lane_id, {}).setdefault(os_name, []).append(test_id)
             integration_legs.setdefault(lane_id, [])
             integration_legs[lane_id].extend(
                 os_name for os_name in os_names if os_name not in integration_legs[lane_id]
@@ -585,6 +589,10 @@ def _os_label(os_name: str) -> str:
     )
 
 
+def _leg_ids_file(lane_id: str, os_name: str) -> str:
+    return f"{lane_id}-{_os_label(os_name)}-ids.txt"
+
+
 def _write_output(name: str, value: str) -> None:
     path = os.environ.get("GITHUB_OUTPUT")
     if path:
@@ -633,10 +641,12 @@ def main(argv: list[str] | None = None) -> int:
         sorted(routed["claude_mod"] + routed["claude_mod_managed_only"]),
     )
 
-    # Integration and CUJ lanes: one id file per lane (shared across its OS legs), and
-    # matrix entries per lane for the workflow's parameterized jobs.
+    # Integration and CUJ lanes: one id file per lane, plus one per (lane, OS) leg that
+    # holds only the ids that leg runs (a lane's OS legs deselect different ids), and
+    # matrix entries for the workflow's parameterized jobs.
     integration_legs: dict[str, list[str]] = routed["integration_legs"]  # type: ignore[assignment]
     lane_test_ids: dict[str, list[str]] = routed["integration_ids"]  # type: ignore[assignment]
+    leg_test_ids: dict[str, dict[str, list[str]]] = routed["integration_os_ids"]  # type: ignore[assignment]
     cuj_legs: dict[str, list[str]] = routed["cuj_legs"]  # type: ignore[assignment]
     live_matrix = []
     managed_matrix = []
@@ -651,6 +661,10 @@ def main(argv: list[str] | None = None) -> int:
     for lane_id, os_names in sorted(integration_legs.items()):
         lane_ids = sorted(lane_test_ids[lane_id])
         _write_ids(plan_dir, f"{lane_id}-ids.txt", lane_ids)
+        for os_name in os_names:
+            _write_ids(
+                plan_dir, _leg_ids_file(lane_id, os_name), sorted(leg_test_ids[lane_id][os_name])
+            )
         if lane_id == MANAGED_OPENCODE_LANE["id"]:
             opencode_ids = lane_ids
         elif lane_id == HEADLESS_LANE["id"]:
@@ -670,6 +684,7 @@ def main(argv: list[str] | None = None) -> int:
                         "agent": lane["agent"],
                         "marker": lane["marker"],
                         "artifact": f"flaky-integration-{lane_id}-{_os_label(os_name)}",
+                        "ids_file": _leg_ids_file(lane_id, os_name),
                         "workspace": lane.get("workspace", "ci"),
                         "oauth": bool(lane.get("oauth")),
                         "model_ledger": lane.get("model_ledger", ""),
@@ -689,7 +704,9 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif lane_id in desktop_ids:
             for os_name in sorted(os_names):
-                desktop_matrix.append({"lane": lane_id, "os": os_name})
+                desktop_matrix.append(
+                    {"lane": lane_id, "os": os_name, "ids_file": _leg_ids_file(lane_id, os_name)}
+                )
 
     cuj_matrix = []
     for test in sorted(cuj_legs):
