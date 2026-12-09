@@ -1696,12 +1696,12 @@ def _configure_workspace_command(
                 **managed,
                 "enabled_agents": {tool: managed["enabled_agents"][tool] for tool in managed_tools},
             }
+        selected_none_enabled = selected_tools is not None and not managed_tools
         refuse_user_scope_over_managed_files(managed_tools)
         managed_tools = _machine_wide_tools(managed_tools)
         selected_enabled_tools = None if selected_tools is None else managed_tools
-        nothing_selected = selected_tools is not None and not managed_tools
-        if not managed_tools and not nothing_selected:
-            # The workspace enables only agents with per-user settings: nothing to write.
+        if not managed_tools and not selected_none_enabled:
+            # Only agents with per-user settings remain: nothing to write.
             return 0
         configured_tools: list[str] = []
         failed_tools: list[str] = []
@@ -1763,7 +1763,7 @@ def _configure_workspace_command(
                     failure_reasons[tool_name] = "agent configuration failed"
             else:
                 failure_reasons[tool_name] = "gateway endpoint unavailable"
-        if not configured_tools and not nothing_selected:
+        if not configured_tools and not selected_none_enabled:
             details = "; ".join(
                 f"{TOOL_SPECS[name]['display']}: {reason}"
                 for name, reason in failure_reasons.items()
@@ -1797,7 +1797,7 @@ def _configure_workspace_command(
                 _sync_claude_cowork_plugin(
                     state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
                 )
-        if nothing_selected:
+        if selected_none_enabled:
             print_note("No coding agents selected — nothing to configure.")
             return 0
         _summarize_managed_config(summary_managed, configured_tools, registered_mcps)

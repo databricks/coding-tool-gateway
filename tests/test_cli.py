@@ -7502,14 +7502,16 @@ class TestConfigureAgentsSelection:
             monkeypatch, agent_args, expected, unavailable, failing_tool=failing_tool
         )
 
-    def test_selection_emptied_by_the_machine_wide_filter_reconciles_like_no_overlap(
+    def test_selection_emptied_by_the_machine_wide_filter_returns_without_reconciling(
         self, monkeypatch
     ):
         monkeypatch.setattr(cli_mod, "_machine_wide_tools", lambda tools: [])
-        self._assert_managed_config_selection(monkeypatch, ["--agents", "copilot"], [], None)
+        self._assert_managed_config_selection(
+            monkeypatch, ["--agents", "copilot"], [], None, reconciles=False
+        )
 
     def _assert_managed_config_selection(
-        self, monkeypatch, agent_args, expected, unavailable, failing_tool=None
+        self, monkeypatch, agent_args, expected, unavailable, failing_tool=None, reconciles=True
     ):
         state = {**MINIMAL_STATE, "available_tools": []}
         enabled = {"claude": {}, "codex": {}, "copilot": {}}
@@ -7565,6 +7567,11 @@ class TestConfigureAgentsSelection:
             )
         else:
             assert "Skipping agent(s)" not in output
+        if not reconciles:
+            reconcile_mcp.assert_not_called()
+            reconcile_skills.assert_not_called()
+            assert "nothing to configure" not in output
+            return
         selected = expected if agent_args else None
         mcp_agents = set(enabled) & set(cli_mod.MCP_CLIENTS)
         reconcile_mcp.assert_called_once_with(
