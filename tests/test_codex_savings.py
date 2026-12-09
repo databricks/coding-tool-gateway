@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
-from ucode import databricks
+from ucode import databricks, metrics
 from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
@@ -231,10 +231,13 @@ def test_dotted_native_gpt_child_cache_writes_preserve_savings(events, model):
     assert events.display()["savings"] == {"saved": True, "amount": "$8.58", "percent": "76%"}
 
 
-def test_custom_services_price_completed_native_usage_after_background_refresh(events, monkeypatch):
+@pytest.mark.parametrize("gpt_target", ["gpt-6-1-sol", "gpt-6.1-sol"])
+def test_custom_services_price_completed_native_usage_after_background_refresh(
+    events, monkeypatch, gpt_target
+):
     main = "ai_devtools_prod.default.gpt-6-1-sol"
     child = "ai_devtools_prod.default.glm-5-3"
-    targets = {main: "gpt-6-1-sol", child: "glm-5-3"}
+    targets = {main: gpt_target, child: "glm-5-3"}
     requested = []
 
     def get_json(url, token, **_kwargs):
@@ -259,7 +262,7 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(e
             }, None
         assert request.path.endswith("/endpoint-rates:batchGet")
         names = parse_qs(request.query)["databricks_hosted_model_services"]
-        assert set(names) == {f"system.ai.{target}" for target in targets.values()}
+        assert set(names) == {f"system.ai.databricks-{target}" for target in targets.values()}
         return {
             "model_service_rates": [
                 {
@@ -277,7 +280,7 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(e
                                         "TOKEN_TYPE_CACHE_CREATION",
                                     ),
                                     (10, 20, 5, 12.5)
-                                    if name.endswith("gpt-6-1-sol")
+                                    if name.endswith(gpt_target)
                                     else (1, 2, 0.5, 1.25),
                                     strict=True,
                                 )
@@ -309,6 +312,28 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(e
     assert "Est. saved: $9.90 (44%)" in report
     assert main in report and child in report
     assert any("/model-services/" in path for path in requested)
+
+
+@pytest.mark.parametrize("failure", ["lookup", "deadline"])
+def test_custom_service_lookup_failure_reports_fallback(monkeypatch, metrics_recorder, failure):
+    if failure == "deadline":
+        clock = iter([0, 11])
+        monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    else:
+        monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, "HTTP 503"))
+
+    assert v2._savings_billing_models(WORKSPACE, "token", ["catalog.schema.service"]) == {}
+    errors = [
+        (workspace, attrs)
+        for workspace, metric, _value, attrs in metrics_recorder.pending
+        if metric == metrics.UG_CLI_ERROR
+    ]
+    assert len(errors) == 1
+    workspace, attrs = errors[0]
+    assert workspace == WORKSPACE
+    assert attrs["operation"] == metrics.SAVINGS_PRICE_REFRESH_OPERATION
+    assert attrs["continued_with_fallback"] is True
+    assert attrs["error_code"] == ("timeout" if failure == "deadline" else "http_503")
 
 
 @pytest.mark.parametrize("writes", [-1, True, 800_001])

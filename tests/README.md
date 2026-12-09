@@ -3006,6 +3006,8 @@ Custom-service coverage resolves every primary and fallback to the same hosted b
 model before using its endpoint prices. A completed GPT/GLM task remains priceable when
 metadata arrives after the native usage events. External services, differing fallback
 models and failed lookups remain unpriced; custom namespaces remain distinct in the cache.
+Dotted hosted destination IDs are sent unchanged to endpoint-rates; failed lookups and
+exhausted lookup budgets emit fallback telemetry.
 CUJ3 adds a native routed task and `$smart-router usage` against its existing custom
 model services. Its current live result must be checked separately from component tests.
 Collector tests join their background worker before fixture teardown releases the shared locks.

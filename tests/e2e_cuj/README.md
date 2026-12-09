@@ -45,8 +45,9 @@ only that field in the next native attempt and end with a non-empty HTTP 200. Th
 inspect recorded traffic without modifying or replaying requests.
 Retries match system context and session metadata to exclude concurrent parent traffic.
 
-The test class selects the CUJ3 workspace, `https://dbc-bbdd5508-648e.cloud.databricks.com`.
-The shared `cuj` fixture supplies its authenticated SDK client and isolated local session;
+The test classes select the CUJ3 workspace, `https://dbc-bbdd5508-648e.cloud.databricks.com`.
+The routed usage case has its own class-scoped session so its routing evidence cannot leak into
+unrouted cases. The shared `cuj` fixture supplies its authenticated SDK client and isolated local session;
 workspace configuration remains read-only. Each case cleans up with public `ug revert` before
 the next case configures, including after failures. Set `UG_CUJ_SP_CLIENT_ID` and
 `UG_CUJ_SP_CLIENT_SECRET` before a live run.

@@ -64,10 +64,9 @@ def model_key(model: str) -> str:
     ):
         # UC namespaces are part of the service identity, not model version punctuation.
         return name
-    for prefix in ("databricks-", "system.ai."):
+    for prefix in ("system.ai.", "databricks-"):
         if name.startswith(prefix):
             name = name[len(prefix) :]
-            break
     name, provider = _PROVIDER_PREFIX_RE.subn("", name)
     name = name.split("@", 1)[0]
     if provider:

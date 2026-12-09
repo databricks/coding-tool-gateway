@@ -9,3 +9,5 @@ services, and Codex rejected custom GPT cache-write counts before its background
 and fallback to one hosted billing model before copying its rates, and retain native counts
 until that model establishes cache-write pricing. Ambiguous and external services remain
 unpriced. The component case failed in both native collaboration modes before the fix.
+It also verifies that dotted hosted destination IDs reach endpoint-rates unchanged; normalizing
+them before the request can leave the service unpriced.

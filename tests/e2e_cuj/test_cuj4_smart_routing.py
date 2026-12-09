@@ -8,7 +8,6 @@ from dataclasses import dataclass
 
 import pytest
 
-from tests.integration.utils.agents.codex import completed_smart_router_results
 from tests.integration.utils.evidence import (
     FileTask,
     agent_sessions,
@@ -33,11 +32,13 @@ from ucode.smart_routing.config import (
 from .base import BaseCujTest
 from .helpers.constants import CLAUDE, CODEX, INFERENCE_PATHS, MANAGED_PATHS, CodingAgent
 from .helpers.evidence import (
+    ROUTING_PATH,
     SessionEvidence,
     SessionObservation,
     assert_inference_evidence,
     canonical_model,
     claude_file_task,
+    completed_codex_usage_reports,
     served_inference_request,
     task_inference_request,
 )
@@ -48,7 +49,6 @@ from .helpers.workspace import Workspace
 CUJ_NAME = "CUJ 4 · Smart routing"
 pytestmark = pytest.mark.harness_latest
 
-ROUTING_PATH = "/ai-gateway/routing/v1/routes:select"
 AGENTS = (CLAUDE, CODEX)
 ORCHESTRATOR_CONTEXT = "Smart Router Orchestrator is on for this session."
 SMART_ROUTER_CONFIG_VERSIONS = (
@@ -127,33 +127,6 @@ def _claude_usage_report_is_visible(screen, *, model_changed, routed_models):
     history = re.split(r"Requests\s+\(completed responses; newest last\)", screen, maxsplit=1)[1]
     history = re.split(r"Usage\s+by\s+model", history, maxsplit=1)[0]
     return all(model.removeprefix("system.ai.") in history.split() for model in routed_models)
-
-
-def _completed_codex_usage_reports(session, previous_records):
-    """Require new native tool results and the completed answer that displays them."""
-    reports = []
-    for path, records in agent_sessions(session, CODEX).items():
-        if is_child_session(CODEX, path, records):
-            continue
-        new_records = records[previous_records.get(path, 0) :]
-        turns = {}
-        for record in new_records:
-            if turn := record.get("payload", {}).get("turn_id"):
-                turns.setdefault(turn, []).append(record)
-        for turn_records in turns.values():
-            results = completed_smart_router_results(turn_records, "usage")
-            if not results:
-                continue
-            answers = assistant_answers(CODEX, turn_records)
-            if not answers:
-                return []
-            new_reports = [result.get("report") for result in results]
-            assert all(isinstance(report, str) and report.strip() for report in new_reports), (
-                results
-            )
-            assert answers[-1].strip() == f"```text\n{new_reports[-1]}\n```", answers[-1]
-            reports.extend(new_reports)
-    return reports
 
 
 @dataclass(frozen=True)
@@ -713,10 +686,10 @@ class TestCujSmartRouting(BaseCujTest):
                     }
                     tui.submit("$smart-router usage")
                     tui.wait_until(
-                        lambda: bool(_completed_codex_usage_reports(session, usage_records)),
+                        lambda: bool(completed_codex_usage_reports(session, usage_records)),
                         "the completed native Codex usage command before the first task",
                     )
-                    reports = _completed_codex_usage_reports(session, usage_records)
+                    reports = completed_codex_usage_reports(session, usage_records)
                     for report in reports:
                         assert "No completed requests yet." in report
                         assert "current command excluded" in report
@@ -971,10 +944,10 @@ class TestCujSmartRouting(BaseCujTest):
                         }
                         tui.submit("$smart-router usage")
                         tui.wait_until(
-                            lambda: bool(_completed_codex_usage_reports(session, usage_records)),
+                            lambda: bool(completed_codex_usage_reports(session, usage_records)),
                             "the completed native Codex usage command after routed work",
                         )
-                        for report in _completed_codex_usage_reports(session, usage_records):
+                        for report in completed_codex_usage_reports(session, usage_records):
                             assert "current command excluded" in report
                             assert re.search(r"Actual estimated cost:\s+<?\$[\d,]+\.\d{4}", report)
                             assert re.search(

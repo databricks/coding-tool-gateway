@@ -536,19 +536,28 @@ def _savings_billing_models(
             continue
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            metrics.failure(
+                metrics.SAVINGS_PRICE_REFRESH_OPERATION,
+                "model service lookup timed out",
+                continued_with_fallback=True,
+                workspace=workspace,
+            )
             break
         service, reason = get_model_service(name, workspace, token, timeout=remaining)
         if reason is not None or service is None:
+            metrics.failure(
+                metrics.SAVINGS_PRICE_REFRESH_OPERATION,
+                reason or "model service lookup failed",
+                continued_with_fallback=True,
+                workspace=workspace,
+            )
             continue
         targets = model_service_destination_models(service, pay_per_token_only=True)
         if not targets or any(not target.startswith("system.ai.") for target in targets):
             continue
-        models = {
-            "system.ai." + pricing.model_key(target.removeprefix("system.ai."))
-            for target in targets
-        }
+        models = {pricing.model_key(target) for target in targets}
         if len(models) == 1:
-            resolved[name] = models.pop()
+            resolved[name] = targets[0]
     return resolved
 
 

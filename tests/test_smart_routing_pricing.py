@@ -36,6 +36,7 @@ class TestModelKey:
             "system.ai.claude-opus-4-8",
             "system.ai.claude-opus-4-8[1m]",
             "databricks-claude-opus-4-8",
+            "system.ai.databricks-claude-opus-4-8",
             "anthropic-aigw-1a2b3c4d-claude-opus-4-8",
             "anthropic-aigw-1a2b3c4-claude-opus-4-8",
             "anthropic-aigw-1A2B3C4-claude-opus-4-8[1m]",
