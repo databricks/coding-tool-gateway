@@ -8,30 +8,19 @@ from pathlib import Path
 
 STRONG_MARKERS = (
     "vmCpuCount",
-    "function NFi(",
+    "vmStartupStep",
     "VMConnectionTimeoutError",
-    "guest_vsock_connect",
-    "guest_ready",
-    "Still waiting for guest connection",
-    "Connection timeout after",
 )
 CONTROL_MARKERS = (
-    "connectionTimeout",
-    "startupTimeout",
-    "readyTimeout",
-    "guestReadyTimeout",
-    "VM_START",
-    "vmStartup",
-    "vmConfig",
-    "Wrr=",
-    "aIi=",
-    "xb=",
-    "function Dv(",
-    "Dv=",
-    "function B6t(",
-    "function jv(",
-    "jv=",
-    "claude_desktop_config.json",
+    "function pP(",
+    "pP=",
+    "function fir(",
+    "fir=",
+    "function WK(",
+    "isVirtualizationSupported",
+    "cpuCount",
+    "CPUCount",
+    "startVM(",
 )
 CONTEXT_BYTES = 3500
 MAX_OUTPUT_BYTES = 180_000
@@ -48,6 +37,17 @@ def archive_files(files, prefix=""):
 
 def inspect(archive, destination):
     destination.mkdir(parents=True, exist_ok=True)
+    native_files = []
+    app_root = archive.parent.parent
+    if app_root.name == "Contents" and app_root.parent.suffix == ".app":
+        for pattern in ("*.node", "*.swift", "*.h"):
+            for path in app_root.rglob(pattern):
+                if "Electron Framework.framework" in str(path) or len(native_files) >= 100:
+                    continue
+                native_files.append(
+                    {"path": str(path.relative_to(app_root)), "size": path.stat().st_size}
+                )
+    (destination / "native-api-files.json").write_text(json.dumps(native_files, indent=2) + "\n")
     contexts = []
     inventory = []
     total = 0
