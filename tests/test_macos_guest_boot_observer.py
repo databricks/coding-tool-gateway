@@ -87,15 +87,27 @@ def test_guest_boot_observer_reports_and_catches_up_bounded_backlog(tmp_path):
 
 
 def test_guest_boot_observer_recovers_a_failed_checkpoint_without_reading_stale_data(tmp_path):
-    parent = tmp_path / "not-yet-a-directory"
-    parent.write_text("file")
-    log = parent / "coworkd.log"
+    log = tmp_path / "coworkd.log"
     output = tmp_path / "guest-boot.json"
-    observer = GuestBootObserver(log, output, "routing-off")
-    assert observer.state["status"] == "checkpoint_unavailable"
-    parent.unlink()
-    parent.mkdir()
     log.write_bytes(b"[KERNEL] Kernel panic from an unknown earlier launch\n")
+
+    # Filesystem error codes for an invalid parent differ across platforms.
+    class UnavailableOnce:
+        def __init__(self, path):
+            self.path = path
+            self.first = True
+
+        def stat(self):
+            if self.first:
+                self.first = False
+                raise PermissionError("transient checkpoint error")
+            return self.path.stat()
+
+        def open(self, *args):
+            return self.path.open(*args)
+
+    observer = GuestBootObserver(UnavailableOnce(log), output, "routing-off")
+    assert observer.state["status"] == "checkpoint_unavailable"
     observer.observe()
     assert observer.state["checkpointLate"] is True
     assert observer.events == {}
