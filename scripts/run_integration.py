@@ -30,10 +30,12 @@ from pathlib import Path
 
 if __package__:
     from scripts.ci_http_retry import is_transient_transport as _is_transient_transport
+    from scripts.ci_index_probe import capture as capture_index_connection
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         from ci_http_retry import is_transient_transport as _is_transient_transport
+        from ci_index_probe import capture as capture_index_connection
     finally:
         sys.path.pop(0)
 
@@ -1233,10 +1235,16 @@ def main() -> int:
                     "No checkout in this image. Pass --ug-version or mount --ug-wheel."
                 )
             wheels = output / "wheels"
-            run(
-                [uv, "build", "--wheel", "--out-dir", wheels, ROOT],
-                cwd=ROOT,
-            )
+            try:
+                run(
+                    [uv, "build", "--wheel", "--out-dir", wheels, ROOT],
+                    cwd=ROOT,
+                )
+            except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                capture_index_connection(
+                    args.default_index, output, env=base_env, shard=args.test_shard or "unsharded"
+                )
+                raise
             (wheel,) = wheels.glob("*.whl")
             report["git_commit"] = run(["git", "rev-parse", "HEAD"], cwd=ROOT)
             report["tracked_diff"] = run(
