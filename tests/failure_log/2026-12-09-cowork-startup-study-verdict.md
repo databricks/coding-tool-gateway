@@ -1,7 +1,7 @@
 - date: 2026-12-09
 - test: `tests/test_cowork_startup_study.py`
 - kind: test bug
-- PR: https://github.com/databricks/unity-gateway/pull/2249
+- PR: #2249
 
 A softened native job or a recovered startup must not erase a failed required phase or
 the first failed startup from a reliability study. The study verdict requires every

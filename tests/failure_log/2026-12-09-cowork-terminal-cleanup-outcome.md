@@ -1,6 +1,6 @@
 - date: 2026-12-09
 - test: `tests/test_macos_cowork_harness.py::test_terminal_cleanup_failure_cannot_leave_a_passing_wrapper_result`
-- kind: caught regression
+- kind: test bug
 - PR: #2249
 
 Review found that a Cowork phase could write a passing `result.json`, then Terminal cleanup could

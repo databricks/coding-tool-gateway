@@ -1,7 +1,7 @@
 - date: 2026-12-09
 - test: Windows staging Claude and Copilot checkout wheel setup
 - kind: pending investigation
-- PR: [#2249](https://github.com/databricks/unity-gateway/pull/2249)
+- PR: #2249
 
 Main run 48260266555 jobs 148152207420, 148152207424 and 148152207291
 failed before tests while fetching hatchling or uv-dynamic-versioning from

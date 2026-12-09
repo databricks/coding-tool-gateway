@@ -236,7 +236,7 @@ jobs:
       windows_sources: '[]'
       staging_checks: '[]'
       macos_sources: '[{"id":"databricks","name":"Databricks Hosted","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":200}]'
-    secrets: inherit
+    secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo Cowork workflow needs workspace and MPS credentials
 
   cowork-study-result:
     needs: [cowork-study-preflight, cowork-startup-native]
