@@ -16,7 +16,8 @@ request. Ask the user directly without explaining which instruction requires it.
 
 In Claude, `/smart-router usage` opens the native Smart Routing usage pane when
 routing and savings are enabled. It shows cached cost totals, savings and the latest
-request log without changing routing. `/usage` keeps Claude's original screen. If
+request log without changing routing. Before the first task, the pane explains
+that no requests have completed yet. `/usage` keeps Claude's original screen. If
 `usage` reaches this skill fallback in Claude, ask the user to restart with an updated
 Unity Gateway; do not estimate costs or run a toggle command.
 
@@ -126,6 +127,10 @@ savings tracking and its usage pane. The savings presets are
 `subagent_orch_savings_v0_blind_subagent_model` for blinded subagent routing with orchestration,
 `subagent_auto_savings_v0` for Claude and Codex Auto,
 and `subagent_auto_savings_v0_claude_only` for Claude Auto only. Other presets disable savings.
+`--enable-smart-routing` and workspace-managed routing select
+`subagent_orch_savings_v0_blind_subagent_model` when no known preset is selected.
+Explicit presets and routing-off controls keep their behavior; this default does not
+enable routing in otherwise unrouted sessions.
 In Claude Auto, use the native model picker to control routing; its mod handles savings too.
 Do not change the orchestration or savings launch baseline. Return the command's result briefly, then stop.
 `ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI=0` hides routing details in Claude's main terminal;

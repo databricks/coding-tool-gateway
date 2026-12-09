@@ -287,6 +287,46 @@ def test_unrouted_child_cost_is_identical_in_both_totals(events):
     assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "82%"}
 
 
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_usage_report_before_first_task_needs_no_prices_and_updates_after_completion(events):
+    prices = events.prices.read_bytes()
+    events.prices.unlink()
+    events.start(turn="usage")
+    events.response(turn="usage", response="usage-call")
+    events.account.publish()
+    before = events.account._path("root").read_bytes()
+    controls = events.controls.read_bytes()
+
+    report = events.account.usage_report("root", "usage")
+
+    assert "No completed requests yet." in report
+    assert "current command excluded" in report
+    assert "$" not in report
+    assert events.account._path("root").read_bytes() == before
+    assert events.controls.read_bytes() == controls
+    assert not events.prices.exists()
+
+    events.prices.write_bytes(prices)
+    events.complete(turn="usage")
+    events.start(turn="next-usage")
+    report = events.account.usage_report("root", "next-usage")
+    assert "Actual estimated cost: $11.0000" in " ".join(report.split())
+    assert "No completed requests yet." not in report
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+@pytest.mark.parametrize("condition", ["incomplete", "pending_child", "unobserved_child"])
+def test_empty_usage_report_does_not_hide_uncertain_work(events, condition):
+    events.start(turn="usage")
+    if condition == "incomplete":
+        events.emit("error", {"threadId": "root"})
+    else:
+        events.spawn()
+        if condition == "pending_child":
+            events.start("child", "unfinished")
+    assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+
+
 def test_usage_report_prices_completed_turns_without_hiding_current_pending_work(events):
     events.start()
     events.response()

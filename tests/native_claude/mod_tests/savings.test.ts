@@ -282,6 +282,35 @@ const publicationOptions = {
   savings_publication_ttl_ms: 2500,
 };
 
+test('/smart-router usage opens before the first task and updates after it completes', { options }, async ($, on) => {
+  const { state, clock, row, env } = await savingsFixture($, on, {
+    usageFile: 'missing', expectEstimate: false,
+    clockNow: 1000, nativeStartedAt: 0,
+  });
+  const writes = state.writes;
+  const prices = state.prices;
+  const controls = JSON.stringify(env);
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  expect(state.openedPanes).toBe(1);
+  const empty = JSON.stringify(await row.drawn());
+  expect(empty).toContain('No completed requests yet');
+  expect(empty).toContain('Open Claude');
+  expect(empty).toContain('Session elapsed:');
+  expect(empty).not.toContain('$');
+  expect(state.writes).toBe(writes);
+  expect(state.prices).toBe(prices);
+  expect(JSON.stringify(env)).toBe(controls);
+
+  await $.prompt.submit({ text: 'first task' });
+  await $.turn.step({ turnId: 'first', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  const completed = JSON.stringify(await row.drawn());
+  expect(completed).toContain('Actual estimated cost:');
+  expect(completed).toContain('$0.18');
+  expect(completed).not.toContain('No completed requests yet');
+});
+
 test('/usage keeps the native view and arguments even when savings are available', { options }, async ($, on) => {
   const native = { ref: 1, text: 'native usage', context: ['native context'] };
   const calls: string[] = [];
@@ -521,10 +550,11 @@ for (const usageSummary of [null, { actual: '0.12', baseline: '0.30', models: []
   test(`/smart-router usage reports unavailable details: ${JSON.stringify(usageSummary)}`, { options }, async ($, on) => {
     const native = { text: 'native usage' };
     on('command.run', { command: 'usage' }, () => native);
-    const { state } = await savingsFixture($, on, { usageSummary, expectEstimate: false });
-    expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+    const { state, row } = await savingsFixture($, on, { usageSummary, expectEstimate: false });
+    expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+    expect(JSON.stringify(await row.drawn())).not.toContain('$');
     expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
-    expect(state.openedPanes).toBe(0);
+    expect(state.openedPanes).toBe(1);
   });
 }
 
@@ -532,11 +562,12 @@ for (const fixture of [{ incompleteUsage: true, expectEstimate: false }, { usage
   test(`/smart-router usage rejects an unreliable estimate: ${JSON.stringify(fixture)}`, { options }, async ($, on) => {
     const native = { ref: 1, text: 'native usage', context: ['native context'] };
     on('command.run', { command: 'usage' }, () => native);
-    const { state, clock } = await savingsFixture($, on, fixture);
+    const { state, clock, row } = await savingsFixture($, on, fixture);
     if ('validForMs' in fixture) await clock.advance(10);
-    expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+    expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+    expect(JSON.stringify(await row.drawn())).not.toContain('$');
     expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
-    expect(state.openedPanes).toBe(0);
+    expect(state.openedPanes).toBe(1);
     expect(state.logs).toEqual([]);
   });
 }
@@ -576,23 +607,26 @@ test('/smart-router usage never waits for pending pricing or reports the previou
   state.amount = '$0.25';
   await $.prompt.submit({ text: 'next' });
   await $.turn.step({ turnId: 'next', index: 0, messageCount: 1, model: state.selectedModel }).next();
-  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  expect(JSON.stringify(await row.drawn())).not.toContain('$');
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
-  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  expect(JSON.stringify(await row.drawn())).not.toContain('$');
   expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
-  expect(state.openedPanes).toBe(0);
+  expect(state.openedPanes).toBe(2);
   finishPricing();
   await clock.advance(1);
-  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
   expect(JSON.stringify(await row.drawn())).toContain('$0.25');
-  expect(state.openedPanes).toBe(1);
+  expect(state.openedPanes).toBe(2);
   await $.session.end({ reason: 'clear' });
   expect(state.closedPanes).toBe(1);
   state.sessionId = 'new-session';
-  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
-  expect(state.openedPanes).toBe(1);
-  expect(JSON.stringify(await row.drawn())).not.toContain('$0.25');
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  expect(state.openedPanes).toBe(3);
+  const cleared = JSON.stringify(await row.drawn());
+  expect(cleared).toContain('No completed requests yet');
+  expect(cleared).not.toContain('$');
 });
 
 const disabledSavingsOptions = { ...options, ENABLE_SMART_ROUTING_SAVINGS: '0' };

@@ -3146,8 +3146,8 @@ def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners
     assert "      UG_COWORK_MODEL: claude-haiku-4-5-20251001\n" in job
     assert "      UG_COWORK_RELAY: false\n" in job
     assert "      UG_COWORK_MCP: true\n" in job
-    # The lane runs beside the CLI shards instead of after the first shard's cases.
-    assert not re.search(r"(?m)^    needs:", job)
+    # Build artifacts may precede the lane; CLI test shards must still run beside it.
+    assert re.search(r"(?m)^    needs: \[cowork-build-wheels\]$", job)
     assert "github.event_name != 'merge_group'" in job
     assert f"({FORK_GUARD})" in job
     # The three legs run side by side: the provider service reports no configured rate
@@ -5004,6 +5004,30 @@ def test_unit_test_times_warns_on_materially_stale_weights(tmp_path):
     assert output.is_file()
 
 
+def test_staging_cowork_build_isolation_uses_transferred_windows_wheels():
+    jobs = _cowork_jobs()
+    producer = jobs["cowork-build-wheels"]
+    staging = jobs["cowork-inference-staging"]
+    assert "--platform win_amd64" in producer
+    assert "--only-binary=:all:" in producer
+    assert "https://pypi-proxy.cloud.databricks.com/simple/" in producer
+    assert "needs: [cowork-build-wheels]" in staging
+    assert "name: cowork-windows-build-wheels" in producer
+    restore = staging.split("      - name: Restore Windows build dependency wheels\n", 1)[1]
+    assert "name: cowork-windows-build-wheels" in restore
+    assert "path: ${{ runner.temp }}/desktop-ug-runtime/build-wheels" in restore
+    assert staging.index("name: Restore Windows build dependency wheels") < staging.index(
+        "name: Install Claude Desktop and the checkout"
+    )
+    installer = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/install-dependencies.ps1"
+    ).read_text()
+    cached = installer.split("$pipArgs = @(if ($CachedDependencies)", 1)[1].split("})", 1)[0]
+    assert "'--no-deps', '--no-index', '--find-links'" in cached
+    assert "(Join-Path $runtime 'build-wheels')" in cached
+    assert "--no-build-isolation" not in installer
+
+
 # --- Scheduled Flaky Test Runs: the quarantine recovery lane ---------------------------------
 
 
@@ -5120,7 +5144,7 @@ def test_cowork_callers_choose_the_mode_and_the_legs():
     for matrix in ("windows_sources", "macos_sources", "staging_checks"):
         assert f"{matrix}: ${{{{ needs.flaky-plan.outputs.cowork_" in flaky
     assert "secrets: inherit" in flaky
-    # The macOS-only build job skips when the strict caller passes no macOS legs.
+    # The build job skips when the strict caller passes no macOS or staging legs.
     wheels = _cowork_jobs()["cowork-build-wheels"]
     condition = re.search(r"(?m)^    if: (.+)$", wheels)
     assert condition is not None

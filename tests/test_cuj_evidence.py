@@ -26,6 +26,7 @@ from tests.e2e_cuj.helpers.tui_request_recorder import RecordedRequest, Recorded
 from tests.e2e_cuj.test_cuj4_smart_routing import (
     _claude_usage_report_is_visible,
     _codex_savings_matches_selection,
+    _completed_codex_usage_reports,
     _smart_router_band_hidden,
     _smart_router_band_shown,
     _smart_router_hint_shown,
@@ -149,6 +150,52 @@ def test_cuj4_savings_matches_the_selection_in_the_native_footer_not_quoted_pros
         assert not _codex_savings_matches_selection(
             prompt + estimate.replace("ON", "OFF"), model_changed=model_changed
         )
+
+
+def test_cuj4_codex_usage_requires_a_fresh_root_result_and_its_completed_answer(tmp_path):
+    session = SimpleNamespace(home=tmp_path)
+    path = tmp_path / ".codex/sessions/root.jsonl"
+    report = "Smart Routing usage\nNo completed requests yet."
+    result = {
+        "type": "event_msg",
+        "payload": {
+            "type": "item_completed",
+            "turn_id": "usage",
+            "item": {
+                "type": "DynamicToolCall",
+                "tool": "ug_smart_router",
+                "arguments": {"action": "usage"},
+                "status": "completed",
+                "success": True,
+                "content_items": [{"type": "inputText", "text": json.dumps({"report": report})}],
+            },
+        },
+    }
+    answer = {
+        "type": "event_msg",
+        "payload": {
+            "type": "task_complete",
+            "turn_id": "other",
+            "last_agent_message": f"```text\n{report}\n```",
+        },
+    }
+    write_rows(path, [result, answer])
+    assert _completed_codex_usage_reports(session, {}) == []
+    answer["payload"]["turn_id"] = "usage"
+    write_rows(path, [result, answer])
+    assert _completed_codex_usage_reports(session, {}) == [report]
+    assert _completed_codex_usage_reports(session, {"root.jsonl": 2}) == []
+    write_rows(path, [answer])
+    assert _completed_codex_usage_reports(session, {}) == []
+    answer["payload"]["last_agent_message"] = "An invented estimate"
+    write_rows(path, [result, answer])
+    with pytest.raises(AssertionError):
+        _completed_codex_usage_reports(session, {})
+    write_rows(
+        path,
+        [{"type": "session_meta", "payload": {"source": {"subagent": {}}}}, result, answer],
+    )
+    assert _completed_codex_usage_reports(session, {}) == []
 
 
 def test_cuj4_claude_usage_requires_numeric_costs_and_request_pane():

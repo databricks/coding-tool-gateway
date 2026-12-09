@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 import pytest
 
+from tests.integration.utils.agents.codex import completed_smart_router_results
 from tests.integration.utils.evidence import (
     FileTask,
     agent_sessions,
@@ -128,6 +129,33 @@ def _claude_usage_report_is_visible(screen, *, model_changed, routed_models):
     return all(model.removeprefix("system.ai.") in history.split() for model in routed_models)
 
 
+def _completed_codex_usage_reports(session, previous_records):
+    """Require new native tool results and the completed answer that displays them."""
+    reports = []
+    for path, records in agent_sessions(session, CODEX).items():
+        if is_child_session(CODEX, path, records):
+            continue
+        new_records = records[previous_records.get(path, 0) :]
+        turns = {}
+        for record in new_records:
+            if turn := record.get("payload", {}).get("turn_id"):
+                turns.setdefault(turn, []).append(record)
+        for turn_records in turns.values():
+            results = completed_smart_router_results(turn_records, "usage")
+            if not results:
+                continue
+            answers = assistant_answers(CODEX, turn_records)
+            if not answers:
+                return []
+            new_reports = [result.get("report") for result in results]
+            assert all(isinstance(report, str) and report.strip() for report in new_reports), (
+                results
+            )
+            assert answers[-1].strip() == f"```text\n{new_reports[-1]}\n```", answers[-1]
+            reports.extend(new_reports)
+    return reports
+
+
 @dataclass(frozen=True)
 class PresetFlags:
     subagent_routed: bool
@@ -157,6 +185,7 @@ def smart_router_preset(cuj, version):
     previous = session.env.get("SMART_ROUTER_CONFIG_VERSION")
     session.env["SMART_ROUTER_CONFIG_VERSION"] = version
     try:
+        session.forget_claude_auto_main_model()
         configs = _assert_published_config_matches_expectations(workspace.config())
         recorder.configure_session(session, ["configure", "--disable-databricks-ai-tools"])
         yield session, workspace, recorder, configs
@@ -580,6 +609,8 @@ class TestCujAutoModelPicker(BaseCujTest):
                 check_main_model_turn(tui)
                 tui.exit_normally()
             assert MANAGED_PATHS[0].read_bytes() == managed_before
+            # Proves the reset the next preset (or a rerun) relies on finds Claude's saved choice.
+            assert session.forget_claude_auto_main_model() == 1
 
 
 class TestCujSmartRouting(BaseCujTest):
@@ -588,7 +619,7 @@ class TestCujSmartRouting(BaseCujTest):
     @pytest.mark.parametrize(
         "SMART_ROUTER_CONFIG_VERSION, agent",
         [(version, agent) for version in SMART_ROUTER_CONFIG_VERSIONS for agent in AGENTS]
-        + [(SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, CODEX)]
+        + [(SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, agent) for agent in AGENTS]
         + [(SUBAGENT_AUTO_SAVINGS_V0, agent) for agent in AGENTS],
     )
     def test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent(
@@ -608,9 +639,12 @@ class TestCujSmartRouting(BaseCujTest):
         notices or cards while the child runs or after it completes. For every Claude preset,
         /smart-router logs shows a nonempty session decision list, including when inline
         model details are hidden.
-        After the completed child and parent turns, Claude's Auto savings preset opens
-        /smart-router usage with numeric costs, savings and request history. Codex's Auto
-        and blinded savings presets show a footer estimate when routing changed a model
+        Claude's savings presets open /smart-router usage before the first task with
+        an empty state and no inference. After the completed child and parent turns,
+        the pane shows numeric costs, savings and request history. Codex invokes
+        $smart-router usage through its native skill before and after the tasks, returning
+        the empty state and then a priced report that excludes the requesting turn.
+        Its Auto and blinded savings presets show a footer estimate when routing changed a model
         and omit it when every routed response used the main model. Savings may be zero
         or negative. The agent exits cleanly after closing its panes.
         """
@@ -641,6 +675,66 @@ class TestCujSmartRouting(BaseCujTest):
             )
             with Terminal(session, f"{SMART_ROUTER_CONFIG_VERSION}-{agent}", launch) as tui:
                 tui.boot(timeout=150)
+                if agent == CLAUDE and flags.savings_enabled:
+                    usage_checkpoint = recorder.checkpoint()
+                    tui.submit("/smart-router usage")
+                    tui.wait_for(
+                        lambda screen: (
+                            "No completed requests yet." in " ".join(screen.split())
+                            and "Open Claude's Usage screen" in screen
+                        ),
+                        "Smart Router usage before the first task",
+                        stable_for=0.5,
+                    )
+                    assert "Actual estimated cost:" not in tui.visible
+                    assert "Baseline estimated cost:" not in tui.visible
+                    session.record(
+                        f"{SMART_ROUTER_CONFIG_VERSION}-claude-savings-startup-ui.json",
+                        {
+                            "preset": SMART_ROUTER_CONFIG_VERSION,
+                            "terminal": {"rows": tui.screen.lines, "columns": tui.screen.columns},
+                            "transcript": "".join(tui.output),
+                            "screen": tui.visible,
+                        },
+                    )
+                    tui.send("\x1b", "close empty Smart Router usage")
+                    tui.wait_for(
+                        lambda screen: "Open Claude's Usage screen" not in screen,
+                        "the prompt after closing empty Smart Router usage",
+                    )
+                    assert not any(
+                        request.path == INFERENCE_PATHS[CLAUDE]
+                        for request in recorder.requests_after(usage_checkpoint)
+                    ), "The local usage command must not make a model request"
+                elif agent == CODEX and flags.savings_enabled:
+                    usage_records = {
+                        path: len(records)
+                        for path, records in agent_sessions(session, agent).items()
+                    }
+                    tui.submit("$smart-router usage")
+                    tui.wait_until(
+                        lambda: bool(_completed_codex_usage_reports(session, usage_records)),
+                        "the completed native Codex usage command before the first task",
+                    )
+                    reports = _completed_codex_usage_reports(session, usage_records)
+                    for report in reports:
+                        assert "No completed requests yet." in report
+                        assert "current command excluded" in report
+                        assert "$" not in report
+                    tui.wait_for(
+                        lambda screen: "No completed requests yet." in " ".join(screen.split()),
+                        "the empty Codex usage report",
+                    )
+                    session.record(
+                        f"{SMART_ROUTER_CONFIG_VERSION}-codex-savings-startup-ui.json",
+                        {
+                            "preset": SMART_ROUTER_CONFIG_VERSION,
+                            "reports": reports,
+                            "terminal": {"rows": tui.screen.lines, "columns": tui.screen.columns},
+                            "transcript": "".join(tui.output),
+                            "screen": tui.visible,
+                        },
+                    )
                 tui.submit(task.prompt)
                 tui.task(evidence, task)
                 requests = recorder.requests_after(checkpoint)
@@ -871,10 +965,41 @@ class TestCujSmartRouting(BaseCujTest):
                             "Codex savings footer matching the actual routed model selection",
                             stable_for=0.5,
                         )
+                        usage_records = {
+                            path: len(records)
+                            for path, records in agent_sessions(session, agent).items()
+                        }
+                        tui.submit("$smart-router usage")
+                        tui.wait_until(
+                            lambda: bool(_completed_codex_usage_reports(session, usage_records)),
+                            "the completed native Codex usage command after routed work",
+                        )
+                        for report in _completed_codex_usage_reports(session, usage_records):
+                            assert "current command excluded" in report
+                            assert re.search(r"Actual estimated cost:\s+<?\$[\d,]+\.\d{4}", report)
+                            assert re.search(
+                                r"Baseline estimated cost:\s+<?\$[\d,]+\.\d{4}", report
+                            )
+                            assert re.search(
+                                r"Est\. (?:saved|extra cost): <?\$[\d,]+\.\d{2} \(\d+%\)", report
+                            )
+                            assert "Requests (newest last)" in report
+                            model_usage = report.split("Usage by model\n", 1)[1]
+                            assert all(
+                                model.removeprefix("system.ai.") in model_usage
+                                for model in routed_models
+                            ), report
+                            if not model_changed:
+                                assert "Est. saved: $0.00 (0%)" in report
+                        tui.wait_for(
+                            lambda screen: "Actual estimated cost:" in screen,
+                            "the priced Codex usage report",
+                        )
                     # Retain the native ANSI output before /exit clears the footer.
                     session.record(
-                        f"{agent}-savings-ui.json",
+                        f"{SMART_ROUTER_CONFIG_VERSION}-{agent}-savings-ui.json",
                         {
+                            "preset": SMART_ROUTER_CONFIG_VERSION,
                             "baseline_model": baseline,
                             "routed_models": sorted(routed_models),
                             "estimate_expected": agent == CLAUDE or model_changed,

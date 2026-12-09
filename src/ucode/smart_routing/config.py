@@ -69,7 +69,7 @@ SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY = (
     "subagent_orch_v0_blind_subagent_model_claude_only"
 )
 
-# Blinded subagent orchestration with the Claude savings estimate enabled.
+# Blinded subagent orchestration with savings estimates enabled.
 SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v0_blind_subagent_model"
 
 SUBAGENT_AUTO_V0_CLAUDE_ONLY = "subagent_auto_v0_claude_only"
@@ -86,7 +86,7 @@ FIRST_PROMPT_AND_SUBAGENT_ORCH_V0 = "first_prompt_and_subagent_orch_v0"
 FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY = "first_prompt_and_subagent_orch_v0_claude_only"
 
 # Selected by --enable-smart-routing and managed smart routing when no known version is set.
-DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL
+DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL
 
 _RESTORE_KEYS = (*SMART_ROUTING_ENV_KEYS, SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
 # A version token is at least two characters so a stray flag value ("0"/"1")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -506,21 +507,43 @@ class TestMalformedState:
 
 
 class TestCycleLock:
-    def test_recent_held_lock_blocks(self):
-        assert scan.lock_is_held(scan.render_lock("held", ago(10)), NOW, timedelta(minutes=30))
+    def _record(self, message: str) -> scan.LockRecord:
+        return scan.parse_lock("sha", "tree", message)
 
-    def test_stale_held_lock_does_not_block(self):
-        assert not scan.lock_is_held(scan.render_lock("held", ago(31)), NOW, timedelta(minutes=30))
+    def held(self, expires_in: float) -> scan.LockRecord:
+        expires = NOW + timedelta(minutes=expires_in)
+        return self._record(
+            scan.render_lock_message("held", "abc123", "box", ago(5), ago(1), expires)
+        )
 
-    def test_released_lock_does_not_block(self):
-        assert not scan.lock_is_held(scan.render_lock("free", ago(1)), NOW, timedelta(minutes=30))
+    def test_unexpired_held_lock_is_live(self):
+        assert self.held(1).live(NOW)
 
-    def test_lock_token_roundtrip(self):
-        match = scan.LOCK_RE.search(scan.render_lock("held", NOW, "abc123"))
-        assert match.group(3) == "abc123"
+    def test_expired_held_lock_is_not_live(self):
+        assert not self.held(-1).live(NOW)
 
-    def test_no_lock(self):
-        assert not scan.lock_is_held(None, NOW, timedelta(minutes=30))
+    def test_released_lock_is_not_live(self):
+        assert not self._record(scan.render_lock_message("free", heartbeat=ago(1))).live(NOW)
+
+    def test_message_roundtrip(self):
+        lock = self.held(10)
+        assert (lock.state, lock.token, lock.holder) == ("held", "abc123", "box")
+        assert lock.expires == NOW + timedelta(minutes=10)
+
+    def test_unreadable_message_counts_as_free(self):
+        assert not self._record("pr-babysitter:lock state=held expires=garbage").live(NOW)
+
+    def test_holder_with_spaces_survives(self):
+        message = scan.render_lock_message("held", "t", "pr-babysitter 2026-12-08", NOW, NOW, NOW)
+        assert self._record(message).holder == "pr-babysitter_2026-12-08"
+
+    def test_status_line_names_holder_age_and_expiry(self):
+        line = scan.describe_lock(self.held(10), NOW)
+        assert "token=abc123" in line and "holder=box" in line
+        assert "acquired 5m00s ago" in line and "expires in 10m00s" in line
+
+    def test_ttl_is_under_two_ticks(self):
+        assert scan.LOCK_TTL < timedelta(minutes=30)
 
 
 class TestAuthorWins:
@@ -727,36 +750,236 @@ class TestPinnedIntegrationRequest:
         assert (events[0]["cmd"], events[0]["sha"]) == ("integration-test", HEAD)
 
 
-class TestLockOwnership:
-    def _setup(self, monkeypatch, body):
-        writes = []
-        monkeypatch.setattr(scan, "summary_issue_number", lambda repo: 1)
-        monkeypatch.setattr(
-            scan, "_lock_comment", lambda repo, number, trusted: {"id": 9, "body": body}
+class FakeRefs:
+    """GitHub's ref semantics in memory: create refuses an existing ref, and a move must be a fast
+    forward. One mutex stands in for GitHub applying each ref write atomically."""
+
+    def __init__(self, before_write=None):
+        self.refs: dict[str, str] = {}
+        self.commits: dict[str, tuple[str, str, str | None]] = {}
+        self.mutex = threading.Lock()
+        self.before_write = before_write  # called after the lock was read, before any write
+        self.count = 0
+
+    def read(self, ref):
+        with self.mutex:
+            sha = self.refs.get(ref)
+            return None if sha is None else (sha, self.commits[sha][1], self.commits[sha][0])
+
+    def base_tree(self):
+        return "base-tree"
+
+    def commit(self, message, tree, parent):
+        if self.before_write:
+            self.before_write()
+        with self.mutex:
+            self.count += 1
+            sha = f"c{self.count}"
+            self.commits[sha] = (message, tree, parent)
+            return sha
+
+    def create(self, ref, sha):
+        with self.mutex:
+            if ref in self.refs:
+                raise scan.RefConflict("Reference already exists")
+            self.refs[ref] = sha
+
+    def advance(self, ref, sha):
+        with self.mutex:
+            current, walk = self.refs.get(ref), sha
+            while walk is not None and walk != current:
+                walk = self.commits[walk][2]
+            if current is None or walk is None:
+                raise scan.RefConflict("Update is not a fast forward")
+            self.refs[ref] = sha
+
+
+def race(refs: FakeRefs, takers: int, attempt) -> list:
+    """Runs `attempt` in `takers` threads that all read the lock before any of them writes."""
+    barrier = threading.Barrier(takers)
+    refs.before_write = lambda: barrier.wait(timeout=5)
+    results: list = [None] * takers
+
+    def run(i):
+        results[i] = attempt(i)
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(takers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    refs.before_write = None
+    return results
+
+
+class TestRefLock:
+    def test_first_acquire_creates_the_lock(self):
+        refs = FakeRefs()
+        token, why = scan.acquire_lock(refs, NOW, "box")
+        assert token and why.startswith("acquired (was: no lock ref yet)")
+        assert scan.read_lock(refs).token == token
+
+    def test_concurrent_acquire_has_exactly_one_winner(self):
+        refs = FakeRefs()
+        results = race(refs, 5, lambda i: scan.acquire_lock(refs, NOW, f"box{i}"))
+        winners = [token for token, _ in results if token]
+        assert len(winners) == 1
+        assert scan.read_lock(refs).token == winners[0]
+        losers = [why for token, why in results if not token]
+        assert all(why.startswith("locked: another cycle took the lock first") for why in losers)
+
+    def test_live_lock_blocks_and_says_who_holds_it(self):
+        refs = FakeRefs()
+        token, _ = scan.acquire_lock(refs, NOW, "box")
+        later = NOW + timedelta(minutes=5)
+        assert scan.acquire_lock(refs, later, "other") == (
+            None,
+            f"locked: {scan.describe_lock(scan.read_lock(refs), later)}",
         )
-        monkeypatch.setattr(scan, "gh", lambda *args, **kw: writes.append(args) or "")
-        return writes
+        assert f"token={token}" in scan.describe_lock(scan.read_lock(refs), later)
 
-    def test_release_frees_the_lock_when_the_token_matches(self, monkeypatch):
-        writes = self._setup(monkeypatch, scan.render_lock("held", NOW, "mine"))
-        assert scan.release_lock("o/r", "mine", NOW, {ME}) is True
-        assert len(writes) == 1
+    def test_expired_lock_is_reclaimed(self):
+        refs = FakeRefs()
+        dead, _ = scan.acquire_lock(refs, NOW, "crashed")  # never renewed or released
+        later = NOW + scan.LOCK_TTL + timedelta(seconds=1)
+        token, why = scan.acquire_lock(refs, later, "next")
+        assert token and token != dead and "(was: held by token=" + dead in why
+        assert scan.renew_lock(refs, dead, later)[0] is False
 
-    def test_release_never_frees_another_cycles_lock(self, monkeypatch):
-        writes = self._setup(monkeypatch, scan.render_lock("held", NOW, "theirs"))
-        assert scan.release_lock("o/r", "mine", NOW, {ME}) is False
-        assert writes == []
+    def test_stale_takeover_race_has_exactly_one_winner(self):
+        refs = FakeRefs()
+        scan.acquire_lock(refs, NOW, "crashed")
+        later = NOW + scan.LOCK_TTL + timedelta(minutes=1)
+        results = race(refs, 4, lambda i: scan.acquire_lock(refs, later, f"taker{i}"))
+        winners = [token for token, _ in results if token]
+        assert len(winners) == 1 and scan.read_lock(refs).token == winners[0]
 
-    def test_release_without_a_token_does_nothing(self, monkeypatch):
-        writes = self._setup(monkeypatch, scan.render_lock("held", NOW, "theirs"))
-        assert scan.release_lock("o/r", "", NOW, {ME}) is False
-        assert writes == []
+    def test_heartbeat_extends_expiry(self):
+        refs = FakeRefs()
+        token, _ = scan.acquire_lock(refs, NOW, "box")
+        beat = NOW + timedelta(minutes=15)
+        assert scan.renew_lock(refs, token, beat)[0]
+        assert scan.read_lock(refs).expires == beat + scan.LOCK_TTL
+        # Past the original expiry, but inside the renewed one: still held.
+        assert scan.acquire_lock(refs, NOW + timedelta(minutes=25), "other")[0] is None
 
-    def test_lock_owned_checks_the_current_token(self, monkeypatch):
-        self._setup(monkeypatch, scan.render_lock("held", NOW, "theirs"))
-        assert scan.lock_owned("o/r", "theirs", {ME})
-        assert not scan.lock_owned("o/r", "mine", {ME})
-        assert not scan.lock_owned("o/r", "", {ME})
+    def test_verify_early_in_the_ttl_does_not_write(self):
+        refs = FakeRefs()
+        token, _ = scan.acquire_lock(refs, NOW, "box")
+        writes = refs.count
+        assert scan.renew_lock(refs, token, NOW + timedelta(minutes=1))[0]
+        assert refs.count == writes
 
-    def test_ttl_is_an_hour(self):
-        assert scan.DEFAULT_CAPS.lock_ttl == timedelta(minutes=60)
+    def test_renew_races_a_taker_and_only_one_wins(self):
+        refs = FakeRefs()
+        token, _ = scan.acquire_lock(refs, NOW, "slow")
+        late = NOW + scan.LOCK_TTL + timedelta(seconds=5)
+
+        def attempt(i):
+            if i == 0:
+                return scan.renew_lock(refs, token, late)[0]
+            return scan.acquire_lock(refs, late, "taker")[0] is not None
+
+        assert sorted(race(refs, 2, attempt)) == [False, True]
+
+    def test_lost_lock_reports_lost(self):
+        refs = FakeRefs()
+        old, _ = scan.acquire_lock(refs, NOW, "old")
+        later = NOW + scan.LOCK_TTL + timedelta(minutes=1)
+        scan.acquire_lock(refs, later, "new")
+        owned, why = scan.renew_lock(refs, old, later)
+        assert not owned and why.startswith("lost: held by token=")
+
+    def test_release_after_a_failed_step_frees_it_for_the_next_cycle(self):
+        refs = FakeRefs()
+        token, _ = scan.acquire_lock(refs, NOW, "box")
+        try:
+            raise RuntimeError("gh failed mid-cycle")
+        except RuntimeError:
+            pass
+        finally:
+            assert scan.release_lock(refs, token, NOW + timedelta(minutes=2)) == (True, "released")
+        assert scan.acquire_lock(refs, NOW + timedelta(minutes=3), "next")[0]
+
+    def test_release_after_lost_never_frees_the_new_holders_lock(self):
+        refs = FakeRefs()
+        old, _ = scan.acquire_lock(refs, NOW, "old")
+        later = NOW + scan.LOCK_TTL + timedelta(minutes=1)
+        new, _ = scan.acquire_lock(refs, later, "new")
+        released, why = scan.release_lock(refs, old, later)
+        assert not released and why.startswith("not released: the lock is not ours")
+        assert scan.read_lock(refs).token == new and scan.read_lock(refs).live(later)
+
+    def test_release_without_a_token_does_nothing(self):
+        refs = FakeRefs()
+        scan.acquire_lock(refs, NOW, "box")
+        writes = refs.count
+        assert scan.release_lock(refs, "", NOW)[0] is False and refs.count == writes
+
+
+class TestGitHubRefs:
+    def _refs(self, monkeypatch, error: str):
+        def fake_gh(*args, **kw):
+            raise RuntimeError(error)
+
+        monkeypatch.setattr(scan, "gh", fake_gh)
+        return scan.GitHubRefs("o/r")
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "gh api failed: Reference already exists (HTTP 422)",
+            "gh api failed: Update is not a fast forward (HTTP 422)",
+        ],
+    )
+    def test_lost_races_are_conflicts(self, monkeypatch, error):
+        with pytest.raises(scan.RefConflict):
+            self._refs(monkeypatch, error).create(scan.LOCK_REF, "sha")
+
+    def test_other_errors_are_not_mistaken_for_a_held_lock(self, monkeypatch):
+        refs = self._refs(monkeypatch, "gh api failed: Reference name is invalid (HTTP 422)")
+        with pytest.raises(RuntimeError) as raised:
+            refs.create(scan.LOCK_REF, "sha")
+        assert not isinstance(raised.value, scan.RefConflict)
+
+    def test_missing_ref_reads_as_none(self, monkeypatch):
+        assert (
+            self._refs(monkeypatch, "gh api failed: Not Found (HTTP 404)").read("refs/x/y") is None
+        )
+
+    def test_fast_forward_only_update(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: calls.append(args) or "")
+        scan.GitHubRefs("o/r").advance(scan.LOCK_REF, "abc")
+        assert calls == [
+            (
+                "api", "-X", "PATCH", "repos/o/r/git/refs/pr-babysitter/lock",
+                "-f", "sha=abc", "-F", "force=false",
+            )
+        ]  # fmt: skip
+
+
+class TestSummaryIssueNumber:
+    def test_found_by_listing_not_search_lowest_number_first(self, monkeypatch):
+        calls = []
+        listed = "\n".join(
+            [
+                '{"number": 12, "title": "PR babysitter daily summary"}',
+                '{"number": 10, "title": "PR babysitter daily summary"}',
+                '{"number": 11, "title": "Something else"}',
+            ]
+        )
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: calls.append(args) or listed)
+        assert scan.summary_issue_number("o/r", {ME}) == 10
+        assert len(calls) == 1 and calls[0][0] == "api" and f"creator={ME}" in calls[0][2]
+
+    def test_created_when_none_is_open(self, monkeypatch):
+        calls = []
+
+        def fake_gh(*args, **kw):
+            calls.append(args)
+            return "https://github.com/o/r/issues/42\n" if args[:2] == ("issue", "create") else ""
+
+        monkeypatch.setattr(scan, "gh", fake_gh)
+        assert scan.summary_issue_number("o/r", {ME}) == 42
+        assert [c[:2] for c in calls] == [("api", "--paginate"), ("issue", "create")]
