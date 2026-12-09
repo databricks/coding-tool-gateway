@@ -1385,13 +1385,7 @@ def _setup_single_agent(
 
         configure_claude_desktop(state, parent_schema=parent_schema)
     if apply_managed and tool in _FRESH_POLICY_AGENTS and not is_dry_run():
-        resolved_mcps, skills_configured = _reconcile_managed_shared_settings(
-            managed, [tool], previous_workspace, state
-        )
-        if tool == "claude" and resolved_mcps is not None:
-            _sync_claude_cowork_plugin(
-                state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
-            )
+        _reconcile_managed_shared_settings(managed, [tool], previous_workspace, state)
     else:
         _restore_mcp_after_workspace_switch(previous_workspace, state)
     managed_refreshed = apply_managed and tool in _FRESH_POLICY_AGENTS
@@ -1432,16 +1426,22 @@ def _reconcile_managed_shared_settings(
     selected_tools: list[str] | None,
     previous_workspace: str | None,
     state: dict,
-) -> tuple[list[dict] | None, bool]:
-    """Reconcile the managed MCP servers and skills, then restore the workspace's MCP entries.
+) -> list[dict] | None:
+    """Reconcile the managed MCP servers and skills, restore the workspace's MCP entries, and
+    resync the Claude Code and Cowork plugins.
 
-    Returns the resolved MCP servers (``None`` when that reconcile failed) and whether the skills
-    were synced, for the caller's Claude Cowork sync.
+    Unpublished servers and skills leave every agent, so the plugins resync even when Claude isn't
+    among ``selected_tools``; :func:`_sync_claude_cowork_plugin` skips a machine without Claude.
+    Returns the resolved MCP servers, or ``None`` when that reconcile failed.
     """
     resolved_mcps = _configure_managed_mcp_servers(managed, selected_tools)
     skills_configured = _configure_managed_skills(managed, selected_tools)
     _restore_mcp_after_workspace_switch(previous_workspace, state)
-    return resolved_mcps, skills_configured
+    if resolved_mcps is not None:
+        _sync_claude_cowork_plugin(
+            state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
+        )
+    return resolved_mcps
 
 
 def _restore_mcp_after_workspace_switch(previous_workspace: str | None, state: dict) -> None:
@@ -1808,16 +1808,12 @@ def _configure_workspace_command(
         save_state(persisted)
         registered_mcps: list[str] = []
         if not is_dry_run():
-            resolved_mcps, skills_configured = _reconcile_managed_shared_settings(
+            resolved_mcps = _reconcile_managed_shared_settings(
                 managed, selected_enabled_tools, previous_workspace, state
             )
             registered_mcps = [
                 str(server["name"]) for server in (resolved_mcps or []) if server.get("name")
             ]
-            if "claude" in configured_tools and resolved_mcps is not None:
-                _sync_claude_cowork_plugin(
-                    state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
-                )
         _summarize_managed_config(summary_managed, configured_tools, registered_mcps)
         _fail_machine_wide_run(failed_tools)
         return 0
