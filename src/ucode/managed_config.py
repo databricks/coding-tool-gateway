@@ -685,9 +685,9 @@ def get_managed_config(workspace: str, token: str) -> FetchedManagedConfig:
     if target is not None:
         return _resolve_explicit_target(workspace, token, *target)
     # Without an explicit `--principal`/`--group` target, resolve the signed-in caller's own
-    # overrides (regardless of `--mdm`, which is telemetry-only). Any failure — including 5xx,
-    # network errors, a disabled feature, or a missing endpoint — falls back to the base listing,
-    # so the rollout never breaks existing users.
+    # overrides regardless of `--mdm`. Any failure — including 5xx, network errors, a disabled
+    # feature, or a missing endpoint — falls back to the base listing, so the rollout never breaks
+    # existing users.
     config, reason = _resolve_caller_overrides(workspace, token)
     if reason is None:
         return FetchedManagedConfig(None, None) if config is None else _gate_config(config)

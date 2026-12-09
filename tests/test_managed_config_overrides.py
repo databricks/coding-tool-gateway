@@ -188,8 +188,8 @@ class TestSelfInstall:
 
 
 class TestSelfInstallScope:
-    """Every untargeted read self-resolves for the signed-in caller (including `--mdm`, which is
-    telemetry-only) and falls back to the base listing on any failure."""
+    """Every untargeted read self-resolves for the signed-in caller (with or without `--mdm`) and
+    falls back to the base listing on any failure."""
 
     @pytest.mark.parametrize(
         ("mode", "mdm"),

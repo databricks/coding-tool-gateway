@@ -6786,8 +6786,9 @@ def _configure_global_from_agent_config(
         # the marker file.
         set_config_scope("global")
         set_machine_wide_only(True)
-        # MDM_OS marks this run's requests for telemetry even on `--dry-run`. The mark is
-        # persisted only by save_requested_mdm_os(), which the dry-run guards below already skip.
+        # MDM_OS marks this run's requests for telemetry and MDM error guidance even on
+        # `--dry-run`. The mark is persisted only by save_requested_mdm_os(), which the dry-run
+        # guards below already skip.
         request_mdm_os(mdm)
         token: str | None = None
         if from_file is not None:
