@@ -104,6 +104,8 @@ jobs:
       installation_windows_count: ${{ steps.plan.outputs.installation_windows_count }}
       cuj_matrix: ${{ steps.plan.outputs.cuj_matrix }}
       cuj_count: ${{ steps.plan.outputs.cuj_count }}
+      unrouted_count: ${{ steps.plan.outputs.unrouted_count }}
+      unrouted: ${{ steps.plan.outputs.unrouted }}
     env:
       UV_INDEX_URL: https://pypi.org/simple
       UV_PYTHON: '3.12'
@@ -203,7 +205,7 @@ jobs:
           # cases for real, deselecting everything else.
           export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           export UG_QUARANTINE_ONLY=1
-          "$VENV_BIN/python" -m pytest "${ids[@]}" --junitxml="$RUNNER_TEMP/junit.xml"
+          "$VENV_BIN/python" -m pytest "${ids[@]}" --reruns 0 --junitxml="$RUNNER_TEMP/junit.xml"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: ${{ !cancelled() }}
         with:
@@ -321,8 +323,7 @@ jobs:
           export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           export UG_QUARANTINE_ONLY=1
           uv run --no-sync python -m pytest "${ids[@]}" -v -rfER \
-            --rerun-show-tracebacks --junitxml="$RUNNER_TEMP/junit.xml" \
-            --reruns-delay 5 \
+            --reruns 0 --junitxml="$RUNNER_TEMP/junit.xml" \
             < /dev/null
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: ${{ !cancelled() }}
@@ -400,7 +401,7 @@ jobs:
           test ${#ids[@]} -gt 0
           export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           export UG_QUARANTINE_ONLY=1
-          uv run pytest "${ids[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml"
+          uv run pytest "${ids[@]}" -q --reruns 0 --junitxml="$RUNNER_TEMP/junit.xml"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: ${{ !cancelled() }}
         with:
@@ -1006,7 +1007,7 @@ jobs:
           export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           export UG_QUARANTINE_ONLY=1
           uv run --with pexpect==4.9.0 --with pyte==0.8.2 \
-            pytest --confcutdir=tests/e2e_cuj "${ids[@]}" -v \
+            pytest --confcutdir=tests/e2e_cuj "${ids[@]}" -v --reruns 0 \
             --basetemp "$RUNNER_TEMP/cuj" --junitxml="$RUNNER_TEMP/cuj-junit.xml"
       - name: Upload CUJ evidence
         if: ${{ !cancelled() }}
@@ -1018,6 +1019,23 @@ jobs:
           path: |
             ${{ runner.temp }}/cuj/*/artifacts/
             ${{ runner.temp }}/cuj-junit.xml
+
+  # A quarantined id no lane runs fails the run here rather than in the plan step, so one
+  # stale row does not skip the recovery lanes of every other quarantined test.
+  flaky-unrouted:
+    name: Unrouted quarantined tests
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.unrouted_count != '0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail for quarantined tests no lane runs
+        shell: bash
+        env:
+          UNROUTED: ${{ needs.flaky-plan.outputs.unrouted }}
+        run: |
+          echo "::error::No lane runs these quarantined tests; fix or un-quarantine the rows: $UNROUTED"
+          exit 1
 
   # The Cowork legs run in the shared cowork.yml workflow (the same jobs, steps and
   # names as required CI) with strict: true: quarantined checks run unsoftened, and a

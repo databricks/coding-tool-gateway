@@ -333,7 +333,9 @@ def test_main_with_an_empty_list_skips_every_lane(tmp_path, monkeypatch):
     assert json.loads(entries["integration_matrix"]) == []
 
 
-def test_main_fails_loudly_for_an_id_no_lane_runs(tmp_path, monkeypatch):
+def test_main_reports_an_id_no_lane_runs_without_failing_the_plan(tmp_path, monkeypatch):
+    # The workflow's flaky-unrouted job fails the run on unrouted_count; a nonzero exit
+    # here would skip the recovery lanes of every other quarantined test.
     listing = tmp_path / "quarantine.json"
     listing.write_text(json.dumps({"tests": [_entry("src/nowhere.py::test_ghost")]}))
     output = tmp_path / "github-output"
@@ -344,8 +346,11 @@ def test_main_fails_loudly_for_an_id_no_lane_runs(tmp_path, monkeypatch):
          "--plan-dir", str(tmp_path / "plan")],
         capture_output=True, text=True, cwd=REPO_ROOT, check=False,
     )  # fmt: skip
-    assert result.returncode == 1
+    assert result.returncode == 0, result.stderr
     assert "::error::No lane runs quarantined test src/nowhere.py::test_ghost" in result.stdout
+    outputs = output.read_text()
+    assert "unrouted_count<<EOF\n1\nEOF\n" in outputs
+    assert 'unrouted<<EOF\n["src/nowhere.py::test_ghost"]\nEOF\n' in outputs
 
 
 def test_main_fails_loudly_without_a_list(tmp_path, monkeypatch):

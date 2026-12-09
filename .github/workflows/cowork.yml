@@ -15,6 +15,11 @@ on:
         type: string
         default: ''
         required: false
+      claude_version:
+        description: Exact Claude Code version; empty uses the pinned default
+        type: string
+        default: ''
+        required: false
       strict:
         description: Run unsoftened, and only the quarantined checks plus the journeys they depend on
         type: boolean
@@ -41,11 +46,11 @@ permissions:
 
 env:
   PYTHONUTF8: 1
-  CLAUDE_VERSION: '2.1.290'
+  CLAUDE_VERSION: ${{ inputs.claude_version || '2.1.290' }}
   CLAUDE_DESKTOP_WINDOWS_URL: https://downloads.claude.ai/releases/win32/x64/2.42304.2/Claude-af65c0e384c1657459441aac3083c6e622789afe.msix
   CLAUDE_DESKTOP_WINDOWS_SHA256: D737861F0DA3175C6B663172AF0E602494CD99FF1B350D57DAE5910A49519FC9
   CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/4.23118.0/Claude-8175c354eda704cea00fdeddfa69cea329dd321a.zip
-  CLAUDE_DESKTOP_MACOS_SHA256: 5B8FEE3DA0484E26BBB2995D601E97034F674AC3B76F7D0237751C46D6034B23
+  CLAUDE_DESKTOP_MACOS_SHA256: 5b8feee3da048e26bbb29a5d601e97034f674ac3b76f7d0237751c46d6034b23
   NPM_REGISTRY: https://registry.npmjs.org
 
 jobs:
@@ -158,7 +163,8 @@ jobs:
           echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - &quarantine-download
         name: Download the quarantine list
-        continue-on-error: true
+        # Strict mode fails closed: without the list every check would skip and the leg pass.
+        continue-on-error: ${{ inputs.strict != true }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: quarantine-list

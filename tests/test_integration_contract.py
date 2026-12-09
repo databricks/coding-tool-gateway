@@ -2979,11 +2979,12 @@ def test_cowork_ci_permissions_and_required_gate(job_name, matrix_input):
     assert softened
     # Softening is caller-controlled: CI softens a quarantined check, the Scheduled
     # Flaky Test Runs workflow never does (docs/flaky-test-quarantine.md). The plain
-    # `true` steps (quarantine download, staging probes) stay advisory for both.
+    # `true` steps (staging probes) stay advisory for both; the quarantine download is
+    # advisory only outside strict mode, where a missing list would skip every check.
     assert all(
         s.startswith("${{ inputs.strict != true && steps.quarantine.outputs.")
         for s in softened
-        if s != "true"
+        if s not in ("true", "${{ inputs.strict != true }}")
     )
     needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", _integration_jobs()["cujs"])
     assert needs is not None
@@ -4528,11 +4529,8 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     check_ceilings = {"file": 19, "skill": 19, "mcp": 19, "routing-on": 38, "routing-off": 38}
     # Each source's job ceiling comes from its matrix entry (cowork.yml's input default).
     for source_id, checks in expected_checks.items():
-        assert sources[source_id]["timeout"] >= sum(check_ceilings[check] for check in checks)
-    inference = job.index("      - name: Configure and assert Cowork inference")
-    # Every source folds the file check into its onboarding Desktop session, so
-    # the inference step always runs the combined journey on a 38-minute clock,
-    # and each source's job ceiling covers the sum of its own step ceilings.
+        assert "file" in checks
+        assert sources[source_id]["timeout"] >= 38 + sum(check_ceilings[check] for check in checks)
     inference_step = job.split("      - name: Configure and assert Cowork inference", 1)[1].split(
         "      - name: ", 1
     )[0]
@@ -5071,6 +5069,22 @@ def test_flaky_plan_exposes_every_output_consumed_by_lanes():
     for name in consumed:
         assert f"      {name}: ${{{{ steps.plan.outputs.{name} }}}}" in plan
     assert "      - name: Plan the lanes from the quarantine list\n        id: plan\n" in plan
+
+
+def test_flaky_unrouted_ids_fail_the_run_without_skipping_the_lanes():
+    """A stale row fails its own job, not the plan step every lane needs."""
+    job = _flaky_jobs()["flaky-unrouted"]
+    assert re.search(r"(?m)^    needs: flaky-plan$", job)
+    assert "if: ${{ needs.flaky-plan.outputs.unrouted_count != '0' }}" in job
+    assert "UNROUTED: ${{ needs.flaky-plan.outputs.unrouted }}" in job
+    assert "exit 1" in job
+
+
+def test_strict_cowork_legs_fail_closed_without_the_quarantine_list():
+    """Strict mode with no list would skip every check and pass the leg."""
+    download = _workflow("cowork.yml").split("      - &quarantine-download\n", 1)[1]
+    download = download.split("      - ", 1)[0]
+    assert "continue-on-error: ${{ inputs.strict != true }}" in download
 
 
 @pytest.mark.parametrize(

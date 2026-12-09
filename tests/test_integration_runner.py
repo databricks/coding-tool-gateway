@@ -930,8 +930,8 @@ def test_selected_test_ids_reads_repo_relative_ids(tmp_path):
         "tests/integration/test_ug_x.py::TestK::test_b[param]\n\n"
     )
     assert runner.selected_test_ids(ids, suite) == [
-        f"{suite}/test_installation.py::test_a",
-        f"{suite}/test_ug_x.py::TestK::test_b[param]",
+        f"{suite.resolve() / 'test_installation.py'}::test_a",
+        f"{suite.resolve() / 'test_ug_x.py'}::TestK::test_b[param]",
     ]
 
 
@@ -964,3 +964,14 @@ def test_tests_file_conflicts_with_filters_and_shards(capsys):
             ]
         )  # fmt: skip
     assert "Pass --tests-file alone" in capsys.readouterr().err
+
+
+def test_tests_file_runs_report_the_first_outcome_without_reruns():
+    # The suite ini's `--reruns 1` would count a fail-then-pass as recovered.
+    args = runner.arguments(
+        [
+            "--python", "3.12", "--ug-version", "checkout", "--claude-version", "2.1.290",
+            "--installation-only", "--tests-file", "ids.txt",
+        ]
+    )  # fmt: skip
+    assert args.pytest_args[-2:] == ["--reruns", "0"]

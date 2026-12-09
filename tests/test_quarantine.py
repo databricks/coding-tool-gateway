@@ -509,7 +509,13 @@ def test_real_conftests_load_the_plugin():
 # --- Cowork desktop lanes: the script that replaces the pytest plugin -----------------------
 
 
-def _cowork_output(monkeypatch, tmp_path, listing, event="push"):
+_COWORK_DEFAULT_PAIRS = (
+    "inference=cowork::windows::databricks::inference",
+    "file=cowork::windows::databricks::file",
+)
+
+
+def _cowork_output(monkeypatch, tmp_path, listing, event="push", pairs=_COWORK_DEFAULT_PAIRS):
     """Run the Cowork flag script against one quarantine listing; return its GITHUB_OUTPUT."""
     quarantine_dir = tmp_path / "quarantine"
     quarantine_dir.mkdir(exist_ok=True)
@@ -524,13 +530,34 @@ def _cowork_output(monkeypatch, tmp_path, listing, event="push"):
     monkeypatch.setenv("GITHUB_EVENT_NAME", event)
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     result = subprocess.run(
-        [sys.executable, "scripts/cowork_quarantine.py",
-         "inference=cowork::windows::databricks::inference",
-         "file=cowork::windows::databricks::file"],
+        [sys.executable, "scripts/cowork_quarantine.py", *pairs],
         capture_output=True, text=True, cwd=REPO_ROOT, env=_base_env(), check=False,
     )  # fmt: skip
     assert result.returncode == 0, result.stderr
     return result.stdout, output.read_text()
+
+
+def test_cowork_script_any_of_flag_is_true_when_any_listed_id_is_quarantined(monkeypatch, tmp_path):
+    # cowork.yml's routing bootstrap joins both routing checks of a leg with `+`.
+    listing = json.dumps({"tests": [{"test_id": "cowork::macos::databricks::routing-off"}]})
+    pair = (
+        "routing-bootstrap=cowork::macos::databricks::routing-on"
+        "+cowork::macos::databricks::routing-off"
+    )
+    _, outputs = _cowork_output(monkeypatch, tmp_path, listing, pairs=(pair,))
+    assert outputs == "routing-bootstrap=true\n"
+    _, outputs = _cowork_output(monkeypatch, tmp_path, json.dumps({"tests": []}), pairs=(pair,))
+    assert outputs == "routing-bootstrap=false\n"
+
+
+@pytest.mark.parametrize("pair", ["a=+b", "a=b+", "a=b++c", "a=", "=b", "a"])
+def test_cowork_script_rejects_malformed_pairs(tmp_path, pair):
+    result = subprocess.run(
+        [sys.executable, "scripts/cowork_quarantine.py", pair],
+        capture_output=True, text=True, cwd=REPO_ROOT, env=_base_env(), check=False,
+    )  # fmt: skip
+    assert result.returncode != 0
+    assert "expected <output>=<test_id>" in result.stderr
 
 
 def test_cowork_script_flags_only_quarantined_checks(monkeypatch, tmp_path):

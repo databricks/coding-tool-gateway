@@ -14,8 +14,9 @@ that carries them. Integration and CUJ ids are routed by collection: the planner
 every node's markers through `pytest -p scripts.marker_dump --collect-only` — under the
 same ini and confcutdir the lanes collect with — and maps the id to every lane whose
 `-m` expression selects it, applying each lane's OS constraints (Windows-unsupported
-modules and nodes, desktop-app modules). Anything that maps to no lane fails the plan
-loudly: a stale or invisible row must never quietly count as a passing recovery run.
+modules and nodes, desktop-app modules). Anything that maps to no lane fails the run
+loudly (unrouted_count drives the workflow's flaky-unrouted job): a stale or invisible
+row must never quietly count as a passing recovery run.
 """
 
 from __future__ import annotations
@@ -753,10 +754,10 @@ def main(argv: list[str] | None = None) -> int:
         f"{len(installation_windows_ids)} cuj={len(cuj_matrix)} "
         f"unrouted={len(routed['unrouted'])}"
     )
+    # The workflow's flaky-unrouted job fails the run on unrouted_count; exiting nonzero
+    # here would skip every lane, so the other quarantined tests would get no evidence.
     for test_id in summary["unrouted"]:
         print(f"::error::No lane runs quarantined test {test_id}; fix or un-quarantine the row")
-    if routed["unrouted"]:
-        return 1
     return 0
 
 

@@ -273,6 +273,7 @@ jobs:
     uses: ./.github/workflows/cowork.yml
     with:
       ref: ${{ inputs.ref }}
+      claude_version: ${{ inputs.claude_version }}
     secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow; every Cowork lane needs the workspace and MPS credentials
 
   workspace:

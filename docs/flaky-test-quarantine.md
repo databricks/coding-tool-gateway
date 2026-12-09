@@ -105,8 +105,13 @@ runs every 30 minutes on `main` plus manual dispatch:
 - Backlog is bounded: the concurrency group keeps at most one running and one pending run
   (a Cowork leg can outlast the 30-minute cadence; the next tick waits), and every job
   carries a `timeout-minutes` ceiling.
-- A quarantined id that no lane runs (a stale row) makes the planner fail loudly with
-  `::error::`, so it can never silently count as a passing recovery run.
+- A quarantined id that no lane runs (a stale row) is flagged with `::error::` and fails
+  the run in the `flaky-unrouted` job, so it can never silently count as a passing recovery
+  run; the planner itself still succeeds, so the other quarantined tests keep their lanes.
+- Recovery lanes pass `--reruns 0` (`run_integration.py` adds it for `--tests-file`), so a
+  fail-then-pass on rerun is a FAIL, not a recovery.
+- Strict Cowork legs fail if the quarantine list cannot be downloaded, since every check
+  would otherwise skip and the leg pass with no evidence.
 
 The old flow — reading recovery evidence from `event=schedule` runs of `ci.yml` — no longer
 exists: those runs skip quarantined tests and soften Cowork checks exactly like PR runs do.

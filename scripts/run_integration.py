@@ -957,6 +957,10 @@ def arguments(
         parser.error("Pass --tests-file alone, without -k/-m/-x/--maxfail filters.")
     if args.tests_file and args.test_shard:
         parser.error("Pass --tests-file alone, without --test-shard.")
+    if args.tests_file:
+        # A quarantined case that passes only on rerun has not recovered; override the
+        # suite ini's `--reruns 1` so the recovery run reports its first outcome.
+        args.pytest_args.extend(["--reruns", "0"])
     if args.vscode_version and not args.copilot_version:
         # Without a pinned Copilot CLI, `ug configure --agents copilot` installs the latest one.
         parser.error("--vscode-version requires --copilot-version.")
