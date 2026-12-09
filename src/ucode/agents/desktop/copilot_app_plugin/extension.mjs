@@ -9,12 +9,21 @@ import { runningUnderApp } from "./app-host.mjs";
 import { removeInBackground } from "./app-remove.mjs";
 import { launchRestart, tellRestart } from "./app-restart.mjs";
 import { releaseHeldLocks, syncInBackground, withdrawInBackground } from "./app-rows.mjs";
-import { joinMode, joinWithModels, readRuntimeState, runtimeVersion, writeRuntimeState } from "./app-runtime.mjs";
+import {
+  SYNC_SINCE,
+  joinMode,
+  joinWithModels,
+  readRuntimeState,
+  runtimeVersion,
+  versionAtLeast,
+  writeRuntimeState,
+} from "./app-runtime.mjs";
 import {
   clearRedirect,
   createSeatRedirect,
   keepAliveOnErrors,
   noteRedirect,
+  redirectRefusedBefore,
   redirectSkipReason,
 } from "./app-seat-redirect.mjs";
 import { shutdownBeforeTerminating } from "./app-state.mjs";
@@ -278,15 +287,18 @@ async function main() {
             return launched;
           });
         });
+  const toldRefusal = redirect ? redirectRefusedBefore(stateDir) : false;
   // Before anything else: the first turn's calls must already go through.
   if (redirect) {
     if (await redirect.apply(session)) keepAliveOnErrors(logSyncFailure);
     else if (redirect.state === "proxied") say(PROXIED_MESSAGE, "warning");
     else if (redirect.state === "refused") {
       runtime.refused.push(redirect.refused);
-      say(SEAT_REFUSED_MESSAGE, "warning");
+      // Every turn of a resumed chat starts a new extension, so a chat is told once.
+      if (!toldRefusal) say(SEAT_REFUSED_MESSAGE);
     }
-  } else {
+  } else if (versionAtLeast(version, SYNC_SINCE) !== true) {
+    // A runtime that refuses the redirect has none to clear, and logs a refusal for each try.
     await clearRedirect(session);
     debug("redirect.clear", { why: sandboxed ? "sandboxed" : "not started" });
   }
@@ -299,7 +311,8 @@ async function main() {
     if (joined.sync) {
       // The session's providers carry the rejected token until the next sync.
       const resynced = joined.sync.refresh("rejected");
-      if (event.type === "session.error") resynced.then((synced) => synced && say(RESYNCED_MESSAGE, "warning"));
+      // App 1.6 shows an extension's error-level lines in the chat, and not its warnings.
+      if (event.type === "session.error") resynced.then((synced) => synced && say(RESYNCED_MESSAGE));
       return;
     }
     // The app's own message for a 401 names Copilot's API-key settings, not Databricks sign-in.

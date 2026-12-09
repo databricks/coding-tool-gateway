@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { NO_DEBUG } from "./app-debug.mjs";
@@ -74,6 +75,17 @@ export function noteRedirect(stateDir, entry, { sessionId = process.env.SESSION_
     ...(sessionId ? { sessionId } : {}),
     ...entry,
   });
+}
+
+// Whether an earlier start for this session already recorded the runtime refusing the redirect.
+export function redirectRefusedBefore(stateDir, sessionId = process.env.SESSION_ID) {
+  if (!sessionId) return false;
+  try {
+    const entries = JSON.parse(readFileSync(join(stateDir, SESSIONS_FILE), "utf8"));
+    return Array.isArray(entries) && entries.some((entry) => entry?.sessionId === sessionId && entry?.redirect === "refused");
+  } catch {
+    return false;
+  }
 }
 
 function updateUrl(session, copilotUrl) {

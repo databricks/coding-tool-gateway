@@ -519,29 +519,22 @@ def copilot_app_version() -> str | None:
 
 def _linux_package_version(binary: Path) -> str | None:
     """The version of the deb or rpm package that installed ``binary``."""
-    queries = (
-        (["dpkg-query", "-S", str(binary)], lambda out: out.split(":", 1)[0].strip()),
-        (["rpm", "-qf", "--queryformat", "%{VERSION}", str(binary)], None),
-    )
-    for argv, package_of in queries:
+
+    def query(argv: list[str]) -> str | None:
         if shutil.which(argv[0]) is None:
-            continue
+            return None
         try:
-            found = subprocess_cross_os.run(argv, capture_output=True, timeout=5)
-            if found.returncode != 0 or not found.stdout.strip():
-                continue
-            if package_of is None:
-                return found.stdout.strip()
-            version = subprocess_cross_os.run(
-                ["dpkg-query", "-W", "-f=${Version}", package_of(found.stdout)],
-                capture_output=True,
-                timeout=5,
-            )
+            done = subprocess_cross_os.run(argv, capture_output=True, text=True, timeout=5)
         except (OSError, subprocess.SubprocessError):
-            continue
-        if version.returncode == 0 and version.stdout.strip():
-            return version.stdout.strip()
-    return None
+            return None
+        out = done.stdout.strip() if isinstance(done.stdout, str) else ""
+        return out if done.returncode == 0 and out else None
+
+    if owner := query(["dpkg-query", "-S", str(binary)]):
+        package = owner.split(":", 1)[0].strip()
+        if version := query(["dpkg-query", "-W", "-f=${Version}", package]):
+            return version
+    return query(["rpm", "-qf", "--queryformat", "%{VERSION}", str(binary)])
 
 
 def _copilot_app_sdk_dirs(location: Path) -> tuple[Path, ...]:
@@ -834,8 +827,8 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
     )
     print_note(
         "In the GitHub Copilot app: open it (or start a new chat). It restarts once by itself to "
-        "load the models; then open the model picker -> Model > and choose one under Other "
-        "providers. Run `ug status` with the app open to check they arrived."
+        "load the models; then open the model picker -> Model > and choose one marked "
+        "(Databricks). Run `ug status` with the app open to check they arrived."
     )
     if name := _managed_default_display_name(state, catalog, desired):
         print_note(

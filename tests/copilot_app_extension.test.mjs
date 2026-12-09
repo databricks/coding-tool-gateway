@@ -447,6 +447,7 @@ test("a 401 re-syncs the session with a freshly minted token and says so once", 
 
   const entries = run.entries();
   assert.equal(kinds(entries, "sync").length, 2);
+  assert.equal(kinds(entries, "log").filter((entry) => /new one now/.test(entry.message)).length, 1);
   assert.deepEqual(kinds(entries, "token-command").map((entry) => entry.args), [[], ["--force-refresh"]]);
   assert.ok(!kinds(entries, "log").some((entry) => entry.message === LOGIN_HINT));
 });
@@ -487,18 +488,25 @@ test("a runtime that refuses the sync as well gets ug's rows taken out of the pi
 
 test("a runtime that refuses the seat relay's redirect is recorded and the session warned, with nothing left to clear", async (t) => {
   const run = await setup(t, { config: { providers: [], models: [], app: { providers: [], ownedProviderIds: [CLAUDE] } }, env: RUNTIME_119 });
-  const warned = (entries) => kinds(entries, "log").some((entry) => entry.level === "warning");
+  const warned = (entries) => kinds(entries, "log").some((entry) => /doesn't let ug's plugin redirect/.test(entry.message));
   await run.waitFor((entries) => warned(entries) && existsSync(join(run.dir, RUNTIME_STATE_FILE)) && run.sessions().length > 0);
   await run.terminate();
 
   const entries = run.entries();
   assert.deepEqual(kinds(entries, "join"), [{ kind: "join", providers: [], models: null }]);
   assert.equal(kinds(entries, "update").length, 1);
-  assert.ok(kinds(entries, "log").some((entry) => entry.level === "warning" && /doesn't let ug's plugin redirect/.test(entry.message)));
+  assert.equal(kinds(entries, "log").filter((entry) => entry.level === "error" && /doesn't let ug's plugin redirect/.test(entry.message)).length, 1);
   const state = run.runtime();
   assert.equal(state.models, "none");
   assert.deepEqual(state.refused, ["github.copilotUrl"]);
   assert.equal(run.sessions().at(-1).redirect, "refused");
+
+  // The next turn of the same chat starts a new extension, which doesn't tell the chat again.
+  const again = spawnAgain(t, run);
+  await again.waitFor(() => run.sessions().length > 1);
+  again.child.kill("SIGTERM");
+  await again.exited;
+  assert.ok(!kinds(run.entries(), "log").some((entry) => /doesn't let ug's plugin redirect/.test(entry.message)));
 });
 
 test("an extension that dies holding the sync lock doesn't stop the next one's sync", async (t) => {

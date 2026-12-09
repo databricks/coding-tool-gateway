@@ -103,7 +103,7 @@ class TestConfigure:
         out = _out(capsys)
         rows = sum(len(p.models) for p in desired.app)
         assert f"the app adds {rows} Databricks models the next time it starts the plugin" in out
-        assert "Other providers" in out
+        assert "(Databricks)" in out
         assert "`ug status`" in out
         assert "Settings -> Model providers" not in out
 
@@ -1184,3 +1184,33 @@ class TestManagedBlocks:
         ]
         path.write_text("{")
         assert desktop_setup.copilot_app_managed_blocks() == []
+
+
+class TestLinuxPackageVersion:
+    def test_reads_the_deb_that_installed_the_app(self, monkeypatch):
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            assert kwargs.get("text") is True
+            out = {"-S": "github: /usr/bin/github\n", "-W": "1.6.2"}[argv[1]]
+            return SimpleNamespace(returncode=0, stdout=out)
+
+        monkeypatch.setattr(desktop_setup.shutil, "which", lambda name: f"/usr/bin/{name}")
+        monkeypatch.setattr(desktop_setup.subprocess_cross_os, "run", run)
+
+        assert desktop_setup._linux_package_version(Path("/usr/bin/github")) == "1.6.2"
+        assert calls[1] == ["dpkg-query", "-W", "-f=${Version}", "github"]
+
+    def test_falls_back_to_rpm_and_never_raises(self, monkeypatch):
+        def run(argv, **kwargs):
+            if argv[0] == "dpkg-query":
+                return SimpleNamespace(returncode=1, stdout="")
+            return SimpleNamespace(returncode=0, stdout="1.6.2\n")
+
+        monkeypatch.setattr(desktop_setup.shutil, "which", lambda name: f"/usr/bin/{name}")
+        monkeypatch.setattr(desktop_setup.subprocess_cross_os, "run", run)
+        assert desktop_setup._linux_package_version(Path("/usr/bin/github")) == "1.6.2"
+
+        monkeypatch.setattr(desktop_setup.shutil, "which", lambda name: None)
+        assert desktop_setup._linux_package_version(Path("/usr/bin/github")) is None
