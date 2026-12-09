@@ -10,7 +10,6 @@ import subprocess
 import sys
 import threading
 from contextlib import nullcontext
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, Mock
@@ -5147,7 +5146,7 @@ class TestServerSideWebSearchOptIn:
         return path
 
     @staticmethod
-    def _normal(monkeypatch, state=None, args=None, options=None):
+    def _normal(monkeypatch, state=None, args=None):
         """The settings the normal launch path hands to Claude Code, and the warnings it printed."""
         argvs: list[list[str]] = []
         warnings: list[str] = []
@@ -5158,7 +5157,7 @@ class TestServerSideWebSearchOptIn:
             if args is None
             else args
         )
-        claude.launch(state or {}, args, options=options or LaunchOptions())
+        claude.launch(state or {}, args, options=LaunchOptions())
         argv = argvs[0]
         value = argv[argv.index("--settings") + 1]
         settings = (
@@ -5167,7 +5166,7 @@ class TestServerSideWebSearchOptIn:
         return settings, warnings
 
     @staticmethod
-    def _routing(monkeypatch, state=None, args=None, options=None):
+    def _routing(monkeypatch, state=None, args=None):
         """The settings the smart-routing launch path composes, and the warnings it printed."""
         launched = Mock()
         warnings: list[str] = []
@@ -5178,11 +5177,7 @@ class TestServerSideWebSearchOptIn:
             if args is None
             else args
         )
-        claude.launch(
-            state or {},
-            args,
-            options=replace(options or LaunchOptions(), launch_smart_routing=True),
-        )
+        claude.launch(state or {}, args, options=LaunchOptions(launch_smart_routing=True))
         settings, _ = launched.call_args.kwargs["compose_settings"](args)
         return settings, warnings
 

@@ -13,6 +13,7 @@ import threading
 import time
 import tomllib
 import traceback
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
@@ -10509,6 +10510,15 @@ class TestWarmClaudeLaunchGatewayVerification:
 
         def launch_agent(tool, state, args, *, options):
             if exercise_writer:
+                recovery = options.claude_web_search_recovery
+                if recovery is not None:
+
+                    def capture_recovery(launch_state):
+                        recovered_state = recovery(launch_state)
+                        launched["recovered_state"] = recovered_state.copy()
+                        return recovered_state
+
+                    options = replace(options, claude_web_search_recovery=capture_recovery)
                 return agents.launch(tool, state, args, options=options)
             return launch(tool, state, args, options=options)
 
@@ -10617,6 +10627,10 @@ class TestWarmClaudeLaunchGatewayVerification:
         assert len(gateway.probes()) == 1
         assert len(gateway.requests) == 2
         assert configured_models == [None, "system.ai.gpt-5"]
+        saved_state = state_mod.load_state()
+        assert saved_state["web_search_model"] == "system.ai.gpt-5"
+        assert "_claude_launch_provider" not in saved_state
+        assert launched["recovered_state"]["_claude_launch_provider"] == "main.default.provider"
         assert (
             json.loads(claude_config.read_text())["mcpServers"]["web_search"]["env"][
                 "UCODE_WEB_SEARCH_MODEL"

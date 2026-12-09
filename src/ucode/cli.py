@@ -5470,11 +5470,23 @@ def _launch_tool(
             state = configure_tool(tool, state, resolved_model, **tool_config_kwargs)
         claude_web_search_recovery = None
         if tool == AGENT_CLAUDE and not relayed and skip_web_search_model_discovery:
+            recovery_state = state.copy()
 
-            def recover_claude_web_search(state: dict) -> dict:
-                if not _fetch_and_save_web_search_model(state):
-                    return state
-                return configure_tool(tool, state, resolved_model, **tool_config_kwargs)
+            def recover_claude_web_search(launch_state: dict) -> dict:
+                state_with_search = recovery_state.copy()
+                if not _fetch_and_save_web_search_model(state_with_search):
+                    return launch_state
+                recovered_state = configure_tool(
+                    tool, state_with_search, resolved_model, **tool_config_kwargs
+                )
+                for key in (
+                    "_claude_launch_provider",
+                    "_claude_launch_picker_models",
+                    "_claude_launch_default_model",
+                ):
+                    if key in launch_state:
+                        recovered_state[key] = launch_state[key]
+                return recovered_state
 
             claude_web_search_recovery = recover_claude_web_search
         if first_codex_launch:
