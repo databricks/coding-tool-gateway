@@ -196,6 +196,16 @@ jobs:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           UG_COWORK_ROUTING_BOOTSTRAP: true
         run: bash ../scripts/cowork-inference/macos/experiment-phase.sh inference-file
+      - name: Snapshot redacted evidence after cold journey
+        if: ${{ !cancelled() && inputs.cpu4 }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cowork-native-checkpoint-${{ matrix.arm }}-${{ matrix.attempt }}-after-cold
+          path: ${{ runner.temp }}/macos-cowork-evidence/
+          retention-days: 7
+          if-no-files-found: warn
       - name: Stop readonly modal observer
         if: ${{ always() && inputs.modal_diagnostic }}
         run: |
@@ -222,6 +232,16 @@ jobs:
           else
             bash ../scripts/cowork-inference/macos/experiment-phase.sh skill
           fi
+      - name: Snapshot redacted evidence after shared skill and routing
+        if: ${{ !cancelled() && inputs.cpu4 }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cowork-native-checkpoint-${{ matrix.arm }}-${{ matrix.attempt }}-after-shared
+          path: ${{ runner.temp }}/macos-cowork-evidence/
+          retention-days: 7
+          if-no-files-found: warn
       - name: Assert routing on and same-session off-on controls and logs
         if: ${{ !inputs.combined }}
         timeout-minutes: 38

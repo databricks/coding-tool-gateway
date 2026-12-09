@@ -92,7 +92,10 @@ def test_native_experiment_driver_forwards_supported_journeys(tmp_path, capabili
         stub.write_text("#!/bin/sh\nexit 1\n" if command == "sleep" else "#!/bin/sh\nexit 0\n")
         stub.chmod(0o755)
     recorder = tools / "record-python"
-    recorder.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/probe-arguments"\n')
+    recorder.write_text(
+        f'#!/bin/sh\nif [ "$1" = -c ]; then exec "{sys.executable}" "$@"; fi\n'
+        'printf "%s\\n" "$@" > "$RUNNER_TEMP/probe-arguments"\n'
+    )
     for executable in (tools / "uname", recorder):
         executable.chmod(0o755)
     result = subprocess.run(
@@ -5220,3 +5223,41 @@ def test_cpu4_native_summary_requires_all_actual_allocation_proofs(tmp_path, pro
     result = summarize(tmp_path, include_mcp=True, expected_cpu_count=4)
     assert result["allPhasesPassed"] is (proof == "valid")
     assert result["vmResourceAllocations"]["cold-inference"]["passed"] is (proof == "valid")
+
+
+def test_cpu4_checkpoint_uploads_are_diagnostic_and_keep_required_final_artifact():
+    workflow = (SCRIPTS.parents[2] / ".github/workflows/cowork-native-experiment.yml").read_text()
+    for name in ("cold journey", "shared skill and routing"):
+        step = workflow.split(f"      - name: Snapshot redacted evidence after {name}\n", 1)[
+            1
+        ].split("      - name:", 1)[0]
+        assert "if: ${{ !cancelled() && inputs.cpu4 }}" in step
+        assert "continue-on-error: true" in step
+        assert "timeout-minutes: 2" in step
+        assert "path: ${{ runner.temp }}/macos-cowork-evidence/" in step
+        assert "if-no-files-found: warn" in step
+        assert "cowork-pat-id" not in step and "environment.json" not in step
+    final = workflow.rsplit("      - uses: actions/upload-artifact@", 1)[1]
+    assert "if: always()" in final and "if-no-files-found: error" in final
+    assert "continue-on-error" not in final
+
+
+def test_cpu4_dispatch_freezes_mac15_shared_journeys_source_and_allocation_guard():
+    root = SCRIPTS.parents[2]
+    dispatch = (root / ".github/workflows/harness-latest.yml").read_text()
+    workflow = (root / ".github/workflows/cowork-native-experiment.yml").read_text()
+    assert "modal26, cpu4, cpu4-mcp]" in dispatch
+    assert "cpu4: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu4') }}" in dispatch
+    assert "combined: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu4') ||" in dispatch
+    assert (
+        "macos26: ${{ startsWith(inputs.cowork_experiment_mode, 'combined26') || inputs.cowork_experiment_mode == 'modal26' }}"
+        in dispatch
+    )
+    assert "ref: ${{ inputs.cpu4 && 'b4e498552b770a5e0dac688d6636b84b041b6d25' ||" in workflow
+    assert "runs-on: ${{ inputs.macos26 && 'macos-26-intel' || 'macos-15-intel' }}" in workflow
+    assert "UG_COWORK_VM_CPU_COUNT: ${{ inputs.cpu4 && '4' || '' }}" in workflow
+    assert "EXPECTED_VM_CPU_COUNT: ${{ inputs.cpu4 && '4' || '' }}" in workflow
+    matrix = workflow.split("inputs.cpu4 && '", 1)[1].split("' ||", 1)[0]
+    assert json.loads(matrix) == {
+        "include": [{"arm": "cpu4-shared-lifetime", "attempt": i} for i in range(1, 6)]
+    }
