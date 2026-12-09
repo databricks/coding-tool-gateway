@@ -10239,11 +10239,18 @@ class TestConfigureSharedStateCachedGatewayVerification:
     def test_warm_codex_launch_makes_no_gateway_request(self, gateways):
         """Codex has no web-search listing, so its cold launch sends only the probe."""
         gateway = gateways()
-        real_save_state(self._saved(workspace=gateway.url, web_search_model=None))
+        real_save_state(
+            self._saved(
+                workspace=gateway.url,
+                web_search_model=None,
+                claude_server_side_web_search=True,
+            )
+        )
         kwargs = {
             "tools": ("codex",),
             "skip_model_discovery": True,
             "allow_cached_gateway_verification": True,
+            "skip_web_search_model_discovery": True,
         }
 
         self._configure(gateway.url, **kwargs)
@@ -10258,11 +10265,17 @@ class TestConfigureSharedStateCachedGatewayVerification:
         gateway = gateways()
         real_save_state(self._saved(workspace=gateway.url, verified=self._record()))
 
-        state = self._configure(gateway.url, allow_cached_gateway_verification=True)
+        state = self._configure(
+            gateway.url,
+            allow_cached_gateway_verification=True,
+            claude_server_side_web_search=True,
+            skip_web_search_model_discovery=True,
+        )
 
         assert len(gateway.requests) == 2
         assert len(gateway.probes()) == 1
         assert state["claude_models"] == {"opus": "system.ai.claude-opus-4-8"}
+        assert state["web_search_model"] == "system.ai.gpt-5"
         assert state["gateway_verified"]["profile"] == "DEFAULT"
 
     @pytest.mark.parametrize(
@@ -10440,7 +10453,104 @@ class TestConfigureSharedStateCachedGatewayVerification:
 
 
 class TestWarmClaudeLaunchGatewayVerification:
-    """Two warm `ug claude` launches: the first probes and records, the second sends no request."""
+    """Claude launch search discovery behavior against a loopback model-services gateway."""
+
+    @staticmethod
+    def _server_search_launch(
+        gateway, monkeypatch, tmp_path, *, relayed=False, block_search_during_config=False
+    ):
+        real_save_state(
+            {
+                "workspace": gateway.url,
+                "profile": "DEFAULT",
+                "available_tools": ["claude"],
+                "claude_models": {"opus": "system.ai.claude-opus-4-8"},
+                "claude_server_side_web_search": True,
+            }
+        )
+        policy = tmp_path / "claude-settings.json"
+        policy.write_text("{}", encoding="utf-8")
+        configured_models = []
+        launch = MagicMock()
+
+        def configure_tool(_tool, state, *_args, **_kwargs):
+            configured_models.append(state.get("web_search_model"))
+            if block_search_during_config and len(configured_models) == 1:
+                policy.write_text(
+                    json.dumps({"permissions": {"deny": ["WebSearch"]}}), encoding="utf-8"
+                )
+            return state
+
+        monkeypatch.setattr(cli_mod, "save_state", real_save_state)
+        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_a, **_k: "token")
+        monkeypatch.setattr(cli_mod, "ensure_bootstrap_dependencies", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: (None, False))
+        monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda _tool: cli_mod.load_state())
+        monkeypatch.setattr(
+            cli_mod, "get_provider_service", lambda *_a, **_k: "main.default.provider"
+        )
+        monkeypatch.setattr(
+            cli_mod,
+            "resolve_provider_models",
+            lambda *_a, **_k: ({"sonnet": "system.ai.claude-opus-4-8"}, None, relayed),
+        )
+        monkeypatch.setattr(
+            cli_mod,
+            "resolve_launch_model",
+            lambda _tool, state, *_a, **_k: (state, "system.ai.claude-opus-4-8"),
+        )
+        monkeypatch.setattr(cli_mod, "configure_tool", configure_tool)
+        monkeypatch.setattr(cli_mod, "launch_agent", launch)
+        monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "refresh_downloaded_skills_on_launch", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
+
+        result = runner.invoke(app, ["claude"])
+        return result, configured_models, launch
+
+    def test_server_side_search_skips_listing_but_still_probes_without_saved_model(
+        self, gateways, monkeypatch, tmp_path
+    ):
+        gateway = gateways()
+
+        result, configured_models, launch = self._server_search_launch(
+            gateway, monkeypatch, tmp_path
+        )
+
+        assert result.exit_code == 0, result.output
+        assert len(gateway.probes()) == 1
+        assert len(gateway.requests) == 1
+        assert configured_models == [None]
+        assert launch.call_args.kwargs["options"].claude_server_side_web_search is True
+
+    def test_late_native_deny_discovers_and_registers_mcp(self, gateways, monkeypatch, tmp_path):
+        gateway = gateways()
+
+        result, configured_models, launch = self._server_search_launch(
+            gateway, monkeypatch, tmp_path, block_search_during_config=True
+        )
+
+        assert result.exit_code == 0, result.output
+        assert len(gateway.probes()) == 1
+        assert len(gateway.requests) == 2
+        assert configured_models == [None, "system.ai.gpt-5"]
+        assert launch.call_args.args[1]["web_search_model"] == "system.ai.gpt-5"
+        assert launch.call_args.kwargs["options"].claude_server_side_web_search is False
+
+    def test_relayed_launch_keeps_search_model_discovery(self, gateways, monkeypatch, tmp_path):
+        gateway = gateways()
+
+        result, configured_models, launch = self._server_search_launch(
+            gateway, monkeypatch, tmp_path, relayed=True
+        )
+
+        assert result.exit_code == 0, result.output
+        assert len(gateway.probes()) == 1
+        assert len(gateway.requests) == 2
+        assert configured_models == ["system.ai.gpt-5"]
+        assert launch.call_args.kwargs["options"].claude_server_side_web_search is None
 
     def test_second_claude_launch_makes_no_gateway_request(self, gateways, monkeypatch):
         gateway = gateways()

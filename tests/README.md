@@ -1665,10 +1665,10 @@ PAT and non-401 errors retain their behavior.
 These checks do not establish live login or launch-time savings.
 
 `TestConfigureSharedStateOverlapsProbeAndListing` in `test_cli.py` uses a loopback HTTP
-server and the real pooled client for three paths: a skip-discovery Claude launch overlaps
-its web-search listing with the probe and returns the selected model; ordinary discovery
-overlaps the calls and reuses both process caches on a second configure; and a skip-discovery
-Codex-only launch sends only the probe.
+server and the real pooled client for three paths: a skip-discovery Claude launch with
+server-side search off overlaps its web-search listing with the probe and returns the selected
+model; ordinary discovery overlaps the calls and reuses both process caches on a second configure;
+and a skip-discovery Codex-only launch sends only the probe.
 `test_skip_model_discovery_overlaps_web_search_listing_with_probe` also asserts the bearer
 token, JSON Accept header, and a single listing GET on the wire. A fake of `_http_get_json`
 holds the listing open while a failed probe abandons a skip-discovery launch. A separate
@@ -1689,8 +1689,12 @@ future-dated record, a changed ug version, profile or auth mode, changed custom 
 (reordered scopes excepted), a workspace switch on another host or workspace ID, and a missing
 saved web-search model still probe. PAT and external-bearer launches always probe live and never
 write the record. Empty, inconclusive and not-enabled (HTTP 404) probes clear the same workspace's record
-on disk. `TestWarmClaudeLaunchGatewayVerification` runs two `ug claude` launches through the CLI
-and asserts the second sends no model-services request. `TestExplicitConfigureGatewayVerification`
+on disk. `TestWarmClaudeLaunchGatewayVerification` runs `ug claude` through the CLI and asserts a
+server-side-search launch with no saved search model still probes but sends no listing; a native
+deny added during configuration triggers lookup and a second config call, and a relayed launch keeps
+the lookup. `test_agent_claude.py::TestServerSideWebSearchOptIn` checks that Claude uses the final
+launch-scoped decision. It also runs two warm launches and asserts the second sends no request.
+`TestExplicitConfigureGatewayVerification`
 asserts `ug configure` probes despite a fresh record. Authentication, managed-config and budget
 fetches, agent configuration and the agent launch are faked at the CLI boundary. These are component checks and do not establish live launch-time savings.
 

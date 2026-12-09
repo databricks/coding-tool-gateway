@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, Mock
@@ -5146,7 +5147,7 @@ class TestServerSideWebSearchOptIn:
         return path
 
     @staticmethod
-    def _normal(monkeypatch, state=None, args=None):
+    def _normal(monkeypatch, state=None, args=None, options=None):
         """The settings the normal launch path hands to Claude Code, and the warnings it printed."""
         argvs: list[list[str]] = []
         warnings: list[str] = []
@@ -5157,7 +5158,7 @@ class TestServerSideWebSearchOptIn:
             if args is None
             else args
         )
-        claude.launch(state or {}, args, options=LaunchOptions())
+        claude.launch(state or {}, args, options=options or LaunchOptions())
         argv = argvs[0]
         value = argv[argv.index("--settings") + 1]
         settings = (
@@ -5166,7 +5167,7 @@ class TestServerSideWebSearchOptIn:
         return settings, warnings
 
     @staticmethod
-    def _routing(monkeypatch, state=None, args=None):
+    def _routing(monkeypatch, state=None, args=None, options=None):
         """The settings the smart-routing launch path composes, and the warnings it printed."""
         launched = Mock()
         warnings: list[str] = []
@@ -5177,7 +5178,11 @@ class TestServerSideWebSearchOptIn:
             if args is None
             else args
         )
-        claude.launch(state or {}, args, options=LaunchOptions(launch_smart_routing=True))
+        claude.launch(
+            state or {},
+            args,
+            options=replace(options or LaunchOptions(), launch_smart_routing=True),
+        )
         settings, _ = launched.call_args.kwargs["compose_settings"](args)
         return settings, warnings
 
@@ -5307,6 +5312,20 @@ class TestServerSideWebSearchOptIn:
         assert settings["deniedMcpServers"] == [{"serverName": "web-search"}]
         assert len(warnings) == 1
         assert str(denying) in warnings[0]
+
+    def test_launch_uses_final_server_search_decision(
+        self, settings_path, monkeypatch, launch_settings, blocker
+    ):
+        blocker("user")
+
+        settings, warnings = launch_settings(
+            state={"claude_server_side_web_search": True},
+            options=LaunchOptions(claude_server_side_web_search=False),
+        )
+
+        assert "WebSearch" in settings["permissions"]["deny"]
+        assert settings["deniedMcpServers"] == [{"serverName": "web-search"}]
+        assert warnings == []
 
     def test_drop_ins_claude_code_ignores_do_not_block(
         self, settings_path, tmp_path, monkeypatch, launch_settings
