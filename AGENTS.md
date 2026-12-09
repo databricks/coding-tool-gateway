@@ -53,6 +53,21 @@ Tests live in `tests/`.
 - Never trigger a workflow with `pull_request_target`; `tests/test_integration_contract.py` rejects it. Use `pull_request` for checks that need no secrets. For checks that need secrets on fork PRs, use the default-branch `issue_comment` workflows. Only members/owners may request a run that executes PR code with CI secrets (as in `fork-integration.yml`), after reviewing the changes. Review commands that run no PR code (`ug-review.yml`) may also let GitHub-classified `CONTRIBUTOR`s request their own PR; first-time contributors need a member.
 - Do not modify generated or lock files unless the dependency graph intentionally changes.
 
+## Releasing
+
+Releases are cut by the [Release workflow](.github/workflows/release.yml): run it manually
+from `main` with the version (e.g. `0.2.2`) and a target (`pypi`, or `testpypi` for a dry
+run). It runs the full CI gate first, then builds the wheel and sdist from the tested
+commit, publishes them via PyPI Trusted Publishing (which produces PEP 740 Sigstore
+attestations), and only then tags `v<version>` and creates the GitHub Release (PyPI target
+only). Publishing to `pypi` requires a maintainer's approval on the environment. Verify a
+published wheel's attestation with:
+
+```bash
+pypi-attestations verify pypi --repository https://github.com/databricks/unity-gateway \
+  pypi:unity_gateway-<version>-py3-none-any.whl
+```
+
 ## CLI performance metrics
 
 Use `from ucode import metrics` for instrumentation. The recorder and helpers live in

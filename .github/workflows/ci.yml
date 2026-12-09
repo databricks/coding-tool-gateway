@@ -5,6 +5,8 @@ on:
   schedule:
     - cron: '5 * * * *'
   workflow_dispatch:
+  # Callable so a release runs this exact gate before building (release.yml).
+  workflow_call:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
@@ -16,7 +18,11 @@ env:
   PYTHONUTF8: 1
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  # A reusable-workflow call inherits the caller's github context, so when ci.yml is
+  # called (e.g. by release.yml) github.workflow is the caller's workflow name, not
+  # 'CI'. Including it keeps a release-driven run from sharing a group with — and
+  # cancelling or being cancelled by — a direct workflow_dispatch on the same ref.
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.workflow }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
