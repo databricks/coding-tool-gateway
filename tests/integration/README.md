@@ -4,6 +4,12 @@ Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setu
 loaded from the workflow revision. The integration container installs the CLI in its image
 because host tools do not enter containers.
 
+Proxy request-validation and credential-confinement regressions live in
+`../test_gateway_proxy_security.py`. They use synthetic credentials and mocked outbound
+HTTP across shared relay, OTLP, and gateway-auth handlers. Node fetch's lone mode header is
+accepted only for inference; other browser markers remain rejected. No live agent or
+Desktop validation is claimed.
+
 Component-only startup wait assertions are in [test_metrics.py](../test_metrics.py) and [test_interactive_picker.py](../test_interactive_picker.py).
 
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
@@ -1141,9 +1147,12 @@ OpenCode `--model` / `-m` selection is covered by unit/component tests in
 `test_cli.py` and `test_agent_opencode.py`: the shared CLI passes raw model values,
 and the OpenCode launcher validates and converts them before starting the native
 process. The CLI still requires an available default model before launch, even
-when an explicit model is supplied. The only live OpenCode journey is the headless
-prompt case in `test_ug_opencode_headless.py`; there is no dedicated live OpenCode
-model-selection journey.
+when an explicit model is supplied. The live OpenCode journeys are the two headless
+cases in `test_ug_opencode_headless.py`: the default-model prompt case and
+`test_ug_opencode_headless_gpt_model`, which passes `--model` with a GPT model from the
+configured `openai` bucket and records the gateway's Responses traffic. `-m` and the other
+providers' explicit models have no live journey. OpenCode and Kilo provider journey via TUI:
+not covered. Kilo has no live journey; its coverage is the shared component tests.
 
 Copilot CLI has two live headless journeys in `test_ug_copilot_headless.py`, one per
 wire API (Anthropic Messages for Claude, Responses for GPT). Both go through the
@@ -1333,6 +1342,9 @@ by `ug configure`, recorded in that case's `model.json`. Optional `--claude-mode
 `--codex-model` and `--opencode-model` overrides reproduce a particular model-related failure.
 Explicit Codex cases prefer `system.ai.gpt-6-luna` on both Linux and Windows; Copilot's
 GPT file tasks use the same model. The Codex and Copilot tracing fixtures also select it.
+The OpenCode GPT case picks from the `openai` bucket that configure stored for OpenCode and
+prefers the same model.
+For that case, `--opencode-model` / `UG_INTEGRATION_OPENCODE_MODEL` must be a GPT model.
 OpenCode is opt-in: pass `--opencode-version` (for example `1.18.31`) to install and select it.
 Copilot CLI is opt-in the same way: pass `--copilot-version` (for example `1.0.91`).
 Antigravity CLI is not on npm: pass `--antigravity-build` with the exact `<version>-<build id>`
@@ -2018,7 +2030,7 @@ cases instead complete real file tasks through `--workspace` and `--model-locati
 journeys check setup and launch with existing services, without inference.
 
 There are **89 live cases** (including 12 marked TUI journeys) and **8 installation
-checks** with Claude and Codex; selecting OpenCode adds one live headless case and two `managed_fixture` cases; selecting Copilot adds eighteen live cases; selecting Antigravity adds eight live cases (one TUI); selecting VS Code adds four live cases (three drive its window). One
+checks** with Claude and Codex; selecting OpenCode adds two live headless cases and two `managed_fixture` cases; selecting Copilot adds eighteen live cases; selecting Antigravity adds eight live cases (one TUI); selecting VS Code adds four live cases (three drive its window). One
 **`workspace_switch` case** uses two real workspaces and checks skills MCP cleanup and a completed
 Claude task. A further **44 `managed_fixture` cases** (twelve of them also `live`) run on the
 managed workspace with a checked-in JSON CodingAgentConfig from `tests/fixtures/managed_config/`
@@ -2336,7 +2348,7 @@ The managed smart-routing lane splits into two balanced shards from recorded cas
 managed-workspace GPT-6 Sol/Luna ITPM of at least 1M; each shard still validates its own
 observed model ledger, and the lane's model set stays disjoint from the basic managed lanes.
 
-An **OpenCode** job (`live and opencode`, one case) runs alongside them and is part of
+An **OpenCode** job (`live and opencode`, two cases) runs alongside them and is part of
 the required `cujs` gate.
 A second job, **Managed OpenCode self-managed** (`managed_fixture and opencode`, two cases
 in `test_ug_agents_self_managed.py`), installs Claude, Codex and OpenCode and runs against the

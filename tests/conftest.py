@@ -340,6 +340,9 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     # No test may find the developer's GitHub Copilot app, change its settings or providers, or
     # write ug's plugin for it.
     monkeypatch.setattr(desktop_setup_mod, "copilot_app_installed", lambda: False)
+    monkeypatch.setattr(desktop_setup_mod, "copilot_app_version", lambda: None)
+    monkeypatch.setattr(desktop_setup_mod, "copilot_app_runtime_version", lambda: None)
+    monkeypatch.setattr(desktop_setup_mod, "copilot_app_managed_blocks", lambda: [])
     copilot_home = tmp_path / ".copilot"
     monkeypatch.setattr(
         copilot_app_mod,

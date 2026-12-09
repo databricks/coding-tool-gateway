@@ -35,19 +35,35 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
   to stop everything, pause or delete the Omnigent scheduled task. The cycle lock (the git
   ref `refs/pr-babysitter/lock`, 20 minute TTL renewed by heartbeats) is the only guard against
   overlapping cycles: the Omnigent schedule runs with overlap `allow`, its only supported mode.
-- Caps: 3 review-fix rounds per PR, 2 ci-fix attempts per PR, 2 conflict fixes per PR, 3 fixes
-  per cycle, 3 `/ug-review` and 2 `/integration-test` requests per head.
-- CI failures: a required check that also fails in main's newest completed run is escalated as
-  pre-existing. Runner/setup failures (runner lost or shut down, setup or package download
+- Caps: 6 review-fix rounds per PR, 2 ci-fix attempts per PR, 2 conflict fixes per PR, 3 fixes
+  per cycle, 3 `/ug-review` and 2 `/integration-test` requests per head, 1 `update-branch` per
+  head and 2 per PR per 24 hours. A fix attempt the author's push made moot (`fixer-done` with
+  `author-pushed`) is not counted against its cap.
+- CI failures are judged against main, not against the PR's earlier heads. A failing check is
+  the PR's to fix unless main's latest completed run of the same job also fails (then it is
+  pre-existing: one rerun to confirm, then escalation with a "pre-existing on main" reason). The
+  baseline is not used when the PR changes `.github/` or `scripts/`: those failures stay the
+  PR's. Only the jobs are judged, not the required roll-ups. Runner/setup failures (runner lost or shut down, setup or package download
   failures, startup failure, GitHub internal error) are infra: `gh run rerun --failed`, up to 2
   per head. Any other failure gets one rerun per head (pytest already reruns once, so this is a
-  cheap second chance), then a fix attempt (max 2), then escalation. Network or server errors
+  cheap second chance), then a fix attempt (max 2), then escalation. The rerun is skipped when
+  the same test ids (from pytest's `FAILED` lines) already failed on an earlier head, or when the
+  fixer reported `pushed-red` on this head. When there are review threads and the CI has
+  finished with failures the branch owns, one `review-ci-fix` push covers both. Network or server errors
   inside a test run are not treated as infra. CI itself skips quarantined tests
   (docs/flaky-test-quarantine.md), so they need no handling here. If the `CI` workflow never
   starts on a head within 30 minutes, it escalates; once `CI` runs, missing `test`/`e2e` (they
   appear only when the jobs they need finish) escalate only after 3 hours.
 - Pushes are plain `git push` after confirming the head is unchanged and contains the start
   SHA; a rejection means the author pushed, and the work is discarded.
+- Keeping the branch current: the ruleset on `main` has `strict_required_status_checks_policy`
+  off, so a branch behind `main` can still merge. The babysitter therefore does not update on
+  every `main` move, which would re-run CI each time. `update-branch` (a server-side merge of
+  `main`, never a rebase) fires only when the PR is otherwise merge-ready, so the update is the
+  last step before `merge-ready`. It is not fired while CI is running, while a human thread is
+  open, or on a factory-approved PR. `expected_head_sha` makes GitHub refuse it if the author
+  pushed. If `main` conflicts with the head, GitHub refuses the update and the
+  next cycle's conflict fix takes over. The lag is read from the compare API (`behind_by`); if that call fails, no update is planned.
 - A decline-only review fix (all threads resolved, nothing pushed) re-posts `/ug-review` once on
   the same head. A same-head re-run re-evaluates the label: `ug-review.yml` adds
   `ready-to-approve` on an approve recommendation and removes it otherwise.

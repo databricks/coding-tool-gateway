@@ -648,12 +648,20 @@ def test_every_integration_matrix_variant_has_a_budget():
     assert "BUDGET_WORKFLOW: integration" in jobs["managed-smart"]
     assert "BUDGET_JOB_NAME: Managed config · Codex · Smart routing" in jobs["managed-smart"]
     assert "steps: *managed-steps" in jobs["managed-smart"]
-    for job, platform in (
-        ("cowork-inference-windows", "Windows"),
-        ("cowork-inference-macos", "macOS"),
+    # integration.yml calls the shared cowork.yml, whose leg tables are its input defaults.
+    cowork = (WORKFLOWS / "cowork.yml").read_text(encoding="utf-8")
+    for job, platform, sources_input in (
+        ("cowork-inference-windows", "Windows", "windows_sources"),
+        ("cowork-inference-macos", "macOS", "macos_sources"),
     ):
-        sources = re.findall(r"(?m)^            name: (.+)$", jobs[job])
-        expected[job] = {f"Cowork desktop tasks · {platform} · {name}" for name in sources}
+        default = re.search(
+            rf"(?m)^      {sources_input}:\n(?:        .+\n)*?        default: '(.+)'$", cowork
+        )
+        assert default, sources_input
+        expected[job] = {
+            f"Cowork desktop tasks · {platform} · {source['name']}"
+            for source in json.loads(default.group(1))
+        }
     for job, names in expected.items():
         assert names, job
         assert set(budgets["integration"][job]) == names

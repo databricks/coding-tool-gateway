@@ -60,12 +60,43 @@ runs:
         mkdir -p "$RUNNER_TEMP/databricks-cli-curl"
         printf '%s\n' "retry = 3" "retry-all-errors" "retry-max-time = 60" \
           "connect-timeout = 20" "max-time = 120" > "$RUNNER_TEMP/databricks-cli-curl/.curlrc"
-    - if: ${{ inputs.databricks-cli-version != '' }}
+    - if: ${{ inputs.databricks-cli-version != '' && runner.os != 'Windows' }}
       uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
       env:
         CURL_HOME: ${{ runner.temp }}/databricks-cli-curl
       with:
         version: ${{ inputs.databricks-cli-version }}
+    - name: Install the Databricks CLI with native Windows extraction
+      if: ${{ inputs.databricks-cli-version != '' && runner.os == 'Windows' }}
+      shell: pwsh
+      env:
+        DATABRICKS_CLI_VERSION: ${{ inputs.databricks-cli-version }}
+        CURL_HOME: ${{ runner.temp }}/databricks-cli-curl
+      run: |
+        $version = $env:DATABRICKS_CLI_VERSION
+        if ($version -notmatch '^\d+\.\d+\.\d+([-.][0-9A-Za-z.]+)?$') {
+          throw "Expected an exact Databricks CLI release version"
+        }
+        $arch = @{ X64 = 'amd64'; ARM64 = 'arm64'; X86 = '386'; ARM = 'arm' }[$env:RUNNER_ARCH]
+        if (-not $arch) { throw "Unsupported runner architecture: $env:RUNNER_ARCH" }
+        $file = "databricks_cli_${version}_windows_${arch}.zip"
+        $archive = Join-Path $env:RUNNER_TEMP $file
+        $base = "https://github.com/databricks/cli/releases/download/v${version}"
+        & "$env:SystemRoot/System32/curl.exe" --fail --silent --show-error --location --output $archive "$base/$file"
+        if ($LASTEXITCODE -ne 0) { throw "Databricks CLI archive download failed: $LASTEXITCODE" }
+        $sums = Join-Path $env:RUNNER_TEMP "databricks_cli_${version}_SHA256SUMS"
+        & "$env:SystemRoot/System32/curl.exe" --fail --silent --show-error --location --output $sums "$base/databricks_cli_${version}_SHA256SUMS"
+        if ($LASTEXITCODE -ne 0) { throw "Databricks CLI checksum download failed: $LASTEXITCODE" }
+        $entry = @(Select-String -LiteralPath $sums -Pattern "^([a-fA-F0-9]{64})\s+\*?$([regex]::Escape($file))$")
+        if ($entry.Count -ne 1) { throw "Expected one checksum for $file" }
+        $expected = $entry[0].Matches[0].Groups[1].Value
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $expected) {
+          throw "Databricks CLI archive checksum mismatch"
+        }
+        $bin = Join-Path $env:RUNNER_TEMP '.bin'
+        Expand-Archive -LiteralPath $archive -DestinationPath $bin -Force
+        & (Join-Path $bin 'databricks.exe') version --output json
+        if ($LASTEXITCODE -ne 0) { throw "Databricks CLI version check failed: $LASTEXITCODE" }
     - name: Expose the Databricks CLI on Windows
       if: ${{ inputs.databricks-cli-version != '' && runner.os == 'Windows' }}
       shell: bash
