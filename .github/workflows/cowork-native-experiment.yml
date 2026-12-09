@@ -3,6 +3,9 @@ name: Cowork native lifecycle comparison
 on:
   workflow_call:
     inputs:
+      vm_observer:
+        type: boolean
+        default: false
       cpu3:
         type: boolean
         default: false
@@ -66,7 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 1
-      matrix: ${{ fromJSON(inputs.modal_diagnostic && '{"include":[{"arm":"macos26-modal-diagnostic","attempt":1}]}' || inputs.cpu3 && inputs.mcp_acceptance && '{"include":[{"arm":"cpu3-shared-lifetime-mcp","attempt":1}]}' || inputs.cpu3 && '{"include":[{"arm":"cpu3-shared-lifetime","attempt":1},{"arm":"cpu3-shared-lifetime","attempt":2},{"arm":"cpu3-shared-lifetime","attempt":3},{"arm":"cpu3-shared-lifetime","attempt":4},{"arm":"cpu3-shared-lifetime","attempt":5}]}' || inputs.cpu4 && inputs.mcp_acceptance && '{"include":[{"arm":"cpu4-shared-lifetime-mcp","attempt":1}]}' || inputs.cpu4 && '{"include":[{"arm":"cpu4-shared-lifetime","attempt":1},{"arm":"cpu4-shared-lifetime","attempt":2},{"arm":"cpu4-shared-lifetime","attempt":3},{"arm":"cpu4-shared-lifetime","attempt":4},{"arm":"cpu4-shared-lifetime","attempt":5}]}' || inputs.macos26 && inputs.mcp_acceptance && '{"include":[{"arm":"macos26-shared-lifetime-mcp","attempt":1}]}' || inputs.macos26 && '{"include":[{"arm":"macos26-shared-lifetime","attempt":1},{"arm":"macos26-shared-lifetime","attempt":2},{"arm":"macos26-shared-lifetime","attempt":3},{"arm":"macos26-shared-lifetime","attempt":4},{"arm":"macos26-shared-lifetime","attempt":5}]}' || inputs.combined && inputs.mcp_acceptance && '{"include":[{"arm":"shared-lifetime-mcp","attempt":1}]}' || inputs.combined && '{"include":[{"arm":"shared-lifetime","attempt":1},{"arm":"shared-lifetime","attempt":2},{"arm":"shared-lifetime","attempt":3},{"arm":"shared-lifetime","attempt":4},{"arm":"shared-lifetime","attempt":5}]}' || inputs.mcp_acceptance && '{"include":[{"arm":"desktop7-mcp","attempt":1}]}' || inputs.desktop7 && '{"include":[{"arm":"desktop7","attempt":1},{"arm":"desktop7","attempt":2},{"arm":"desktop7","attempt":3},{"arm":"desktop7","attempt":4},{"arm":"desktop7","attempt":5}]}' || inputs.sequencing_only && '{"include":[{"arm":"skill-startup-gated","attempt":1},{"arm":"skill-startup-gated","attempt":2},{"arm":"skill-startup-gated","attempt":3}]}' || '{"include":[{"arm":"baseline","attempt":1},{"arm":"graceful-shutdown","attempt":1},{"arm":"baseline","attempt":2},{"arm":"graceful-shutdown","attempt":2},{"arm":"baseline","attempt":3},{"arm":"graceful-shutdown","attempt":3}]}') }}
+      matrix: ${{ fromJSON(inputs.vm_observer && '{"include":[{"arm":"cpu3-observational","attempt":1}]}' || inputs.modal_diagnostic && '{"include":[{"arm":"macos26-modal-diagnostic","attempt":1}]}' || inputs.cpu3 && inputs.mcp_acceptance && '{"include":[{"arm":"cpu3-shared-lifetime-mcp","attempt":1}]}' || inputs.cpu3 && '{"include":[{"arm":"cpu3-shared-lifetime","attempt":1},{"arm":"cpu3-shared-lifetime","attempt":2},{"arm":"cpu3-shared-lifetime","attempt":3},{"arm":"cpu3-shared-lifetime","attempt":4},{"arm":"cpu3-shared-lifetime","attempt":5}]}' || inputs.cpu4 && inputs.mcp_acceptance && '{"include":[{"arm":"cpu4-shared-lifetime-mcp","attempt":1}]}' || inputs.cpu4 && '{"include":[{"arm":"cpu4-shared-lifetime","attempt":1},{"arm":"cpu4-shared-lifetime","attempt":2},{"arm":"cpu4-shared-lifetime","attempt":3},{"arm":"cpu4-shared-lifetime","attempt":4},{"arm":"cpu4-shared-lifetime","attempt":5}]}' || inputs.macos26 && inputs.mcp_acceptance && '{"include":[{"arm":"macos26-shared-lifetime-mcp","attempt":1}]}' || inputs.macos26 && '{"include":[{"arm":"macos26-shared-lifetime","attempt":1},{"arm":"macos26-shared-lifetime","attempt":2},{"arm":"macos26-shared-lifetime","attempt":3},{"arm":"macos26-shared-lifetime","attempt":4},{"arm":"macos26-shared-lifetime","attempt":5}]}' || inputs.combined && inputs.mcp_acceptance && '{"include":[{"arm":"shared-lifetime-mcp","attempt":1}]}' || inputs.combined && '{"include":[{"arm":"shared-lifetime","attempt":1},{"arm":"shared-lifetime","attempt":2},{"arm":"shared-lifetime","attempt":3},{"arm":"shared-lifetime","attempt":4},{"arm":"shared-lifetime","attempt":5}]}' || inputs.mcp_acceptance && '{"include":[{"arm":"desktop7-mcp","attempt":1}]}' || inputs.desktop7 && '{"include":[{"arm":"desktop7","attempt":1},{"arm":"desktop7","attempt":2},{"arm":"desktop7","attempt":3},{"arm":"desktop7","attempt":4},{"arm":"desktop7","attempt":5}]}' || inputs.sequencing_only && '{"include":[{"arm":"skill-startup-gated","attempt":1},{"arm":"skill-startup-gated","attempt":2},{"arm":"skill-startup-gated","attempt":3}]}' || '{"include":[{"arm":"baseline","attempt":1},{"arm":"graceful-shutdown","attempt":1},{"arm":"baseline","attempt":2},{"arm":"graceful-shutdown","attempt":2},{"arm":"baseline","attempt":3},{"arm":"graceful-shutdown","attempt":3}]}') }}
     defaults:
       run:
         working-directory: harness
@@ -185,6 +188,13 @@ jobs:
           df -h / >> "$evidence/runner-resources.txt"
           test ! -d "$HOME/Library/Application Support/Claude-3p/vm_bundles"
           echo "$EXPERIMENT_ARM $EXPERIMENT_ATTEMPT" > "$evidence/experiment.txt"
+      - name: Instrument unchanged a6 lifecycle with bounded readonly observer
+        if: ${{ inputs.vm_observer }}
+        run: |
+          "$UG_COWORK_PYTHON" ../scripts/cowork-inference/macos/instrument-vm-observer.py "$PWD" "$PWD/.." "$RUNNER_TEMP/macos-cowork-evidence"
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/vm_lifecycle_observer.py sample > "$RUNNER_TEMP/observer-sample-private.json"
+          "$UG_COWORK_PYTHON" -c 'import json,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"observer-sample-private.json"; r=json.loads(p.read_text()); assert r["rows"] and all("path" in x and "args" not in x for x in r["rows"]); p.unlink()'
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/vm_lifecycle_observer.py start
       - name: Start readonly modal observer through Terminal
         if: ${{ inputs.modal_diagnostic }}
         timeout-minutes: 3
@@ -272,6 +282,11 @@ jobs:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
         run: bash ../scripts/cowork-inference/macos/experiment-phase.sh mcp
+      - name: Finalize bounded readonly lifecycle evidence
+        if: ${{ always() && inputs.vm_observer }}
+        timeout-minutes: 1
+        run: |
+          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/vm_lifecycle_observer.py stop
       - name: Revoke Desktop PAT
         if: always()
         env:
