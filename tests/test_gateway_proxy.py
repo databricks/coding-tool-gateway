@@ -11,6 +11,7 @@ import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx
@@ -532,8 +533,10 @@ class _RefreshFailsCache:
 def _handle_handler(client, cache, wfile) -> gateway_proxy._ProxyHandler:
     h = object.__new__(gateway_proxy._ProxyHandler)
     h.client = client
+    h.upstream_base = httpx.URL("https://workspace.example/ai-gateway/anthropic/")
+    h.server = SimpleNamespace(server_port=1234)
     h.cache = cache
-    h.headers = {}
+    h.headers = {"Host": "127.0.0.1:1234"}
     h.rfile = io.BytesIO(b"")
     h.path = "/v1/messages"
     h.command = "POST"
@@ -628,7 +631,11 @@ class TestRetryOn401:
         output = _Collect()
         handler = _handle_handler(client, TimedCache(), output)
         handler.headers = TimedHeaders(
-            {"Authorization": "Bearer private-token", "Content-Length": "15"}
+            {
+                "Host": "127.0.0.1:1234",
+                "Authorization": "Bearer private-token",
+                "Content-Length": "15",
+            }
         )
         handler.rfile = io.BytesIO(b"private-request")
         started_ms = int(time.time() * 1000)
@@ -845,9 +852,11 @@ def _relayed_oss_handler(
     h = object.__new__(gateway_proxy._RelayProxyHandler)
     h.routes_to_subscription_relay = routes_to_subscription_relay
     h.client = client
+    h.upstream_base = httpx.URL("https://workspace.example/ai-gateway/anthropic/")
+    h.server = SimpleNamespace(server_port=1234)
     h.cache = cache
     h.token_header = gateway_proxy.AI_GATEWAY_TOKEN_HEADER
-    hdrs = dict(headers)
+    hdrs = {"Host": "127.0.0.1:1234", **headers}
     hdrs["Content-Length"] = str(len(body))
     h.headers = hdrs
     h.rfile = io.BytesIO(body)
@@ -1037,9 +1046,11 @@ class TestCodexRelayProxy:
             seat = "seat" in expected
             h = object.__new__(server.RequestHandlerClass)
             h.client = client  # the bound class keeps the real cache, token header, and handler
+            h.server = server
             h.wfile, h.request_version, h._headers_buffer = _Collect(), "HTTP/1.1", []
             body = json.dumps({"model": model}).encode()
             h.headers = {
+                "Host": f"127.0.0.1:{server.server_port}",
                 "Authorization": "Bearer chatgpt-token",
                 "ChatGPT-Account-ID": "acct",
                 **({"Databricks-Model-Provider-Service": "cat.s.mps"} if saved or pinned else {}),
@@ -1240,7 +1251,8 @@ def _post(server, path=_STREAM_PATH):
     conn = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10)
     body = b"{}"
     conn.sendall(
-        f"POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer secret\r\n"
+        f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{server.server_port}\r\n"
+        "Authorization: Bearer secret\r\n"
         f"Content-Length: {len(body)}\r\n\r\n".encode()
         + body
     )
