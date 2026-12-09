@@ -7,6 +7,10 @@ import { pathToFileURL } from "node:url";
 
 import { LOCK_FILE, releaseHeldLocks, tryLock } from "../src/ucode/agents/desktop/copilot_app_plugin/app-rows.mjs";
 import {
+  MIN_EXPIRY_RESYNC_MS,
+  MIN_RESYNC_MS,
+  REJECTED_GRACE_MS,
+  RETRY_MS,
   RUNTIME_STATE_FILE,
   joinMode,
   joinWithModels,
@@ -16,6 +20,7 @@ import {
   versionAtLeast,
   writeRuntimeState,
 } from "../src/ucode/agents/desktop/copilot_app_plugin/app-runtime.mjs";
+import { REFRESH_MARGIN_MS } from "../src/ucode/agents/desktop/copilot_app_plugin/ug-plugin.mjs";
 
 const REFUSAL = new Error(
   "Request session.resume failed with message: Session option 'inference.models' is not available to extension connections.",
@@ -147,7 +152,7 @@ test("a runtime from 1.0.119 on joins without models and syncs ug's providers wi
     { providers: [{ name: "p", baseUrl: "https://ws/p", headers: { h: "1" }, bearerToken: token }], models: [{ id: "m", provider: "p" }] },
   ]);
   const [next] = timers.live();
-  assert.equal(next.ms, 3_600_000 - 120_000);
+  assert.equal(next.ms, 3_600_000 - REFRESH_MARGIN_MS);
 });
 
 test("the sync runs again with a new token before the old one expires and after a rejection", async () => {
@@ -173,21 +178,28 @@ test("the sync runs again with a new token before the old one expires and after 
   assert.equal(timers.live().length, 1);
 });
 
-test("a first sync without a Databricks token keeps the session's models pending and retries", async () => {
+test("a first sync without a Databricks token keeps the session's models pending and syncs them once there is one", async () => {
   const { session, syncs } = fakeSession();
   const timers = fakeTimers();
+  let signedIn = false;
   const joined = await joinWithModels(async () => session, {
     providers: [{ name: "p", baseUrl: "u" }],
     models: [{ id: "m", provider: "p" }],
     mode: "sync",
     token: async () => {
-      throw new Error("ug auth-token failed: not logged in");
+      if (!signedIn) throw new Error("ug auth-token failed: not logged in");
+      return "t";
     },
     ...timers,
   });
   assert.equal(joined.models, "no_token");
   assert.equal(syncs.length, 0);
-  assert.equal(timers.live()[0].ms, 60_000);
+  const [retry] = timers.live();
+  assert.equal(retry.ms, RETRY_MS);
+
+  signedIn = true;
+  assert.equal(await retry.fn(), true);
+  assert.equal(syncs[0].providers[0].bearerToken, "t");
 });
 
 test("a runtime that refuses the sync too reports the models refused", async () => {
@@ -246,14 +258,15 @@ test("the runtime state round-trips, and an unreadable one reads as none", () =>
 test("a lock whose owner has exited is taken over at once; a live owner's is not", () => {
   const dir = mkdtempSync(join(tmpdir(), "ug-copilot-lock-"));
   const lock = join(dir, LOCK_FILE);
-  writeFileSync(lock, "4242-dead");
-  const release = tryLock(lock, Date.now, { alive: (pid) => pid !== 4242 });
+  const other = process.pid + 1;
+  writeFileSync(lock, `${other}-dead`);
+  const release = tryLock(lock, Date.now, { alive: (pid) => pid !== other });
   assert.ok(release);
   release();
 
-  writeFileSync(lock, "ug-4243-live");
+  writeFileSync(lock, `ug-${other}-live`);
   assert.equal(tryLock(lock, Date.now, { alive: () => true }), null);
-  writeFileSync(lock, "ug-4243-gone");
+  writeFileSync(lock, `ug-${other}-gone`);
   assert.ok(tryLock(lock, Date.now, { alive: () => false }));
 });
 
@@ -278,7 +291,7 @@ test("a first sync that fails without a refusal is retried, not reported as refu
   });
   assert.equal(joined.models, "sync_failed");
   assert.match(joined.error, /no answer/);
-  assert.equal(timers.live()[0].ms, 60_000);
+  assert.equal(timers.live()[0].ms, RETRY_MS);
 });
 
 test("a rejection while a sync is still using the old token syncs once more after it", async () => {
@@ -307,4 +320,60 @@ test("a rejection while a sync is still using the old token syncs once more afte
   assert.deepEqual(syncs.map((sync) => sync.providers[0].bearerToken), tokens);
   assert.equal(await joined.sync.refresh("rejected"), true);
   assert.equal(syncs.length, 3);
+});
+
+test("a token that expires before the resync floor is synced again by its expiry", async () => {
+  const { session } = fakeSession();
+  const now = 1_000_000;
+  const timers = fakeTimers();
+  await joinWithModels(async () => session, {
+    providers: [{ name: "p", baseUrl: "u" }],
+    models: [{ id: "m", provider: "p" }],
+    mode: "sync",
+    token: async () => jwt(now + MIN_RESYNC_MS / 2),
+    now: () => now,
+    ...timers,
+  });
+  assert.equal(timers.live()[0].ms, MIN_RESYNC_MS / 2);
+});
+
+test("a token that has already expired is not synced again in a tight loop", async () => {
+  const { session } = fakeSession();
+  const now = 1_000_000;
+  const timers = fakeTimers();
+  await joinWithModels(async () => session, {
+    providers: [{ name: "p", baseUrl: "u" }],
+    models: [{ id: "m", provider: "p" }],
+    mode: "sync",
+    token: async () => jwt(now - 1_000),
+    now: () => now,
+    ...timers,
+  });
+  assert.equal(timers.live()[0].ms, MIN_EXPIRY_RESYNC_MS);
+});
+
+test("a rejection of the token an earlier rejection brought in is told apart", async () => {
+  const { session } = fakeSession();
+  let now = 1_000_000;
+  const timers = fakeTimers();
+  const joined = await joinWithModels(async () => session, {
+    providers: [{ name: "p", baseUrl: "u" }],
+    models: [{ id: "m", provider: "p" }],
+    mode: "sync",
+    token: async () => jwt(now + 3_600_000),
+    now: () => now,
+    ...timers,
+  });
+  assert.equal(await joined.sync.refresh("rejected"), true);
+  assert.equal(joined.sync.rejectedAgain, false);
+  // Another event of the same failure, within the grace, keeps the answer.
+  assert.equal(await joined.sync.refresh("rejected"), true);
+  assert.equal(joined.sync.rejectedAgain, false);
+
+  now += REJECTED_GRACE_MS;
+  assert.equal(await joined.sync.refresh("rejected"), true);
+  assert.equal(joined.sync.rejectedAgain, true);
+  now += REJECTED_GRACE_MS;
+  await timers.live()[0].fn();
+  assert.equal(joined.sync.rejectedAgain, false);
 });

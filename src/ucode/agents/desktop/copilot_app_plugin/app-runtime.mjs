@@ -9,10 +9,11 @@ import { REFRESH_MARGIN_MS, jwtExpiryMs } from "./ug-plugin.mjs";
 export const RUNTIME_STATE_FILE = "app-runtime.json";
 export const SDK_SPECIFIER = "@github/copilot-sdk/extension";
 // The first runtime that refuses joinSession's providers and models from an extension, and its
-// token callback with them. From it on, they go to the session through session.provider.sync.
+// token callback with them. From it on, they go to the session through session.rpc.provider.sync.
 export const SYNC_SINCE = [1, 0, 119];
 export const SYNC_TIMEOUT_MS = 10_000;
 export const MIN_RESYNC_MS = 30_000;
+export const MIN_EXPIRY_RESYNC_MS = 5_000;
 export const RETRY_MS = 60_000;
 export const REJECTED_GRACE_MS = 5_000;
 // For a token whose expiry isn't readable.
@@ -86,7 +87,7 @@ export function joinMode({ version, recorded }) {
   return recorded?.optionsRefused ? "sync" : "options";
 }
 
-async function within(ms, promise) {
+export async function within(ms, promise) {
   let timer;
   const bound = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms);
@@ -125,6 +126,7 @@ export function createProviderSync(
   let publishedAt = 0;
   let runningWhy = null;
   let lastWhy = null;
+  let rejectedAgain = false;
 
   function plan(ms, why) {
     cancel(timer);
@@ -146,17 +148,21 @@ export function createProviderSync(
     published = value;
     const expiry = jwtExpiryMs(value);
     const at = expiry ? expiry - REFRESH_MARGIN_MS : now() + UNKNOWN_EXPIRY_RESYNC_MS;
-    plan(Math.max(at - now(), MIN_RESYNC_MS), "expiry");
+    // A token handed out close to its expiry is replaced by then, but never in a tight loop.
+    const floor = expiry ? Math.min(MIN_RESYNC_MS, Math.max(expiry - now(), MIN_EXPIRY_RESYNC_MS)) : MIN_RESYNC_MS;
+    plan(Math.max(at - now(), floor), "expiry");
   }
 
   function begin(why) {
     // A token with no readable expiry is synced again as it is, rather than forcing a new one.
     if (why === "expiry" && published && jwtExpiryMs(published)) invalidate(published);
+    const again = why === "rejected" && lastWhy === "rejected";
     runningWhy = why;
     running = publish()
       .then(
         () => {
           debug("models.sync", { why, ok: true });
+          rejectedAgain = again;
           return true;
         },
         (error) => {
@@ -197,6 +203,10 @@ export function createProviderSync(
       }
     },
     refresh,
+    // Whether the last sync answered a rejection of the token an earlier rejection brought in.
+    get rejectedAgain() {
+      return rejectedAgain;
+    },
     stop() {
       cancel(timer);
     },

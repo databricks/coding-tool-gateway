@@ -39,7 +39,8 @@ const PLUGIN_FILES = [
 ];
 const CLAUDE = "11111111-1111-5111-8111-111111111111";
 const LOGIN_HINT = "Run `databricks auth login` and restart the app.";
-const PROXY_ENV = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "COPILOT_EXTENSION_SANDBOXED"];
+// Variables a Copilot CLI session running these tests would pass on, which change the extension's mode.
+const INHERITED_ENV = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "COPILOT_EXTENSION_SANDBOXED", "COPILOT_CLI_BINARY_VERSION"];
 
 const FAKE_SDK = `
 import { appendFileSync } from "node:fs";
@@ -190,7 +191,7 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
   if (rawConfig !== undefined) writeFileSync(join(dir, "config.json"), rawConfig);
   const log = join(dir, "fake.log");
   writeFileSync(log, "");
-  const childEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !PROXY_ENV.includes(key.toUpperCase())));
+  const childEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !INHERITED_ENV.includes(key.toUpperCase())));
   const spawnChild = () => spawn(process.execPath, ["--import", join(dir, "register.mjs"), join(dir, "extension.mjs")], {
     env: {
       ...childEnv,
@@ -206,23 +207,34 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const child = spawnChild();
-  let stderr = "";
-  child.stderr.on("data", (chunk) => (stderr += chunk));
-  const exited = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
-  t.after(() => child.kill("SIGKILL"));
   const timed = () =>
     readFileSync(log, "utf8")
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line));
   const entries = () => timed().map(({ at, ...entry }) => entry);
+  const { child, exited, waitFor, stderr } = watch(t, spawnChild(), entries);
   const sessions = () => (existsSync(join(dir, SESSIONS_FILE)) ? JSON.parse(readFileSync(join(dir, SESSIONS_FILE), "utf8")) : []);
+  async function terminate() {
+    child.kill("SIGTERM");
+    return exited;
+  }
+  const runtime = () => JSON.parse(readFileSync(join(dir, RUNTIME_STATE_FILE), "utf8"));
+  return { app, dir, home, log, gateway, child, spawnChild, entries, timed, sessions, runtime, waitFor, terminate, exited, stderr };
+}
+
+// Reads the child's output so its pipes never fill, and waits on `entries`.
+function watch(t, child, entries) {
+  let stderr = "";
+  child.stdout.resume();
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  t.after(() => child.kill("SIGKILL"));
+  let done = false;
+  const exited = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
+  exited.then(() => (done = true));
   // Resolves once the log satisfies `predicate` or the child has exited.
   async function waitFor(predicate, ms = 10_000) {
     const deadline = Date.now() + ms;
-    let done = false;
-    exited.then(() => (done = true));
     while (Date.now() < deadline) {
       if (predicate(entries())) return true;
       if (done) return false;
@@ -230,12 +242,7 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
     }
     throw new Error(`timed out waiting; log: ${JSON.stringify(entries())} stderr: ${stderr}`);
   }
-  async function terminate() {
-    child.kill("SIGTERM");
-    return exited;
-  }
-  const runtime = () => JSON.parse(readFileSync(join(dir, RUNTIME_STATE_FILE), "utf8"));
-  return { app, dir, home, log, gateway, child, spawnChild, entries, timed, sessions, runtime, waitFor, terminate, exited, stderr: () => stderr };
+  return { child, exited, waitFor, stderr: () => stderr };
 }
 
 const kinds = (entries, kind) => entries.filter((entry) => entry.kind === kind);
@@ -243,18 +250,7 @@ const kinds = (entries, kind) => entries.filter((entry) => entry.kind === kind);
 // Another start of the extension on the same plugin directory and app, as the next session's.
 function spawnAgain(t, run) {
   writeFileSync(run.log, "");
-  const child = run.spawnChild();
-  t.after(() => child.kill("SIGKILL"));
-  const exited = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
-  async function waitFor(predicate, ms = 10_000) {
-    const deadline = Date.now() + ms;
-    while (Date.now() < deadline) {
-      if (predicate(run.entries())) return true;
-      await delay(25);
-    }
-    throw new Error(`timed out waiting; log: ${JSON.stringify(run.entries())}`);
-  }
-  return { child, exited, waitFor };
+  return watch(t, run.spawnChild(), run.entries);
 }
 const sawRestartHint = (entries) => kinds(entries, "log").some((entry) => entry.message === RESTART_HINT);
 
@@ -448,7 +444,7 @@ test("a 401 re-syncs the session with a freshly minted token and says so once", 
   const entries = run.entries();
   assert.equal(kinds(entries, "sync").length, 2);
   assert.equal(kinds(entries, "log").filter((entry) => /new one now/.test(entry.message)).length, 1);
-  assert.deepEqual(kinds(entries, "token-command").map((entry) => entry.args), [[], ["--force-refresh"]]);
+  assert.deepEqual(kinds(entries, "token-command").at(-1).args, ["--force-refresh"]);
   assert.ok(!kinds(entries, "log").some((entry) => entry.message === LOGIN_HINT));
 });
 

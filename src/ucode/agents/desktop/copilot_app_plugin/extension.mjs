@@ -265,7 +265,7 @@ async function main() {
     optionsRefused:
       (mode === "options" && joined.models === "refused") || (mode === "sync" && recorded?.optionsRefused === true),
   };
-  if (joined.models === "refused") logSyncFailure(`Databricks models: the GitHub Copilot app refused them: ${joined.error}`);
+  if (joined.models === "refused") logSyncFailure(`Databricks models: the GitHub Copilot app refused them: ${redact(joined.error)}`);
   if (!session) {
     writeRuntimeState(stateDir, runtime);
     await redirect?.close();
@@ -312,7 +312,9 @@ async function main() {
       // The session's providers carry the rejected token until the next sync.
       const resynced = joined.sync.refresh("rejected");
       // App 1.6 shows an extension's error-level lines in the chat, and not its warnings.
-      if (event.type === "session.error") resynced.then((synced) => synced && say(RESYNCED_MESSAGE));
+      if (event.type === "session.error") {
+        resynced.then((synced) => synced && say(joined.sync.rejectedAgain ? config.loginHint : RESYNCED_MESSAGE));
+      }
       return;
     }
     // The app's own message for a 401 names Copilot's API-key settings, not Databricks sign-in.

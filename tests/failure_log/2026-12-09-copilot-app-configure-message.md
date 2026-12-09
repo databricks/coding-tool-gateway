@@ -5,4 +5,4 @@
 
 The test pinned the configure note's exact wording ("open it (or restart it), then open the model
 picker"). The message now says how many rows the app adds and where to find them, so the test checks
-the row count, the "Other providers" pointer and the `ug status` hint instead.
+the row count, the "(Databricks)" marker and the `ug status` hint instead.

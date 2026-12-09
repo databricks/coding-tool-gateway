@@ -489,8 +489,8 @@ class RuntimeState:
 
     runtime_version: str | None
     # How the session took ug's models: "options" / "synced" when it has them, "no_token" when the
-    # extension had no Databricks token for them yet, "none" when there were none to give,
-    # "refused" when the runtime refused them.
+    # extension had no Databricks token for them yet, "sync_failed" when the first sync failed and
+    # is being retried, "none" when there were none to give, "refused" when the runtime refused them.
     models: str | None
     refused: tuple[str, ...]
     join: str | None

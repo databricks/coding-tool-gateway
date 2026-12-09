@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { NO_DEBUG } from "./app-debug.mjs";
 import { detectLoopbackProxy } from "./app-proxy.mjs";
 import { createSystemProxyResolver } from "./app-system-proxy.mjs";
-import { refusedOption } from "./app-runtime.mjs";
+import { refusedOption, within } from "./app-runtime.mjs";
 import { createStateLog } from "./app-state.mjs";
 import {
   copilotHostForStatus,
@@ -90,18 +90,6 @@ export function redirectRefusedBefore(stateDir, sessionId = process.env.SESSION_
 
 function updateUrl(session, copilotUrl) {
   return Promise.resolve().then(() => session.rpc.options.update({ copilotUrl }));
-}
-
-async function within(ms, promise) {
-  let timer;
-  const bound = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms);
-  });
-  try {
-    return await Promise.race([promise, bound]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 // Idempotent, and harmless on a session that never was redirected.
