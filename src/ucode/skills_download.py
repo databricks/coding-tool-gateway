@@ -457,19 +457,16 @@ def reconcile_managed_skills(
 ) -> tuple[list[str], list[str]]:
     """Make the developer's on-disk skills match the managed config's ``skills`` selector.
 
-    ``selected_tools``, when given, limits new downloads to the roots those agents read; removals
-    still cover every root, and a skill ug already placed in another root is refreshed and stays
-    attributed there.
-
     Called from ``ug configure`` once the enabled agents are configured, mirroring
-    :func:`ucode.mcp.reconcile_managed_mcp_servers`. Downloads any desired skill not already on disk
-    (additive, no overwrite prompt) and removes the managed skills the config no longer lists.
+    :func:`ucode.mcp.reconcile_managed_mcp_servers`. Downloads each desired skill into the roots
+    :func:`_managed_skill_targets` picks, without an overwrite prompt and never over a developer's
+    own skill, and removes the managed skills the config no longer lists from every root. Without
+    ``selected_tools`` the roots are ``.claude/skills`` and ``.agents/skills``, so Claude Code and
+    Codex both pick a skill up; with it, only the roots those agents read gain new copies.
     Removals are driven by attribution (``scope="managed"`` in the skills manifest), so a developer's
     own skills are never touched, and are skipped when the desired set can't be determined, so a
-    transient listing failure never deletes one. Without ``selected_tools``, bundles land in both
-    ``.claude/skills`` and ``.agents/skills``, so Claude Code and Codex both pick them up. Returns
-    ``(written, removed)`` bundle names. Raises ``RuntimeError`` on an auth or discovery failure; the
-    caller stays best-effort.
+    transient listing failure never deletes one. Returns ``(written, removed)`` bundle names. Raises
+    ``RuntimeError`` on an auth or discovery failure; the caller stays best-effort.
     """
     selector = managed.get("skills")
     selector = selector if isinstance(selector, dict) else {}

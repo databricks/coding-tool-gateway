@@ -4263,6 +4263,21 @@ class TestReconcileManagedMcpServers:
 
         assert changes == [([source], [{**destination, "clients": ["codex"]}])]
 
+    def test_selected_registration_moves_an_unselected_agents_server_to_its_new_url(
+        self, monkeypatch
+    ):
+        from ucode import state as state_mod
+
+        workspace = "https://current.example.com"
+        both = ["claude", "codex"]
+        before = {"name": "tool", "url": f"{workspace}/old", "clients": both}
+        after = {"name": "tool", "url": f"{workspace}/new", "clients": both}
+        state_mod.save_user_mcp_delivery(workspace, [before])
+
+        changes = self._reconcile_for_selected(monkeypatch, workspace, [after], {"claude"})
+
+        assert changes == [([before], [after])]
+
     def test_selected_registration_ignores_legacy_state_from_another_workspace(self, monkeypatch):
         old, workspace = "https://old.example.com", "https://current.example.com"
         both = ["claude", "codex"]

@@ -1326,30 +1326,45 @@ def _servers_without_clients(servers: list[dict], drop: set[tuple[str, str]]) ->
     return scoped
 
 
-def _server_registrations(servers: list[dict]) -> set[tuple[str, str, str | None]]:
-    """Every ``(name, client, url)`` registration in ``servers``."""
+def _server_client_pairs(servers: list[dict]) -> set[tuple[str, str]]:
+    """Every ``(name, client)`` registration in ``servers``."""
     return {
-        (name, client, server.get("url"))
+        (name, client)
         for server in servers
         if (name := _server_name(server))
         for client in _mcp_server_clients(server)
     }
 
 
+def _previous_delivery_for_workspace(
+    previous: list[dict], delivery_workspace: str | None, workspace_key: str, working: list[dict]
+) -> list[dict]:
+    """The prior user-scope delivery that belongs to this workspace.
+
+    A delivery record names its workspace. Legacy state without one counts only servers whose URL
+    still matches this workspace's resolved server, so a same-named server saved for another
+    workspace is not taken for this one's.
+    """
+    if delivery_workspace is not None:
+        return previous if delivery_workspace == workspace_key else []
+    current = {(_server_name(server), server.get("url")) for server in working}
+    return [server for server in previous if (_server_name(server), server.get("url")) in current]
+
+
 def _existing_registrations(
     previous: list[dict], configured: set[str], workspace_key: str
-) -> set[tuple[str, str, str | None]]:
-    """The ``(name, client, url)`` registrations ug already made for this workspace.
+) -> set[tuple[str, str]]:
+    """The ``(name, client)`` registrations ug already made for this workspace.
 
-    Combines the prior user-scope delivery with this workspace's entries in each configured agent's
-    managed file, so an agent left out of ``--agents`` keeps them without gaining new ones. The URL
-    keeps a same-named server from another workspace from counting as one this agent already has.
+    Combines this workspace's prior user-scope delivery with its entries in each configured agent's
+    managed file, so an agent left out of ``--agents`` keeps them, at their current URL, without
+    gaining new ones.
     """
-    return _server_registrations(previous) | {
-        (name, agent, url)
+    return _server_client_pairs(previous) | {
+        (name, agent)
         for agent, module in _MANAGED_FILE_AGENTS.items()
         if agent in configured
-        for name, url in module.read_managed_mcp_urls(workspace_key).items()
+        for name in module.read_managed_mcp_urls(workspace_key)
     }
 
 
@@ -1526,14 +1541,14 @@ def reconcile_managed_mcp_servers(
     use_pat = bool(state.get("use_pat"))
     if register_agents is not None:
         existing = _existing_registrations(
-            previous if delivery_workspace in (None, delivery_key) else [],
+            _previous_delivery_for_workspace(previous, delivery_workspace, delivery_key, working),
             configured,
             delivery_key,
         )
         new_for_unselected = {
             (name, client)
-            for name, client, url in _server_registrations(working)
-            if client not in register_agents and (name, client, url) not in existing
+            for name, client in _server_client_pairs(working)
+            if client not in register_agents and (name, client) not in existing
         }
         working = _servers_without_clients(working, new_for_unselected)
 

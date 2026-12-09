@@ -1385,9 +1385,9 @@ def _setup_single_agent(
 
         configure_claude_desktop(state, parent_schema=parent_schema)
     if apply_managed and tool in _FRESH_POLICY_AGENTS and not is_dry_run():
-        resolved_mcps = _configure_managed_mcp_servers(managed, [tool])
-        skills_configured = _configure_managed_skills(managed, [tool])
-        _restore_mcp_after_workspace_switch(previous_workspace, state)
+        resolved_mcps, skills_configured = _reconcile_managed_shared_settings(
+            managed, [tool], previous_workspace, state
+        )
         if tool == "claude" and resolved_mcps is not None:
             _sync_claude_cowork_plugin(
                 state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
@@ -1425,6 +1425,23 @@ def _purge_after_workspace_switch(
         return
     if switched or user_mcp_reconcile_pending():
         purge_cross_workspace_mcp_residue(state, workspace)
+
+
+def _reconcile_managed_shared_settings(
+    managed: dict | None,
+    selected_tools: list[str] | None,
+    previous_workspace: str | None,
+    state: dict,
+) -> tuple[list[dict] | None, bool]:
+    """Reconcile the managed MCP servers and skills, then restore the workspace's MCP entries.
+
+    Returns the resolved MCP servers (``None`` when that reconcile failed) and whether the skills
+    were synced, for the caller's Claude Cowork sync.
+    """
+    resolved_mcps = _configure_managed_mcp_servers(managed, selected_tools)
+    skills_configured = _configure_managed_skills(managed, selected_tools)
+    _restore_mcp_after_workspace_switch(previous_workspace, state)
+    return resolved_mcps, skills_configured
 
 
 def _restore_mcp_after_workspace_switch(previous_workspace: str | None, state: dict) -> None:
@@ -1696,13 +1713,17 @@ def _configure_workspace_command(
                 **managed,
                 "enabled_agents": {tool: managed["enabled_agents"][tool] for tool in managed_tools},
             }
-        selected_none_enabled = selected_tools is not None and not managed_tools
+        if selected_tools is not None and not managed_tools:
+            if not is_dry_run():
+                _reconcile_managed_shared_settings(managed, [], previous_workspace, state)
+            print_note("No coding agents selected — nothing to configure.")
+            return 0
         refuse_user_scope_over_managed_files(managed_tools)
         managed_tools = _machine_wide_tools(managed_tools)
-        selected_enabled_tools = None if selected_tools is None else managed_tools
-        if not managed_tools and not selected_none_enabled:
+        if not managed_tools:
             # Only agents with per-user settings remain: nothing to write.
             return 0
+        selected_enabled_tools = None if selected_tools is None else managed_tools
         configured_tools: list[str] = []
         failed_tools: list[str] = []
         failure_reasons: dict[str, str] = {}
@@ -1763,7 +1784,7 @@ def _configure_workspace_command(
                     failure_reasons[tool_name] = "agent configuration failed"
             else:
                 failure_reasons[tool_name] = "gateway endpoint unavailable"
-        if not configured_tools and not selected_none_enabled:
+        if not configured_tools:
             details = "; ".join(
                 f"{TOOL_SPECS[name]['display']}: {reason}"
                 for name, reason in failure_reasons.items()
@@ -1787,9 +1808,9 @@ def _configure_workspace_command(
             save_state(persisted)
         registered_mcps: list[str] = []
         if not is_dry_run():
-            resolved_mcps = _configure_managed_mcp_servers(managed, selected_enabled_tools)
-            skills_configured = _configure_managed_skills(managed, selected_enabled_tools)
-            _restore_mcp_after_workspace_switch(previous_workspace, state)
+            resolved_mcps, skills_configured = _reconcile_managed_shared_settings(
+                managed, selected_enabled_tools, previous_workspace, state
+            )
             registered_mcps = [
                 str(server["name"]) for server in (resolved_mcps or []) if server.get("name")
             ]
@@ -1797,9 +1818,6 @@ def _configure_workspace_command(
                 _sync_claude_cowork_plugin(
                     state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
                 )
-        if selected_none_enabled:
-            print_note("No coding agents selected — nothing to configure.")
-            return 0
         _summarize_managed_config(summary_managed, configured_tools, registered_mcps)
         _fail_machine_wide_run(failed_tools)
         return 0
