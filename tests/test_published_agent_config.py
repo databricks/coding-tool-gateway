@@ -621,16 +621,18 @@ class TestCodexOtelHeadersHelper:
         ],
         ids=["old-codex", "prerelease", "unknown-version"],
     )
-    def test_unsupported_codex_writes_no_otel_and_warns(
+    def test_unsupported_codex_writes_no_otel_and_returns_a_warning(
         self, monkeypatch, capsys, kwargs, version, found
     ):
         monkeypatch.setattr(machine, "agent_version", lambda *_a, **_k: version)
-        requirements, _ = machine.build_codex(self.manifest(**kwargs), WS)
+        warnings: list[str] = []
+        requirements, _ = machine.build_codex(self.manifest(**kwargs), WS, warnings=warnings)
         assert "otel" not in requirements.doc
-        out = " ".join(capsys.readouterr().out.split())
-        assert "needs Codex 0.172.0 or newer" in out
-        assert found in out
-        assert "ug configure" in out
+        [warning] = warnings
+        assert "needs Codex 0.172.0 or newer" in warning
+        assert found in warning
+        assert "ug configure" in warning
+        assert capsys.readouterr().out == ""
 
     @pytest.mark.parametrize(
         "kwargs", [{"tracing": False}, {"native": False}], ids=["no-tracing", "no-native-block"]
@@ -639,15 +641,40 @@ class TestCodexOtelHeadersHelper:
         self, monkeypatch, capsys, kwargs
     ):
         monkeypatch.setattr(machine, "agent_version", lambda *_a, **_k: "0.171.9")
-        requirements, _ = machine.build_codex(self.manifest(**kwargs), WS)
+        warnings: list[str] = []
+        requirements, _ = machine.build_codex(self.manifest(**kwargs), WS, warnings=warnings)
         assert "otel" not in requirements.doc
+        assert warnings == []
         assert capsys.readouterr().out == ""
 
-    def test_missing_helper_writes_no_otel_and_warns(self, monkeypatch, capsys):
+    def test_missing_helper_writes_no_otel_and_returns_a_warning(self, monkeypatch, capsys):
         monkeypatch.setattr(machine, "otel_headers_binary", lambda: None)
-        requirements, _ = machine.build_codex(self.manifest(), WS)
+        warnings: list[str] = []
+        requirements, _ = machine.build_codex(self.manifest(), WS, warnings=warnings)
         assert "otel" not in requirements.doc
-        assert "ug-otel-headers" in capsys.readouterr().out
+        [warning] = warnings
+        assert "ug-otel-headers" in warning
+        assert capsys.readouterr().out == ""
+
+    def test_published_plan_carries_the_tracing_warning_and_prints_nothing(
+        self, monkeypatch, capsys
+    ):
+        monkeypatch.setattr(machine, "agent_version", lambda *_a, **_k: "0.171.9")
+        [plan] = machine.plan_agents(self.manifest(), WS, ["codex"], {"codex": {}}, None)
+        assert any("Codex tracing through requirements.toml" in w for w in plan.warnings)
+        assert capsys.readouterr().out == ""
+
+    def test_config_only_compose_prints_no_tracing_warning(self, monkeypatch, capsys):
+        monkeypatch.setattr(machine, "agent_version", lambda *_a, **_k: "0.171.9")
+        state = {"workspace": WS, "codex_native_config_manifest": self.manifest()}
+        machine._compose_codex_native(state, sections=("config",), include_provider=False)
+        assert capsys.readouterr().out == ""
+
+    def test_windows_passthrough_warns_once(self, monkeypatch, capsys):
+        monkeypatch.setattr(machine, "agent_version", lambda *_a, **_k: "0.171.9")
+        state = {"workspace": WS, "codex_native_config_manifest": self.manifest()}
+        machine.codex_windows_requirements_passthrough(state)
+        assert capsys.readouterr().out.count("Codex tracing through requirements.toml") == 1
 
     def test_admin_otel_cannot_override_ug(self):
         manifest = self.manifest(
