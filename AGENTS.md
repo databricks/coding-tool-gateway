@@ -56,19 +56,18 @@ Tests live in `tests/`.
 ## Releasing
 
 Releases are cut by the [Release workflow](.github/workflows/release.yml): run it manually
-from `main` with the version (e.g. `0.2.2`) and a target (`pypi`, or `testpypi` for a dry
-run). It runs the full CI gate first, then builds the wheel and sdist from the tested
-commit (the build environment is hash-pinned by `build-constraints.txt` — regenerate it
-when the build-system requirements in `pyproject.toml` change; see the file's header),
-publishes them via PyPI Trusted Publishing with PEP 740 attestations (`astral-sh/attest-action`
-generates them, `uv publish` uploads them), and only then tags `v<version>` and creates the
-GitHub Release (PyPI target only). Publishing to `pypi` requires a maintainer's approval on
-the environment. Verify a published wheel's attestation with:
+from `main` with the version (e.g. `0.2.2`). It runs the full CI gate, proves the tag
+builds (`uv build --no-sources --build-constraint build-constraints.txt --require-hashes`
+plus wheel/sdist smoke tests; the build environment is hash-pinned by
+`build-constraints.txt` — regenerate it when the build-system requirements in
+`pyproject.toml` change; see the file's header), and only then tags `v<version>` and
+creates the GitHub Release.
 
-```bash
-pypi-attestations verify pypi --repository https://github.com/databricks/unity-gateway \
-  pypi:unity_gateway-<version>-py3-none-any.whl
-```
+Publishing to PyPI happens afterwards through the central
+`databricks/secure-public-registry-releases-eng` pipeline (its `release-unity-gateway.yml`,
+onboarding pending): run it with ref `v<version>`, following its dry-run → TestPyPI → PyPI
+sequence. The central build must fetch full git history and tags (uv-dynamic-versioning
+derives the version from tags) and use the same build command as our Release workflow.
 
 ## CLI performance metrics
 
