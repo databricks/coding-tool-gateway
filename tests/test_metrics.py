@@ -872,4 +872,10 @@ def test_startup_labels_who_launched_ug(
     # `--help` still runs ug's own callback, which sets the label, without launching anything.
     result = CliRunner().invoke(app, [*args, "status", "--help"])
     assert result.exit_code == 0, result.output
-    assert metrics_recorder.startup_labels["launcher"] == launcher
+    # Read the recorded startup observation, which only keeps allowlisted labels.
+    monkeypatch.setattr(metrics_recorder, "start_periodic", lambda: None)
+    monkeypatch.setattr(metrics_recorder, "flush", lambda: None)
+    metrics.start_agent("claude")
+    metrics.agent_handoff()
+    [(_, labels)] = observations(metrics_recorder, "ug_startup_duration_ms")
+    assert labels["launcher"] == launcher
