@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, join as joinPath } from "node:path";
@@ -192,7 +192,8 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
   const log = join(dir, "fake.log");
   writeFileSync(log, "");
   const childEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !INHERITED_ENV.includes(key.toUpperCase())));
-  const spawnChild = () => spawn(process.execPath, ["--import", join(dir, "register.mjs"), join(dir, "extension.mjs")], {
+  const spawnChild = ({ cwd } = {}) => spawn(process.execPath, ["--import", join(dir, "register.mjs"), join(dir, "extension.mjs")], {
+    cwd,
     env: {
       ...childEnv,
       COPILOT_HOME: home,
@@ -248,9 +249,9 @@ function watch(t, child, entries) {
 const kinds = (entries, kind) => entries.filter((entry) => entry.kind === kind);
 
 // Another start of the extension on the same plugin directory and app, as the next session's.
-function spawnAgain(t, run) {
+function spawnAgain(t, run, options) {
   writeFileSync(run.log, "");
-  return watch(t, run.spawnChild(), run.entries);
+  return watch(t, run.spawnChild(options), run.entries);
 }
 const sawRestartHint = (entries) => kinds(entries, "log").some((entry) => entry.message === RESTART_HINT);
 
@@ -543,6 +544,22 @@ test("a later sync that works replaces a pending record another start left", asy
 test("a later sync leaves another start's settled record alone", async (t) => {
   const foreign = { time: "newer", join: "sync", models: "refused", refused: ["session.rpc.provider.sync"] };
   assert.deepEqual(await syncAfterForeignRecord(t, foreign), foreign);
+});
+
+test("the app's catalog probe session leaves the chat's runtime record alone", async (t) => {
+  const run = await setup(t, { config: { seatRelay: null }, env: RUNTIME_119 });
+  await run.waitFor(() => existsSync(join(run.dir, RUNTIME_STATE_FILE)) && run.runtime().models === "synced");
+  const chat = run.runtime();
+  const configPath = join(run.dir, "config.json");
+  writeFileSync(configPath, JSON.stringify({ ...JSON.parse(readFileSync(configPath, "utf8")), tokenCommand: FAILING_TOKEN }));
+  const probeDir = join(run.home, "canvas-catalog-probe");
+  mkdirSync(probeDir, { recursive: true });
+
+  const probe = spawnAgain(t, run, { cwd: probeDir });
+  assert.ok(await probe.waitFor((entries) => kinds(entries, "log").some(isLoginHint)));
+  await run.terminate();
+
+  assert.deepEqual(run.runtime(), chat);
 });
 
 test("an unknown runtime that refuses the models in joinSession doesn't crash, writes no rows, and the next start syncs", async (t) => {

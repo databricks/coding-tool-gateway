@@ -11,6 +11,7 @@ import { launchRestart, tellRestart } from "./app-restart.mjs";
 import { releaseHeldLocks, syncInBackground, withdrawInBackground } from "./app-rows.mjs";
 import {
   SYNC_SINCE,
+  isProbeSession,
   joinMode,
   joinWithModels,
   readRuntimeState,
@@ -239,9 +240,10 @@ async function main() {
   const mode = joinMode({ version, recorded });
   const joining = Date.now();
   let runtime = null;
+  const probe = isProbeSession();
+  const record = (state) => probe || writeRuntimeState(stateDir, state);
   const pending = (state) => ["no_token", "sync_failed"].includes(state?.models);
-  // Every start writes the same record, including the app's short-lived probe sessions that start
-  // after the chat's and never sync again, so a sync that works replaces any pending one.
+  // Every chat's start writes the same record, so a sync that works replaces any pending one.
   const recordSynced = () => {
     if (!runtime) return;
     const own = pending(runtime);
@@ -250,7 +252,7 @@ async function main() {
       delete runtime.error;
     }
     const current = readRuntimeState(stateDir);
-    if (current?.time === runtime.time ? own : pending(current)) writeRuntimeState(stateDir, runtime);
+    if (current?.time === runtime.time ? own : pending(current)) record(runtime);
   };
   const joined = await joinWithModels(joinSession, {
     providers: buildProviders(config, bearerTokenProvider),
@@ -282,7 +284,7 @@ async function main() {
   };
   if (joined.models === "refused") logSyncFailure(`Databricks models: the GitHub Copilot app refused them: ${redact(joined.error)}`);
   if (!session) {
-    writeRuntimeState(stateDir, runtime);
+    record(runtime);
     await redirect?.close();
     return;
   }
@@ -317,7 +319,7 @@ async function main() {
     await clearRedirect(session);
     debug("redirect.clear", { why: sandboxed ? "sandboxed" : "not started" });
   }
-  writeRuntimeState(stateDir, runtime);
+  record(runtime);
   // A token that failed during the join had no session to show its hint in.
   bearerTokenProvider.replay();
   session.on((event) => {

@@ -1,5 +1,5 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { REFRESH_MARGIN_MS, jwtExpiryMs } from "./ug-plugin.mjs";
@@ -7,6 +7,13 @@ import { REFRESH_MARGIN_MS, jwtExpiryMs } from "./ug-plugin.mjs";
 // What the last extension start found out about the app's Copilot runtime: its version, how the
 // session took ug's providers and models, and which session options it refused. `ug status` reads it.
 export const RUNTIME_STATE_FILE = "app-runtime.json";
+// The working directory of the hidden session the app starts after each launch to read its
+// catalog. Its extension exits without syncing again, so what it found says nothing about the chats.
+export const PROBE_SESSION_DIR = "canvas-catalog-probe";
+
+export function isProbeSession(cwd = process.cwd()) {
+  return basename(cwd) === PROBE_SESSION_DIR;
+}
 export const SDK_SPECIFIER = "@github/copilot-sdk/extension";
 // The first runtime that refuses joinSession's providers and models from an extension, and its
 // token callback with them. From it on, they go to the session through session.rpc.provider.sync.
