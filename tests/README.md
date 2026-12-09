@@ -649,7 +649,9 @@ establish end-to-end agent startup latency.
 `test_gateway_proxy_security.py` checks request rejection before credential lookup or
 outbound HTTP across Claude and Codex relays, model-service relays, OTLP, and gateway-auth
 handlers. Synthetic tokens and mocked outbound transport cover destination confinement,
-path traversal, browser headers, Host validation, query preservation, and refresh. Existing
+path traversal, browser headers, Host validation, query preservation, and expired-token refetch.
+Inference accepts Node fetch's lone `Sec-Fetch-Mode: cors`; OTLP and requests with additional
+browser markers retain rejection. Existing
 socket tests retain valid inference and OTLP forwarding coverage. These checks do not
 establish live agent or Desktop behavior.
 

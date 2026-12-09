@@ -6,7 +6,9 @@ because host tools do not enter containers.
 
 Proxy request-validation and credential-confinement regressions live in
 `../test_gateway_proxy_security.py`. They use synthetic credentials and mocked outbound
-HTTP across shared relay and OTLP handlers; no live agent or Desktop validation is claimed.
+HTTP across shared relay, OTLP, and gateway-auth handlers. Node fetch's lone mode header is
+accepted only for inference; other browser markers remain rejected. No live agent or
+Desktop validation is claimed.
 
 Component-only startup wait assertions are in [test_metrics.py](../test_metrics.py) and [test_interactive_picker.py](../test_interactive_picker.py).
 

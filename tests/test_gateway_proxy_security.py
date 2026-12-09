@@ -116,6 +116,14 @@ def test_refuses_invalid_targets_before_credentials_or_outbound_http(proxy_handl
         {"Host": "unconfigured.example"},
         {"Host": "127.0.0.1:1"},
         {"Host": None},
+        {"Sec-Fetch-Mode": "cors", "Origin": "https://browser.example"},
+        {"Sec-Fetch-Mode": "cors", "Cookie": "session=synthetic"},
+        {"Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin"},
+        {"Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"},
+        {"Sec-Fetch-Mode": "cors", "Sec-Fetch-User": "?1"},
+        {"Sec-Fetch-Mode": "cors", "Sec-Fetch-Unknown": "value"},
+        {"Sec-Fetch-Mode": "no-cors"},
+        {"Sec-Fetch-Mode": "navigate"},
     ],
 )
 def test_refuses_browser_requests_before_credentials_or_outbound_http(proxy_handler, headers):
@@ -165,4 +173,31 @@ def test_destination_guard_runs_before_credentials_even_without_request_validati
     handler.path = path
     handler._forward()
     assert _status(handler) == 404
+    assert outbound == tokens == lookups == []
+
+
+@pytest.mark.parametrize("value", ["cors", " CoRs "])
+def test_accepts_node_fetch_mode_only_for_inference(proxy_handler, value):
+    handler, outbound, tokens, lookups = proxy_handler
+    handler.headers["sEc-FeTcH-mOdE"] = value
+    handler._handle()
+    if isinstance(handler, gateway_proxy._OtelProxyHandler):
+        assert _status(handler) == 403
+        assert outbound == tokens == lookups == []
+        return
+    assert _status(handler) == 200
+    assert tokens
+    assert len(outbound) == 1
+    assert outbound[0].url.host == "selected-workspace.example"
+    assert any(
+        value == "Bearer synthetic-workspace-token" for value in outbound[0].headers.values()
+    )
+
+
+def test_refuses_duplicate_fetch_mode_before_credentials_or_outbound_http(proxy_handler):
+    handler, outbound, tokens, lookups = proxy_handler
+    handler.headers["Sec-Fetch-Mode"] = "cors"
+    handler.headers["Sec-Fetch-Mode"] = "navigate"
+    handler._handle()
+    assert _status(handler) == 403
     assert outbound == tokens == lookups == []
