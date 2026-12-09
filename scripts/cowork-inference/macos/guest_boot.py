@@ -67,8 +67,15 @@ class GuestBootObserver:
                     self.carry = b""
                     self.identity = identity
                 log.seek(self.offset)
-                data = log.read(READ_LIMIT)
-                self.offset += len(data)
+                # Drain to the size seen at open so a fast-growing console cannot outrun
+                # the sampler before Desktop deletes the log.
+                observed_at = datetime.now(UTC).isoformat()
+                while self.offset < stat.st_size:
+                    data = log.read(READ_LIMIT)
+                    if not data:
+                        break
+                    self.offset += len(data)
+                    self.scan(data, observed_at)
                 self.state["behind"] = stat.st_size > self.offset
             self.state["status"] = "available"
         except FileNotFoundError:
@@ -80,16 +87,17 @@ class GuestBootObserver:
             self.save()
             return
 
+        self.state["lastObservedAt"] = observed_at
+        self.save()
+
+    def scan(self, data, observed_at):
         text = self.carry + data
         normalized = text.replace(b"[KERNEL]", b"")
-        observed_at = datetime.now(UTC).isoformat()
-        self.state["lastObservedAt"] = observed_at
         for name, marker in MARKERS.items():
             haystack = text if name == "kernel_output" else normalized
             if marker in haystack and name not in self.events:
                 self.events[name] = observed_at
         self.carry = text[-256:]
-        self.save()
 
     def start(self):
         self.save()
@@ -111,3 +119,12 @@ class GuestBootObserver:
 
     def stop(self):
         self.stop_event.set()
+        if self.thread is not None:
+            self.thread.join(timeout=5)
+        # A sampler still alive after the join could race a final sample on the shared state.
+        if self.thread is None or not self.thread.is_alive():
+            try:
+                self.observe()
+            except Exception:
+                self.state["status"] = "observer_failed"
+                self.save()
