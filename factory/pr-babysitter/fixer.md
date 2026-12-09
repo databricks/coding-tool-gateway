@@ -2,7 +2,8 @@
 
 You (the cycle agent) follow this for each `fix` entry of the plan, one PR at a time. Read
 `AGENTS.md` of the checkout first and follow it (tests with `uv run pytest`, lint with
-`just lint`). Fill in these values from the plan entry:
+`just lint`; the sandbox has no `just`, so run its recipe directly:
+`uv run ruff check src/ tests/ && uv run ruff format --check src/ tests/ && uv run ty check src/`). Fill in these values from the plan entry:
 
 - `PR`: the pull request number
 - `TASK`: `conflict`, `review-fix`, or `ci-fix`
@@ -43,7 +44,8 @@ All `scan.py` commands below run from the main clone `/tmp/ug-main`, never from 
    - `ci-fix`: read the failing log (`gh run view <run-id> --log-failed`), reproduce locally,
      and fix the cause in the PR's own changes. If the failure is not caused by the PR,
      escalate instead of changing code.
-4. Run the touched tests with `uv run pytest ...` and `just lint`. Commit (message ends with
+4. Run the touched tests with `uv run pytest ...` and the lint gate (`just lint`, or without
+   `just` the three commands above). Commit (message ends with
    `Co-authored-by: Isaac <no-reply@databricks.com>`).
 5. Push check, immediately before pushing: `git merge-base --is-ancestor START_SHA HEAD` must
    succeed (your work contains the head you started from), and
