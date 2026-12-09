@@ -91,5 +91,7 @@ def test_refused_connection_is_retained(tmp_path):
 
 def test_invalid_index_or_unwritable_artifact_does_not_replace_original_failure(tmp_path):
     capture("https://localhost:invalid/", tmp_path, env={}, shard="unsharded")
+    assert not (tmp_path / "index-connection.log").exists()
     capture("file:///private/secret", tmp_path, env={}, shard="unsharded")
+    assert not (tmp_path / "index-connection.log").exists()
     capture("https://localhost/", tmp_path / "missing", env={}, shard="unsharded")

@@ -19,6 +19,7 @@ def capture(index: str, output: Path, *, env: dict[str, str], shard: str) -> Non
         target = urlsplit(index)
         if target.scheme not in {"http", "https"} or not target.hostname:
             return
+        port = target.port or (443 if target.scheme == "https" else 80)
         with (output / "index-connection.log").open("w", encoding="utf-8") as log:
             context = {
                 "stage": "context",
@@ -41,7 +42,7 @@ def capture(index: str, output: Path, *, env: dict[str, str], shard: str) -> Non
                         sys.executable,
                         str(Path(__file__).resolve()),
                         target.hostname,
-                        str(target.port or (443 if target.scheme == "https" else 80)),
+                        str(port),
                         target.scheme,
                     ],
                     env=env,
@@ -83,7 +84,7 @@ def probe(host: str, port: int, scheme: str) -> None:
         emit(stage, outcome="started")
         addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         emit(stage, outcome="success", address_count=len(addresses))
-        # shortcut: probe one address; trace all candidates if recurrence needs uv address parity.
+        # shortcut: first address bounds latency; trace all if uv's address choice matters.
         family, kind, protocol, _, address = addresses[0]
         stage = "tcp"
         emit(stage, outcome="started", family=family)
