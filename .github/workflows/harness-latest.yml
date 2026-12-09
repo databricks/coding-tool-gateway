@@ -5,6 +5,10 @@ on:
     - cron: '0 22 * * 1-5'
   workflow_dispatch:
     inputs:
+      cowork_vm_diagnostic:
+        description: Inspect bounded native VM startup definitions from the verified app cache
+        type: boolean
+        default: false
       cowork_experiment:
         description: Run the isolated three-attempt Cowork lifecycle comparison
         type: boolean
@@ -20,7 +24,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: harness-latest-${{ github.ref }}
+  group: harness-latest-${{ github.ref }}${{ inputs.cowork_vm_diagnostic && '-vm-diagnostic' || '' }}
   cancel-in-progress: false
 
 env:
@@ -30,7 +34,7 @@ env:
 
 jobs:
   resolve-versions:
-    if: ${{ !inputs.cowork_experiment }}
+    if: ${{ !inputs.cowork_experiment && !inputs.cowork_vm_diagnostic }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     outputs:
@@ -64,7 +68,7 @@ jobs:
 
   # The latest-agent harness currently covers smart routing only.
   harness-latest:
-    if: ${{ !inputs.cowork_experiment }}
+    if: ${{ !inputs.cowork_experiment && !inputs.cowork_vm_diagnostic }}
     name: harness-latest · ${{ matrix.suite }}
     needs: resolve-versions
     runs-on: ${{ matrix.runner }}
@@ -191,7 +195,7 @@ jobs:
 
   notify:
     needs: [resolve-versions, harness-latest]
-    if: ${{ always() && !inputs.cowork_experiment && (needs.harness-latest.result == 'success' || needs.harness-latest.result == 'failure' || needs.resolve-versions.result == 'failure') }}
+    if: ${{ always() && !inputs.cowork_experiment && !inputs.cowork_vm_diagnostic && (needs.harness-latest.result == 'success' || needs.harness-latest.result == 'failure' || needs.resolve-versions.result == 'failure') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:
@@ -215,7 +219,7 @@ jobs:
         run: python3 .github/scripts/slack-notify/notify.py
 
   cowork-experiment:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cowork_experiment }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cowork_experiment && !inputs.cowork_vm_diagnostic }}
     uses: ./.github/workflows/cowork-native-experiment.yml
     with:
       combined: ${{ startsWith(inputs.cowork_experiment_mode, 'combined') }}
@@ -223,3 +227,37 @@ jobs:
       mcp_acceptance: ${{ endsWith(inputs.cowork_experiment_mode, '-mcp') }}
       sequencing_only: ${{ inputs.cowork_experiment_mode == 'sequencing' }}
     secrets: inherit
+
+  cowork-vm-diagnostic:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cowork_vm_diagnostic }}
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Restore exact verified Desktop app
+        id: app
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: /Applications/Claude.app
+          key: cowork-verified-app-${{ runner.os }}-${{ runner.arch }}-5b8feee3da048e26bbb29a5d601e97034f674ac3b76f7d0237751c46d6034b23-${{ hashFiles('scripts/cowork-inference/macos/install-desktop.sh') }}
+      - name: Verify cache identity and extract narrow startup definitions
+        env:
+          APP_CACHE_HIT: ${{ steps.app.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          test "$APP_CACHE_HIT" = true
+          /usr/bin/codesign --verify --deep --strict /Applications/Claude.app
+          /usr/bin/codesign -dv --verbose=4 /Applications/Claude.app 2>&1 | grep -Fx 'TeamIdentifier=Q6L2SF6YDW'
+          /usr/sbin/spctl --assess --type execute /Applications/Claude.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/Claude.app/Contents/Info.plist)" = 4.23118.0
+          /usr/bin/python3 scripts/cowork-inference/macos/inspect-vm-startup.py /Applications/Claude.app/Contents/Resources/app.asar "$RUNNER_TEMP/vm-static-diagnostic"
+          git rev-parse HEAD > "$RUNNER_TEMP/vm-static-diagnostic/driver-sha.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: cowork-vm-startup-definitions
+          path: ${{ runner.temp }}/vm-static-diagnostic/
+          retention-days: 7
+          if-no-files-found: error

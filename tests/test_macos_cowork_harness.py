@@ -9,6 +9,7 @@ import signal
 import socket
 import ssl
 import stat
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -112,6 +113,34 @@ def test_native_experiment_driver_forwards_supported_journeys(tmp_path, capabili
         "--capability",
         capability,
     ]
+
+
+def test_vm_static_inspection_extracts_bounded_implementation_from_asar(tmp_path):
+    inspect = runpy.run_path(str(SCRIPTS / "inspect-vm-startup.py"))["inspect"]
+    implementation = b"function waitForGuest(){throw new VMConnectionTimeoutError('guest_ready');}"
+    unrelated = b"unrelated-implementation-must-not-be-extracted"
+    header = json.dumps(
+        {
+            "files": {
+                "main.js": {"size": len(implementation), "offset": "0"},
+                "other.js": {"size": len(unrelated), "offset": str(len(implementation))},
+            }
+        }
+    ).encode()
+    padded = header + bytes(-len(header) % 4)
+    archive = tmp_path / "app.asar"
+    archive.write_bytes(
+        struct.pack("<IIII", 4, 8 + len(padded), 4 + len(padded), len(header))
+        + padded
+        + implementation
+        + unrelated
+    )
+    output = tmp_path / "evidence"
+    inspect(archive, output)
+    assert json.loads((output / "inventory.json").read_text())[0]["path"] == "main.js"
+    contexts = (output / "vm-startup-contexts.txt").read_text()
+    assert implementation.decode() in contexts
+    assert unrelated.decode() not in contexts
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS native driver uses POSIX executables")
