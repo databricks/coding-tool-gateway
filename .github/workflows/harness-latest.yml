@@ -16,7 +16,7 @@ on:
       cowork_experiment_mode:
         description: Lifecycle A/B or three skill-startup-gated candidate attempts
         type: choice
-        options: [lifecycle, sequencing, desktop7, desktop7-mcp, combined, combined-mcp, combined26, combined26-mcp, modal26, cpu4, cpu4-mcp]
+        options: [lifecycle, sequencing, desktop7, desktop7-mcp, combined, combined-mcp, combined26, combined26-mcp, modal26, cpu4, cpu4-mcp, cpu3, cpu3-mcp]
         default: lifecycle
 
 permissions:
@@ -24,7 +24,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: harness-latest-${{ github.ref }}${{ inputs.cowork_vm_diagnostic && '-vm-diagnostic' || startsWith(inputs.cowork_experiment_mode, 'cpu4') && '-cpu4' || startsWith(inputs.cowork_experiment_mode, 'combined26') && '-macos26' || inputs.cowork_experiment_mode == 'modal26' && '-modal-diagnostic' || '' }}
+  group: harness-latest-${{ github.ref }}${{ inputs.cowork_vm_diagnostic && '-vm-diagnostic' || startsWith(inputs.cowork_experiment_mode, 'cpu3') && '-cpu3' || startsWith(inputs.cowork_experiment_mode, 'cpu4') && '-cpu4' || startsWith(inputs.cowork_experiment_mode, 'combined26') && '-macos26' || inputs.cowork_experiment_mode == 'modal26' && '-modal-diagnostic' || '' }}
   cancel-in-progress: false
 
 env:
@@ -222,10 +222,11 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.cowork_experiment && !inputs.cowork_vm_diagnostic }}
     uses: ./.github/workflows/cowork-native-experiment.yml
     with:
+      cpu3: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu3') }}
       cpu4: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu4') }}
       modal_diagnostic: ${{ inputs.cowork_experiment_mode == 'modal26' }}
       macos26: ${{ startsWith(inputs.cowork_experiment_mode, 'combined26') || inputs.cowork_experiment_mode == 'modal26' }}
-      combined: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu4') || startsWith(inputs.cowork_experiment_mode, 'combined') || inputs.cowork_experiment_mode == 'modal26' }}
+      combined: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu3') || startsWith(inputs.cowork_experiment_mode, 'cpu4') || startsWith(inputs.cowork_experiment_mode, 'combined') || inputs.cowork_experiment_mode == 'modal26' }}
       desktop7: ${{ startsWith(inputs.cowork_experiment_mode, 'desktop7') }}
       mcp_acceptance: ${{ endsWith(inputs.cowork_experiment_mode, '-mcp') }}
       sequencing_only: ${{ inputs.cowork_experiment_mode == 'sequencing' }}

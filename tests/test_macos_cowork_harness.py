@@ -5194,8 +5194,11 @@ def test_modal_observer_preflight_writes_real_subprocess_text(tmp_path, monkeypa
     assert json.loads((destination / "gui-before.json").read_text()) == {"activeDisplayCount": 1}
 
 
+@pytest.mark.parametrize("expected_cpu_count", [3, 4])
 @pytest.mark.parametrize("proof", ["missing", "wrong_cpu", "wrong_memory", "valid"])
-def test_cpu4_native_summary_requires_all_actual_allocation_proofs(tmp_path, proof):
+def test_native_cpu_comparison_summary_requires_all_actual_allocation_proofs(
+    tmp_path, proof, expected_cpu_count
+):
     summarize = runpy.run_path(str(SCRIPTS / "experiment-summary.py"))["summarize"]
     names = (
         "",
@@ -5210,17 +5213,17 @@ def test_cpu4_native_summary_requires_all_actual_allocation_proofs(tmp_path, pro
     for name in names:
         directory = tmp_path / name
         directory.mkdir(parents=True, exist_ok=True)
-        allocation = {"passed": True, "cpuCounts": [4], "memoryGB": [4]}
+        allocation = {"passed": True, "cpuCounts": [expected_cpu_count], "memoryGB": [4]}
         report = {"passed": True, "vmResourceAllocation": allocation}
         if name == "":
             if proof == "missing":
                 del report["vmResourceAllocation"]
             elif proof == "wrong_cpu":
-                allocation["cpuCounts"] = [2]
+                allocation["cpuCounts"] = [4 if expected_cpu_count == 3 else 2]
             elif proof == "wrong_memory":
                 allocation["memoryGB"] = [8]
         (directory / "result.json").write_text(json.dumps(report))
-    result = summarize(tmp_path, include_mcp=True, expected_cpu_count=4)
+    result = summarize(tmp_path, include_mcp=True, expected_cpu_count=expected_cpu_count)
     assert result["allPhasesPassed"] is (proof == "valid")
     assert result["vmResourceAllocations"]["cold-inference"]["passed"] is (proof == "valid")
 
@@ -5231,7 +5234,7 @@ def test_cpu4_checkpoint_uploads_are_diagnostic_and_keep_required_final_artifact
         step = workflow.split(f"      - name: Snapshot redacted evidence after {name}\n", 1)[
             1
         ].split("      - name:", 1)[0]
-        assert "if: ${{ !cancelled() && inputs.cpu4 }}" in step
+        assert "if: ${{ !cancelled() && (inputs.cpu3 || inputs.cpu4) }}" in step
         assert "continue-on-error: true" in step
         assert "timeout-minutes: 2" in step
         assert "path: ${{ runner.temp }}/macos-cowork-evidence/" in step
@@ -5246,18 +5249,58 @@ def test_cpu4_dispatch_freezes_mac15_shared_journeys_source_and_allocation_guard
     root = SCRIPTS.parents[2]
     dispatch = (root / ".github/workflows/harness-latest.yml").read_text()
     workflow = (root / ".github/workflows/cowork-native-experiment.yml").read_text()
-    assert "modal26, cpu4, cpu4-mcp]" in dispatch
+    assert "modal26, cpu4, cpu4-mcp, cpu3, cpu3-mcp]" in dispatch
     assert "cpu4: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu4') }}" in dispatch
-    assert "combined: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu4') ||" in dispatch
+    assert (
+        "combined: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu3') || startsWith(inputs.cowork_experiment_mode, 'cpu4') ||"
+        in dispatch
+    )
     assert (
         "macos26: ${{ startsWith(inputs.cowork_experiment_mode, 'combined26') || inputs.cowork_experiment_mode == 'modal26' }}"
         in dispatch
     )
-    assert "ref: ${{ inputs.cpu4 && 'b4e498552b770a5e0dac688d6636b84b041b6d25' ||" in workflow
+    assert "inputs.cpu4 && 'b4e498552b770a5e0dac688d6636b84b041b6d25' ||" in workflow
     assert "runs-on: ${{ inputs.macos26 && 'macos-26-intel' || 'macos-15-intel' }}" in workflow
-    assert "UG_COWORK_VM_CPU_COUNT: ${{ inputs.cpu4 && '4' || '' }}" in workflow
-    assert "EXPECTED_VM_CPU_COUNT: ${{ inputs.cpu4 && '4' || '' }}" in workflow
+    assert (
+        "UG_COWORK_VM_CPU_COUNT: ${{ inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}" in workflow
+    )
+    assert (
+        "EXPECTED_VM_CPU_COUNT: ${{ inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}" in workflow
+    )
     matrix = workflow.split("inputs.cpu4 && '", 1)[1].split("' ||", 1)[0]
     assert json.loads(matrix) == {
         "include": [{"arm": "cpu4-shared-lifetime", "attempt": i} for i in range(1, 6)]
     }
+
+
+def test_cpu3_dispatch_freezes_mac15_shared_source_and_exact_three_cpu_guard():
+    root = SCRIPTS.parents[2]
+    dispatch = (root / ".github/workflows/harness-latest.yml").read_text()
+    workflow = (root / ".github/workflows/cowork-native-experiment.yml").read_text()
+    assert "cpu3, cpu3-mcp]" in dispatch
+    assert "cpu3: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu3') }}" in dispatch
+    assert "combined: ${{ startsWith(inputs.cowork_experiment_mode, 'cpu3') ||" in dispatch
+    assert (
+        "macos26: ${{ startsWith(inputs.cowork_experiment_mode, 'combined26') || inputs.cowork_experiment_mode == 'modal26' }}"
+        in dispatch
+    )
+    assert "ref: ${{ inputs.cpu3 && 'a6d03be56939ab8947642ee89dd53c12f3112c82' ||" in workflow
+    assert "runs-on: ${{ inputs.macos26 && 'macos-26-intel' || 'macos-15-intel' }}" in workflow
+    assert (
+        "UG_COWORK_VM_CPU_COUNT: ${{ inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}" in workflow
+    )
+    assert (
+        "EXPECTED_VM_CPU_COUNT: ${{ inputs.cpu3 && '3' || inputs.cpu4 && '4' || '' }}" in workflow
+    )
+    matrix = workflow.split("inputs.cpu3 && '", 1)[1].split("' ||", 1)[0]
+    assert json.loads(matrix) == {
+        "include": [{"arm": "cpu3-shared-lifetime", "attempt": i} for i in range(1, 6)]
+    }
+
+    mcp_matrix = workflow.split("inputs.cpu3 && inputs.mcp_acceptance && '", 1)[1].split("' ||", 1)[
+        0
+    ]
+    assert json.loads(mcp_matrix) == {
+        "include": [{"arm": "cpu3-shared-lifetime-mcp", "attempt": 1}]
+    }
+    assert "mcp_acceptance: ${{ endsWith(inputs.cowork_experiment_mode, '-mcp') }}" in dispatch
