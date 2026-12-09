@@ -127,10 +127,12 @@ jobs:
           help_output=$(uv run --isolated --no-project --with "$dist" -- ug --help)
           test -n "$help_output"
 
-  # Tagging happens last, after the CI gate and the proof build pass. No dist assets
-  # are attached: the PyPI artifacts come from the central pipeline's build of this
-  # tag, and attaching locally built ones would put two different artifacts on one
-  # version.
+  # Tagging happens last, after the CI gate and the proof build pass, and the tag is
+  # created explicitly at the tested commit: `gh release create` would silently reuse
+  # an existing tag (ignoring --target), so a tag pushed mid-CI would release a
+  # different commit. No dist assets are attached: the PyPI artifacts come from the
+  # central pipeline's build of this tag, and attaching locally built ones would put
+  # two different artifacts on one version.
   github-release:
     name: GitHub release
     needs: build
@@ -144,7 +146,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
-          args=(--repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes)
+          # Lightweight tag at the tested commit; any error — including HTTP 422
+          # "Reference already exists" — fails the job instead of tagging elsewhere.
+          if ! api_error=$(gh api "repos/$GITHUB_REPOSITORY/git/refs" \
+                -f ref="refs/tags/v$VERSION" -f sha="$GITHUB_SHA" 2>&1); then
+            echo "::error::Could not create tag v$VERSION at $GITHUB_SHA: $api_error"
+            exit 1
+          fi
+          # --verify-tag makes gh fail rather than create a tag itself.
+          args=(--verify-tag --repo "$GITHUB_REPOSITORY" --title "v$VERSION" --generate-notes)
           # Mark a|b|rc versions as pre-releases so they never show as the latest.
           if [[ "$VERSION" =~ (a|b|rc)[0-9]+$ ]]; then
             args+=(--prerelease)

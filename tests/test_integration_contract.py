@@ -5279,3 +5279,15 @@ def test_staging_cowork_build_isolation_uses_transferred_windows_wheels():
     assert "'--no-deps', '--no-index', '--find-links'" in cached
     assert "(Join-Path $runtime 'build-wheels')" in cached
     assert "--no-build-isolation" not in installer
+
+
+def test_release_creates_the_tag_atomically_at_the_tested_commit():
+    # `gh release create` silently reuses an existing tag and ignores --target, so
+    # a tag pushed mid-CI would release a different commit. The tag must be created
+    # explicitly via the API (which fails on an existing ref) before the release,
+    # and gh must be told to verify it instead of creating it.
+    job = _workflow("release.yml").split("\n  github-release:\n", 1)[1]
+    assert job.index("git/refs") < job.index("gh release create")
+    assert '-f sha="$GITHUB_SHA"' in job
+    assert "--verify-tag" in job
+    assert "--target" not in job
