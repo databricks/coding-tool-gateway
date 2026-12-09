@@ -11,7 +11,8 @@ logs do not distinguish an absent executable from a missing PATH entry.
 
 The shared setup-test-tools action now uses PowerShell Expand-Archive on
 Windows and starts the installed CLI to verify extraction. It downloads the
-same first-party release, with the same version pin and bounded curl settings.
+same first-party release, with the same version pin and bounded curl settings,
+and verifies its SHA-256 against the release checksum list before extraction.
 Linux/macOS retain the pinned upstream setup action. Existing Windows PATH
 exposure remains intact. No ambient unzip or additional package is needed.
 
