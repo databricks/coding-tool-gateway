@@ -635,6 +635,34 @@ class TestStatus:
         assert result.row == "plugin installed, models not registered"
         assert result.warnings == (desktop_setup._COPILOT_APP_NOT_REGISTERED,)
 
+    @pytest.mark.parametrize("models", ["no_token", "sync_failed"])
+    def test_registered_rows_whose_last_chat_has_no_models_warn(self, app, models):
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+        _register(app)
+        self._record(join="sync", models=models, error="no answer within 10000 ms")
+
+        result = self._status()
+
+        assert result.row == "plugin installed, models registered"
+        [warning] = result.warnings
+        assert "last chat" in warning
+        assert "no answer within 10000 ms" in warning
+
+    def test_a_synced_record_is_healthy(self, app):
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+        _register(app)
+        self._record(join="sync", models="synced")
+
+        assert self._status().warnings == ()
+
+    def test_a_pending_sync_from_a_replaced_runtime_is_ignored(self, app, monkeypatch):
+        monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", lambda: "1.0.125-1")
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+        _register(app)
+        self._record(runtimeVersion="1.0.119-3", join="sync", models="no_token")
+
+        assert self._status().warnings == ()
+
     def test_the_app_version_is_shown(self, app, monkeypatch):
         monkeypatch.setattr(desktop_setup, "copilot_app_version", lambda: "1.6.2")
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)

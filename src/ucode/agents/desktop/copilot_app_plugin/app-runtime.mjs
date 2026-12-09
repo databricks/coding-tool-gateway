@@ -117,6 +117,7 @@ export function createProviderSync(
     schedule = setTimeout,
     cancel = clearTimeout,
     timeoutMs = SYNC_TIMEOUT_MS,
+    onSynced = () => {},
     debug = () => {},
   },
 ) {
@@ -163,6 +164,7 @@ export function createProviderSync(
         () => {
           debug("models.sync", { why, ok: true });
           rejectedAgain = again;
+          onSynced();
           return true;
         },
         (error) => {

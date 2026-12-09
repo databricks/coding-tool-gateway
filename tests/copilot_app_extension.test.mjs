@@ -448,6 +448,57 @@ test("a 401 re-syncs the session with a freshly minted token and says so once", 
   assert.ok(!kinds(entries, "log").some((entry) => entry.message === LOGIN_HINT));
 });
 
+const FAILING_TOKEN = [process.execPath, "-e", "process.exit(1)"];
+const isLoginHint = (entry) => entry.message === LOGIN_HINT && entry.level === "error";
+
+test("a first sync without a Databricks token shows the sign-in hint once the session is joined", async (t) => {
+  const run = await setup(t, { config: { seatRelay: null, tokenCommand: FAILING_TOKEN }, env: RUNTIME_119 });
+  await run.waitFor((entries) => kinds(entries, "log").some(isLoginHint) && sawRestartHint(entries));
+  await run.terminate();
+
+  assert.equal(kinds(run.entries(), "log").filter(isLoginHint).length, 1);
+  assert.equal(kinds(run.entries(), "sync").length, 0);
+  assert.equal(run.runtime().models, "no_token");
+});
+
+test("a token that fails after a joinSession with models shows the sign-in hint once", async (t) => {
+  const run = await setup(t, { config: { seatRelay: null, tokenCommand: FAILING_TOKEN }, mint: true });
+  await run.waitFor((entries) => kinds(entries, "ready").length > 0);
+  await run.terminate();
+
+  const entries = run.entries();
+  assert.deepEqual(kinds(entries, "join")[0].providers, [{ name: CLAUDE, token: "function" }]);
+  assert.equal(kinds(entries, "log").filter(isLoginHint).length, 1);
+});
+
+test("a later sync that gets a token records the session's models as synced", async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), "ug-copilot-token-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const script = join(scratch, "fail-once.mjs");
+  writeFileSync(
+    script,
+    `import { existsSync, writeFileSync } from "node:fs";
+const marker = ${JSON.stringify(join(scratch, "failed"))};
+if (!existsSync(marker)) { writeFileSync(marker, ""); process.exit(1); }
+process.stdout.write("dbx");
+`,
+  );
+  const run = await setup(t, {
+    config: { seatRelay: null, tokenCommand: [process.execPath, script] },
+    env: RUNTIME_119,
+    events: [{ type: "model.call_failure", data: { statusCode: 401 } }],
+  });
+  const synced = () => existsSync(join(run.dir, RUNTIME_STATE_FILE)) && run.runtime().models === "synced";
+  await run.waitFor(synced);
+  await run.terminate();
+
+  assert.ok(synced(), JSON.stringify(run.runtime()));
+  const state = run.runtime();
+  assert.equal(state.join, "sync");
+  assert.equal(state.error, undefined);
+  assert.equal(kinds(run.entries(), "sync").at(-1).request.providers[0].bearerToken, "dbx");
+});
+
 test("an unknown runtime that refuses the models in joinSession doesn't crash, writes no rows, and the next start syncs", async (t) => {
   const run = await setup(t, { config: { seatRelay: null }, env: { UG_FAKE_REFUSE_OPTIONS: "1" } });
   const { code } = await run.exited;

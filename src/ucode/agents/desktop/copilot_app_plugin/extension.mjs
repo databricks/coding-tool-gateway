@@ -238,12 +238,21 @@ async function main() {
   const recorded = readRuntimeState(stateDir);
   const mode = joinMode({ version, recorded });
   const joining = Date.now();
+  let runtime = null;
+  // Every chat's extension writes the same record, so a later sync only rewrites this one's.
+  const recordSynced = () => {
+    if (!["no_token", "sync_failed"].includes(runtime?.models)) return;
+    runtime.models = "synced";
+    delete runtime.error;
+    if (readRuntimeState(stateDir)?.time === runtime.time) writeRuntimeState(stateDir, runtime);
+  };
   const joined = await joinWithModels(joinSession, {
     providers: buildProviders(config, bearerTokenProvider),
     models: config.models ?? [],
     mode,
     token: bearerTokenProvider,
     invalidate: (rejected) => tokenSource.invalidate(rejected),
+    onSynced: recordSynced,
     debug,
   });
   session = joined.session;
@@ -255,7 +264,7 @@ async function main() {
     ms: Date.now() - joining,
     redirect: Boolean(redirect),
   });
-  const runtime = {
+  runtime = {
     time: new Date().toISOString(),
     runtimeVersion: version,
     join: mode,
@@ -303,6 +312,8 @@ async function main() {
     debug("redirect.clear", { why: sandboxed ? "sandboxed" : "not started" });
   }
   writeRuntimeState(stateDir, runtime);
+  // A token that failed during the join had no session to show its hint in.
+  bearerTokenProvider.replay();
   session.on((event) => {
     redirect?.handle(event);
     if (!isAuthRejection(event)) return;

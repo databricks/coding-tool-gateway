@@ -182,6 +182,7 @@ test("a first sync without a Databricks token keeps the session's models pending
   const { session, syncs } = fakeSession();
   const timers = fakeTimers();
   let signedIn = false;
+  let synced = 0;
   const joined = await joinWithModels(async () => session, {
     providers: [{ name: "p", baseUrl: "u" }],
     models: [{ id: "m", provider: "p" }],
@@ -190,16 +191,20 @@ test("a first sync without a Databricks token keeps the session's models pending
       if (!signedIn) throw new Error("ug auth-token failed: not logged in");
       return "t";
     },
+    onSynced: () => synced++,
     ...timers,
   });
   assert.equal(joined.models, "no_token");
   assert.equal(syncs.length, 0);
   const [retry] = timers.live();
   assert.equal(retry.ms, RETRY_MS);
+  assert.equal(await retry.fn(), false);
+  assert.equal(synced, 0);
 
   signedIn = true;
-  assert.equal(await retry.fn(), true);
+  assert.equal(await timers.live()[0].fn(), true);
   assert.equal(syncs[0].providers[0].bearerToken, "t");
+  assert.equal(synced, 1);
 });
 
 test("a runtime that refuses the sync too reports the models refused", async () => {

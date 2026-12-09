@@ -952,6 +952,34 @@ def _copilot_app_name(version: str | None) -> str:
     )
 
 
+def _current_runtime_state(
+    runtime: copilot_app_plugin.RuntimeState | None, bundled: str | None
+) -> copilot_app_plugin.RuntimeState | None:
+    # A record from the runtime an app update replaced says nothing about the new one.
+    if runtime and bundled and runtime.runtime_version and runtime.runtime_version != bundled:
+        return None
+    return runtime
+
+
+def _copilot_app_models_pending(runtime: copilot_app_plugin.RuntimeState | None) -> str | None:
+    """Why the app's last chat has no Databricks models yet, while its extension retries them."""
+    runtime = _current_runtime_state(runtime, copilot_app_runtime_version())
+    if runtime is None:
+        return None
+    detail = f" ({runtime.error})" if runtime.error else ""
+    if runtime.models == "no_token":
+        return (
+            f"The GitHub Copilot app's last chat got no Databricks token{detail}, so its "
+            "Databricks models fail until ug's plugin gets one (it tries again every minute)."
+        )
+    if runtime.models == "sync_failed":
+        return (
+            "The GitHub Copilot app's last chat couldn't give its session the Databricks "
+            f"models{detail}, so they fail there until ug's plugin's next try (every minute)."
+        )
+    return None
+
+
 def _copilot_app_refusal(
     runtime: copilot_app_plugin.RuntimeState | None,
     version: str | None,
@@ -961,9 +989,7 @@ def _copilot_app_refusal(
     """Why the installed app (``version``) can't use ug's plugin, from its bundled runtime's version
     or what the plugin's extension last recorded; None when nothing says so."""
     bundled = copilot_app_runtime_version()
-    # A record from the runtime an app update replaced says nothing about the new one.
-    if runtime and bundled and runtime.runtime_version and runtime.runtime_version != bundled:
-        runtime = None
+    runtime = _current_runtime_state(runtime, bundled)
     runtime_version = bundled or (runtime.runtime_version if runtime else None)
     if seat_relay:
         refused = copilot_app_plugin.runtime_refuses_seat_relay(bundled) or bool(
@@ -1038,6 +1064,8 @@ def copilot_app_status(
                 warnings.append(refusal)
             elif registration == "not_registered" and plugin_status == "installed":
                 warnings.append(_COPILOT_APP_NOT_REGISTERED)
+            elif pending := _copilot_app_models_pending(runtime):
+                warnings.append(pending)
             if warnings and (diagnostics := copilot_app_plugin.debug_log_path()):
                 notes.append(f"Diagnostics: {diagnostics}")
     except copilot_app.CopilotAppError as exc:
