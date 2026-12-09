@@ -71,7 +71,7 @@ def inspect(archive, destination):
                     "markers": strong,
                 }
             )
-            spans = []
+            spans = [(0, 10_000)] if path.endswith("index.chunk-BBUaTQ8d.js") else []
             for marker in (*STRONG_MARKERS, *CONTROL_MARKERS):
                 offset = 0
                 for _ in range(8):
