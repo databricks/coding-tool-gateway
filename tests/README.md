@@ -6,6 +6,9 @@ argument validation, and the Isaac feedback gate. These are native component che
 `test_skills.py` covers alias installation, reinstallation, cleanup, and preservation
 of user commands. The native `test_smart_router_namespaced_command_toggles_without_inference`
 journey submits the installed alias and verifies both controls with zero model turns.
+Codex skill lifecycle tests cover the `ug:smart-router` name, instruction refresh,
+and cleanup. `test_smart_router_feedback.py` checks both names against the same
+explicit-command gate, including quoted commands, extra reasons, and natural-language refusals.
 
 Host test workflows use `.github/actions/setup-test-tools` to select Node, uv, and the
 Databricks CLI with explicit inputs. Integration jobs load it from the workflow revision;

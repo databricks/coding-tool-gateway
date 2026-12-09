@@ -63,7 +63,7 @@ def test_reinstall_replaces_changed_bundle_and_skips_unchanged_bundle(
 
     assert installed.joinpath("SKILL.md").read_text() == "version two"
     assert not installed.joinpath("stale.txt").exists()
-    assert list(installed.parent.iterdir()) == [installed]
+    assert set(installed.parent.iterdir()) == {installed, installed.parent / "ug-smart-router"}
 
     def fail_copy(*_args, **_kwargs):
         pytest.fail("unchanged skills should not be replaced")
@@ -133,6 +133,7 @@ def test_uninstalls_one_skill_from_agent_roots(bundled_skill):
         home / ".claude/skills/smart-router",
         home / ".codex/skills/smart-router",
         home / ".claude/commands/ug/smart-router.md",
+        home / ".codex/skills/ug-smart-router/SKILL.md",
     ]
     assert all(not path.exists() for path in removed)
     assert home.joinpath(".codex/skills/second-skill/SKILL.md").is_file()
@@ -195,10 +196,15 @@ def test_smart_router_command_alias_follows_claude_skill_lifecycle(bundled_skill
     assert not command.exists()
 
 
+@pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("symlink", [False, True])
-def test_smart_router_alias_preserves_an_existing_user_command(bundled_skill, symlink):
+def test_smart_router_alias_preserves_an_existing_user_command(bundled_skill, symlink, agent):
     _, home = bundled_skill
-    command = home / ".claude/commands/ug/smart-router.md"
+    command = home / (
+        ".claude/commands/ug/smart-router.md"
+        if agent == "claude"
+        else ".codex/skills/ug-smart-router/SKILL.md"
+    )
     command.parent.mkdir(parents=True)
     target = home / "user-command.md"
     target.write_text("User instructions")
@@ -207,8 +213,23 @@ def test_smart_router_alias_preserves_an_existing_user_command(bundled_skill, sy
     else:
         command.write_text("User instructions")
     with pytest.raises(RuntimeError, match="existing command"):
-        skills.install_skill(skills.SMART_ROUTER_SKILL, "claude", home)
-    skills.uninstall_agent_skill(skills.SMART_ROUTER_SKILL, "claude", home)
+        skills.install_skill(skills.SMART_ROUTER_SKILL, agent, home)
+    skills.uninstall_agent_skill(skills.SMART_ROUTER_SKILL, agent, home)
     skills.uninstall_skill(skills.SMART_ROUTER_SKILL, home)
     assert command.read_text() == "User instructions"
     assert target.read_text() == "User instructions"
+
+
+def test_codex_smart_router_alias_copies_current_instructions_and_cleans_up(bundled_skill):
+    source, home = bundled_skill
+    source.joinpath("SKILL.md").write_text("---\nname: smart-router\n---\nFirst version")
+    skills.install_skill(skills.SMART_ROUTER_SKILL, "codex", home)
+    alias = home / ".codex/skills/ug-smart-router/SKILL.md"
+    assert "name: ug:smart-router" in alias.read_text()
+    assert "First version" in alias.read_text()
+    source.joinpath("SKILL.md").write_text("---\nname: smart-router\n---\nUpdated version")
+    skills.install_skill(skills.SMART_ROUTER_SKILL, "codex", home)
+    assert "Updated version" in alias.read_text()
+    assert "First version" not in alias.read_text()
+    assert skills.uninstall_agent_skill(skills.SMART_ROUTER_SKILL, "codex", home)
+    assert not alias.exists()

@@ -12,7 +12,11 @@ _SKILL_ROOTS = {"claude": ".claude/skills", "codex": ".codex/skills"}
 _LEGACY_SKILL_ROOTS = (".agents/skills",)
 _SKILL_NAME_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 SMART_ROUTER_SKILL = "smart-router"
-_SMART_ROUTER_COMMAND = Path(".claude/commands/ug/smart-router.md")
+_SMART_ROUTER_ALIASES = {
+    "claude": Path(".claude/commands/ug/smart-router.md"),
+    "codex": Path(".codex/skills/ug-smart-router/SKILL.md"),
+}
+_CODEX_ALIAS_MARKER = "\n<!-- Unity Gateway Smart Router alias -->\n"
 _SMART_ROUTER_COMMAND_TEXT = (
     "---\ndescription: Control Unity Gateway Smart Router\n---\n"
     "Use the smart-router skill with these arguments: $ARGUMENTS.\n"
@@ -98,29 +102,41 @@ def install_skill(skill_name: str, agent: str, home: Path | None = None) -> Path
         _remove_skill_path(destination)
         shutil.copytree(source, destination)
         shutil.copy2(entrypoint, destination / "SKILL.md")
-    if skill_name == SMART_ROUTER_SKILL and agent == "claude":
-        command = base / _SMART_ROUTER_COMMAND
-        if command.is_symlink() or (
-            command.exists() and command.read_text(encoding="utf-8") != _SMART_ROUTER_COMMAND_TEXT
-        ):
+    if skill_name == SMART_ROUTER_SKILL:
+        alias = base / _SMART_ROUTER_ALIASES[agent]
+        if (alias.exists() or alias.is_symlink()) and not _owned_smart_router_alias(alias, agent):
             raise RuntimeError(
-                f"Cannot install Smart Router alias over an existing command: {command}"
+                f"Cannot install Smart Router alias over an existing command: {alias}"
             )
-        command.parent.mkdir(parents=True, exist_ok=True)
-        command.write_text(_SMART_ROUTER_COMMAND_TEXT, encoding="utf-8")
+        text = _SMART_ROUTER_COMMAND_TEXT
+        if agent == "codex":
+            text = (
+                entrypoint.read_text(encoding="utf-8").replace(
+                    "name: smart-router\n", "name: ug:smart-router\n", 1
+                )
+                + _CODEX_ALIAS_MARKER
+            )
+        alias.parent.mkdir(parents=True, exist_ok=True)
+        alias.write_text(text, encoding="utf-8")
     return destination
 
 
-def _remove_smart_router_command(skill_name: str, base: Path) -> Path | None:
-    command = base / _SMART_ROUTER_COMMAND
-    if (
-        skill_name == SMART_ROUTER_SKILL
-        and not command.is_symlink()
-        and command.is_file()
-        and command.read_text(encoding="utf-8") == _SMART_ROUTER_COMMAND_TEXT
-    ):
-        command.unlink()
-        return command
+def _owned_smart_router_alias(alias: Path, agent: str) -> bool:
+    if alias.is_symlink() or not alias.is_file():
+        return False
+    text = alias.read_text(encoding="utf-8")
+    return (
+        text == _SMART_ROUTER_COMMAND_TEXT
+        if agent == "claude"
+        else text.endswith(_CODEX_ALIAS_MARKER)
+    )
+
+
+def _remove_smart_router_alias(skill_name: str, agent: str, base: Path) -> Path | None:
+    alias = base / _SMART_ROUTER_ALIASES[agent]
+    if skill_name == SMART_ROUTER_SKILL and _owned_smart_router_alias(alias, agent):
+        alias.unlink()
+        return alias
     return None
 
 
@@ -134,8 +150,7 @@ def uninstall_agent_skill(skill_name: str, agent: str, home: Path | None = None)
 
     base = Path.home() if home is None else home
     removed = _remove_skill_path(base / root / skill_name)
-    if agent == "claude":
-        removed = _remove_smart_router_command(skill_name, base) is not None or removed
+    removed = _remove_smart_router_alias(skill_name, agent, base) is not None or removed
     return removed
 
 
@@ -151,7 +166,8 @@ def uninstall_skill(skill_name: str, home: Path | None = None) -> list[Path]:
         destination = base / root / skill_name
         if _remove_skill_path(destination):
             removed.append(destination)
-    command = _remove_smart_router_command(skill_name, base)
-    if command is not None:
-        removed.append(command)
+    for agent in _SKILL_ROOTS:
+        alias = _remove_smart_router_alias(skill_name, agent, base)
+        if alias is not None:
+            removed.append(alias)
     return removed

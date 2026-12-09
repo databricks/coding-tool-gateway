@@ -48,7 +48,7 @@ TOOL_SPEC = {
         "For $smart-router usage, call usage and return the report unchanged in a text code block. "
         "Usage reads completed work from the current session without changing routing. "
         "Use this native tool instead of shell commands. Only call off for the user's explicit "
-        "$smart-router off skill command, never for a natural-language request. "
+        "$smart-router off or $ug:smart-router off skill command, never for a natural-language request. "
         "Tell users to invoke that command if they request off in ordinary chat. "
         "Call off without a reason; "
         "if feedback is required, the launcher opens a native choice menu and collects the reason. "
@@ -215,14 +215,20 @@ class CodexSmartRouter:
                 selected_skill = any(
                     isinstance(item, dict)
                     and item.get("type") == "skill"
-                    and item.get("name") == "smart-router"
+                    and item.get("name") in ("smart-router", "ug:smart-router")
                     for item in inputs
                 )
                 if (
                     selected_skill
                     and len(texts) == 1
                     and isinstance(texts[0], str)
-                    and texts[0].strip() in ("$smart-router off", "/smart-router off")
+                    and texts[0].strip()
+                    in (
+                        "$smart-router off",
+                        "/smart-router off",
+                        "$ug:smart-router off",
+                        "/ug:smart-router off",
+                    )
                 ):
                     self.off_requests[request_id] = (thread_id, asyncio.Event())
             return

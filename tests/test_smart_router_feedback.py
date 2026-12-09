@@ -956,6 +956,7 @@ def test_native_short_reason_ends_attempt_without_reopening(
     popen.assert_called_once()
 
 
+@pytest.mark.parametrize("skill_name", ["smart-router", "ug:smart-router"])
 @pytest.mark.parametrize(
     "text,selected_skill,allowed",
     [
@@ -971,17 +972,17 @@ def test_native_short_reason_ends_attempt_without_reopening(
     ],
 )
 def test_native_off_requires_explicit_skill_command_in_current_turn(
-    native_router, inline_feedback, text, selected_skill, allowed
+    native_router, inline_feedback, text, selected_skill, allowed, skill_name
 ):
     import asyncio
     from unittest.mock import AsyncMock
 
     controls, run, upload, _ = inline_feedback
     native_router.off_turns.clear()
-    inputs = [{"type": "text", "text": text}]
+    inputs = [{"type": "text", "text": text.replace("smart-router", skill_name)}]
     if selected_skill:
         inputs.append(
-            {"type": "skill", "name": "smart-router", "path": "/skills/smart-router/SKILL.md"}
+            {"type": "skill", "name": skill_name, "path": "/skills/smart-router/SKILL.md"}
         )
     native_router.before_tui(
         {

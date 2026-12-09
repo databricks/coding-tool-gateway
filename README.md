@@ -965,7 +965,9 @@ prompt. Explicit routing requests still require a supported version and direct p
 
 In Claude, `/ug:smart-router on` and `/ug:smart-router off` are aliases for
 `/smart-router on` and `/smart-router off`, with the same validation and feedback.
-Auto sessions continue to use `/model` to control routing.
+In Codex, `$ug:smart-router on` and `$ug:smart-router off` are aliases for
+`$smart-router on` and `$smart-router off`. Both names use the same native tool
+and explicit-command feedback gate. Auto sessions continue to use `/model` to control routing.
 
 Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_auto_savings_v0`, `subagent_auto_v0`, `subagent_orch_v0`,
 `subagent_orch_v1`, `subagent_orch_v2`, `subagent_orch_v0_blind_subagent_model`,
