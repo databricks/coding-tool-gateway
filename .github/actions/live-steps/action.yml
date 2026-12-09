@@ -87,6 +87,8 @@ runs:
       shell: bash
       env:
         UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
+        # Passed through env, never interpolated into the script below.
+        LIVE_IDS_FILE: ${{ inputs.ids_file }}
       run: |
         case "$AGENT" in
           claude) args=(--claude-version "$CLAUDE_VERSION") ;;
@@ -103,8 +105,8 @@ runs:
           args+=(--test-shard "$LIVE_SHARD" --shard-lane "$LIVE_SHARD_LANE")
         fi
         selection=(-m "$TEST_MARKER")
-        if [[ -n "${{ inputs.ids_file }}" && -f "${{ inputs.ids_file }}" ]]; then
-          args+=(--tests-file "${{ inputs.ids_file }}")
+        if [[ -n "${LIVE_IDS_FILE:-}" && -f "${LIVE_IDS_FILE:-}" ]]; then
+          args+=(--tests-file "$LIVE_IDS_FILE")
           selection=()
         fi
         uv run --no-project --python 3.12 python scripts/run_integration.py \

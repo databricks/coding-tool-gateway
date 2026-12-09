@@ -384,8 +384,10 @@ jobs:
         with:
           python-version: '3.12'
       - *budget-setup-done
-      # Transfer build wheels without credentials; checkout installs on desktop runners stay offline.
+      # Hosted macOS cannot reach the proxy; transfer wheels without credentials.
       - name: Download desktop build dependency wheels from the package proxy
+        # Transfer build wheels without credentials; checkout installs on desktop
+        # runners stay offline.
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$(python scripts/ci_time_budget.py --start)
@@ -597,11 +599,14 @@ jobs:
         # GITHUB_ENV for both modes: the leg's checks in CI, only a quarantined routing
         # check in strict mode.
         shell: bash
+        env:
+          COWORK_CHECKS: ${{ toJson(matrix.source.checks) }}
+          COWORK_STRICT: ${{ inputs.strict }}
         run: |
           bootstrap=false
-          if [ "${{ inputs.strict }}" != true ]; then
-            case "${{ toJson(matrix.source.checks) }}" in *routing-on*|*routing-off*) bootstrap=true ;; esac
-          elif [ "${{ steps.quarantine.outputs.routing-bootstrap }}" = true ]; then
+          if [ "$COWORK_STRICT" != true ]; then
+            case "$COWORK_CHECKS" in *routing-on*|*routing-off*) bootstrap=true ;; esac
+          elif grep -qx 'routing-bootstrap=true' "$GITHUB_OUTPUT"; then
             bootstrap=true
           fi
           echo "UG_COWORK_ROUTING_BOOTSTRAP=$bootstrap" >> "$GITHUB_ENV" # zizmor: ignore[github-env] static matrix and quarantine flags only

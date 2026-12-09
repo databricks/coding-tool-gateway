@@ -274,11 +274,13 @@ jobs:
       - name: Run the quarantined launch tests
         env:
           UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
+          # Passed through env, never interpolated into the script below.
+          LANE_GROUP: ${{ matrix.group }}
         run: |
           if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
             export NPM_CONFIG_CACHE="$UG_INTEGRATION_NPM_CACHE"
           fi
-          mapfile -t ids < "$RUNNER_TEMP/flaky-plan/e2e-${{ matrix.group }}-ids.txt"
+          mapfile -t ids < "$RUNNER_TEMP/flaky-plan/e2e-$LANE_GROUP-ids.txt"
           test ${#ids[@]} -gt 0
           export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           export UG_QUARANTINE_ONLY=1
@@ -428,6 +430,7 @@ jobs:
     env:
       DEPENDENCY: ''
       AGENT: ${{ matrix.agent }}
+      LANE: ${{ matrix.lane }}
       CODEX_VERSION: ${{ matrix.codex_version || '0.156.0' }}
       ARTIFACT_NAME: flaky-managed-${{ matrix.lane }}
       UG_MODEL_LEDGER: ${{ matrix.smart && 'smart' || format('basic-{0}', matrix.agent) }}
@@ -487,7 +490,7 @@ jobs:
           # A managed config enables both agents and `ug configure` applies it to every
           # enabled agent, so both CLIs must be installed even for one agent's cases.
           args=(--claude-version "$CLAUDE_VERSION" --codex-version "$CODEX_VERSION" \
-                --tests-file "$RUNNER_TEMP/flaky-plan/${{ matrix.lane }}-ids.txt")
+                --tests-file "$RUNNER_TEMP/flaky-plan/$LANE-ids.txt")
           uv run --no-project --python 3.12 python scripts/run_integration.py \
             --python 3.12 --ug-version "$UG_VERSION" --entry-point "$ENTRY_POINT" \
             --default-index "$PACKAGE_INDEX" --output "$RUNNER_TEMP/ug-integration" \
@@ -600,6 +603,7 @@ jobs:
       matrix: ${{ fromJSON(needs.flaky-plan.outputs.codex_desktop_matrix) }}
     env:
       DEPENDENCY: ''
+      LANE: ${{ matrix.lane }}
       CHATGPT_APP_VERSION: ${{ matrix.os == 'windows-latest' && '26.1103.7773.0' || '26.1103.31037' }}
       CHATGPT_APP_SHA256: ${{ matrix.os == 'windows-latest' && 'c043c8032b7a1e6ab383252a910176405265ac3edbc909218d875fb284dea672' || '7bad147d40446192757dbfdd71e26529146823ade2bcc52b3d6e6525de816613' }}
       UG_MODEL_LEDGER: desktop
@@ -675,7 +679,7 @@ jobs:
           DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
           DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
         run: |
-          args=(--codex-version "$CODEX_VERSION" --tests-file "$RUNNER_TEMP/flaky-plan/${{ matrix.lane }}-ids.txt")
+          args=(--codex-version "$CODEX_VERSION" --tests-file "$RUNNER_TEMP/flaky-plan/$LANE-ids.txt")
           uv run --no-project --python 3.12 python scripts/run_integration.py \
             --python 3.12 --ug-version "$UG_VERSION" --entry-point "$ENTRY_POINT" \
             --default-index "$PACKAGE_INDEX" --output "$RUNNER_TEMP/ug-integration" \
@@ -904,6 +908,7 @@ jobs:
       # failing a shard.
       UV_HTTP_TIMEOUT: "120"
       UV_HTTP_RETRIES: "6"
+      CUJ_TEST: ${{ matrix.test }}
       UG_CUJ1_WORKSPACE: ${{ secrets.UG_CUJ1_WORKSPACE }}
       UG_CUJ_SP_CLIENT_ID: ${{ secrets.UG_CUJ_SP_CLIENT_ID }}
       UG_CUJ_SP_CLIENT_SECRET: ${{ secrets.UG_CUJ_SP_CLIENT_SECRET }}
@@ -946,7 +951,7 @@ jobs:
           path: ${{ runner.temp }}/flaky-plan
       - name: Run the quarantined CUJ cases of ${{ matrix.test }}
         run: |
-          mapfile -t ids < "$RUNNER_TEMP/flaky-plan/cuj-${{ matrix.test }}-ids.txt"
+          mapfile -t ids < "$RUNNER_TEMP/flaky-plan/cuj-$CUJ_TEST-ids.txt"
           test ${#ids[@]} -gt 0
           # Inverted quarantine mode (tests/quarantine.py): the quarantined cases run
           # for real and everything else is deselected.

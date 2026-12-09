@@ -4540,9 +4540,11 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         "      - name: ", 1
     )[0]
     # CI bootstraps routing for the leg's checks; strict mode only when a routing
-    # check is quarantined.
-    assert 'case "${{ toJson(matrix.source.checks) }}" in *routing-on*|*routing-off*' in bootstrap
-    assert '"${{ steps.quarantine.outputs.routing-bootstrap }}" = true' in bootstrap
+    # check is quarantined. The matrix values pass through env and the quarantine
+    # flag is read from the check step's output file, never interpolated.
+    assert "COWORK_CHECKS: ${{ toJson(matrix.source.checks) }}" in bootstrap
+    assert 'case "$COWORK_CHECKS" in *routing-on*|*routing-off*' in bootstrap
+    assert "grep -qx " + "'routing-bootstrap=true'" + ' "$GITHUB_OUTPUT"' in bootstrap
     for capability, name in (
         ("file", "file read"),
         ("skill", "skill execution"),
@@ -5004,30 +5006,6 @@ def test_unit_test_times_warns_on_materially_stale_weights(tmp_path):
     assert output.is_file()
 
 
-def test_staging_cowork_build_isolation_uses_transferred_windows_wheels():
-    jobs = _cowork_jobs()
-    producer = jobs["cowork-build-wheels"]
-    staging = jobs["cowork-inference-staging"]
-    assert "--platform win_amd64" in producer
-    assert "--only-binary=:all:" in producer
-    assert "https://pypi-proxy.cloud.databricks.com/simple/" in producer
-    assert "needs: [cowork-build-wheels]" in staging
-    assert "name: cowork-windows-build-wheels" in producer
-    restore = staging.split("      - name: Restore Windows build dependency wheels\n", 1)[1]
-    assert "name: cowork-windows-build-wheels" in restore
-    assert "path: ${{ runner.temp }}/desktop-ug-runtime/build-wheels" in restore
-    assert staging.index("name: Restore Windows build dependency wheels") < staging.index(
-        "name: Install Claude Desktop and the checkout"
-    )
-    installer = (
-        Path(__file__).parent.parent / "scripts/cowork-inference/install-dependencies.ps1"
-    ).read_text()
-    cached = installer.split("$pipArgs = @(if ($CachedDependencies)", 1)[1].split("})", 1)[0]
-    assert "'--no-deps', '--no-index', '--find-links'" in cached
-    assert "(Join-Path $runtime 'build-wheels')" in cached
-    assert "--no-build-isolation" not in installer
-
-
 # --- Scheduled Flaky Test Runs: the quarantine recovery lane ---------------------------------
 
 
@@ -5144,11 +5122,15 @@ def test_cowork_callers_choose_the_mode_and_the_legs():
     for matrix in ("windows_sources", "macos_sources", "staging_checks"):
         assert f"{matrix}: ${{{{ needs.flaky-plan.outputs.cowork_" in flaky
     assert "secrets: inherit" in flaky
-    # The build job skips when the strict caller passes no macOS or staging legs.
+    # The macOS-only build job skips when the strict caller passes no macOS legs.
     wheels = _cowork_jobs()["cowork-build-wheels"]
     condition = re.search(r"(?m)^    if: (.+)$", wheels)
     assert condition is not None
-    assert "inputs.strict != true || inputs.macos_sources != '[]'" in condition.group(1)
+    # The build wheels feed the macOS and the (offline-installing) staging legs.
+    assert (
+        "inputs.strict != true || inputs.macos_sources != '[]' || inputs.staging_checks != '[]'"
+        in condition.group(1)
+    )
     # The macOS leg cannot read the quarantine flags in step env, so the strict
     # routing bootstrap lands in GITHUB_ENV from the any-of flag.
     macos = _cowork_jobs()["cowork-inference-macos"]
@@ -5194,6 +5176,32 @@ def test_live_steps_runs_exact_ids_when_the_flaky_lanes_pass_them():
     ids file, in which case exactly those node ids run (docs/flaky-test-quarantine.md)."""
     run = LIVE_STEPS.read_text().split("    - name: Run the selected live cases", 1)[1]
     assert 'selection=(-m "$TEST_MARKER")' in run
-    assert 'args+=(--tests-file "${{ inputs.ids_file }}")' in run
+    # The input reaches the script through env, never template expansion.
+    assert "LIVE_IDS_FILE: ${{ inputs.ids_file }}" in run
+    assert 'args+=(--tests-file "$LIVE_IDS_FILE")' in run
     assert "selection=()" in run
     assert '"${selection[@]+"${selection[@]}"}"' in run
+
+
+def test_staging_cowork_build_isolation_uses_transferred_windows_wheels():
+    jobs = _cowork_jobs()
+    producer = jobs["cowork-build-wheels"]
+    staging = jobs["cowork-inference-staging"]
+    assert "--platform win_amd64" in producer
+    assert "--only-binary=:all:" in producer
+    assert "https://pypi-proxy.cloud.databricks.com/simple/" in producer
+    assert "needs: [cowork-build-wheels]" in staging
+    assert "name: cowork-windows-build-wheels" in producer
+    restore = staging.split("      - name: Restore Windows build dependency wheels\n", 1)[1]
+    assert "name: cowork-windows-build-wheels" in restore
+    assert "path: ${{ runner.temp }}/desktop-ug-runtime/build-wheels" in restore
+    assert staging.index("name: Restore Windows build dependency wheels") < staging.index(
+        "name: Install Claude Desktop and the checkout"
+    )
+    installer = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/install-dependencies.ps1"
+    ).read_text()
+    cached = installer.split("$pipArgs = @(if ($CachedDependencies)", 1)[1].split("})", 1)[0]
+    assert "'--no-deps', '--no-index', '--find-links'" in cached
+    assert "(Join-Path $runtime 'build-wheels')" in cached
+    assert "--no-build-isolation" not in installer
