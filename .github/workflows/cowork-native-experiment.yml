@@ -1,0 +1,202 @@
+name: Frozen Desktop 7 native verification
+
+on:
+  workflow_call:
+    inputs:
+      mcp_acceptance:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-wheels:
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Download build wheels through the internal proxy
+        run: |
+          PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' python -m pip download \
+            --disable-pip-version-check --index-url https://pypi-proxy.cloud.databricks.com/simple/ \
+            --only-binary=:all: --platform macosx_10_13_x86_64 --python-version 3.12 \
+            --implementation cp --abi cp312 --dest "$RUNNER_TEMP/build-wheels" \
+            hatchling 'uv-dynamic-versioning>=0.7.0'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cowork-experiment-build-wheels
+          path: ${{ runner.temp }}/build-wheels/
+          if-no-files-found: error
+
+  native:
+    name: Cowork · ${{ matrix.arm }} · attempt ${{ matrix.attempt }}
+    needs: build-wheels
+    runs-on: macos-15-intel
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJSON(inputs.mcp_acceptance && '{"include":[{"arm":"desktop7-mcp","attempt":1}]}' || '{"include":[{"arm":"desktop7","attempt":1},{"arm":"desktop7","attempt":2},{"arm":"desktop7","attempt":3},{"arm":"desktop7","attempt":4},{"arm":"desktop7","attempt":5}]}') }}
+    defaults:
+      run:
+        working-directory: harness
+    env:
+      CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/7.37095.0/Claude-bc368c812ec26d3a5740519cc4d5cb69bbe43025.zip
+      CLAUDE_DESKTOP_MACOS_SHA256: 800806556cacece6bdacbb9f3aef1849a9ed8d6fc2ee0eb2ed881a098d094eab
+      UG_COWORK_PROVIDER: ''
+      UG_COWORK_MODEL: system.ai.claude-haiku-4-5
+      UG_COWORK_VERIFY_MODEL: system.ai.claude-haiku-4-5
+      UG_COWORK_RELAY: false
+      UG_COWORK_MCP: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: 08dd8a0e3b9d2e51e3f20f3dd48f7e0cb85b33f6
+          path: harness
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        id: python
+        with:
+          python-version: '3.12'
+      - name: Restore existing pinned Node
+        id: node-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/node/22.19.0
+          key: cowork-node-${{ runner.os }}-${{ runner.arch }}-22.19.0
+      - name: Require cached Node before setup
+        env:
+          NODE_CACHE_HIT: ${{ steps.node-cache.outputs.cache-hit }}
+        run: test "$NODE_CACHE_HIT" = true
+      - uses: ./harness/.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22.19.0
+          databricks-cli-version: 1.17.0
+      - name: Restore exact previously verified Desktop 7 archive
+        id: desktop-archive
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/Claude.zip
+          key: claude-desktop-macos-800806556cacece6bdacbb9f3aef1849a9ed8d6fc2ee0eb2ed881a098d094eab
+      - name: Restore pinned Claude CLI dependencies
+        id: cli-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cowork-claude-2.1.290
+          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.290
+      - name: Restore existing runtime dependencies
+        id: runtime-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/macos-desktop-runtime
+          key: cowork-runtime-v3-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('harness/pyproject.toml', 'harness/uv.lock') }}
+      - name: Require approved cached dependencies
+        env:
+          CLI_CACHE_HIT: ${{ steps.cli-cache.outputs.cache-hit }}
+          RUNTIME_CACHE_HIT: ${{ steps.runtime-cache.outputs.cache-hit }}
+          ARCHIVE_CACHE_HIT: ${{ steps.desktop-archive.outputs.cache-hit }}
+        run: |
+          test "$CLI_CACHE_HIT" = true
+          test "$RUNTIME_CACHE_HIT" = true
+          test "$ARCHIVE_CACHE_HIT" = true
+          test -f "$RUNNER_TEMP/Claude.zip"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: cowork-experiment-build-wheels
+          path: ${{ runner.temp }}/macos-desktop-runtime/build-wheels
+      - name: Install and verify pinned Desktop
+        env:
+          COWORK_VERIFIED_APP_CACHE_HIT: false
+        run: bash scripts/cowork-inference/macos/install-desktop.sh
+      - name: Install tested UG checkout offline
+        env:
+          COWORK_RUNTIME_CACHE_HIT: true
+        run: bash scripts/cowork-inference/macos/install-dependencies.sh
+      - name: Record cold runner and exact tested revision
+        env:
+          EXPERIMENT_ARM: ${{ matrix.arm }}
+          EXPERIMENT_ATTEMPT: ${{ matrix.attempt }}
+        run: |
+          evidence="$RUNNER_TEMP/macos-cowork-evidence"
+          git rev-parse HEAD > "$evidence/tested-sha.txt"
+          git -C .. rev-parse HEAD > "$evidence/driver-sha.txt"
+          sw_vers > "$evidence/runner-resources.txt"
+          sysctl hw.model hw.ncpu hw.memsize >> "$evidence/runner-resources.txt"
+          sysctl kern.hv_support >> "$evidence/runner-resources.txt"
+          vm_stat >> "$evidence/runner-resources.txt"
+          df -h / >> "$evidence/runner-resources.txt"
+          test ! -d "$HOME/Library/Application Support/Claude-3p/vm_bundles"
+          echo "$EXPERIMENT_ARM $EXPERIMENT_ATTEMPT" > "$evidence/experiment.txt"
+      - name: Assert cold-start inference and file task with full VM startup
+        id: inference
+        timeout-minutes: 38
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          UG_COWORK_ROUTING_BOOTSTRAP: true
+        run: bash ../scripts/cowork-inference/macos/experiment-phase.sh inference-file
+      - name: Assert skill execution before routing
+        timeout-minutes: 19
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          UG_COWORK_ROUTING_BOOTSTRAP: true
+        run: bash ../scripts/cowork-inference/macos/experiment-phase.sh skill
+      - name: Assert routing on and same-session off-on controls and logs
+        timeout-minutes: 38
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          UG_COWORK_MODEL: system.ai.claude-sonnet-4-6
+          UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6
+        run: bash ../scripts/cowork-inference/macos/experiment-phase.sh routing-on
+      - name: Assert workspace routing off
+        timeout-minutes: 38
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+          UG_COWORK_MODEL: system.ai.claude-sonnet-4-6
+          UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6
+        run: |
+          "$(dirname "$UG_COWORK_PYTHON")/ug" cowork-smart-routing on
+          bash ../scripts/cowork-inference/macos/experiment-phase.sh routing-off
+      - name: Assert native MCP web search on the candidate
+        if: ${{ inputs.mcp_acceptance }}
+        timeout-minutes: 19
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: bash ../scripts/cowork-inference/macos/experiment-phase.sh mcp
+      - name: Revoke Desktop PAT
+        if: always()
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: |
+          if [ -n "${UG_COWORK_PYTHON:-}" ]; then
+            "$UG_COWORK_PYTHON" scripts/cowork-inference/desktop-pat.py revoke --state "$RUNNER_TEMP/cowork-pat-id"
+          fi
+      - name: Summarize every attempted phase
+        if: always()
+        env:
+          INCLUDE_MCP: ${{ inputs.mcp_acceptance }}
+        run: python ../scripts/cowork-inference/macos/experiment-summary.py "$RUNNER_TEMP/macos-cowork-evidence"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: always()
+        with:
+          name: cowork-native-${{ matrix.arm }}-${{ matrix.attempt }}
+          retention-days: 7
+          path: ${{ runner.temp }}/macos-cowork-evidence/
+          if-no-files-found: error
