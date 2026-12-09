@@ -646,6 +646,16 @@ output free of animation threads. These component
 checks use thread synchronization rather than elapsed-time thresholds; they do not
 establish end-to-end agent startup latency.
 
+`test_gateway_proxy_security.py` checks request rejection before credential lookup or
+outbound HTTP across Claude and Codex relays, model-service relays, OTLP, and gateway-auth
+handlers. Synthetic tokens and mocked outbound transport cover destination confinement,
+path traversal (including gateway-auth cases beneath an allowed prefix), browser headers,
+Host validation, query preservation, and refetch of an initially expired synthetic JWT.
+Inference accepts Node fetch's lone `Sec-Fetch-Mode: cors`; OTLP and requests with additional
+browser markers retain rejection. Existing
+socket tests retain valid inference and OTLP forwarding coverage. These checks do not
+establish live agent or Desktop behavior.
+
 Proxy authentication regressions in `test_gateway_proxy.py` synchronize concurrent
 401/403 responses and verify one refresh per rejected token generation, including
 unchanged token values, delayed rejections, and recovery after refresh failure.

@@ -324,31 +324,40 @@ def test_required_fails_loudly_when_the_fetch_fails(tmp_path, monkeypatch):
     assert not output.exists()
 
 
-def _run_inner(tmp_path, quarantine_file, only=False):
+_INNER_SUITE = textwrap.dedent(
+    """
+    import pytest
+
+    class TestK:
+        @pytest.mark.parametrize("v", ["a", "b"])
+        def test_case(self, v):
+            assert True
+
+    def test_plain():
+        assert True
+    """
+)
+
+
+def _write_inner_suite(tmp_path):
+    (tmp_path / "test_inner.py").write_text(_INNER_SUITE)
+
+
+def _plugin_pytest(tmp_path, target, env, numprocesses="0"):
     """Run a throwaway suite with the plugin loaded in a fresh pytest process."""
-    (tmp_path / "test_inner.py").write_text(
-        textwrap.dedent(
-            """
-            import pytest
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "tests.quarantine", "-p", "no:cacheprovider",
+         "-n", numprocesses, "-rs", "-q", target, "--rootdir", str(tmp_path)],
+        capture_output=True, text=True, cwd=REPO_ROOT, env={**_base_env(), **env}, check=False,
+    )  # fmt: skip
 
-            class TestK:
-                @pytest.mark.parametrize("v", ["a", "b"])
-                def test_case(self, v):
-                    assert True
 
-            def test_plain():
-                assert True
-            """
-        )
-    )
+def _run_inner(tmp_path, quarantine_file, only=False):
+    _write_inner_suite(tmp_path)
     env = {"PATH": "", "UG_QUARANTINE_FILE": str(quarantine_file)} if quarantine_file else {}
     if only:
         env["UG_QUARANTINE_ONLY"] = "1"
-    return subprocess.run(
-        [sys.executable, "-m", "pytest", "-p", "tests.quarantine", "-p", "no:cacheprovider",
-         "-n", "0", "-rs", "-q", str(tmp_path / "test_inner.py"), "--rootdir", str(tmp_path)],
-        capture_output=True, text=True, cwd=REPO_ROOT, env={**_base_env(), **env}, check=False,
-    )  # fmt: skip
+    return _plugin_pytest(tmp_path, str(tmp_path / "test_inner.py"), env)
 
 
 def _base_env():
@@ -389,6 +398,74 @@ def test_plugin_only_mode_with_an_empty_list_runs_nothing(tmp_path):
     result = _run_inner(tmp_path, listing, only=True)
     assert "3 deselected" in result.stdout, result.stdout + result.stderr
     assert result.returncode == 5  # "no tests ran": never a green full pass
+
+
+def test_plugin_only_mode_never_reaches_a_nested_pytest(tmp_path):
+    # A quarantined test that starts its own pytest inherits the environment: with the
+    # inverted mode leaking, the nested run deselects its own targets ("no tests ran",
+    # exit 5), so the quarantined test fails its own assertion and can never recover in
+    # the Scheduled Flaky Test Runs lanes.
+    (tmp_path / "test_outer.py").write_text(
+        textwrap.dedent(
+            """
+            import os
+            import subprocess
+            import sys
+            from pathlib import Path
+
+            def test_quarantined_runs_a_nested_pytest():
+                inner = str(Path(__file__).with_name("test_inner.py"))
+                result = subprocess.run(
+                    [sys.executable, "-m", "pytest", "-p", "tests.quarantine",
+                     "-p", "no:cacheprovider", "-n", "0", "-q", inner,
+                     "--rootdir", str(Path(__file__).parent)],
+                    capture_output=True, text=True, env=dict(os.environ),
+                )
+                assert result.returncode == 0, result.stdout + result.stderr
+
+            def test_plain():
+                assert True
+            """
+        )
+    )
+    (tmp_path / "test_inner.py").write_text("def test_plain():\n    assert True\n")
+    listing = tmp_path / "q.json"
+    listing.write_text(
+        json.dumps(
+            {
+                "tests": [
+                    {
+                        "test_id": "test_outer.py::test_quarantined_runs_a_nested_pytest",
+                        "reason": "3/10 failed",
+                    }
+                ]
+            }
+        )
+    )
+    env = {"PATH": "", "UG_QUARANTINE_FILE": str(listing), "UG_QUARANTINE_ONLY": "1"}
+    result = _plugin_pytest(tmp_path, str(tmp_path / "test_outer.py"), env)
+    assert "1 passed, 1 deselected" in result.stdout, result.stdout + result.stderr
+
+
+def test_plugin_only_mode_deselects_identically_under_xdist(tmp_path):
+    # The recovery lanes run under xdist (the root pyproject's addopts "-n auto"), and
+    # each worker collects on its own: without the controller handing them the inverted
+    # mode, the workers fall back to skip markers and the quarantined case runs skipped
+    # instead of for real — a green run with no recovery evidence.
+    pytest.importorskip("xdist")
+    _write_inner_suite(tmp_path)
+    listing = tmp_path / "q.json"
+    listing.write_text(
+        json.dumps({"tests": [{"test_id": "test_inner.py::TestK::test_case[a]", "reason": "3/10"}]})
+    )
+    env = {"PATH": "", "UG_QUARANTINE_FILE": str(listing), "UG_QUARANTINE_ONLY": "1"}
+    result = _plugin_pytest(tmp_path, str(tmp_path / "test_inner.py"), env, numprocesses="2")
+    # A green run of exactly the quarantined case, with nothing skipped, proves the
+    # workers deselected just like the controller.
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 passed" in result.stdout and "skip" not in result.stdout, (
+        result.stdout + result.stderr
+    )
 
 
 def test_plugin_ignores_missing_or_corrupt_file(tmp_path):
