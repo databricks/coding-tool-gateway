@@ -2579,8 +2579,8 @@ def setup_mcp_clients(
 
     ``quiet`` suppresses the section header and the ``action_note`` line so a repeat,
     no-op registration prints nothing; the missing-client warnings are kept.
-    ``announced_agents`` limits the ``action_note`` line to those of the returned clients, and skips
-    the header and that line when none of them are among the clients.
+    ``announced_agents`` limits the ``action_note`` line and the missing-client warnings to those
+    agents; the header is skipped when neither has anything to show.
     """
     workspace = state.get("workspace")
     if not workspace:
@@ -2617,7 +2617,11 @@ def setup_mcp_clients(
         )
     configured_tools = set(state.get("available_tools") or [])
     missing_clients = [
-        client for client in MCP_CLIENTS if client in configured_tools and client not in clients
+        client
+        for client in MCP_CLIENTS
+        if client in configured_tools
+        and client not in clients
+        and (announced_agents is None or client in announced_agents)
     ]
 
     profile = state.get("profile")
@@ -2630,9 +2634,10 @@ def setup_mcp_clients(
         for client in clients
         if announced_agents is None or client in announced_agents
     )
-    if not quiet and client_names:
+    if not quiet and (client_names or missing_clients):
         print_section(section)
-        print_note(f"{action_note}: {client_names}")
+        if client_names:
+            print_note(f"{action_note}: {client_names}")
     for client in missing_clients:
         print_warning(
             f"{MCP_CLIENTS[client]['display']} is configured in ug but not installed; "

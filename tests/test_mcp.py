@@ -6307,31 +6307,40 @@ def test_setup_mcp_clients_names_vs_code_for_copilot(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize(
-    ("announced", "expected_note"), [({"claude"}, "Registering for: Claude Code"), (set(), None)]
+    ("announced", "expected", "absent"),
+    [
+        ({"claude"}, ["Managed MCP Servers", "Registering for: Claude Code"], ["Codex", "Gemini"]),
+        (
+            {"codex"},
+            ["Managed MCP Servers", "Codex is configured in ug but not installed"],
+            ["Registering for", "Gemini"],
+        ),
+        (set(), [], ["Managed MCP Servers", "Codex", "Gemini"]),
+    ],
+    ids=["registering", "missing-only", "none"],
 )
 def test_setup_mcp_clients_announces_only_registering_agents(
-    monkeypatch, capsys, announced, expected_note
+    monkeypatch, capsys, announced, expected, absent
 ):
     monkeypatch.setattr(mcp, "purge_cross_workspace_mcp_residue", lambda *a, **k: None)
-    monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "codex"])
-    monkeypatch.setattr(mcp, "configured_mcp_clients", lambda state, installed: ["claude", "codex"])
+    monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude"])
+    monkeypatch.setattr(mcp, "configured_mcp_clients", lambda state, installed: ["claude"])
 
     _, _, clients = mcp.setup_mcp_clients(
-        {"workspace": WS},
+        {"workspace": WS, "available_tools": ["claude", "codex", "gemini"]},
         "Managed MCP Servers",
         require_auth=False,
         action_note="Registering for",
         announced_agents=announced,
     )
 
-    assert clients == ["claude", "codex"]
-    out = _unwrap(capsys.readouterr().out)
-    assert "Codex" not in out
-    if expected_note is None:
-        assert out == ""
-    else:
-        assert "Managed MCP Servers" in out
-        assert expected_note in out
+    assert clients == ["claude"]
+    captured = capsys.readouterr()
+    out = _unwrap(captured.out + captured.err)
+    for text in expected:
+        assert text in out
+    for text in absent:
+        assert text not in out
 
 
 class TestSameHostWorkspaceSwitch:

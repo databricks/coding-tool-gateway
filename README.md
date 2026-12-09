@@ -226,8 +226,9 @@ shared workspace settings and exits successfully without configuring agents. Wit
 configure applies the config to every enabled agent. With `--agents` or a single agent, managed MCP
 servers and skills are added only for the selected agents: skills go to `.claude/skills` for Claude
 and `.agents/skills` for the other agents. Servers and skills the workspace no longer publishes are
-still removed from every agent. A `--global` run whose selected agents all have only per-user
-settings exits successfully without reconciling shared settings.
+still removed from every agent. `--global` drops agents that have only per-user settings before
+anything is configured, so when every selected agent is one of them it exits successfully without
+changing shared settings.
 
 `--model-location <catalog>.<schema>` and `--provider <catalog>.<schema>.<name>` pick the model
 source without the interactive picker, so a script can configure it. `--model-location` applies to
