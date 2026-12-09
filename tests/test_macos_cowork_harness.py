@@ -1962,6 +1962,8 @@ def test_vm_startup_gate_rejects_failure_or_incomplete_current_launch(
 
 @pytest.mark.parametrize("shutdown_seconds", [2, None])
 def test_desktop_shutdown_reaps_graceful_and_stuck_apps(harness, shutdown_seconds):
+    forced_exit_code = -9
+
     class App:
         termination_requested = False
         killed = False
@@ -1981,10 +1983,10 @@ def test_desktop_shutdown_reaps_graceful_and_stuck_apps(harness, shutdown_second
 
         def poll(self):
             assert self.reaped
-            return -signal.SIGKILL if self.killed else 0
+            return forced_exit_code if self.killed else 0
 
     app = App()
-    assert harness.probe.stop_app(app) == (-signal.SIGKILL if shutdown_seconds is None else 0)
+    assert harness.probe.stop_app(app) == (forced_exit_code if shutdown_seconds is None else 0)
     assert app.killed is (shutdown_seconds is None)
     assert app.reaped
 
