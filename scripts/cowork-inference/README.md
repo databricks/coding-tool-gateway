@@ -386,11 +386,11 @@ a real isolated subprocess.
 These checks do not replace running the native macOS job.
 
 
-The macOS Databricks routing row sets `UG_COWORK_VM_CPU_COUNT=3` only on disposable CI.
+The macOS Databricks routing row sets `UG_COWORK_VM_CPU_COUNT=1` only on disposable CI.
 After UG configuration, the harness updates the native user-data
 `claude_desktop_config.json` preference `vmCpuCount`, preserving other fields and file
-ownership. It requires at least four host CPUs, leaving concurrency headroom with three
-guest CPUs, and rejects a nondefault memory allocation. The
-current launch must report three CPUs and four GB in the native Swift VM log; missing,
+ownership. It requires at least four host CPUs, leaving three advertised CPUs of concurrency headroom with one
+guest CPU (without CPU pinning), and rejects a nondefault memory allocation. The
+current launch must report one CPU and four GB in the native Swift VM log; missing,
 stale or mismatched allocation evidence fails. Failed cold-start diagnostics retain any
 observed allocation without replacing the original startup error.

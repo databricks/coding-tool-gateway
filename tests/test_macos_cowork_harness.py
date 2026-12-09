@@ -363,13 +363,13 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     if failure == "inference-result-cleanup":
         (evidence / "result.json").mkdir()
     if failure and failure.startswith("gated-startup-failure"):
-        monkeypatch.setenv("UG_COWORK_VM_CPU_COUNT", "3")
+        monkeypatch.setenv("UG_COWORK_VM_CPU_COUNT", "1")
         monkeypatch.setitem(
             sys.modules,
             "resources",
             SimpleNamespace(
                 configure_vm_resources=lambda: {
-                    "requestedCpuCount": 3,
+                    "requestedCpuCount": 1,
                     "hostCpuCount": 4,
                     "memoryGB": 4,
                 }
@@ -416,7 +416,7 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
                 output.write(f"2026-12-07 01:01:00 [info] [VM:start] {marker}\n")
         if failure == "gated-startup-failure":
             vm_log.with_name("cowork_vm_swift.log").write_text(
-                "[VM] 2026-12-07 01:01:00 [info]   - CPUs: 3\n[VM] 2026-12-07 01:01:00 [info]   - Memory: 4GB\n"
+                "[VM] 2026-12-07 01:01:00 [info]   - CPUs: 1\n[VM] 2026-12-07 01:01:00 [info]   - Memory: 4GB\n"
             )
         return App()
 
@@ -529,7 +529,7 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
             assert first["vmResourceAllocation"]["passed"] is True
             assert json.loads((evidence / "vm-resource-allocation.json").read_text())[
                 "cpuCounts"
-            ] == [3]
+            ] == [1]
         else:
             assert first["vmResourceAllocationError"]
             assert first["failurePhase"] == "vm_startup"
@@ -1448,7 +1448,7 @@ def test_terminal_forwards_only_the_probe_environment(harness, monkeypatch, rela
         "UG_COWORK_MODEL": "claude-haiku-4-5-20251001",
         "UG_COWORK_RELAY": "true" if relay else "false",
         "UG_COWORK_ROUTING_BOOTSTRAP": "true",
-        "UG_COWORK_VM_CPU_COUNT": "3",
+        "UG_COWORK_VM_CPU_COUNT": "1",
         "GITHUB_RUN_ID": "12345",
         "GITHUB_RUN_ATTEMPT": "2",
         "GITHUB_JOB": "cowork-inference-macos",
@@ -2372,7 +2372,7 @@ def test_skill_and_routing_share_one_owned_launch_without_replaying_tasks(
         report["responseAsserted"] = True
         if capability == "skill":
             resource_log.write_text(
-                "[VM] 2026-12-09 01:01:00 [info]   - CPUs: 3\n[VM] 2026-12-09 01:01:00 [info]   - Memory: 4GB\n"
+                "[VM] 2026-12-09 01:01:00 [info]   - CPUs: 1\n[VM] 2026-12-09 01:01:00 [info]   - Memory: 4GB\n"
             )
             marker = "Startup failed" if failure == "vm_startup" else "Startup complete"
             with vm_log.open("a") as output:
@@ -2384,7 +2384,7 @@ def test_skill_and_routing_share_one_owned_launch_without_replaying_tasks(
             raise RuntimeError("session controls failed")
 
     monkeypatch.setenv(harness.probe.ROUTING_BOOTSTRAP_ENV, "true")
-    monkeypatch.setenv("UG_COWORK_VM_CPU_COUNT", "3")
+    monkeypatch.setenv("UG_COWORK_VM_CPU_COUNT", "1")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
     monkeypatch.setitem(sys.modules, "tasks", tasks)
     monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
@@ -5122,7 +5122,7 @@ def test_combined_routing_preparation_failure_has_phase_local_evidence(harness, 
 def native_vm_resources(tmp_path, monkeypatch):
     configure = runpy.run_path(str(SCRIPTS / "resources.py"))["configure_vm_resources"]
     host = SimpleNamespace(**vars(os))
-    host.environ = {"GITHUB_ACTIONS": "true", "UG_COWORK_VM_CPU_COUNT": "3"}
+    host.environ = {"GITHUB_ACTIONS": "true", "UG_COWORK_VM_CPU_COUNT": "1"}
     host.cpu_count = lambda: 4
     host.O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
     host.getuid = getattr(os, "getuid", lambda: 0)
@@ -5146,8 +5146,8 @@ def test_native_vm_cpu_configuration_preserves_other_preferences_and_metadata(
     path.write_text(json.dumps(payload))
     path.chmod(0o600)
     before = path.stat()
-    assert configure() == {"requestedCpuCount": 3, "hostCpuCount": 4, "memoryGB": 4}
-    expected = {**payload, "preferences": {**preferences, "vmCpuCount": 3}}
+    assert configure() == {"requestedCpuCount": 1, "hostCpuCount": 4, "memoryGB": 4}
+    expected = {**payload, "preferences": {**preferences, "vmCpuCount": 1}}
     assert json.loads(path.read_text()) == expected
     after = path.stat()
     assert (after.st_mode, after.st_uid, after.st_ino) == (
@@ -5189,6 +5189,8 @@ def test_native_vm_cpu_configuration_rejects_invalid_schema_without_writing(
         "unknown_host",
         "invalid_count",
         "old_count",
+        "previous_count",
+        "baseline_count",
         "disabled",
     ],
 )
@@ -5206,6 +5208,10 @@ def test_native_vm_cpu_configuration_is_bounded_to_selected_ci(
         host.cpu_count = lambda: 3
     elif case == "old_count":
         host.environ["UG_COWORK_VM_CPU_COUNT"] = "4"
+    elif case == "previous_count":
+        host.environ["UG_COWORK_VM_CPU_COUNT"] = "3"
+    elif case == "baseline_count":
+        host.environ["UG_COWORK_VM_CPU_COUNT"] = "2"
     elif case == "unknown_host":
         host.cpu_count = lambda: None
     elif case == "invalid_count":
@@ -5223,11 +5229,12 @@ def test_native_vm_cpu_configuration_is_bounded_to_selected_ci(
 @pytest.mark.parametrize(
     "cpu,memory,stale,passes",
     [
-        (3, 4, False, True),
+        (1, 4, False, True),
+        (3, 4, False, False),
         (4, 4, False, False),
         (2, 4, False, False),
-        (3, 8, False, False),
-        (3, 4, True, False),
+        (1, 8, False, False),
+        (1, 4, True, False),
     ],
 )
 def test_native_vm_allocation_requires_current_launch_cpu_and_memory(
@@ -5241,7 +5248,7 @@ def test_native_vm_allocation_requires_current_launch_cpu_and_memory(
         log.write_text(allocation)
     if passes:
         result = harness.probe.verify_vm_allocation(log, checkpoint)
-        assert result == {"cpuCounts": [3], "memoryGB": [4], "passed": True}
+        assert result == {"cpuCounts": [1], "memoryGB": [4], "passed": True}
     else:
         with pytest.raises(RuntimeError, match="actual native guest allocation"):
             harness.probe.verify_vm_allocation(log, checkpoint)
@@ -5250,7 +5257,7 @@ def test_native_vm_allocation_requires_current_launch_cpu_and_memory(
 def test_native_vm_cpu_configuration_creates_only_native_preferences(native_vm_resources):
     configure, _host, path = native_vm_resources
     configure()
-    assert json.loads(path.read_text()) == {"preferences": {"vmCpuCount": 3}}
+    assert json.loads(path.read_text()) == {"preferences": {"vmCpuCount": 1}}
 
 
 def test_native_vm_cpu_configuration_rejects_corrupt_existing_json(native_vm_resources):

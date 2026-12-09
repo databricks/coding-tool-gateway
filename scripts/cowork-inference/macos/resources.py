@@ -14,9 +14,9 @@ def configure_vm_resources():
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("Native VM resource configuration requires disposable macOS CI")
     host_cpus = os.cpu_count()
-    if requested != "3" or host_cpus is None or host_cpus <= 3:
+    if requested != "1" or host_cpus is None or host_cpus <= 3:
         raise ValueError(
-            "Native VM resource comparison requires three guest CPUs and host CPU headroom"
+            "Native VM resource comparison requires one guest CPU on a host with at least four CPUs"
         )
     path = Path.home() / "Library/Application Support/Claude-3p/claude_desktop_config.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -41,7 +41,7 @@ def configure_vm_resources():
                 raise ValueError(f"Native Desktop {key} must be a nonnegative integer")
         if preferences.get("vmMemoryGB", 0) not in (0, 4):
             raise ValueError("VM resource comparison must retain the default four GB memory")
-        preferences["vmCpuCount"] = 3
+        preferences["vmCpuCount"] = 1
         config.seek(0)
         json.dump(payload, config, indent=2)
         config.write("\n")
@@ -50,4 +50,4 @@ def configure_vm_resources():
         config.seek(0)
         if json.load(config) != payload:
             raise RuntimeError("Native VM resource configuration did not round-trip")
-    return {"requestedCpuCount": 3, "hostCpuCount": host_cpus, "memoryGB": 4}
+    return {"requestedCpuCount": 1, "hostCpuCount": host_cpus, "memoryGB": 4}

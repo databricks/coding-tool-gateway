@@ -4469,7 +4469,7 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     job = _integration_jobs()["cowork-inference-macos"]
     assert "runs-on: macos-15-intel\n" in job
     assert (
-        "UG_COWORK_VM_CPU_COUNT: ${{ contains(matrix.source.checks, 'routing-on') && '3' || '' }}"
+        "UG_COWORK_VM_CPU_COUNT: ${{ contains(matrix.source.checks, 'routing-on') && '1' || '' }}"
         in job
     )
     assert "        check: [file, skill, mcp]\n" not in job
