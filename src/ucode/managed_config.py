@@ -684,16 +684,13 @@ def get_managed_config(workspace: str, token: str) -> FetchedManagedConfig:
     target = _requested_target
     if target is not None:
         return _resolve_explicit_target(workspace, token, *target)
-    if not mdm_os_requested():
-        # No MDM provisioning requested (`--user`, `--global` without `--mdm`, UG_SKIP_OS_SETTINGS,
-        # or any non-`--mdm` run): resolve the signed-in caller's own overrides. `--global --mdm`
-        # without `--principal`/`--group` skips this so a provisioning service principal never
-        # matches user overrides and applies the base listing. Any failure — including 5xx,
-        # network errors, a disabled feature, or a missing endpoint — falls back to the base
-        # listing, so the rollout never breaks existing users.
-        config, reason = _resolve_caller_overrides(workspace, token)
-        if reason is None:
-            return FetchedManagedConfig(None, None) if config is None else _gate_config(config)
+    # Without an explicit `--principal`/`--group` target, resolve the signed-in caller's own
+    # overrides (regardless of `--mdm`, which is telemetry-only). Any failure — including 5xx,
+    # network errors, a disabled feature, or a missing endpoint — falls back to the base listing,
+    # so the rollout never breaks existing users.
+    config, reason = _resolve_caller_overrides(workspace, token)
+    if reason is None:
+        return FetchedManagedConfig(None, None) if config is None else _gate_config(config)
     configs, reason = fetch_managed_coding_agent_configs(workspace, token)
     if reason is not None:
         if _is_feature_disabled(reason):
