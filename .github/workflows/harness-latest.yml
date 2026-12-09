@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '0 22 * * 1-5'
   workflow_dispatch:
+    inputs:
+      export_desktop7_cache:
+        description: Verify and export the existing pinned Desktop 7 archive only
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,6 +24,7 @@ env:
 
 jobs:
   resolve-versions:
+    if: ${{ !inputs.export_desktop7_cache }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     outputs:
@@ -48,6 +54,7 @@ jobs:
 
   # The latest-agent harness currently covers smart routing only.
   harness-latest:
+    if: ${{ !inputs.export_desktop7_cache }}
     name: harness-latest · ${{ matrix.suite }}
     needs: resolve-versions
     runs-on: ${{ matrix.runner }}
@@ -174,7 +181,7 @@ jobs:
 
   notify:
     needs: [resolve-versions, harness-latest]
-    if: ${{ always() && (needs.harness-latest.result == 'success' || needs.harness-latest.result == 'failure' || needs.resolve-versions.result == 'failure') }}
+    if: ${{ !inputs.export_desktop7_cache && always() && (needs.harness-latest.result == 'success' || needs.harness-latest.result == 'failure' || needs.resolve-versions.result == 'failure') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:
@@ -196,3 +203,38 @@ jobs:
           CLAUDE_VERSION: ${{ needs.resolve-versions.outputs.claude }}
           CODEX_VERSION: ${{ needs.resolve-versions.outputs.codex }}
         run: python3 .github/scripts/slack-notify/notify.py
+
+  export-desktop7-cache:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.export_desktop7_cache }}
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - name: Restore exact previously verified Desktop archive
+        id: archive
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/Claude.zip
+          key: claude-desktop-macos-800806556cacece6bdacbb9f3aef1849a9ed8d6fc2ee0eb2ed881a098d094eab
+      - name: Verify archive and signed application without launching
+        env:
+          ARCHIVE_CACHE_HIT: ${{ steps.archive.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          test "$ARCHIVE_CACHE_HIT" = true
+          cd "$RUNNER_TEMP"
+          echo '800806556cacece6bdacbb9f3aef1849a9ed8d6fc2ee0eb2ed881a098d094eab  Claude.zip' | shasum -a 256 --check
+          mkdir "$RUNNER_TEMP/desktop7-verification"
+          /usr/bin/ditto -xk "$RUNNER_TEMP/Claude.zip" "$RUNNER_TEMP/desktop7-verification"
+          app="$RUNNER_TEMP/desktop7-verification/Claude.app"
+          /usr/bin/codesign --verify --deep --strict "$app"
+          /usr/bin/codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'TeamIdentifier=Q6L2SF6YDW'
+          /usr/sbin/spctl --assess --type execute --verbose=2 "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = 7.37095.0
+      - name: Export verified original archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-claude-desktop-7.37095.0
+          path: ${{ runner.temp }}/Claude.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
