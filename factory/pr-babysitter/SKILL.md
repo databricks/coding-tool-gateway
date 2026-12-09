@@ -11,7 +11,7 @@ Nothing is remembered between cycles; all state is on GitHub. Per PR, one commen
 that `scan.py` reads and writes. Never edit it by hand.
 
 Opt-in only: a PR is in scope when it is open, not a draft, based on `main`, from a same-repo
-branch by a MEMBER or OWNER, and carries the `babysit` label. Removing the label stops the babysitter on that PR. The global stop is pausing
+branch or fork by a MEMBER or OWNER, and carries the `babysit` label. Removing the label stops the babysitter on that PR. The global stop is pausing
 or deleting the Omnigent scheduled task. No fixer sessions are spawned: you do the fixes
 yourself, one after another, inside this cycle.
 

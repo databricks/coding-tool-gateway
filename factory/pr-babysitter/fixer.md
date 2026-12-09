@@ -40,7 +40,9 @@ All `scan.py` commands below run from the main clone `/tmp/ug-main`, never from 
 1. Record the attempt first, so it counts even if you fail midway:
    `cd /tmp/ug-main && python3 factory/pr-babysitter/scan.py mark --pr PR --kind dispatch --task TASK --sha START_SHA --tests "FAILED_TESTS"`
 2. Make a separate clone for this PR: `gh repo clone databricks/unity-gateway /tmp/ug-pr-PR`,
-   then `cd /tmp/ug-pr-PR && gh pr checkout PR` (this sets up the right push remote for forks).
+   then `cd /tmp/ug-pr-PR && gh pr checkout PR`. Record the head repository and branch with
+   `gh api repos/databricks/unity-gateway/pulls/PR --jq '{repo: .head.repo.full_name, branch: .head.ref}'`;
+   use them as `HEAD_REPO` and `HEAD_BRANCH` below (the head repository may be a fork).
    Confirm `git rev-parse HEAD` equals START_SHA; if not, the author pushed: record
    `fixer-done --task TASK --outcome author-pushed` (step 8) and stop.
 3. Do the task.
@@ -70,7 +72,8 @@ All `scan.py` commands below run from the main clone `/tmp/ug-main`, never from 
    succeed (your work contains the head you started from), and
    `cd /tmp/ug-main && python3 factory/pr-babysitter/scan.py guard --pr PR --start-sha START_SHA`
    must print `ok`. Otherwise discard your work and go to step 8 with `author-pushed`.
-6. Push once, without force: `git push origin HEAD:<pr-branch>` (the fork remote for fork PRs).
+6. Push once, without force, to the recorded head repository:
+   `git push https://github.com/HEAD_REPO.git HEAD:HEAD_BRANCH`.
    A rejection means the author pushed meanwhile: discard your work, go to step 8 with
    `author-pushed`. The next cycle restarts from the author's head.
 7. After a successful push:
@@ -86,7 +89,7 @@ All `scan.py` commands below run from the main clone `/tmp/ug-main`, never from 
      re-reviews automatically). Record, then post:
      `cd /tmp/ug-main && python3 factory/pr-babysitter/scan.py mark --pr PR --kind requested --cmd ug-review --sha <new head sha>`
      then `gh pr comment PR --body "/ug-review"`. Do not post `/integration-test`; a later
-     cycle does it once the head has settled.
+     cycle does it for fork PRs once the head has settled.
    - Decline-only review-fix (every thread resolved, nothing pushed): there is no new head, but
      the review should re-run so the label is re-evaluated. Record and post `/ug-review` on the
      same head once, the same way. A same-head re-run republishes the label: `ug-review.yml`

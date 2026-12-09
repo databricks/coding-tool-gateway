@@ -69,8 +69,8 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
   `ready-to-approve` on an approve recommendation and removes it otherwise.
 - Same-repository PRs never request `/integration-test` or wait for `Fork integration`,
   regardless of any existing status or previous request.
-- Scope: same-repo branches by MEMBER or OWNER authors only. Fork PRs and other authors are
-  skipped; running fork code with CI secrets requires a separate trust decision.
+- Scope: same-repo branches and fork PRs by MEMBER or OWNER authors only. Other authors are
+  skipped because `/integration-test` runs fork PR code with CI secrets.
 - Trust: only comments by the identity running the cycle (`gh api user`) count as state, lock,
   or daily-summary comments; no login is hard-coded. A state comment that cannot be parsed
   makes that one PR skip (with the reason in the plan) instead of failing the scan.

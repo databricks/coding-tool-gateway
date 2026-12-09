@@ -94,14 +94,14 @@ class TestSkips:
             ({"labels": {"ready-to-approve"}}, "not opted in"),
             ({"labels": {"babysit", "babysit:needs-human"}}, "needs-human"),
             ({"base": "release"}, "base is not main"),
-            ({"cross_repo": True}, "fork PR"),
             ({"author_association": "CONTRIBUTOR"}, "not a MEMBER or OWNER"),
             ({"author_association": "NONE"}, "not a MEMBER or OWNER"),
             ({"state_error": "malformed state comment 5: boom"}, "malformed state comment"),
         ],
     )
-    def test_skipped(self, overrides, reason):
-        entry = run(make_pr(**overrides))
+    @pytest.mark.parametrize("cross_repo", [False, True])
+    def test_skipped(self, overrides, reason, cross_repo):
+        entry = run(make_pr(cross_repo=cross_repo, **overrides))
         assert entry["action"] == "skip"
         assert reason in entry["reason"]
 
@@ -141,9 +141,10 @@ class TestConflict:
         )
         assert run(pr)["action"] == "fix"
 
-    def test_fork_pr_is_never_touched(self):
+    def test_fork_pr_conflict_is_fixed(self):
         pr = make_pr(mergeable="CONFLICTING", cross_repo=True)
-        assert run(pr)["action"] == "skip"
+        entry = run(pr)
+        assert (entry["action"], entry["task"]) == ("fix", "conflict")
 
 
 class TestCapReset:
@@ -466,6 +467,84 @@ class TestSameRepoIntegration:
 
     def test_review_approval_still_required(self):
         pr = make_pr(fork_integration=None, labels={"babysit"})
+        assert run(pr)["action"] == "escalate"
+
+
+class TestForkIntegration:
+    def test_successful_fork_is_merge_ready(self):
+        assert run(make_pr(cross_repo=True, fork_integration="success"))["action"] == "merge-ready"
+
+    def test_missing_status_requests_integration_test(self):
+        assert (
+            run(make_pr(cross_repo=True, fork_integration=None))["action"]
+            == "comment-integration-test"
+        )
+
+    def test_fresh_head_settles_first(self):
+        pr = make_pr(cross_repo=True, fork_integration=None, head_started_at=ago(2))
+        assert run(pr)["action"] == "wait"
+
+    def test_recent_request_waits(self):
+        pr = make_pr(
+            cross_repo=True,
+            fork_integration=None,
+            events=[acked(), requested("integration-test", 15)],
+        )
+        assert run(pr)["action"] == "wait"
+
+    def test_requests_for_another_head_do_not_count(self):
+        pr = make_pr(
+            cross_repo=True,
+            fork_integration=None,
+            events=[acked(), requested("integration-test", 5, OLD_HEAD)],
+        )
+        assert run(pr)["action"] == "comment-integration-test"
+
+    def test_stale_requests_escalate_at_cap(self):
+        reqs = [requested("integration-test", 200 - 60 * i) for i in range(2)]
+        assert (
+            run(make_pr(cross_repo=True, fork_integration=None, events=[acked(), *reqs]))["action"]
+            == "escalate"
+        )
+
+    def test_pending_waits(self):
+        assert run(make_pr(cross_repo=True, fork_integration="pending"))["action"] == "wait"
+
+    def test_unknown_push_time_waits_and_records_a_sighting(self):
+        entry = run(make_pr(cross_repo=True, fork_integration=None, head_started_at=None))
+        assert (entry["action"], entry["record_seen"]) == ("wait", True)
+
+    def test_known_sighting_allows_the_request(self):
+        pr = make_pr(
+            cross_repo=True,
+            fork_integration=None,
+            head_started_at=None,
+            events=[acked(), ev("seen", 20, sha=HEAD)],
+        )
+        assert run(pr)["action"] == "comment-integration-test"
+
+    def test_failure_retries_once_then_escalates(self):
+        first = [acked(), requested("integration-test", 90)]
+        assert (
+            run(make_pr(cross_repo=True, fork_integration="failure", events=first))["action"]
+            == "comment-integration-test"
+        )
+        second = [*first, requested("integration-test", 60)]
+        assert (
+            run(make_pr(cross_repo=True, fork_integration="failure", events=second))["action"]
+            == "escalate"
+        )
+
+    def test_failure_after_repost_is_pending_for_45_minutes(self):
+        pr = make_pr(
+            cross_repo=True,
+            fork_integration="failure",
+            events=[acked(), requested("integration-test", 20)],
+        )
+        assert run(pr)["action"] == "wait"
+
+    def test_integration_requested_only_after_review_is_approved(self):
+        pr = make_pr(cross_repo=True, fork_integration=None, labels={"babysit"})
         assert run(pr)["action"] == "escalate"
 
 
@@ -831,6 +910,28 @@ class TestSameRepoStuckIntegration:
         assert run(pr)["action"] == "merge-ready"
 
 
+class TestStuckForkIntegration:
+    def test_recent_pending_waits(self):
+        pr = make_pr(cross_repo=True, fork_integration="pending", fork_integration_at=ago(30))
+        assert run(pr)["action"] == "wait"
+
+    def test_pending_past_the_limit_is_retried(self):
+        pr = make_pr(cross_repo=True, fork_integration="pending", fork_integration_at=ago(150))
+        entry = run(pr)
+        assert entry["action"] == "comment-integration-test"
+        assert "stuck pending" in entry["reason"]
+
+    def test_stuck_pending_retries_are_capped(self):
+        reqs = [requested("integration-test", 300), requested("integration-test", 200)]
+        pr = make_pr(
+            cross_repo=True,
+            fork_integration="pending",
+            fork_integration_at=ago(150),
+            events=[acked(), *reqs],
+        )
+        assert run(pr)["action"] == "escalate"
+
+
 class TestPinnedIntegrationRequest:
     def test_integration_test_is_posted_with_the_head_sha_and_recorded(self, monkeypatch):
         posted, events = [], []
@@ -838,13 +939,8 @@ class TestPinnedIntegrationRequest:
         monkeypatch.setattr(
             scan, "append_event", lambda repo, number, event, trusted: events.append(event)
         )
-        entry = {
-            "number": 7,
-            "author": "alice",
-            "head_sha": HEAD,
-            "action": "comment-integration-test",
-            "reason": "x",
-        }
+        entry = run(make_pr(cross_repo=True))
+        assert entry["action"] == "comment-integration-test"
         scan.apply_entry("o/r", entry, NOW, {ME})
         assert posted == [f"/integration-test {HEAD}"]
         assert (events[0]["cmd"], events[0]["sha"]) == ("integration-test", HEAD)

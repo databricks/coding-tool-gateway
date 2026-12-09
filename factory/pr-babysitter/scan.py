@@ -278,10 +278,8 @@ def decide(
         return _entry(pr, "skip", "needs-human")
     if pr["base"] != "main":
         return _entry(pr, "skip", "base is not main")
-    if pr["cross_repo"]:
-        return _entry(pr, "skip", "fork PR (babysitter only runs same-repo branches)")
     if pr["author_association"] not in TRUSTED_ASSOCIATIONS:
-        # /integration-test runs PR code with CI secrets; only members' own branches qualify.
+        # /integration-test runs PR code with CI secrets; restrict it to trusted authors.
         return _entry(pr, "skip", "author is not a MEMBER or OWNER")
     if pr.get("state_error"):
         return _entry(pr, "skip", f"{pr['state_error']}; fix or delete that comment")
