@@ -25,7 +25,11 @@ def main():
     pid_file = destination / "observer.pid"
     if mode == "start":
         preflight = process.run(
-            [binary, "--preflight"], stdin=subprocess.DEVNULL, capture_output=True, timeout=15
+            [binary, "--preflight"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
         (destination / "gui-before.json").write_text(preflight.stdout)
         (destination / "gui-before.stderr").write_text(preflight.stderr)
@@ -59,7 +63,11 @@ def main():
                 return
             time.sleep(0.1)
         preflight = process.run(
-            [binary, "--preflight"], stdin=subprocess.DEVNULL, capture_output=True, timeout=15
+            [binary, "--preflight"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
         (destination / "gui-after-launch-timeout.json").write_text(preflight.stdout)
         (destination / "gui-after-launch-timeout.stderr").write_text(preflight.stderr)
@@ -82,6 +90,7 @@ def main():
                 ["/bin/ps", "-p", str(pid), "-o", "command="],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
+                text=True,
                 timeout=5,
             )
             if (
@@ -125,7 +134,11 @@ def main():
                 time.sleep(1)
                 try:
                     result = process.run(
-                        [binary], stdin=subprocess.DEVNULL, capture_output=True, timeout=40
+                        [binary],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=40,
                     )
                     (destination / "modal.json").write_text(result.stdout)
                     (destination / "modal.stderr").write_text(result.stderr)

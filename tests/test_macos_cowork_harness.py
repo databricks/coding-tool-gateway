@@ -159,6 +159,7 @@ def test_modal_observer_reads_only_a_new_real_folder_dialog(tmp_path, monkeypatc
     def query(args, **kwargs):
         calls.append(args)
         assert kwargs["timeout"] == 40
+        assert kwargs["text"] is True
         return SimpleNamespace(
             stdout='{"AXWindows":{"status":-25204},"AXChildren":{"status":0}}',
             stderr="",
@@ -5119,8 +5120,10 @@ def test_modal_observer_launch_requires_execution_receipt(tmp_path, monkeypatch,
     calls = []
     clock = [0]
 
-    def run(args, **_kwargs):
+    def run(args, **kwargs):
         calls.append(args)
+        if args[0] != "/usr/bin/open":
+            assert kwargs["text"] is True
         if args[0] == "/usr/bin/open":
             if receipt != "none":
                 (destination / "shell-started").touch()
