@@ -1948,12 +1948,28 @@ def tasks(monkeypatch, tmp_path):
     return module
 
 
-@pytest.mark.parametrize("fail_new_task", [False, True])
-def test_startup_probe_visibly_returns_to_new_task_before_reporting_ready(
-    tasks, tmp_path, monkeypatch, fail_new_task
+@pytest.mark.parametrize(
+    ("reply", "expected_accepted", "expected_stage", "fail_new_task"),
+    [
+        ("READY", True, None, False),
+        ("READY.", True, None, False),
+        (" \nREADY.\t ", True, None, False),
+        ("READY", True, "ui-newtask", True),
+        ("NOT READY", False, "response", False),
+        ("READY soon", False, "response", False),
+        ("READY..", False, "response", False),
+        ("READY. READY", False, "response", False),
+        ("READY, extra text", False, "response", False),
+        ("[PROMPT_AND_BEARER]", False, "response", False),
+        ("[PROMPT_ONLY]", False, "response", False),
+    ],
+)
+def test_startup_probe_accepts_only_ready_with_optional_period_and_records_sanitized_response(
+    tasks, tmp_path, monkeypatch, reply, expected_accepted, expected_stage, fail_new_task
 ):
     session_root = tmp_path / "sessions"
     session_root.mkdir()
+    monkeypatch.setenv("DATABRICKS_BEARER", "response-test-token")
     monkeypatch.setattr(tasks, "session_root", lambda: session_root)
     monkeypatch.setattr(
         tasks.time, "sleep", lambda _seconds: pytest.fail("startup reply was not observed")
@@ -1972,9 +1988,11 @@ def test_startup_probe_visibly_returns_to_new_task_before_reporting_ready(
         def __init__(self):
             self.EVIDENCE.mkdir()
             self.startup_task = None
+            self.saved = {}
 
         def save(self, name, payload):
             events.append(("save", name))
+            self.saved[name] = payload
             if name == "startup-probe-task.json":
                 self.startup_task = json.loads(payload)
             if name == "startup-probe-new-task-ui.json":
@@ -1987,6 +2005,13 @@ def test_startup_probe_visibly_returns_to_new_task_before_reporting_ready(
         def ui(self, action, label, value=""):
             events.append(("ui", action, label))
             if action == "click" and label == "Start task":
+                response = (
+                    f"{self.startup_task['prompt']} Bearer response-test-token"
+                    if reply == "[PROMPT_AND_BEARER]"
+                    else self.startup_task["prompt"]
+                    if reply == "[PROMPT_ONLY]"
+                    else reply
+                )
                 transcript = session_root / "org/account/projects/session/startup-probe.jsonl"
                 transcript.parent.mkdir(parents=True)
                 transcript.write_text(
@@ -2006,7 +2031,7 @@ def test_startup_probe_visibly_returns_to_new_task_before_reporting_ready(
                                     "role": "assistant",
                                     "model": "claude-haiku-4-5",
                                     "stop_reason": "end_turn",
-                                    "content": [{"type": "text", "text": "READY"}],
+                                    "content": [{"type": "text", "text": response}],
                                 }
                             },
                         )
@@ -2015,7 +2040,7 @@ def test_startup_probe_visibly_returns_to_new_task_before_reporting_ready(
                 )
                 future = time.time() + 1
                 os.utime(transcript, (future, future))
-                events.append(("reply", "READY"))
+                events.append(("reply", response))
 
         def open_cowork(self):
             events.append(("open_cowork",))
@@ -2024,28 +2049,55 @@ def test_startup_probe_visibly_returns_to_new_task_before_reporting_ready(
             return new_task_page
 
     desktop = Desktop()
-    if fail_new_task:
+    if expected_stage:
         with pytest.raises(tasks.StartupProbeFailure) as raised:
             tasks.run_startup_probe(
                 desktop,
                 "system.ai.claude-haiku-4-5",
                 ["system.ai.claude-haiku-4-5"],
             )
-        assert raised.value.stage == "ui-newtask"
+        assert raised.value.stage == expected_stage
         assert isinstance(raised.value.cause, RuntimeError)
         assert ("save", "startup-probe-result.json") not in events
-        return
-    tasks.run_startup_probe(
-        desktop,
-        "system.ai.claude-haiku-4-5",
-        ["system.ai.claude-haiku-4-5"],
-    )
+        if expected_stage == "ui-newtask":
+            assert ("open_cowork",) in events
+    else:
+        tasks.run_startup_probe(
+            desktop,
+            "system.ai.claude-haiku-4-5",
+            ["system.ai.claude-haiku-4-5"],
+        )
+        ready_reply = next(index for index, event in enumerate(events) if event[0] == "reply")
+        new_task_click = events.index(("ui", "click", "New"))
+        new_task_screen = events.index(("open_cowork",))
+        result_saved = events.index(("save", "startup-probe-result.json"))
+        assert ready_reply < new_task_click < new_task_screen < result_saved
 
-    ready_reply = events.index(("reply", "READY"))
-    new_task_click = events.index(("ui", "click", "New"))
-    new_task_screen = events.index(("open_cowork",))
-    result_saved = events.index(("save", "startup-probe-result.json"))
-    assert ready_reply < new_task_click < new_task_screen < result_saved
+    response_evidence = json.loads(desktop.saved["startup-probe-response.json"])
+    response_text = (
+        f"{desktop.startup_task['prompt']} Bearer response-test-token"
+        if reply == "[PROMPT_AND_BEARER]"
+        else desktop.startup_task["prompt"]
+        if reply == "[PROMPT_ONLY]"
+        else reply
+    )
+    expected_excerpt = (
+        "[STARTUP PROMPT] Bearer [REDACTED]"
+        if reply == "[PROMPT_AND_BEARER]"
+        else "[STARTUP PROMPT]"
+        if reply == "[PROMPT_ONLY]"
+        else reply
+    )
+    expected_excerpt = expected_excerpt.strip()
+    assert response_evidence == {
+        "schemaVersion": 1,
+        "accepted": expected_accepted,
+        "responseLength": len(response_text.strip()),
+        "responseExcerpt": expected_excerpt,
+        "normalizedResponse": expected_excerpt.removesuffix("."),
+    }
+    assert desktop.startup_task["prompt"] not in desktop.saved["startup-probe-response.json"]
+    assert "response-test-token" not in desktop.saved["startup-probe-response.json"]
 
 
 @pytest.mark.parametrize("capability", ["file", "skill", "mcp", "routing-on", "routing-off"])

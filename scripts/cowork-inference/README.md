@@ -197,7 +197,8 @@ before launch without creating a log file or Desktop state; the checkpoint is ca
 onboarding and carried into the file phase. If the log is absent at checkpoint, recovery requires
 paired clock/birth-time bounds, unchanged parent identity, and matching regular-file identities.
 Skill and routing journeys first run a neutral native
-startup probe that requires a completed reply from the selected model and no tool use. Routing-off
+startup probe that requires a completed reply from the selected model and no tool use. After
+trimming surrounding whitespace, its reply must be exactly `READY` or `READY.`. Routing-off
 uses this probe before its real routing task on its fresh launch. The shared skill/routing-on
 journey passes the gate before the measured skill task, then keeps that app for the Sonnet routing
 task and its classifier, child-model, display, and session-control assertions. Routing-off remains

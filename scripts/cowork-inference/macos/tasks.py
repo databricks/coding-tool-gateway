@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from controls import NEW_TASK_PAGE, claude_unavailable_details, matches_labels
-from diagnostics import ProbeStopped
+from diagnostics import ProbeStopped, redact
 
 from ucode.os_compatibility import subprocess_cross_os as process
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
@@ -576,7 +576,31 @@ def run_startup_probe(desktop, expected_model, candidates):
                     "model", RuntimeError("Startup probe response did not use the pinned model")
                 )
             answer = session_evidence["content_text"](replies[-1].get("content", [])).strip()
-            if answer != "READY":
+            normalized_answer = answer.removesuffix(".")
+            response_accepted = normalized_answer == "READY"
+            sanitized_answer = (
+                redact(answer)
+                .replace(task["prompt"], "[STARTUP PROMPT]")
+                .replace(task["prompt"].removesuffix("."), "[STARTUP PROMPT]")
+            )
+            sanitized_normalized_answer = (
+                redact(normalized_answer)
+                .replace(task["prompt"], "[STARTUP PROMPT]")
+                .replace(task["prompt"].removesuffix("."), "[STARTUP PROMPT]")
+            )
+            desktop.save(
+                "startup-probe-response.json",
+                json.dumps(
+                    {
+                        "schemaVersion": 1,
+                        "accepted": response_accepted,
+                        "responseLength": len(answer),
+                        "responseExcerpt": " ".join(sanitized_answer.split())[:256],
+                        "normalizedResponse": " ".join(sanitized_normalized_answer.split())[:256],
+                    }
+                ),
+            )
+            if not response_accepted:
                 raise StartupProbeFailure(
                     "response", RuntimeError("Startup probe reply did not match its neutral prompt")
                 )
