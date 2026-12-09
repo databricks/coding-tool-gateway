@@ -2955,15 +2955,18 @@ def test_cowork_shell_scripts_parse():
         assert result.returncode == 0, f"{path}: {result.stderr}"
 
 
-@pytest.mark.parametrize("job_name", ["cowork-inference-windows", "cowork-inference-macos"])
-def test_cowork_ci_permissions_and_required_gate(job_name):
+@pytest.mark.parametrize(
+    ("job_name", "matrix_input"),
+    [("cowork-inference-windows", "windows_sources"), ("cowork-inference-macos", "macos_sources")],
+)
+def test_cowork_ci_permissions_and_required_gate(job_name, matrix_input):
     jobs = _cowork_jobs()
     job = jobs[job_name]
     assert "github.event_name != 'merge_group'" in job
     condition = re.search(r"(?m)^    if: (.*)$", job)
     assert condition is not None
     assert condition.group(1) == (
-        "${{ github.event_name != 'merge_group' && "
+        f"${{{{ inputs.{matrix_input} != '[]' && github.event_name != 'merge_group' && "
         "(github.event_name != 'pull_request' || "
         "github.event.pull_request.head.repo.full_name == github.repository) }}"
     )
@@ -4540,11 +4543,13 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         "      - name: ", 1
     )[0]
     # CI bootstraps routing for the leg's checks; strict mode only when a routing
-    # check is quarantined. The matrix values pass through env and the quarantine
-    # flag is read from the check step's output file, never interpolated.
+    # check is quarantined. Pass values through env rather than interpolating them.
     assert "COWORK_CHECKS: ${{ toJson(matrix.source.checks) }}" in bootstrap
+    assert (
+        "COWORK_ROUTING_QUARANTINED: ${{ steps.quarantine.outputs.routing-bootstrap }}" in bootstrap
+    )
     assert 'case "$COWORK_CHECKS" in *routing-on*|*routing-off*' in bootstrap
-    assert "grep -qx " + "'routing-bootstrap=true'" + ' "$GITHUB_OUTPUT"' in bootstrap
+    assert '[ "$COWORK_ROUTING_QUARANTINED" = true ]' in bootstrap
     for capability, name in (
         ("file", "file read"),
         ("skill", "skill execution"),
@@ -5058,6 +5063,36 @@ def test_flaky_fetch_fails_closed_like_no_other_quarantine_consumer():
     assert re.search(r"(?m)^    needs: quarantine-list$", jobs["flaky-plan"])
 
 
+def test_flaky_plan_exposes_every_output_consumed_by_lanes():
+    workflow = _workflow("scheduled-flaky-tests.yml")
+    plan = _flaky_jobs()["flaky-plan"]
+    consumed = set(re.findall(r"needs\.flaky-plan\.outputs\.([a-z0-9_]+)", workflow))
+    assert consumed
+    for name in consumed:
+        assert f"      {name}: ${{{{ steps.plan.outputs.{name} }}}}" in plan
+    assert "      - name: Plan the lanes from the quarantine list\n        id: plan\n" in plan
+
+
+@pytest.mark.parametrize(
+    ("job_name", "output", "axis"),
+    [
+        ("flaky-unit", "unit", "os"),
+        ("flaky-e2e", "e2e", "include"),
+        ("flaky-integration", "integration", "include"),
+        ("flaky-managed", "managed", "include"),
+        ("flaky-codex-desktop", "codex_desktop", "include"),
+        ("flaky-cuj", "cuj", "include"),
+    ],
+)
+def test_flaky_matrix_uses_the_planner_array(job_name, output, axis):
+    job = _flaky_jobs()[job_name]
+    assert (
+        f"      matrix:\n        {axis}: ${{{{ fromJSON(needs.flaky-plan.outputs.{output}_matrix) }}}}"
+        in job
+    )
+    assert f"needs.flaky-plan.outputs.{output}_count != '0'" in job
+
+
 @pytest.mark.parametrize(
     "lane",
     ["flaky-unit", "flaky-e2e", "flaky-claude-mod"],
@@ -5078,17 +5113,25 @@ def test_flaky_pytest_lanes_run_only_the_quarantined_cases(lane):
 
 
 @pytest.mark.parametrize(
-    "job_name",
-    ["cowork-inference-windows", "cowork-inference-macos", "cowork-inference-staging"],
-)  # fmt: skip
-def test_cowork_workflow_gates_check_steps_by_the_strict_input(job_name):
+    ("job_name", "matrix_input", "axis"),
+    [
+        ("cowork-inference-windows", "windows_sources", "source"),
+        ("cowork-inference-macos", "macos_sources", "source"),
+        ("cowork-inference-staging", "staging_checks", "check"),
+    ],
+)
+def test_cowork_workflow_gates_check_steps_by_the_strict_input(job_name, matrix_input, axis):
     """The shared Cowork workflow runs the same steps for both callers; `strict` only
     changes the edges. CI (strict=false) runs every check and softens the quarantined
     ones; the Scheduled Flaky Test Runs workflow (strict=true) never softens an assert
     and runs only the quarantined checks plus the journeys they depend on
     (docs/flaky-test-quarantine.md)."""
     job = _cowork_jobs()[job_name]
-    assert "fromJSON(inputs." in job  # the caller passes the leg matrix
+    assert f"inputs.{matrix_input} != '[]'" in job
+    assert (
+        f"      matrix:\n        {axis}: ${{{{ fromJSON(inputs.{matrix_input}) }}}}\n    env:"
+        in job
+    )
     for step in job.split("      - name: ")[1:]:
         name = step.split("\n", 1)[0]
         head = step.split("\n      - ", 1)[0]

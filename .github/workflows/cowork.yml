@@ -52,13 +52,14 @@ jobs:
   cowork-inference-windows:
     name: Cowork desktop tasks · Windows · ${{ matrix.source.name }}
     runs-on: windows-latest
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ inputs.windows_sources != '[]' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       # The caller passes the leg matrix: integration.yml the full table, the Scheduled
       # Flaky Test Runs workflow only the legs with a quarantined check.
-      matrix: ${{ fromJSON(inputs.windows_sources) }}
+      matrix:
+        source: ${{ fromJSON(inputs.windows_sources) }}
     env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Cowork desktop tasks · Windows · ${{ matrix.source.name }}
@@ -419,7 +420,7 @@ jobs:
     needs: [cowork-build-wheels]
     name: Cowork desktop tasks · macOS · ${{ matrix.source.name }}
     runs-on: macos-15-intel
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ inputs.macos_sources != '[]' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     # Each source's ceiling covers the sum of its check steps plus setup margin.
     timeout-minutes: ${{ matrix.source.timeout }}
     strategy:
@@ -430,7 +431,9 @@ jobs:
       # desktop policy it applies cannot color any other check's evidence.
       # The caller passes the leg matrix: integration.yml the full table, the Scheduled
       # Flaky Test Runs workflow only the legs with a quarantined check.
-      matrix: ${{ fromJSON(inputs.macos_sources) }}
+      matrix:
+        source: ${{ fromJSON(inputs.macos_sources) }}
+    env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.name }}
       UG_COWORK_PROVIDER: ${{ matrix.source.provider }}
@@ -602,11 +605,12 @@ jobs:
         env:
           COWORK_CHECKS: ${{ toJson(matrix.source.checks) }}
           COWORK_STRICT: ${{ inputs.strict }}
+          COWORK_ROUTING_QUARANTINED: ${{ steps.quarantine.outputs.routing-bootstrap }}
         run: |
           bootstrap=false
           if [ "$COWORK_STRICT" != true ]; then
             case "$COWORK_CHECKS" in *routing-on*|*routing-off*) bootstrap=true ;; esac
-          elif grep -qx 'routing-bootstrap=true' "$GITHUB_OUTPUT"; then
+          elif [ "$COWORK_ROUTING_QUARANTINED" = true ]; then
             bootstrap=true
           fi
           echo "UG_COWORK_ROUTING_BOOTSTRAP=$bootstrap" >> "$GITHUB_ENV" # zizmor: ignore[github-env] static matrix and quarantine flags only
@@ -749,7 +753,7 @@ jobs:
   cowork-inference-staging:
     needs: [cowork-build-wheels]
     name: Cowork desktop tasks · Staging Anthropic MPS · ${{ matrix.check.name }}
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ inputs.staging_checks != '[]' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: databricks-protected-runner-group
       labels: windows-server-latest
@@ -766,7 +770,9 @@ jobs:
       # commands need.
       # The caller passes the leg matrix: integration.yml the full table, the Scheduled
       # Flaky Test Runs workflow only the checks that are quarantined.
-      matrix: ${{ fromJSON(inputs.staging_checks) }}
+      matrix:
+        check: ${{ fromJSON(inputs.staging_checks) }}
+    env:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: Cowork desktop tasks · Staging Anthropic MPS
       PYTHONUTF8: 1

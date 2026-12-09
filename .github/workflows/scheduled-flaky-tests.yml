@@ -80,6 +80,30 @@ jobs:
     needs: quarantine-list
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      unit_matrix: ${{ steps.plan.outputs.unit_matrix }}
+      unit_count: ${{ steps.plan.outputs.unit_count }}
+      e2e_matrix: ${{ steps.plan.outputs.e2e_matrix }}
+      e2e_count: ${{ steps.plan.outputs.e2e_count }}
+      claude_mod_count: ${{ steps.plan.outputs.claude_mod_count }}
+      cowork_windows_matrix: ${{ steps.plan.outputs.cowork_windows_matrix }}
+      cowork_windows_count: ${{ steps.plan.outputs.cowork_windows_count }}
+      cowork_macos_matrix: ${{ steps.plan.outputs.cowork_macos_matrix }}
+      cowork_macos_count: ${{ steps.plan.outputs.cowork_macos_count }}
+      cowork_staging_matrix: ${{ steps.plan.outputs.cowork_staging_matrix }}
+      cowork_staging_count: ${{ steps.plan.outputs.cowork_staging_count }}
+      integration_matrix: ${{ steps.plan.outputs.integration_matrix }}
+      integration_count: ${{ steps.plan.outputs.integration_count }}
+      managed_matrix: ${{ steps.plan.outputs.managed_matrix }}
+      managed_count: ${{ steps.plan.outputs.managed_count }}
+      managed_opencode_count: ${{ steps.plan.outputs.managed_opencode_count }}
+      codex_desktop_matrix: ${{ steps.plan.outputs.codex_desktop_matrix }}
+      codex_desktop_count: ${{ steps.plan.outputs.codex_desktop_count }}
+      headless_count: ${{ steps.plan.outputs.headless_count }}
+      installation_count: ${{ steps.plan.outputs.installation_count }}
+      installation_windows_count: ${{ steps.plan.outputs.installation_windows_count }}
+      cuj_matrix: ${{ steps.plan.outputs.cuj_matrix }}
+      cuj_count: ${{ steps.plan.outputs.cuj_count }}
     env:
       UV_INDEX_URL: https://pypi.org/simple
       UV_PYTHON: '3.12'
@@ -115,6 +139,7 @@ jobs:
       # node's markers with pytest (scripts/marker_dump.py), under the same ini and
       # confcutdir the lanes collect with, so it needs the same venv as the unit lanes.
       - name: Plan the lanes from the quarantine list
+        id: plan
         shell: bash
         run: '"$VENV_BIN/python" scripts/flaky_plan.py "$RUNNER_TEMP/quarantine/quarantine.json" --plan-dir "$RUNNER_TEMP/flaky-plan"'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -132,7 +157,8 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.flaky-plan.outputs.unit_matrix) }}
+      matrix:
+        os: ${{ fromJSON(needs.flaky-plan.outputs.unit_matrix) }}
     env:
       UV_INDEX_URL: https://pypi.org/simple
       UV_PYTHON: '3.12'
@@ -195,7 +221,8 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.flaky-plan.outputs.e2e_matrix) }}
+      matrix:
+        include: ${{ fromJSON(needs.flaky-plan.outputs.e2e_matrix) }}
     env:
       UV_INDEX_URL: https://pypi.org/simple
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -232,12 +259,18 @@ jobs:
             ' "$(npm root -g)")
             npm install -g "$native_package"
           fi
-          "$AGENT_BINARY" --version
+          version=$("$AGENT_BINARY" --version)
+          printf '%s\n' "$version"
+          if [ "$AGENT_BINARY" = opencode ]; then
+            printf 'opencode-version=%s\n' "${version//$'\r'/}" >> "$GITHUB_OUTPUT"
+          fi
       - name: Prepare OpenCode plugin dependencies
         if: ${{ matrix.group == 'opencode' }}
         id: opencode-dependencies
         continue-on-error: true
         uses: ./.github/actions/opencode-dependencies
+        with:
+          version: ${{ steps.agent-cli.outputs.opencode-version }}
       - name: Install ug and test dependencies
         run: |
           uv lock
@@ -378,7 +411,8 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.flaky-plan.outputs.integration_matrix) }}
+      matrix:
+        include: ${{ fromJSON(needs.flaky-plan.outputs.integration_matrix) }}
     env:
       DEPENDENCY: ''
       AGENT: ${{ matrix.agent }}
@@ -426,7 +460,8 @@ jobs:
     timeout-minutes: 35
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.flaky-plan.outputs.managed_matrix) }}
+      matrix:
+        include: ${{ fromJSON(needs.flaky-plan.outputs.managed_matrix) }}
     env:
       DEPENDENCY: ''
       AGENT: ${{ matrix.agent }}
@@ -600,7 +635,8 @@ jobs:
     timeout-minutes: 35
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.flaky-plan.outputs.codex_desktop_matrix) }}
+      matrix:
+        include: ${{ fromJSON(needs.flaky-plan.outputs.codex_desktop_matrix) }}
     env:
       DEPENDENCY: ''
       LANE: ${{ matrix.lane }}
@@ -900,7 +936,8 @@ jobs:
     timeout-minutes: 70
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.flaky-plan.outputs.cuj_matrix) }}
+      matrix:
+        include: ${{ fromJSON(needs.flaky-plan.outputs.cuj_matrix) }}
     env:
       CODEX_VERSION: ${{ matrix.codex_version || '0.156.0' }}
       UV_INDEX_URL: https://pypi.org/simple
