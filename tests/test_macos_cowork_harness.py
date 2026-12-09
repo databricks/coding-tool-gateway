@@ -5163,3 +5163,60 @@ def test_modal_observer_launch_requires_execution_receipt(tmp_path, monkeypatch,
         assert (destination / "gui-after-launch-timeout.json").exists()
     assert (destination / "gui-before.json").exists()
     assert calls[0] == ["/readonly-observer", "--preflight"]
+
+
+def test_modal_observer_preflight_writes_real_subprocess_text(tmp_path, monkeypatch):
+    main = runpy.run_path(str(SCRIPTS / "observe-native-modal.py"))["main"]
+    actual_run = main.__globals__["process"].run
+    destination = tmp_path / "evidence"
+
+    def run(args, **kwargs):
+        if args[0] == "/usr/bin/open":
+            (destination / "observer.pid").write_text("123")
+            return SimpleNamespace(returncode=0)
+        return actual_run([sys.executable, "-c", "print('{\"activeDisplayCount\":1}')"], **kwargs)
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setitem(
+        main.__globals__,
+        "sys",
+        SimpleNamespace(
+            platform="darwin",
+            executable=sys.executable,
+            argv=["observer", "start", "/readonly-observer", str(destination)],
+        ),
+    )
+    monkeypatch.setitem(main.__globals__, "process", SimpleNamespace(run=run))
+    main()
+    assert json.loads((destination / "gui-before.json").read_text()) == {"activeDisplayCount": 1}
+
+
+@pytest.mark.parametrize("proof", ["missing", "wrong_cpu", "wrong_memory", "valid"])
+def test_cpu4_native_summary_requires_all_actual_allocation_proofs(tmp_path, proof):
+    summarize = runpy.run_path(str(SCRIPTS / "experiment-summary.py"))["summarize"]
+    names = (
+        "",
+        "file",
+        "skill",
+        "routing-on",
+        "routing-on/session-off",
+        "routing-on/session-on",
+        "routing-off",
+        "mcp",
+    )
+    for name in names:
+        directory = tmp_path / name
+        directory.mkdir(parents=True, exist_ok=True)
+        allocation = {"passed": True, "cpuCounts": [4], "memoryGB": [4]}
+        report = {"passed": True, "vmResourceAllocation": allocation}
+        if name == "":
+            if proof == "missing":
+                del report["vmResourceAllocation"]
+            elif proof == "wrong_cpu":
+                allocation["cpuCounts"] = [2]
+            elif proof == "wrong_memory":
+                allocation["memoryGB"] = [8]
+        (directory / "result.json").write_text(json.dumps(report))
+    result = summarize(tmp_path, include_mcp=True, expected_cpu_count=4)
+    assert result["allPhasesPassed"] is (proof == "valid")
+    assert result["vmResourceAllocations"]["cold-inference"]["passed"] is (proof == "valid")
