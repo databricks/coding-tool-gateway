@@ -11,6 +11,10 @@ mkdir -p "$RUNNER_TEMP/macos-cowork-evidence"
     date -u '+%Y-%m-%dT%H:%M:%SZ'
     sysctl vm.loadavg
     vm_stat
+    if ! top -l 2 -s 1 -n 0; then
+      echo 'CPU usage snapshot unavailable'
+    fi
+    ps -axo pid=,ppid=,%cpu=,rss=,comm= | sort -k3,3nr | awk 'NR <= 12'
     sleep 10
   done
 ) > "$RUNNER_TEMP/macos-cowork-evidence/$capability-resources.log" &
