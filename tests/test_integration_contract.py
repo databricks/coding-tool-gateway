@@ -658,6 +658,7 @@ def test_integration_ci_pins_a_skills_capable_databricks_cli():
     assert "if: ${{ inputs.node == 'true' }}" in action
     assert "if: ${{ inputs.uv == 'true' }}" in action
     assert "if: ${{ inputs.databricks-cli-version != '' && runner.os != 'Windows' }}" in action
+    assert action.index("Get-FileHash -Algorithm SHA256") < action.index("Expand-Archive")
     assert "Expand-Archive -LiteralPath $archive -DestinationPath $bin -Force" in action
     assert "& (Join-Path $bin 'databricks.exe') version --output json" in action
     assert "node-version: ${{ inputs.node-version }}" in action
