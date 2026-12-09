@@ -239,12 +239,18 @@ async function main() {
   const mode = joinMode({ version, recorded });
   const joining = Date.now();
   let runtime = null;
-  // Every chat's extension writes the same record, so a later sync only rewrites this one's.
+  const pending = (state) => ["no_token", "sync_failed"].includes(state?.models);
+  // Every start writes the same record, including the app's short-lived probe sessions that start
+  // after the chat's and never sync again, so a sync that works replaces any pending one.
   const recordSynced = () => {
-    if (!["no_token", "sync_failed"].includes(runtime?.models)) return;
-    runtime.models = "synced";
-    delete runtime.error;
-    if (readRuntimeState(stateDir)?.time === runtime.time) writeRuntimeState(stateDir, runtime);
+    if (!runtime) return;
+    const own = pending(runtime);
+    if (own) {
+      runtime.models = "synced";
+      delete runtime.error;
+    }
+    const current = readRuntimeState(stateDir);
+    if (current?.time === runtime.time ? own : pending(current)) writeRuntimeState(stateDir, runtime);
   };
   const joined = await joinWithModels(joinSession, {
     providers: buildProviders(config, bearerTokenProvider),

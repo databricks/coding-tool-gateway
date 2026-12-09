@@ -499,6 +499,52 @@ process.stdout.write("dbx");
   assert.equal(kinds(run.entries(), "sync").at(-1).request.providers[0].bearerToken, "dbx");
 });
 
+// The token fails once; the next mint first leaves `foreign` as another start's record.
+async function syncAfterForeignRecord(t, foreign, until = () => true) {
+  const scratch = mkdtempSync(join(tmpdir(), "ug-copilot-token-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const script = join(scratch, "fail-once.mjs");
+  writeFileSync(
+    script,
+    `import { existsSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+const marker = ${JSON.stringify(join(scratch, "failed"))};
+if (!existsSync(marker)) { writeFileSync(marker, ""); process.exit(1); }
+writeFileSync(join(dirname(process.env.UG_FAKE_LOG), ${JSON.stringify(RUNTIME_STATE_FILE)}), ${JSON.stringify(JSON.stringify(foreign))});
+process.stdout.write("dbx");
+`,
+  );
+  const run = await setup(t, {
+    config: { seatRelay: null, tokenCommand: [process.execPath, script] },
+    env: RUNTIME_119,
+    events: [{ type: "model.call_failure", data: { statusCode: 401 } }],
+  });
+  const debugEvents = () =>
+    existsSync(join(run.dir, DEBUG_LOG_FILE))
+      ? readFileSync(join(run.dir, DEBUG_LOG_FILE), "utf8").trim().split("\n").map((line) => JSON.parse(line))
+      : [];
+  assert.ok(
+    await run.waitFor(
+      () => debugEvents().some((event) => event.event === "models.sync" && event.ok === true) && until(run.runtime()),
+    ),
+  );
+  await run.terminate();
+  return run.runtime();
+}
+
+test("a later sync that works replaces a pending record another start left", async (t) => {
+  const foreign = { time: "probe", join: "sync", models: "no_token", error: "probe" };
+  const state = await syncAfterForeignRecord(t, foreign, (current) => current.models === "synced");
+  assert.equal(state.models, "synced");
+  assert.notEqual(state.time, "probe");
+  assert.equal(state.error, undefined);
+});
+
+test("a later sync leaves another start's settled record alone", async (t) => {
+  const foreign = { time: "newer", join: "sync", models: "refused", refused: ["session.rpc.provider.sync"] };
+  assert.deepEqual(await syncAfterForeignRecord(t, foreign), foreign);
+});
+
 test("an unknown runtime that refuses the models in joinSession doesn't crash, writes no rows, and the next start syncs", async (t) => {
   const run = await setup(t, { config: { seatRelay: null }, env: { UG_FAKE_REFUSE_OPTIONS: "1" } });
   const { code } = await run.exited;
