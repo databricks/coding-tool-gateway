@@ -29,10 +29,10 @@ from ucode.skills_api import (
 )
 from ucode.skills_state import (
     SkillInstall,
-    _record_dirs,
     forget,
     last_update_check,
     list_downloaded,
+    record_claims_dir,
     record_downloads,
     records_for_fqns,
     records_for_schema,
@@ -432,11 +432,11 @@ def _selected_skill_roots(selected_tools: list[str]) -> list[Path]:
 
 
 def _managed_skill_targets(
-    ref: SkillRef, roots: list[Path], selected_roots: list[Path] | None, owned: set[str]
+    ref: SkillRef, roots: list[Path], selected_roots: list[Path] | None, record: dict | None
 ) -> tuple[Path, ...]:
     """The roots to write a managed skill into; empty to skip it.
 
-    With a selection, a same-named copy ug did not record (``owned``, normalized) blocks the
+    With a selection, a same-named copy that ug's managed ``record`` doesn't list blocks the
     download, and recorded copies are rewritten together with the new one.
     """
     bundle_name = ref.bundle_name
@@ -444,7 +444,9 @@ def _managed_skill_targets(
     if selected_roots is None:
         return () if present else tuple(roots)
     own = [
-        root / bundle_name for root in present if os.path.normpath(root / bundle_name) not in owned
+        root / bundle_name
+        for root in present
+        if record is None or not record_claims_dir(record, root / bundle_name)
     ]
     if own:
         if any(root not in present for root in selected_roots):
@@ -495,14 +497,11 @@ def reconcile_managed_skills(
             remove_downloads(stale)
             removed = [str(r["bundle_name"]) for r in stale if r.get("bundle_name")]
 
-    claimed = {
-        record.get("fqn"): {os.path.normpath(directory) for directory in _record_dirs(record)}
-        for record in records_for_scope("managed", base)
-    }
+    claimed = {record.get("fqn"): record for record in records_for_scope("managed", base)}
     selected_roots = None if selected_tools is None else _selected_skill_roots(selected_tools)
     groups: dict[tuple[Path, ...], list[SkillRef]] = {}
     for ref in refs:
-        targets = _managed_skill_targets(ref, roots, selected_roots, claimed.get(ref.fqn, set()))
+        targets = _managed_skill_targets(ref, roots, selected_roots, claimed.get(ref.fqn))
         if targets:
             groups.setdefault(targets, []).append(ref)
     installed: list[SkillRef] = []

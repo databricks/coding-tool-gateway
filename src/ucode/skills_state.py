@@ -225,6 +225,11 @@ def list_downloaded() -> list[dict]:
     return _load()
 
 
+def record_claims_dir(record: dict, path: str | Path) -> bool:
+    """Whether ``record`` lists ``path`` among its install directories."""
+    return _norm(str(path)) in {_norm(directory) for directory in _record_dirs(record)}
+
+
 def attribution_for_dir(path: str | Path) -> dict | None:
     """The install whose directories include ``path``, or None if unattributed."""
     target = _norm(str(path))
