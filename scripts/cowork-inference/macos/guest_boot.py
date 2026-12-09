@@ -80,6 +80,8 @@ class GuestBootObserver:
                 stat = os.fstat(log.fileno())
                 identity = (stat.st_dev, stat.st_ino)
                 if identity != self.identity or stat.st_size < self.offset:
+                    if self.state.get("behind"):
+                        self.state["lostUnreadData"] = True
                     self.offset = 0
                     self.carry = b""
                     self.identity = identity
