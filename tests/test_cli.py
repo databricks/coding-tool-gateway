@@ -7522,6 +7522,17 @@ class TestConfigureAgentsSelection:
             monkeypatch, ["--agents", "copilot"], [], None, reconciles=False
         )
 
+    def test_machine_wide_filter_excludes_skipped_per_user_agents_from_summary(self, monkeypatch):
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "_require_shared_installation", lambda: None)
+        self._assert_managed_config_selection(
+            monkeypatch,
+            ["--global"],
+            ["claude", "codex"],
+            None,
+            enabled_agents=("claude", "codex", "copilot"),
+        )
+
     def _assert_managed_config_selection(
         self,
         monkeypatch,
@@ -7586,6 +7597,10 @@ class TestConfigureAgentsSelection:
             return
         assert result.exit_code == 0, output
         assert {call.args[0] for call in install.call_args_list} == set(expected)
+        assert [call.args[2] for call in expand.call_args_list] == list(expected)
+        assert [tool for call in configure.call_args_list for tool in call.args[1]] == list(
+            expected
+        )
         assert set(managed["enabled_agents"]) == set(enabled_agents)
         if unavailable:
             assert (
@@ -7599,7 +7614,8 @@ class TestConfigureAgentsSelection:
             reconcile_skills.assert_not_called()
             assert "nothing to configure" not in output
             return
-        selected = expected if agent_args else None
+        has_selection = "--agents" in agent_args or "--agent" in agent_args
+        selected = expected if has_selection else None
         mcp_agents = set(enabled) & set(cli_mod.MCP_CLIENTS)
         reconcile_mcp.assert_called_once_with(
             managed,

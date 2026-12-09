@@ -170,11 +170,32 @@ def pending_user_mcp_delivery_target() -> str | None:
     return target if isinstance(target, str) else None
 
 
+def pending_user_mcp_delivery_servers() -> list[dict] | None:
+    """Entries targeted for ``pending_user_mcp_delivery_target()`` before an interrupted write."""
+    record = load_full_state().get(USER_MCP_DELIVERY_KEY)
+    if not isinstance(record, dict) or record.get("pending") is not True:
+        return None
+    servers = record.get("target_servers")
+    if not isinstance(servers, list) or not all(isinstance(item, dict) for item in servers):
+        return None
+    return servers
+
+
 def save_pending_user_mcp_delivery(
-    workspace: str, servers: list[dict], *, target: str | None = None
+    workspace: str,
+    servers: list[dict],
+    *,
+    target: str | None = None,
+    target_servers: list[dict] | None = None,
 ) -> None:
     """Retain every entry that may need cleanup before changing any user agent config."""
-    _write_user_mcp_delivery(workspace, servers, pending=True, target=target or workspace)
+    _write_user_mcp_delivery(
+        workspace,
+        servers,
+        pending=True,
+        target=target or workspace,
+        target_servers=target_servers,
+    )
 
 
 def save_user_mcp_delivery(workspace: str, servers: list[dict]) -> None:
@@ -183,7 +204,12 @@ def save_user_mcp_delivery(workspace: str, servers: list[dict]) -> None:
 
 
 def _write_user_mcp_delivery(
-    workspace: str, servers: list[dict], *, pending: bool, target: str | None = None
+    workspace: str,
+    servers: list[dict],
+    *,
+    pending: bool,
+    target: str | None = None,
+    target_servers: list[dict] | None = None,
 ) -> None:
     if is_dry_run():
         return
@@ -191,6 +217,8 @@ def _write_user_mcp_delivery(
     record: dict = {"workspace": workspace, "servers": servers}
     if pending:
         record.update({"pending": True, "target": target})
+        if target_servers is not None:
+            record["target_servers"] = target_servers
     full[USER_MCP_DELIVERY_KEY] = record
     try:
         atomic_write_json(STATE_PATH, full)

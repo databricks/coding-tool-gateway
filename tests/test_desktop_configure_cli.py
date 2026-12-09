@@ -13,7 +13,8 @@ from ucode import cli, config_io, managed_config, managed_files, state
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork, cowork_routing
 from ucode.agents.desktop import setup as desktop_setup
-from ucode.agents.desktop.setup import configure_claude_cowork
+from ucode.agents.desktop.cowork import _workspace_skill_records
+from ucode.agents.desktop.setup import configure_claude_code_plugin, configure_claude_cowork
 from ucode.cli import _configure_managed_mcp_servers, _configure_managed_skills
 from ucode.constants import MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from ucode.databricks import AnthropicModelCatalog
@@ -143,7 +144,7 @@ def cowork_plugin(configuration, tmp_path, monkeypatch):
     monkeypatch.setattr(cowork, "discover_cowork_root", lambda: account)
     monkeypatch.setattr(cowork, "_workspace_skill_records", lambda *a: [])
     # Native registration and executable discovery are external; generation stays real.
-    monkeypatch.setattr(cowork, "_install_plugin", lambda *a: None)
+    monkeypatch.setattr(cowork, "_install_plugin", lambda *a, **k: None)
     monkeypatch.setattr("ucode.databricks.ug_binary", lambda: sys.executable)
     monkeypatch.setattr(desktop_setup, "configure_claude_cowork", configure_claude_cowork)
     return config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME / "plugins/ug"
@@ -617,3 +618,179 @@ def test_managed_config_without_claude_preserves_cowork(configuration, monkeypat
         == 0
     )
     revert_cowork.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {"selected_tools": ["codex"]},
+        {"tool": "codex"},
+        {"selected_tools": ["pi"]},
+    ],
+    ids=["agents-codex", "single-codex", "no-overlap"],
+)
+def test_non_claude_and_no_overlap_runs_clean_unpublished_claude_artifacts(
+    configuration, cowork_plugin, tmp_path, monkeypatch, selection
+):
+    from pathlib import Path
+
+    from ucode import skills_download
+    from ucode.skills_api import SkillRef
+    from ucode.skills_state import SkillInstall, record_downloads, records_for_scope
+
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(cowork, "_workspace_skill_records", _workspace_skill_records)
+    monkeypatch.setattr(cowork, "records_for_scope", records_for_scope)
+    monkeypatch.setattr(skills_download, "load_state", lambda: configuration)
+    monkeypatch.setattr(skills_download, "get_databricks_token", lambda *a: "token")
+    monkeypatch.setattr(skills_download, "workspace_org_id", lambda *a: "org-test")
+    monkeypatch.setattr(skills_download, "report_skill_usage_in_background", lambda *a: None)
+    monkeypatch.setattr(cli, "_configure_managed_skills", _configure_managed_skills)
+    monkeypatch.setattr(desktop_setup, "configure_claude_code_plugin", configure_claude_code_plugin)
+    monkeypatch.setattr(desktop_setup, "configure_claude_cowork", configure_claude_cowork)
+    monkeypatch.setattr(cowork.shutil, "which", lambda name: str(tmp_path / "bin" / name))
+
+    workspace = configuration["workspace"]
+    # Seed existing Desktop profile + connectors, Cowork plugin, Code plugin, and managed skills.
+    desktop_setup.configure_claude_desktop(configuration)
+    kept_srv = {
+        "name": "system-ai-kept",
+        "url": f"{workspace}/ai-gateway/mcp-services/system.ai.kept",
+        "clients": ["claude", "codex"],
+    }
+    old_srv = {
+        "name": "system-ai-old",
+        "url": f"{workspace}/ai-gateway/mcp-services/system.ai.old",
+        "clients": ["claude", "codex"],
+    }
+    new_srv = {
+        "name": "system-ai-new",
+        "url": f"{workspace}/ai-gateway/mcp-services/system.ai.new",
+        "clients": ["codex"],
+    }
+    for skill_name in ("kept-skill", "old-skill"):
+        claude_dir = home / ".claude" / "skills" / skill_name
+        agents_dir = home / ".agents" / "skills" / skill_name
+        for directory in (claude_dir, agents_dir):
+            directory.mkdir(parents=True)
+            (directory / "SKILL.md").write_text(skill_name, encoding="utf-8")
+        record_downloads(
+            [
+                SkillInstall(
+                    fqn=f"main.default.{skill_name}",
+                    bundle_name=skill_name,
+                    workspace=workspace,
+                    scope="managed",
+                    base=str(home),
+                    dirs=(str(claude_dir), str(agents_dir)),
+                )
+            ]
+        )
+
+    assert cowork.configure_code([kept_srv, old_srv])
+    assert cowork.configure_cowork(configuration, [kept_srv, old_srv], sync_plugin=True)
+    assert (cowork_plugin / "skills" / "old-skill").is_dir()
+    assert (cowork_plugin / "skills" / "kept-skill").is_dir()
+
+    # Now admin unpublishes `old-skill` and `old_srv`, and adds `new-skill` and `new_srv`.
+    kept_ref = SkillRef(
+        catalog="main", schema="default", securable_name="kept-skill", bundle_name="kept-skill"
+    )
+    new_ref = SkillRef(
+        catalog="main", schema="default", securable_name="new-skill", bundle_name="new-skill"
+    )
+    monkeypatch.setattr(
+        skills_download, "list_schema_skills", lambda *a, **k: ([kept_ref, new_ref], None)
+    )
+    monkeypatch.setattr(
+        skills_download,
+        "fetch_skill_bundle",
+        lambda ws, tok, c, s, leaf: ({"SKILL.md": leaf.encode()}, None),
+    )
+    monkeypatch.setattr(cli, "_configure_managed_mcp_servers", lambda *_a: [kept_srv, new_srv])
+    managed = {
+        "enabled_agents": {"claude": {}, "codex": {}},
+        "mcp_servers": {"names": ["system.ai.kept", "system.ai.new"]},
+        "skills": {"unity_catalog_location": "main.default"},
+    }
+    monkeypatch.setattr(cli, "refresh_managed_config", lambda *a, **k: (managed, False))
+
+    assert (
+        cli._configure_workspace_command(
+            workspaces=[(workspace, "chosen-profile")],
+            **selection,
+        )
+        == 0
+    )
+
+    # Desktop profile drops `old`, keeps `kept`, and does not add Codex-only `new`.
+    directory = desktop.claude_desktop_directory()
+    assert directory is not None
+    profile = json.loads((directory / f"{desktop.PROFILE_ID}.json").read_text())
+    assert [entry["name"] for entry in profile["managedMcpServers"]] == ["kept"]
+
+    # Cowork plugin drops `old-skill` and `old`, keeps `kept-skill`, and does not copy `new-skill`
+    # (which was downloaded only to `.agents/skills` for Codex, if at all).
+    cowork_skills = {p.name for p in (cowork_plugin / "skills").iterdir()}
+    assert "kept-skill" in cowork_skills
+    assert "old-skill" not in cowork_skills
+    assert "new-skill" not in cowork_skills
+    cowork_connector_doc = (
+        cowork_plugin / "skills" / cowork.CONNECTOR_SKILL_NAME / "SKILL.md"
+    ).read_text()
+    assert "kept" in cowork_connector_doc
+    assert "old" not in cowork_connector_doc
+    assert "new" not in cowork_connector_doc
+
+    # Code plugin drops `old`, keeps `kept`, and does not add Codex-only `new`.
+    code_connector_doc = (
+        config_io.APP_DIR
+        / cowork.CODE_MARKETPLACE_DIRECTORY_NAME
+        / "plugins"
+        / cowork.PLUGIN_NAME
+        / "skills"
+        / cowork.CONNECTOR_SKILL_NAME
+        / "SKILL.md"
+    ).read_text()
+    assert "system-ai-kept" in code_connector_doc
+    assert "system-ai-old" not in code_connector_doc
+    assert "system-ai-new" not in code_connector_doc
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [{"selected_tools": ["codex"]}, {"selected_tools": ["pi"]}],
+    ids=["agents-codex", "no-overlap"],
+)
+def test_non_claude_managed_run_does_not_provision_uninstalled_claude_plugins(
+    configuration, cowork_plugin, tmp_path, monkeypatch, capsys, selection
+):
+    monkeypatch.setattr(desktop_setup, "configure_claude_code_plugin", configure_claude_code_plugin)
+    monkeypatch.setattr(desktop_setup, "configure_claude_cowork", configure_claude_cowork)
+    monkeypatch.setattr(cowork.shutil, "which", lambda name: str(tmp_path / "bin" / name))
+    workspace = configuration["workspace"]
+    kept_srv = {
+        "name": "system-ai-kept",
+        "url": f"{workspace}/ai-gateway/mcp-services/system.ai.kept",
+        "clients": ["claude", "codex"],
+    }
+    monkeypatch.setattr(cli, "_configure_managed_mcp_servers", lambda *_a: [kept_srv])
+    managed = {
+        "enabled_agents": {"claude": {}, "codex": {}},
+        "mcp_servers": {"names": ["system.ai.kept"]},
+    }
+    monkeypatch.setattr(cli, "refresh_managed_config", lambda *a, **k: (managed, False))
+
+    assert (
+        cli._configure_workspace_command(
+            workspaces=[(workspace, "chosen-profile")],
+            **selection,
+        )
+        == 0
+    )
+
+    assert not (config_io.APP_DIR / cowork.CODE_MARKETPLACE_DIRECTORY_NAME).exists()
+    assert not (config_io.APP_DIR / cowork.MARKETPLACE_DIRECTORY_NAME).exists()
+    out = capsys.readouterr().out
+    assert "Could not configure Claude" not in out

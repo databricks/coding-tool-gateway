@@ -90,7 +90,7 @@ def configure_claude_desktop(state: dict, *, parent_schema: str | None = None) -
         print_warning(f"Could not configure Claude Desktop: {exc}. Claude Code setup is unchanged.")
 
 
-def configure_claude_code_plugin(mcp_servers: list[dict]) -> None:
+def configure_claude_code_plugin(mcp_servers: list[dict], *, existing_only: bool = False) -> None:
     if sys.platform not in ("darwin", "win32", "linux"):
         return
     if machine_wide_only():
@@ -99,7 +99,11 @@ def configure_claude_code_plugin(mcp_servers: list[dict]) -> None:
         print_note("Would configure Claude Code connector guidance.")
         return
     try:
-        configured = configure_code(mcp_servers)
+        configured = (
+            configure_code(mcp_servers, existing_only=True)
+            if existing_only
+            else configure_code(mcp_servers)
+        )
     except Exception as exc:  # noqa: BLE001 -- Plugin setup must not block MCP configuration
         print_warning(f"Could not configure Claude Code connector plugin: {exc}.")
         return
@@ -108,7 +112,11 @@ def configure_claude_code_plugin(mcp_servers: list[dict]) -> None:
 
 
 def configure_claude_cowork(
-    state: dict, mcp_servers: list[dict], *, sync_plugin: bool = True
+    state: dict,
+    mcp_servers: list[dict],
+    *,
+    sync_plugin: bool = True,
+    existing_only: bool = False,
 ) -> None:
     if sys.platform not in ("darwin", "win32", "linux"):
         return
@@ -119,7 +127,11 @@ def configure_claude_cowork(
         print_note("Would configure Claude Cowork workspace skills and MCP servers.")
         return
     try:
-        configured = configure_cowork(state, mcp_servers, sync_plugin=sync_plugin)
+        configured = (
+            configure_cowork(state, mcp_servers, sync_plugin=sync_plugin, existing_only=True)
+            if existing_only
+            else configure_cowork(state, mcp_servers, sync_plugin=sync_plugin)
+        )
     except Exception as exc:  # noqa: BLE001 -- Cowork must not block Claude Code setup
         print_warning(
             f"Could not configure Claude Desktop workspace plugin: {exc}. Claude Code setup is unchanged."

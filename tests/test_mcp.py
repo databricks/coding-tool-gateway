@@ -4263,6 +4263,82 @@ class TestReconcileManagedMcpServers:
 
         assert changes == [([source], [{**destination, "clients": ["codex"]}])]
 
+    def test_selected_retry_after_partial_switch_keeps_target_servers_for_unselected_agents(
+        self, monkeypatch
+    ):
+        from ucode import state as state_mod
+
+        old, target = "https://old.example.com", "https://new.example.com"
+        both = ["claude", "codex"]
+        old_only = {"name": "old-only", "url": f"{old}/old-only", "clients": both}
+        shared_old = {"name": "shared", "url": f"{old}/shared", "clients": both}
+        shared_new = {"name": "shared", "url": f"{target}/shared", "clients": both}
+        target_srv = {"name": "target-srv", "url": f"{target}/target-srv", "clients": both}
+        added_later = {"name": "added-later", "url": f"{target}/added-later", "clients": both}
+        state_mod.save_user_mcp_delivery(old, [old_only, shared_old])
+
+        # First switch attempt targets both agents on `target`, then fails mid-write, leaving
+        # pending delivery state with workspace=old, target=target.
+        monkeypatch.setattr(mcp, "load_state", lambda: {"workspace": target, "profile": "p"})
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: {"claude", "codex"})
+        monkeypatch.setattr(mcp, "configured_mcp_clients", lambda s, a: {"claude", "codex"})
+        monkeypatch.setattr(
+            mcp, "setup_mcp_clients", lambda *a, **kw: (target, "p", ["claude", "codex"])
+        )
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *a, **kw: None)
+        monkeypatch.setattr(mcp, "_managed_connection_login_requirements", lambda *a, **kw: {})
+        monkeypatch.setattr(mcp.claude, "managed_mcp_uses_managed_file", lambda *a, **kw: False)
+        monkeypatch.setattr(mcp.codex, "managed_mcp_uses_managed_file", lambda: False)
+        monkeypatch.setattr(mcp.claude, "reconcile_managed_mcp", lambda *a, **kw: True)
+        monkeypatch.setattr(mcp.codex, "reconcile_managed_mcp", lambda *a, **kw: True)
+        monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda *a: {})
+        monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *a: {})
+        monkeypatch.setattr(
+            mcp, "_resolve_managed_mcp_servers", lambda *a: [shared_new, target_srv]
+        )
+        monkeypatch.setattr(
+            mcp,
+            "apply_mcp_server_changes",
+            lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("claude config locked")),
+        )
+        with pytest.raises(RuntimeError, match="claude config locked"):
+            mcp.reconcile_managed_mcp_servers(
+                {"mcp_servers": {"names": ["system.ai.s"]}}, {"claude", "codex"}
+            )
+        assert state_mod.user_mcp_delivery_pending()
+        assert state_mod.load_user_mcp_delivery().workspace == old
+        assert state_mod.pending_user_mcp_delivery_target() == target
+
+        # Retry with only Claude selected: Codex keeps target's already-targeted servers (including
+        # same-named `shared`), drops `old-only`, and does not gain `added-later`.
+        changes = self._reconcile_for_selected(
+            monkeypatch, target, [shared_new, target_srv, added_later], {"claude"}
+        )
+        assert len(changes) == 1
+        _prev, working = changes[0]
+        assert working == [shared_new, target_srv, {**added_later, "clients": ["claude"]}]
+        assert not state_mod.user_mcp_delivery_pending()
+        assert state_mod.load_user_mcp_delivery().workspace == target
+
+    def test_selected_retry_falls_back_to_host_match_for_legacy_pending_record(self, monkeypatch):
+        from ucode import state as state_mod
+
+        old, target = "https://old.example.com", "https://new.example.com"
+        both = ["claude", "codex"]
+        old_srv = {"name": "old-srv", "url": f"{old}/old-srv", "clients": both}
+        target_srv = {"name": "target-srv", "url": f"{target}/target-srv", "clients": both}
+        added_later = {"name": "added-later", "url": f"{target}/added-later", "clients": both}
+        # Pending record without `target_servers` (written before this field existed).
+        state_mod.save_pending_user_mcp_delivery(old, [old_srv, target_srv], target=target)
+
+        changes = self._reconcile_for_selected(
+            monkeypatch, target, [target_srv, added_later], {"claude"}
+        )
+
+        assert len(changes) == 1
+        _prev, working = changes[0]
+        assert working == [target_srv, {**added_later, "clients": ["claude"]}]
+
     def test_selected_registration_moves_an_unselected_agents_server_to_its_new_url(
         self, monkeypatch
     ):

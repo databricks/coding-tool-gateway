@@ -1388,9 +1388,12 @@ def _setup_single_agent(
         resolved_mcps, skills_configured = _reconcile_managed_shared_settings(
             managed, [tool], previous_workspace, state
         )
-        if tool == "claude" and resolved_mcps is not None:
+        if resolved_mcps is not None:
             _sync_claude_cowork_plugin(
-                state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
+                state,
+                managed_mcp_servers=resolved_mcps,
+                sync_cowork=skills_configured,
+                existing_only=tool != "claude",
             )
     else:
         _restore_mcp_after_workspace_switch(previous_workspace, state)
@@ -1698,7 +1701,6 @@ def _configure_workspace_command(
     managed_tools = managed_enabled_tools(managed) if managed is not None else []
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
-        summary_managed = managed
         if selected_tools is not None:
             managed_tools, unavailable_tools = _partition_selected_tools(
                 selected_tools, managed_tools
@@ -1709,13 +1711,18 @@ def _configure_workspace_command(
                     f"Skipping agent(s) not enabled by the workspace's published configuration: "
                     f"{displays}."
                 )
-            summary_managed = {
-                **managed,
-                "enabled_agents": {tool: managed["enabled_agents"][tool] for tool in managed_tools},
-            }
         if selected_tools is not None and not managed_tools:
             if not is_dry_run():
-                _reconcile_managed_shared_settings(managed, [], previous_workspace, state)
+                resolved_mcps, skills_configured = _reconcile_managed_shared_settings(
+                    managed, [], previous_workspace, state
+                )
+                if resolved_mcps is not None:
+                    _sync_claude_cowork_plugin(
+                        state,
+                        managed_mcp_servers=resolved_mcps,
+                        sync_cowork=skills_configured,
+                        existing_only=True,
+                    )
             print_note("No coding agents selected — nothing to configure.")
             return 0
         refuse_user_scope_over_managed_files(managed_tools)
@@ -1723,6 +1730,16 @@ def _configure_workspace_command(
         if not managed_tools:
             # Only agents with per-user settings remain: nothing to write.
             return 0
+        enabled_agents = managed.get("enabled_agents")
+        summary_managed = (
+            {
+                **managed,
+                "enabled_agents": {tool: enabled_agents[tool] for tool in managed_tools},
+            }
+            if isinstance(enabled_agents, dict)
+            and all(tool in enabled_agents for tool in managed_tools)
+            else managed
+        )
         selected_enabled_tools = None if selected_tools is None else managed_tools
         configured_tools: list[str] = []
         failed_tools: list[str] = []
@@ -1814,9 +1831,12 @@ def _configure_workspace_command(
             registered_mcps = [
                 str(server["name"]) for server in (resolved_mcps or []) if server.get("name")
             ]
-            if "claude" in configured_tools and resolved_mcps is not None:
+            if resolved_mcps is not None:
                 _sync_claude_cowork_plugin(
-                    state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
+                    state,
+                    managed_mcp_servers=resolved_mcps,
+                    sync_cowork=skills_configured,
+                    existing_only="claude" not in configured_tools,
                 )
         _summarize_managed_config(summary_managed, configured_tools, registered_mcps)
         _fail_machine_wide_run(failed_tools)
@@ -2732,13 +2752,21 @@ def _sync_claude_cowork_plugin(
     *,
     managed_mcp_servers: list[dict] | None = None,
     sync_cowork: bool = True,
+    existing_only: bool = False,
 ) -> None:
-    """Keep Claude Code and Cowork plugins aligned with workspace MCPs and skills."""
+    """Keep Claude Code and Cowork plugins aligned with workspace MCPs and skills.
+
+    With ``existing_only`` set (when Claude itself was not configured this run), only already-owned
+    Claude Desktop connectors and Code/Cowork plugins are updated so unpublished items are cleaned
+    up without provisioning new plugins.
+    """
     current_state = state if state is not None else load_state()
     configured_tools = set(current_state.get("available_tools") or []) | set(
         current_state.get("last_configured_tools") or []
     )
-    if "claude" not in configured_tools | set(current_state.get("mcp_clients") or []):
+    if not existing_only and "claude" not in configured_tools | set(
+        current_state.get("mcp_clients") or []
+    ):
         return
 
     user_mcp_servers = list(current_state.get("mcp_servers") or [])
@@ -2747,6 +2775,12 @@ def _sync_claude_cowork_plugin(
     from ucode.agents.desktop.setup import configure_claude_code_plugin, configure_claude_cowork
 
     mcp_servers = [*user_mcp_servers, *managed_mcp_servers]
+    if existing_only:
+        configure_claude_code_plugin(mcp_servers, existing_only=True)
+        configure_claude_cowork(
+            current_state, mcp_servers, sync_plugin=sync_cowork, existing_only=True
+        )
+        return
     configure_claude_code_plugin(mcp_servers)
     if "claude" in configured_tools:
         configure_claude_cowork(current_state, mcp_servers, sync_plugin=sync_cowork)

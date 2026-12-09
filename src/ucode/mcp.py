@@ -69,6 +69,7 @@ from ucode.state import (
     load_full_state,
     load_state,
     load_user_mcp_delivery,
+    pending_user_mcp_delivery_servers,
     pending_user_mcp_delivery_target,
     save_pending_user_mcp_delivery,
     save_state,
@@ -1336,19 +1337,51 @@ def _server_client_pairs(servers: list[dict]) -> set[tuple[str, str]]:
     }
 
 
+def _merge_servers_by_name(*server_lists: list[dict]) -> list[dict]:
+    """Combine server entries by name, preserving the union of clients."""
+    merged: dict[str, dict] = {}
+    for servers in server_lists:
+        for server in servers:
+            name = _server_name(server)
+            if not name:
+                continue
+            if name not in merged:
+                merged[name] = dict(server)
+                merged[name]["clients"] = []
+            clients_for_name = merged[name]["clients"]
+            for client in _mcp_server_clients(server):
+                if client not in clients_for_name:
+                    clients_for_name.append(client)
+    return list(merged.values())
+
+
 def _previous_delivery_for_workspace(
-    previous: list[dict], delivery_workspace: str | None, workspace_key: str, working: list[dict]
+    previous: list[dict],
+    delivery_workspace: str | None,
+    workspace_key: str,
+    working: list[dict],
+    *,
+    pending_target: str | None = None,
+    pending_target_servers: list[dict] | None = None,
 ) -> list[dict]:
     """The prior user-scope delivery that belongs to this workspace.
 
-    A delivery record names its workspace. Legacy state without one counts only servers whose URL
-    host still matches this workspace's resolved server of the same name, so a same-named server
-    saved for another workspace is not taken for this one's, while a URL the admin moved within
-    the workspace still counts. Its entries carry no workspace selector, so on a host serving
-    several workspaces none of it counts.
+    A delivery record names its workspace. When an interrupted switch to this workspace left a
+    pending record (``workspace=A, target=B``), entries already targeted for this workspace count
+    so a selected retry does not drop them from unselected agents. Legacy state without a delivery
+    workspace (and a pre-``target_servers`` pending record for this target) counts only servers
+    whose URL host still matches this workspace's resolved server of the same name, so a same-named
+    server saved for another workspace is not taken for this one's, while a URL the admin moved
+    within the workspace still counts. Its entries carry no workspace selector, so on a host
+    serving several workspaces none of it counts.
     """
     if delivery_workspace is not None:
-        return previous if delivery_workspace == workspace_key else []
+        if delivery_workspace == workspace_key:
+            return previous
+        if pending_target != workspace_key:
+            return []
+        if pending_target_servers is not None:
+            return pending_target_servers
     current = {(_server_name(server), _mcp_entry_url_host(server)) for server in working}
     return [
         server
@@ -1511,6 +1544,8 @@ def reconcile_managed_mcp_servers(
     state = load_state()
     delivery_workspace, shared_previous = load_user_mcp_delivery()
     retry_pending = user_mcp_delivery_pending()
+    pending_target = pending_user_mcp_delivery_target() if retry_pending else None
+    pending_target_servers = pending_user_mcp_delivery_servers() if retry_pending else None
     previous = (
         shared_previous
         if delivery_workspace is not None
@@ -1548,7 +1583,14 @@ def reconcile_managed_mcp_servers(
     use_pat = bool(state.get("use_pat"))
     if register_agents is not None:
         existing = _existing_registrations(
-            _previous_delivery_for_workspace(previous, delivery_workspace, delivery_key, working),
+            _previous_delivery_for_workspace(
+                previous,
+                delivery_workspace,
+                delivery_key,
+                working,
+                pending_target=pending_target,
+                pending_target_servers=pending_target_servers,
+            ),
             configured,
             delivery_key,
         )
@@ -1738,20 +1780,16 @@ def reconcile_managed_mcp_servers(
     apply_working = _servers_without_clients(working_fallback, ignored_user_pairs)
     # A client write may succeed before another client fails. Record all names and clients that
     # could exist on disk before the first write, so a workspace switch can remove either set.
-    pending_by_name: dict[str, dict] = {}
-    for server in (*previous, *apply_working):
-        name = _server_name(server)
-        if not name:
-            continue
-        if name not in pending_by_name:
-            pending_by_name[name] = dict(server)
-            pending_by_name[name]["clients"] = []
-        clients_for_name = pending_by_name[name]["clients"]
-        for client in _mcp_server_clients(server):
-            if client not in clients_for_name:
-                clients_for_name.append(client)
+    prior_target_servers = (
+        pending_target_servers
+        if pending_target == delivery_key and pending_target_servers is not None
+        else []
+    )
     save_pending_user_mcp_delivery(
-        delivery_workspace or delivery_key, list(pending_by_name.values()), target=delivery_key
+        delivery_workspace or delivery_key,
+        _merge_servers_by_name(previous, apply_working),
+        target=delivery_key,
+        target_servers=_merge_servers_by_name(prior_target_servers, apply_working),
     )
     cleanup_failed = False
     try:

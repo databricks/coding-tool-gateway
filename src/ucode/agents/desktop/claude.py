@@ -295,15 +295,36 @@ def active_gateway_profile(workspace: str, workspace_id: str | None) -> dict | N
         )
 
 
+def has_matching_desktop_profile(workspace: str) -> bool:
+    """True when UG's reserved Desktop profile exists on disk for ``workspace``."""
+    directory = claude_desktop_directory()
+    if directory is None or not directory.is_dir():
+        return False
+    profile_path = directory / f"{PROFILE_ID}.json"
+    before = desktop_config.read_optional_bytes(profile_path)
+    if before is None:
+        return False
+    try:
+        profile = desktop_config.parse_object(before, profile_path, "Claude Desktop profile")
+    except Exception:  # noqa: BLE001 -- Best-effort presence check for cleanup-only sync
+        return False
+    return _profile_matches_workspace(profile, workspace, workspace_headers(workspace))
+
+
 @contextmanager
-def desktop_mcp_configuration(workspace: str, mcp_config: dict) -> Iterator[dict | None]:
+def desktop_mcp_configuration(
+    workspace: str, mcp_config: dict, *, existing_only: bool = False
+) -> Iterator[dict | None]:
     """Keep native connector registration consistent with a Cowork plugin update."""
+    if existing_only and claude_desktop_directory() is None:
+        yield None
+        return
     paths = _resolve_paths(state_path=None, initialize=False)
     profile_path = paths.directory / f"{PROFILE_ID}.json"
     with desktop_config.locked(paths.lock):
         before = desktop_config.read_optional_bytes(profile_path)
         if before is None:
-            if mcp_config["mcpServers"]:
+            if mcp_config["mcpServers"] and not existing_only:
                 raise ClaudeDesktopUnavailableError(
                     "Configure the Unity Gateway Claude Desktop profile before adding connectors."
                 )
@@ -311,6 +332,9 @@ def desktop_mcp_configuration(workspace: str, mcp_config: dict) -> Iterator[dict
             return
         profile = desktop_config.parse_object(before, profile_path, "Claude Desktop profile")
         if not _profile_matches_workspace(profile, workspace, workspace_headers(workspace)):
+            if existing_only:
+                yield None
+                return
             raise ClaudeDesktopConflictError(
                 "Claude Desktop is configured for another workspace. Run ug configure again."
             )

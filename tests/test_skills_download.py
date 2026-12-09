@@ -749,6 +749,50 @@ class TestReconcileManagedSkills:
         assert removed == ["triage"]
         assert not any(Path(directory).exists() for directory in dirs)
 
+    def test_default_configure_completes_missing_root_after_selected_download(
+        self, tmp_path, monkeypatch
+    ):
+        listed = [ref("triage")]
+        content = {"SKILL.md": b"v1"}
+        monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: (listed, None))
+        monkeypatch.setattr(sd, "fetch_skill_bundle", lambda *a: (dict(content), None))
+        managed = {"skills": {"unity_catalog_location": "main.default"}}
+        dirs = sorted(
+            str(tmp_path / root / "triage") for root in (".claude/skills", ".agents/skills")
+        )
+
+        sd.reconcile_managed_skills(managed, ["codex"])
+        assert (tmp_path / ".agents/skills/triage/SKILL.md").read_bytes() == b"v1"
+        assert not (tmp_path / ".claude/skills/triage").exists()
+
+        content["SKILL.md"] = b"v2"
+        written, _ = sd.reconcile_managed_skills(managed)
+
+        assert written == ["triage"]
+        [record] = skills_state.records_for_scope("managed", str(tmp_path))
+        assert sorted(record["dirs"]) == dirs
+        assert all(Path(directory, "SKILL.md").read_bytes() == b"v2" for directory in dirs)
+
+    def test_default_configure_preserves_developers_own_skill_in_one_root(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        own = tmp_path / ".claude/skills/triage/SKILL.md"
+        own.parent.mkdir(parents=True)
+        own.write_bytes(b"mine")
+        monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: ([ref("triage")], None))
+        monkeypatch.setattr(
+            sd, "fetch_skill_bundle", lambda *a: pytest.fail("a developer's skill must be kept")
+        )
+
+        written, _ = sd.reconcile_managed_skills(
+            {"skills": {"unity_catalog_location": "main.default"}}
+        )
+
+        assert written == []
+        assert own.read_bytes() == b"mine"
+        assert not (tmp_path / ".agents/skills/triage").exists()
+        assert "Skipping `main.default.triage`: your own skill at" in capsys.readouterr().out
+
     def test_reports_only_newly_installed_skills(self, tmp_path, monkeypatch, usage_reports):
         self._seed_managed(tmp_path, "main.default.triage")
         monkeypatch.setattr(

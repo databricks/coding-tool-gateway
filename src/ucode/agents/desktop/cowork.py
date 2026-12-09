@@ -13,7 +13,11 @@ from urllib.parse import unquote
 
 from ucode import config_io, managed_files
 from ucode.agents.desktop import cowork_routing
-from ucode.agents.desktop.claude import claude_desktop_root_directory, desktop_mcp_configuration
+from ucode.agents.desktop.claude import (
+    claude_desktop_root_directory,
+    desktop_mcp_configuration,
+    has_matching_desktop_profile,
+)
 from ucode.databricks import build_mcp_proxy_argv
 from ucode.mcp_connection_login import connection_from_url
 from ucode.os_compatibility import subprocess_cross_os
@@ -44,7 +48,7 @@ _COWORK_MARKERS = (
 )
 
 
-def configure_code(mcp_servers: list[dict]) -> bool:
+def configure_code(mcp_servers: list[dict], *, existing_only: bool = False) -> bool:
     """Install connector guidance alongside Code's existing MCP registrations."""
     server_names = list(
         dict.fromkeys(
@@ -60,6 +64,8 @@ def configure_code(mcp_servers: list[dict]) -> bool:
     marketplace_root = config_io.APP_DIR / CODE_MARKETPLACE_DIRECTORY_NAME
     state_path = config_io.APP_DIR / CODE_STATE_FILENAME
     previous_state = config_io.read_json_safe(state_path)
+    if existing_only and not previous_state and not marketplace_root.exists():
+        return False
     if not server_names and not previous_state and not marketplace_root.exists():
         return False
     config_root = _code_config_root()
@@ -120,7 +126,12 @@ def _code_config_root() -> Path:
 
 
 def configure_cowork(
-    state: dict, mcp_servers: list[dict], *, sync_plugin: bool = True, require_routing: bool = False
+    state: dict,
+    mcp_servers: list[dict],
+    *,
+    sync_plugin: bool = True,
+    require_routing: bool = False,
+    existing_only: bool = False,
 ) -> bool:
     """Register native connectors and optionally refresh the workspace plugin."""
     workspace = state.get("workspace")
@@ -128,9 +139,16 @@ def configure_cowork(
         raise RuntimeError("No Databricks workspace is configured for Cowork.")
 
     previous_state = config_io.read_json_safe(_state_path())
+    has_existing_plugin = bool(previous_state) or _marketplace_root().exists()
+    if existing_only and not has_existing_plugin and not has_matching_desktop_profile(workspace):
+        return False
     skill_records = _workspace_skill_records(workspace) if sync_plugin else []
     org_plugin = managed_files.claude_desktop_org_plugin_path()
-    if org_plugin is not None and (org_plugin.exists() or org_plugin.is_symlink()):
+    if (
+        (not existing_only or has_existing_plugin)
+        and org_plugin is not None
+        and (org_plugin.exists() or org_plugin.is_symlink())
+    ):
         raise RuntimeError(
             f"An organization plugin already exists at {org_plugin}. Remove the previous UG "
             "pilot, or ask its administrator to remove it, before installing the marketplace plugin."
@@ -149,8 +167,10 @@ def configure_cowork(
         use_pat=bool(state.get("use_pat")),
         custom_oauth=bool(state.get("custom_oauth")),
     )
-    with desktop_mcp_configuration(workspace, mcp_config) as desktop_profile:
-        if not sync_plugin:
+    with desktop_mcp_configuration(
+        workspace, mcp_config, existing_only=existing_only
+    ) as desktop_profile:
+        if not sync_plugin or (existing_only and not has_existing_plugin):
             return False
         try:
             routing_config = cowork_routing.configuration(state, desktop_profile)
@@ -341,12 +361,15 @@ def _cowork_mtime(candidate: Path) -> int:
 
 def _workspace_skill_records(workspace: str) -> list[dict]:
     normalized_workspace = workspace.rstrip("/")
-    return [
-        record
-        for scope in ("managed", "user")
-        for record in records_for_scope(scope, str(Path.home()))
-        if str(record.get("workspace") or "").rstrip("/") == normalized_workspace
-    ]
+    records: list[dict] = []
+    for scope in ("managed", "user"):
+        for record in records_for_scope(scope, str(Path.home())):
+            if str(record.get("workspace") or "").rstrip("/") != normalized_workspace:
+                continue
+            if scope == "managed" and _claude_skill_directory(record, claude_only=True) is None:
+                continue
+            records.append(record)
+    return records
 
 
 def _cowork_mcp_config(
@@ -635,7 +658,7 @@ def _write_connector_skill(
     )
 
 
-def _claude_skill_directory(record: dict) -> Path | None:
+def _claude_skill_directory(record: dict, *, claude_only: bool = False) -> Path | None:
     existing = [Path(raw) for raw in (record.get("dirs") or []) if Path(raw).is_dir()]
     return next(
         (
@@ -643,7 +666,7 @@ def _claude_skill_directory(record: dict) -> Path | None:
             for path in existing
             if path.parent.name == "skills" and path.parent.parent.name == ".claude"
         ),
-        existing[0] if existing else None,
+        None if claude_only else (existing[0] if existing else None),
     )
 
 

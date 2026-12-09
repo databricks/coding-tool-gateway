@@ -431,21 +431,18 @@ def _selected_skill_roots(selected_tools: list[str]) -> list[Path]:
 
 
 def _managed_skill_targets(
-    ref: SkillRef, roots: list[Path], selected_roots: list[Path] | None, owned: set[str]
+    ref: SkillRef, roots: list[Path], selected_roots: list[Path], owned: set[str]
 ) -> tuple[Path, ...]:
     """The roots to write a managed skill into; empty when it should not be downloaded.
 
-    Without a selection, a skill already on disk under any root is kept and a missing one goes to
-    every root. With a selection, a copy ug did not record (``owned`` lists the directories it did) is
-    the developer's own skill under that name, so it blocks the download everywhere rather than
-    leaving a managed copy beside it, with a warning when a selected agent goes without the skill.
-    Otherwise, when a selected root is missing the skill, it is written there and ug's existing
-    copies are rewritten with it, so every recorded copy matches the record's update time.
+    A copy ug did not record (``owned`` lists the directories it did) is the developer's own skill
+    under that name, so it blocks the download everywhere rather than leaving a managed copy beside
+    it, with a warning when a selected root goes without the skill. Otherwise, when a selected root
+    is missing the skill, it is written there and ug's existing copies are rewritten with it, so
+    every recorded copy matches the record's update time.
     """
     bundle_name = ref.bundle_name
     present = [root for root in roots if (root / bundle_name).exists()]
-    if selected_roots is None:
-        return () if present else tuple(roots)
     own = [root / bundle_name for root in present if str(root / bundle_name) not in owned]
     if own:
         if any(root not in present for root in selected_roots):
@@ -500,7 +497,7 @@ def reconcile_managed_skills(
         record.get("fqn"): set(record.get("dirs") or [])
         for record in records_for_scope("managed", base)
     }
-    selected_roots = None if selected_tools is None else _selected_skill_roots(selected_tools)
+    selected_roots = roots if selected_tools is None else _selected_skill_roots(selected_tools)
     groups: dict[tuple[Path, ...], list[SkillRef]] = {}
     for ref in refs:
         targets = _managed_skill_targets(ref, roots, selected_roots, claimed.get(ref.fqn, set()))
