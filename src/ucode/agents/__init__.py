@@ -738,8 +738,8 @@ def check_gateway_endpoint(state: dict, tool: str) -> bool:
 
 _TOOL_DISCOVERY_SOURCES: dict[str, tuple[str, ...]] = {
     "claude": ("claude",),
-    "opencode": ("claude", "gemini", "oss"),
-    "kilo": ("claude", "gemini", "oss"),
+    "opencode": ("claude", "gemini", "oss", "codex"),
+    "kilo": ("claude", "gemini", "oss", "codex"),
     "codex": ("codex",),
     "gemini": ("gemini",),
     "copilot": ("copilot",),
