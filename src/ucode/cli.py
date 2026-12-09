@@ -5615,6 +5615,12 @@ def default(
         metrics.start_agent(TOOL_ALIASES[command])
     elif command == "cursor":
         metrics.start_agent("cursor")
+    # Before the validation exit, so a failed startup is labeled too; invalid lines are skipped.
+    metrics.set_launcher(
+        ug_headers(
+            "\n".join(filter(None, [os.environ.get(UG_HEADERS_ENV_VAR, ""), *(header or [])]))
+        )
+    )
     for number, line in enumerate(header or [], 1):
         if parse_header_line(line) is None:
             # Name only the flag's position: the value may be a token.
@@ -5632,7 +5638,6 @@ def default(
             os.environ[UG_HEADERS_ENV_VAR] = merged
         else:
             os.environ.pop(UG_HEADERS_ENV_VAR, None)
-    metrics.set_launcher(ug_headers())
     if ctx.invoked_subcommand != "revert":
         set_config_scope(load_config_scope())
     ctx.call_on_close(export_mdm_os())

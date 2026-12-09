@@ -147,9 +147,17 @@ def test_exporter_labels_observations_buffered_before_the_launcher_is_known():
         }
     )
     buffer.receive({"context": {"command": "claude", "launcher": "omni"}})
+    # Same context again, so only the incoming observation can pick the label up.
+    buffer.receive(
+        {
+            "context": {"command": "claude", "launcher": "omni"},
+            "observations": [[HOST, "ug_cli_error", 1, {}]],
+        }
+    )
     [batch] = buffer.drain()
     assert batch["observations"] == [
-        ("dependency_setup_duration_ms", 12, {"command": "claude", "launcher": "omni"})
+        ("dependency_setup_duration_ms", 12, {"command": "claude", "launcher": "omni"}),
+        ("ug_cli_error", 1, {"launcher": "omni"}),
     ]
 
 
@@ -898,3 +906,24 @@ def test_startup_labels_who_launched_ug(
     [(_, startup)] = observations(metrics_recorder, "ug_startup_duration_ms")
     [(_, earlier)] = observations(metrics_recorder, "dependency_setup_duration_ms")
     assert startup["launcher"] == earlier["launcher"] == launcher
+
+
+def test_invalid_header_launch_still_labels_the_failed_startup(metrics_recorder, monkeypatch):
+    from typer.testing import CliRunner
+
+    from ucode.cli import app
+
+    monkeypatch.setenv("UG_HEADERS", "")
+    monkeypatch.setenv("ISAAC_LAUNCH_MODE", "")
+    result = CliRunner().invoke(
+        app,
+        [
+            "--header",
+            "Databricks-Custom-Client-Surfaces: isaac",
+            "--header",
+            "bad header",
+            "status",
+        ],
+    )
+    assert result.exit_code == 1
+    assert metrics_recorder.common["launcher"] == "isaac"
