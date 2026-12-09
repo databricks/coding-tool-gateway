@@ -653,6 +653,160 @@ class TestReconcileManagedSkills:
         assert (tmp_path / ".claude/skills/triage/SKILL.md").read_bytes() == b"triage"
         assert (tmp_path / ".agents/skills/pii/SKILL.md").read_bytes() == b"pii"
 
+    @pytest.mark.parametrize(
+        ("selected", "present", "absent"),
+        [
+            (["claude"], ".claude/skills", ".agents/skills"),
+            (["codex"], ".agents/skills", ".claude/skills"),
+        ],
+    )
+    def test_selected_agents_download_only_into_their_roots(
+        self, tmp_path, monkeypatch, selected, present, absent
+    ):
+        monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: ([ref("triage")], None))
+        monkeypatch.setattr(
+            sd, "fetch_skill_bundle", lambda ws, tok, c, s, leaf: ({"SKILL.md": b"x"}, None)
+        )
+
+        written, _ = sd.reconcile_managed_skills(
+            {"skills": {"unity_catalog_location": "main.default"}}, selected
+        )
+
+        assert written == ["triage"]
+        assert (tmp_path / present / "triage/SKILL.md").exists()
+        assert not (tmp_path / absent / "triage").exists()
+
+    @pytest.mark.parametrize(
+        ("own_root", "other_root", "selected"),
+        [
+            (".claude/skills", ".agents/skills", ["claude", "codex"]),
+            (".agents/skills", ".claude/skills", ["claude"]),
+        ],
+    )
+    def test_selected_download_skips_a_developers_own_skill_with_the_same_name(
+        self, tmp_path, monkeypatch, capsys, own_root, other_root, selected
+    ):
+        own = tmp_path / own_root / "triage/SKILL.md"
+        own.parent.mkdir(parents=True)
+        own.write_bytes(b"mine")
+        monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: ([ref("triage")], None))
+        monkeypatch.setattr(
+            sd, "fetch_skill_bundle", lambda *a: pytest.fail("a developer's skill must be kept")
+        )
+
+        written, _ = sd.reconcile_managed_skills(
+            {"skills": {"unity_catalog_location": "main.default"}}, selected
+        )
+
+        assert written == []
+        assert own.read_bytes() == b"mine"
+        assert not (tmp_path / other_root / "triage").exists()
+        assert "main.default.triage" in capsys.readouterr().out
+
+    def test_selected_download_is_silent_when_a_developers_skill_covers_the_selection(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        own = tmp_path / ".claude/skills/triage/SKILL.md"
+        own.parent.mkdir(parents=True)
+        own.write_bytes(b"mine")
+        monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: ([ref("triage")], None))
+        monkeypatch.setattr(
+            sd, "fetch_skill_bundle", lambda *a: pytest.fail("a developer's skill must be kept")
+        )
+
+        written, _ = sd.reconcile_managed_skills(
+            {"skills": {"unity_catalog_location": "main.default"}}, ["claude"]
+        )
+
+        assert written == []
+        assert "main.default.triage" not in capsys.readouterr().out
+
+    def test_selected_download_reads_recorded_dirs_in_another_form_and_skips_malformed_ones(
+        self, tmp_path, monkeypatch
+    ):
+        agents_root = next(
+            root for root in skill_dir_roots(str(tmp_path)) if root.parent.name == ".agents"
+        )
+        triage = ref("triage")
+        write_skill([agents_root], triage, {"SKILL.md": b"seed"})
+        skills_state.record_downloads(
+            sd._skill_installs([triage], [agents_root], str(tmp_path), WS, scope="managed")
+        )
+        records = skills_state._load()
+        records[0]["dirs"] = [f"{agents_root}/./triage/", 7]
+        skills_state._save(records)
+        monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: ([triage], None))
+        monkeypatch.setattr(sd, "fetch_skill_bundle", lambda *a: ({"SKILL.md": b"new"}, None))
+
+        written, _ = sd.reconcile_managed_skills(
+            {"skills": {"unity_catalog_location": "main.default"}}, ["claude"]
+        )
+
+        assert written == ["triage"]
+        assert (tmp_path / ".claude/skills/triage/SKILL.md").read_bytes() == b"new"
+        assert (agents_root / "triage/SKILL.md").read_bytes() == b"new"
+
+    def test_selected_download_records_written_groups_when_a_later_group_is_interrupted(
+        self, tmp_path, monkeypatch
+    ):
+        agents_root = next(
+            root for root in skill_dir_roots(str(tmp_path)) if root.parent.name == ".agents"
+        )
+        moved = ref("moved")
+        write_skill([agents_root], moved, {"SKILL.md": b"seed"})
+        skills_state.record_downloads(
+            sd._skill_installs([moved], [agents_root], str(tmp_path), WS, scope="managed")
+        )
+        monkeypatch.setattr(
+            sd, "list_schema_skills", lambda *a, **k: ([ref("triage"), moved], None)
+        )
+        monkeypatch.setattr(sd, "fetch_skill_bundle", lambda *a: ({"SKILL.md": b"x"}, None))
+        real_write = sd._fetch_bundles_and_write
+
+        def interrupt_the_moved_group(workspace, token, refs, roots, **kwargs):
+            if moved in refs:
+                raise KeyboardInterrupt
+            return real_write(workspace, token, refs, roots, **kwargs)
+
+        monkeypatch.setattr(sd, "_fetch_bundles_and_write", interrupt_the_moved_group)
+
+        with pytest.raises(KeyboardInterrupt):
+            sd.reconcile_managed_skills(
+                {"skills": {"unity_catalog_location": "main.default"}}, ["claude"]
+            )
+
+        recorded = {
+            record["fqn"]: record["dirs"]
+            for record in skills_state.records_for_scope("managed", str(tmp_path))
+        }
+        assert recorded["main.default.triage"] == [str(tmp_path / ".claude/skills/triage")]
+
+    def test_selected_download_refreshes_other_root_copy_and_removal_covers_both(
+        self, tmp_path, monkeypatch
+    ):
+        listed = [ref("triage")]
+        content = {"SKILL.md": b"old"}
+        monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: (listed, None))
+        monkeypatch.setattr(sd, "fetch_skill_bundle", lambda *a: (dict(content), None))
+        managed = {"skills": {"unity_catalog_location": "main.default"}}
+        dirs = sorted(
+            str(tmp_path / root / "triage") for root in (".claude/skills", ".agents/skills")
+        )
+
+        sd.reconcile_managed_skills(managed, ["codex"])
+        content["SKILL.md"] = b"new"
+        sd.reconcile_managed_skills(managed, ["claude"])
+
+        [record] = skills_state.records_for_scope("managed", str(tmp_path))
+        assert sorted(record["dirs"]) == dirs
+        assert all(Path(directory, "SKILL.md").read_bytes() == b"new" for directory in dirs)
+
+        listed.clear()
+        _, removed = sd.reconcile_managed_skills(managed, [])
+
+        assert removed == ["triage"]
+        assert not any(Path(directory).exists() for directory in dirs)
+
     def test_reports_only_newly_installed_skills(self, tmp_path, monkeypatch, usage_reports):
         self._seed_managed(tmp_path, "main.default.triage")
         monkeypatch.setattr(

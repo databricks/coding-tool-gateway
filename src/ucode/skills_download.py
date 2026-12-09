@@ -32,6 +32,7 @@ from ucode.skills_state import (
     forget,
     last_update_check,
     list_downloaded,
+    record_claims_dir,
     record_downloads,
     records_for_fqns,
     records_for_schema,
@@ -421,17 +422,60 @@ def _resolve_managed_skills(
     return refs, set(wanted)
 
 
-def reconcile_managed_skills(managed: dict) -> tuple[list[str], list[str]]:
+def _selected_skill_roots(selected_tools: list[str]) -> list[Path]:
+    """The skill roots the selected agents read: ``.claude/skills`` for Claude, ``.agents/skills``
+    for every other agent."""
+    wanted = {".claude/skills"} if "claude" in selected_tools else set()
+    if any(tool != "claude" for tool in selected_tools):
+        wanted.add(".agents/skills")
+    return [Path.home() / name for name in SKILL_BASE_DIR_NAMES if name in wanted]
+
+
+def _managed_skill_targets(
+    ref: SkillRef, roots: list[Path], selected_roots: list[Path] | None, record: dict | None
+) -> tuple[Path, ...]:
+    """The roots to write a managed skill into; empty to skip it.
+
+    With a selection, a same-named copy that ug's managed ``record`` doesn't list blocks the
+    download, and recorded copies are rewritten together with the new one.
+    """
+    bundle_name = ref.bundle_name
+    present = [root for root in roots if (root / bundle_name).exists()]
+    if selected_roots is None:
+        return () if present else tuple(roots)
+    own_copies = [
+        root / bundle_name
+        for root in present
+        if record is None or not record_claims_dir(record, root / bundle_name)
+    ]
+    missing_selected = [root for root in selected_roots if root not in present]
+    blocked_by_own_copy = bool(own_copies)
+    selection_already_covered = not missing_selected
+    if blocked_by_own_copy and not selection_already_covered:
+        print_warning(
+            f"Skipping `{ref.fqn}`: your own skill at {own_copies[0]} has the same name. "
+            "Rename or remove it to get the managed skill."
+        )
+    if blocked_by_own_copy or selection_already_covered:
+        return ()
+    return tuple(root for root in roots if root in present or root in missing_selected)
+
+
+def reconcile_managed_skills(
+    managed: dict, selected_tools: list[str] | None = None
+) -> tuple[list[str], list[str]]:
     """Make the developer's on-disk skills match the managed config's ``skills`` selector.
 
     Called from ``ug configure`` once the enabled agents are configured, mirroring
-    :func:`ucode.mcp.reconcile_managed_mcp_servers`. Downloads any desired skill not already on disk
-    (additive, no overwrite prompt) and removes the managed skills the config no longer lists.
+    :func:`ucode.mcp.reconcile_managed_mcp_servers`. Downloads each desired skill into the roots
+    :func:`_managed_skill_targets` picks, without an overwrite prompt and never over a developer's
+    own skill, and removes the managed skills the config no longer lists from every root. Without
+    ``selected_tools`` the roots are ``.claude/skills`` and ``.agents/skills``, so Claude Code and
+    Codex both pick a skill up; with it, only the roots those agents read gain new copies.
     Removals are driven by attribution (``scope="managed"`` in the skills manifest), so a developer's
     own skills are never touched, and are skipped when the desired set can't be determined, so a
-    transient listing failure never deletes one. Bundles land in both ``.claude/skills`` and
-    ``.agents/skills``, so Claude Code and Codex both pick them up. Returns ``(written, removed)``
-    bundle names. Raises ``RuntimeError`` on an auth or discovery failure; the caller stays best-effort.
+    transient listing failure never deletes one. Returns ``(written, removed)`` bundle names. Raises
+    ``RuntimeError`` on an auth or discovery failure; the caller stays best-effort.
     """
     selector = managed.get("skills")
     selector = selector if isinstance(selector, dict) else {}
@@ -454,11 +498,20 @@ def reconcile_managed_skills(managed: dict) -> tuple[list[str], list[str]]:
             remove_downloads(stale)
             removed = [str(r["bundle_name"]) for r in stale if r.get("bundle_name")]
 
-    missing = [ref for ref in refs if not existing_skill_on_disk(roots, ref.bundle_name)]
-    installed = _fetch_bundles_and_write(
-        workspace, token, missing, roots, label="Fetching workspace skills"
-    )
-    record_downloads(_skill_installs(installed, roots, None, workspace, scope="managed"))
+    claimed = {record.get("fqn"): record for record in records_for_scope("managed", base)}
+    selected_roots = None if selected_tools is None else _selected_skill_roots(selected_tools)
+    groups: dict[tuple[Path, ...], list[SkillRef]] = {}
+    for ref in refs:
+        targets = _managed_skill_targets(ref, roots, selected_roots, claimed.get(ref.fqn))
+        if targets:
+            groups.setdefault(targets, []).append(ref)
+    installed: list[SkillRef] = []
+    for targets, group in groups.items():
+        written = _fetch_bundles_and_write(
+            workspace, token, group, list(targets), label="Fetching workspace skills"
+        )
+        installed.extend(written)
+        record_downloads(_skill_installs(written, list(targets), None, workspace, scope="managed"))
     report_skill_usage_in_background(workspace, token, installed)
     return [ref.bundle_name for ref in installed], removed
 

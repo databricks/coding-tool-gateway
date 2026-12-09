@@ -512,8 +512,8 @@ class TestUnmanagedConfigureRecordsSelfManaged:
         monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda s, **k: (managed, False))
         monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: True)
         monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda s, t: True)
-        monkeypatch.setattr(cli_mod, "_configure_managed_mcp_servers", lambda m: [])
-        monkeypatch.setattr(cli_mod, "_configure_managed_skills", lambda m: None)
+        monkeypatch.setattr(cli_mod, "_configure_managed_mcp_servers", lambda *_a: [])
+        monkeypatch.setattr(cli_mod, "_configure_managed_skills", lambda *_a: None)
         monkeypatch.setattr(cli_mod, "install_databricks_ai_tools_for_agents", lambda *a, **k: None)
 
     def test_agents_flag_records_configured_agents(self, monkeypatch):
