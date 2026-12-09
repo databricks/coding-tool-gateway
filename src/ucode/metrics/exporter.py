@@ -112,6 +112,8 @@ class ExportBuffer:
                         attrs["command"] = context["command"]
                     if "agent" in context and attrs.get("agent") in (None, "unknown"):
                         attrs["agent"] = context["agent"]
+                    if "launcher" in context:
+                        attrs["launcher"] = context["launcher"]
                 self.context = context
             for workspace, name, value, labels in message.get("observations", []):
                 self.pending.append((workspace or self.workspace, name, value, labels))

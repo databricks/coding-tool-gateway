@@ -137,6 +137,22 @@ def test_failed_startup_is_flushed_with_its_duration(metrics_recorder, monkeypat
     assert errors[0]["operation"] == "databricks_token_fetch"
 
 
+def test_exporter_labels_observations_buffered_before_the_launcher_is_known():
+    buffer = exporter.ExportBuffer()
+    buffer.receive(
+        {
+            "workspace": HOST,
+            "credentials": {HOST: ("fake-token", {})},
+            "observations": [[HOST, "dependency_setup_duration_ms", 12, {}]],
+        }
+    )
+    buffer.receive({"context": {"command": "claude", "launcher": "omni"}})
+    [batch] = buffer.drain()
+    assert batch["observations"] == [
+        ("dependency_setup_duration_ms", 12, {"command": "claude", "launcher": "omni"})
+    ]
+
+
 def test_periodic_export_uses_60_seconds_and_stops(monkeypatch):
     buffer = exporter.ExportBuffer()
     buffer.receive(
@@ -869,13 +885,16 @@ def test_startup_labels_who_launched_ug(
 
     monkeypatch.setenv("UG_HEADERS", ug_headers or "")
     monkeypatch.setenv("ISAAC_LAUNCH_MODE", launch_mode or "")
+    # Recorded before the callback learns the launcher, like `cli_import_duration_ms` at import.
+    metrics.record("dependency_setup_duration_ms", 1)
     # `--help` still runs ug's own callback, which sets the label, without launching anything.
     result = CliRunner().invoke(app, [*args, "status", "--help"])
     assert result.exit_code == 0, result.output
-    # Read the recorded startup observation, which only keeps allowlisted labels.
+    # Read the recorded observations, which only keep allowlisted labels.
     monkeypatch.setattr(metrics_recorder, "start_periodic", lambda: None)
     monkeypatch.setattr(metrics_recorder, "flush", lambda: None)
     metrics.start_agent("claude")
     metrics.agent_handoff()
-    [(_, labels)] = observations(metrics_recorder, "ug_startup_duration_ms")
-    assert labels["launcher"] == launcher
+    [(_, startup)] = observations(metrics_recorder, "ug_startup_duration_ms")
+    [(_, earlier)] = observations(metrics_recorder, "dependency_setup_duration_ms")
+    assert startup["launcher"] == earlier["launcher"] == launcher

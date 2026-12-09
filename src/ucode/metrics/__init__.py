@@ -267,6 +267,8 @@ class Recorder:
                     attrs["command"] = self.common["command"]
                 if "agent" in labels and attrs.get("agent") in (None, "unknown"):
                     attrs["agent"] = self.common["agent"]
+                if "launcher" in labels:
+                    attrs["launcher"] = self.common["launcher"]
             self.dirty = True
             self._handoff_locked()
         finally:
@@ -649,8 +651,7 @@ def set_launcher(headers: Mapping[str, str]) -> None:
         launcher = "omni"
     else:
         launcher = "isaac"
-    if _runtime is not None:
-        _runtime.startup_labels["launcher"] = launcher
+    set_context(launcher=launcher)
 
 
 @_best_effort
