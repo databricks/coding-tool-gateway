@@ -10,6 +10,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ax_diagnostics import record_prompt_failure
 from controls import (
     NEW_TASK_PAGE,
     claude_unavailable_details,
@@ -78,6 +79,15 @@ def ui(*args, wait_until_enabled=True, timeout=45):
     )
     if result.returncode:
         error = result.stderr.strip()
+        if args[:2] == ("type", "Write your prompt to Claude") and error == (
+            "Control unavailable: Write your prompt to Claude"
+        ):
+            try:
+                record_prompt_failure(result.stdout, EVIDENCE)
+            except ProbeStopped:
+                raise
+            except Exception:
+                pass
         unavailable = claude_unavailable_details(error)
         if unavailable is not None:
             kind, ax_status = unavailable
