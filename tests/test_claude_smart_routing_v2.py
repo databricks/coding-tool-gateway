@@ -983,7 +983,9 @@ class TestFirstPromptHook:
             stop.set()
 
     @requires_pty
-    def test_orchestrator_context_survives_the_first_prompt_hold(self, tmp_path, monkeypatch):
+    def test_orchestrator_context_survives_the_first_prompt_hold(
+        self, tmp_path, monkeypatch, capsys
+    ):
         monkeypatch.setenv(
             "SMART_ROUTER_CONFIG_VERSION", config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY
         )
@@ -1008,22 +1010,45 @@ class TestFirstPromptHook:
             "session_id": "s1",
             "prompt": "fix the parser",
         }
+        from ucode import cli
+
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+        monkeypatch.setenv("UCODE_ORCH_EXP_ROOT_MODEL", "databricks-claude-opus-5-5")
+        monkeypatch.delenv("UCODE_ORCH_EXP_PRICE_CACHE", raising=False)
+        monkeypatch.setattr(cli, "_router_hook_token", lambda *args: "t")
+        monkeypatch.setattr(
+            v2,
+            "_request_claude_routing_decision",
+            lambda *args, **kwargs: (routing.RoutingDecision(model="system.ai.gpt-6-luna"), None),
+        )
+        route_args = {
+            "host": "https://w",
+            "profile": None,
+            "use_pat": False,
+            "models": ["system.ai.gpt-6-luna"],
+            "provider": None,
+        }
+
+        def route_prompt() -> dict:
+            cli._orchestrator_prompt_route(payload, agent=AGENT_CLAUDE, **route_args)
+            return json.loads(capsys.readouterr().out)
+
         try:
             assert ready.wait(5)
             held = claude_pty.request_first_prompt_route(socket_path, payload)
-            held_context = orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
+            held_route = route_prompt()
             replay = claude_pty.request_first_prompt_route(socket_path, payload)
-            replay_context = orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
+            replay_route = route_prompt()
         finally:
             stop.set()
 
         assert claude_pty.first_prompt_hook_output(held)["decision"] == "block"
         assert claude_pty.first_prompt_hook_output(replay) is None
-        # Claude discards a blocked prompt's context, so a once per session injection would be lost.
-        assert replay_context == held_context
-        context = replay_context["hookSpecificOutput"]["additionalContext"]
-        assert "Smart Router Orchestrator is on for this session" in context
-        assert orchestrator.CLAUDE_AGENT_DESCRIPTION in context
+        # Claude discards a blocked prompt's context, so the route-orch-prompt hook must
+        # deliver the delegate instruction again on the replayed prompt, not once per session.
+        assert replay_route == held_route
+        context = replay_route["hookSpecificOutput"]["additionalContext"]
+        assert context == orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
 
     def test_first_prompt_hook_is_per_launch(self):
         settings = {
@@ -1554,10 +1579,16 @@ class TestV2Launch:
         for key in (v2.SESSION_ENV_VAR, v2.SESSION_PYTHON_ENV_VAR):
             assert captured["settings"]["env"][key] == os.environ[key]
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV in captured["settings"]["env"]
-        first_prompt_command = captured["settings"]["hooks"]["UserPromptSubmit"][0]["hooks"][0][
-            "command"
+        prompt_commands = [
+            group["hooks"][0]["command"]
+            for group in captured["settings"]["hooks"]["UserPromptSubmit"]
         ]
-        assert first_prompt_command == "/bin/ug claude-router-hook route-first-prompt"
+        # The first-prompt hold and the prompt-time orchestrator route both fire per prompt.
+        assert "/bin/ug claude-router-hook route-first-prompt" in prompt_commands
+        assert any(
+            command.startswith("/bin/ug claude-router-hook route-orch-prompt")
+            for command in prompt_commands
+        )
         command = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"][
             "routeCommand"
         ]
@@ -1810,12 +1841,24 @@ class TestV2Launch:
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV not in env
         # The managed recipe mod reads its recipe from the environment, not pluginConfigs.
         assert env[routing.ROUTER_NAME_ENV_VAR] == routing.ROUTER_NAME
-        # Subagent routing is fully wired; only the first-prompt machinery is absent.
-        assert ("UserPromptSubmit" in settings["hooks"]) is auto_picker
-        # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
+        # The prompt-time orchestrator route registers for every routed session; an
+        # orchestrated one also registers the orchestrator's own hook module.
+        prompt_commands = [
+            group["hooks"][0]["command"] for group in settings["hooks"]["UserPromptSubmit"]
+        ]
+        assert any("route-orch-prompt" in command for command in prompt_commands)
+        assert (
+            any("ucode.smart_routing.orchestrator" in command for command in prompt_commands)
+            is auto_picker
+        )
+        # Routing stays in the mod; the poll hold is the only routing PreToolUse hook,
+        # and an orchestrated session adds the orchestrator's own root-work hook.
         pretooluse = settings["hooks"]["PreToolUse"]
-        assert len(pretooluse) == 1
-        assert_poll_hold_hook(pretooluse[0])
+        poll_hold = next(group for group in pretooluse if group["matcher"] != ".*")
+        assert_poll_hold_hook(poll_hold)
+        assert [group for group in pretooluse if group is not poll_hold] == (
+            [{"matcher": ".*", "hooks": [ANY]}] if auto_picker else []
+        )
         expected_overrides = {"claude-opus-4-8": "system.ai.claude-opus-4-8"}
         if auto_picker:
             expected_overrides[auto["model"]] = "system.ai.claude-opus-4-8"
@@ -2609,14 +2652,21 @@ class TestSubagentRouting:
         legacy = route(hook_output=True)
         hook = legacy["hookSpecificOutput"]
         assert hook["permissionDecision"] == "allow"
-        assert hook["updatedInput"] == {
-            **payload["tool_input"],
-            "subagent_type": routed_agent,
-        }
         for notice in (legacy["systemMessage"], hook["permissionDecisionReason"]):
-            assert f"Subagent:{routed_agent}" in "".join(notice.split())
-            assert requested_agent not in notice
             assert ("[orchestrator on]" in notice) == (orchestrator_enabled == "1")
+        if orchestrator_enabled == "1":
+            # Roles-only registration: the spawn keeps its requested role and pins the model.
+            assert hook["updatedInput"] == {**payload["tool_input"], "model": selected_model}
+            for notice in (legacy["systemMessage"], hook["permissionDecisionReason"]):
+                assert f"Subagent:{requested_agent}" in "".join(notice.split())
+        else:
+            assert hook["updatedInput"] == {
+                **payload["tool_input"],
+                "subagent_type": routed_agent,
+            }
+            for notice in (legacy["systemMessage"], hook["permissionDecisionReason"]):
+                assert f"Subagent:{routed_agent}" in "".join(notice.split())
+                assert requested_agent not in notice
 
     @pytest.mark.parametrize("orchestration", ["0", "1"])
     def test_native_plugin_offers_roles_without_model_specific_agent_types(
@@ -2629,9 +2679,7 @@ class TestSubagentRouting:
         agents = list((tmp_path / "agents").glob("*.md"))
         assert not any(agent.stem.startswith("ucode-route-") for agent in agents)
         assert {agent.stem for agent in agents} == (
-            {"explorer", "researcher", "worker", "tester", "reviewer"}
-            if orchestration == "1"
-            else set()
+            set(orchestrator.SINGLE_REGISTRY_ROLES) if orchestration == "1" else set()
         )
         assert (tmp_path / "hooks/subagent-routing.ts").is_file()
 
@@ -3330,6 +3378,32 @@ def _context(payload: dict) -> str:
     ]
 
 
+def _compact_payload(transcript: Path, **extra) -> dict:
+    """The standing context rides the compact SessionStart event."""
+    return {
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "session_id": "s1",
+        "cwd": str(transcript.parent),
+        "transcript_path": str(transcript),
+        **extra,
+    }
+
+
+def _routed_prompt(monkeypatch, payload: dict) -> dict | None:
+    """The prompt-time route's output for this prompt: a delegating turn, else None.
+
+    A cheap model is offered so a plain prompt delegates; an installed skill keeps
+    the turn native. The session must be orchestrated with a priced root.
+    """
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    monkeypatch.setenv("UCODE_ORCH_EXP_ROOT_MODEL", "databricks-claude-opus-5-5")
+    monkeypatch.delenv("UCODE_ORCH_EXP_PRICE_CACHE", raising=False)
+    return orchestrator.prompt_route_output(
+        payload, "system.ai.gpt-6-luna", "cheap for this task", agent=AGENT_CLAUDE
+    )
+
+
 def _todays_context() -> str:
     return (
         claude_answer_delivery.UNAVAILABLE_CONTEXT
@@ -3347,11 +3421,11 @@ def _skill_context() -> str:
 class TestInstalledSkillYield:
     def test_no_skill_keeps_todays_context_byte_identical(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
-        assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     def test_skill_tool_use_supersedes_the_workflow(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
-        assert _context(_prompt_payload(transcript)) == _skill_context()
+        assert _context(_compact_payload(transcript)) == _skill_context()
 
     def test_invoked_skills_attachment_after_compaction_supersedes(self, skill_session):
         transcript = _write_lines(
@@ -3373,7 +3447,7 @@ class TestInstalledSkillYield:
             _invoked_skills(("claude-api", "bundled:claude-api")),
             _skill_call("dataviz"),
         )
-        assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     def test_ug_own_skills_do_not_count(self, skill_session):
         transcript = _write_lines(
@@ -3382,7 +3456,7 @@ class TestInstalledSkillYield:
             _skill_call("ug-smart-router:sonnet"),
             _invoked_skills(("smart-router", "userSettings:smart-router")),
         )
-        assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     @pytest.mark.parametrize("kind", ["missing", "directory", "malformed"])
     def test_unreadable_or_malformed_transcript_fails_open(self, skill_session, kind):
@@ -3394,7 +3468,7 @@ class TestInstalledSkillYield:
         else:
             transcript = skill_session / "t.jsonl"
             transcript.write_text("{not json\n" + json.dumps(_user_line("hi")) + "\n")
-        assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     def test_incremental_scan_reads_only_appended_bytes(self, skill_session, monkeypatch):
         transcript = skill_session / "large.jsonl"
@@ -3540,41 +3614,56 @@ class TestInstalledSkillYield:
             skill_session / "t.jsonl",
             _slash_invocation(_INSTALLED_SKILL, f"userSettings:{_INSTALLED_SKILL}"),
         )
-        assert _context(_prompt_payload(transcript)) == _skill_context()
+        assert _context(_compact_payload(transcript)) == _skill_context()
 
     def test_direct_slash_invocation_of_a_bundled_skill_does_not_count(self, skill_session):
         transcript = _write_lines(
             skill_session / "t.jsonl",
             _slash_invocation("claude-api", "bundled:claude-api"),
         )
-        assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     def test_slash_command_without_invoked_skill_metadata_supersedes(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", *_slash_command(_INSTALLED_SKILL))
-        assert _context(_prompt_payload(transcript)) == _skill_context()
+        assert _context(_compact_payload(transcript)) == _skill_context()
 
     @pytest.mark.parametrize("name", ["model", "claude-api", "ug:unity-gateway-connectors"])
     def test_slash_command_of_a_builtin_or_own_skill_does_not_count(self, skill_session, name):
         transcript = _write_lines(skill_session / "t.jsonl", *_slash_command(name))
         assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False
 
-    def test_slash_prompt_on_the_same_turn_supersedes(self, skill_session):
-        # UserPromptSubmit fires before the transcript records the command.
+    def test_a_slash_prompt_for_an_installed_skill_routes_the_turn_native(
+        self, skill_session, monkeypatch
+    ):
+        # The prompt fires before the transcript records the command, so the prompt-time
+        # route itself recognizes the installed skill and keeps the turn native.
         transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
         payload = _prompt_payload(transcript, prompt=f"/{_INSTALLED_SKILL} go")
-        assert _context(payload) == _skill_context()
+        assert _routed_prompt(monkeypatch, payload) is None
+        assert orchestrator.native_turn(AGENT_CLAUDE)
 
     @pytest.mark.parametrize(
         ("prompt", "installed"),
         [("/tools:review now", True), ("/tools:deploy", False), ("/model", False)],
     )
-    def test_slash_prompt_counts_only_an_installed_skill(self, skill_session, prompt, installed):
+    def test_a_slash_prompt_counts_only_an_installed_skill(
+        self, skill_session, monkeypatch, prompt, installed
+    ):
         skill = skill_session / "home" / ".claude" / "plugins" / "cache" / "market" / "tools"
         (skill / "1.0.0" / "skills" / "review").mkdir(parents=True)
         (skill / "1.0.0" / "skills" / "review" / "SKILL.md").write_text("# review\n")
         transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
-        expected = _skill_context() if installed else _todays_context()
-        assert _context(_prompt_payload(transcript, prompt=prompt)) == expected
+        routed = _routed_prompt(monkeypatch, _prompt_payload(transcript, prompt=prompt))
+        if installed:
+            # An installed skill directs the turn: no delegation, the turn runs native.
+            assert routed is None
+            assert orchestrator.native_turn(AGENT_CLAUDE)
+        else:
+            assert (
+                routed["hookSpecificOutput"]["additionalContext"]
+                == orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+            )
+            assert not orchestrator.native_turn(AGENT_CLAUDE)
 
     @pytest.mark.parametrize(
         ("name", "installed"), [("tools:review", True), ("tools:deploy", False)]

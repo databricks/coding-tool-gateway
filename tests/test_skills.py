@@ -96,7 +96,7 @@ def test_orchestrator_injects_the_installed_agent_instructions(
     source.joinpath("SKILL.md").unlink()
     for name in ("claude", "codex"):
         source.joinpath(f"SKILL.{name}.md").write_text(f"{name} instructions")
-    installed = skills.install_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, agent, home)
+    skills.install_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, agent, home)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
     session_env.start_session()
@@ -107,10 +107,13 @@ def test_orchestrator_injects_the_installed_agent_instructions(
     assert shlex.split(hook["command"])[-2:] == ["--agent", agent]
     output = orchestrator.hook_output(payload, agent=agent)
 
+    if payload["hook_event_name"] == "UserPromptSubmit":
+        # The prompt-time route owns prompt events; this hook never injects there.
+        assert output is None
+        return
     assert output is not None
     context = output["hookSpecificOutput"]["additionalContext"]
-    assert context.endswith(f"\n\n{agent} instructions")
-    assert context.endswith(installed.joinpath("SKILL.md").read_text())
+    assert orchestrator.COMPACT_WORKFLOW in context
 
     session_env.set_session_environment({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"})
     output = orchestrator.hook_output(payload, agent=agent)

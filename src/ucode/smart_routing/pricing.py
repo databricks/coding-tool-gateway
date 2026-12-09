@@ -165,7 +165,8 @@ def _dump_price(price: ModelPrice) -> dict[str, str]:
     }
 
 
-def _load_price(raw: object) -> ModelPrice | None:
+def load_price(raw: object) -> ModelPrice | None:
+    """Read one model's rates from a price-cache entry shape."""
     if not isinstance(raw, Mapping):
         return None
     return ModelPrice(**{name: _rate(raw.get(name)) for name in _RATE_FIELDS})
@@ -304,7 +305,7 @@ def _read_price_entries(path: Path, *, now: float) -> dict[str, tuple[ModelPrice
             or not 0 <= now - fetched_at < _PRICE_CACHE_MAX_AGE_SECONDS
         ):
             continue
-        price = _load_price(raw)
+        price = load_price(raw)
         if price is not None and (price.input is not None or price.output is not None):
             entries[key] = (price, fetched_at)
     return entries

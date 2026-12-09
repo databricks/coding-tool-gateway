@@ -120,7 +120,12 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     assert captured["plugin_models"] == set()
     assert settings["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
     assert v2.ENABLE_SMART_ROUTING_ENV_VAR not in settings["env"]
-    assert "UserPromptSubmit" not in settings["hooks"]
+    # The prompt-time orchestrator route registers for every routed session, Windows included.
+    prompt_commands = [
+        group["hooks"][0]["command"] for group in settings["hooks"]["UserPromptSubmit"]
+    ]
+    assert len(prompt_commands) == 1
+    assert "claude-router-hook route-orch-prompt" in prompt_commands[0]
     # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
     pretooluse = settings["hooks"]["PreToolUse"]
     assert len(pretooluse) == 1

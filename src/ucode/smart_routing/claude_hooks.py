@@ -21,6 +21,8 @@ ROUTE_FIRST_PROMPT_EVENT = "route-first-prompt"
 ROUTE_SUBAGENT_MOD_EVENT = "route-subagent-mod"
 ROUTE_VALIDATION_MOD_EVENT = "route-validation-mod"
 MOD_EVENTS = frozenset({ROUTE_SUBAGENT_MOD_EVENT, ROUTE_VALIDATION_MOD_EVENT})
+# One routing decision per user prompt, before the root's first call.
+ROUTE_ORCH_PROMPT_EVENT = "route-orch-prompt"
 FIRST_PROMPT_HOOK_MARKER = f"{ROUTING_HOOK_COMMAND_MARKER} {ROUTE_FIRST_PROMPT_EVENT}"
 FIRST_PROMPT_SOCKET_ENV = "UCODE_CLAUDE_V2_SOCKET"
 
@@ -62,7 +64,7 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
     # never waits on it. The hold hook must block, and exits fast for any call
     # that is not a subagent's poll of a running task.
     recorder["async"] = True
-    return {
+    groups = {
         "PreToolUse": [
             {
                 "matcher": claude_poll_hold.POLL_TOOL_MATCHER,
@@ -91,6 +93,9 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
             }
         ],
     }
+    prompt_argv = routing_hook_argv(state, ROUTE_ORCH_PROMPT_EVENT)
+    groups["UserPromptSubmit"] = [{"hooks": [_routing_command_hook(prompt_argv)]}]
+    return groups
 
 
 def _poll_hook_argv(event: str) -> list[str]:
@@ -119,7 +124,7 @@ def routing_hook_argv(state: dict, event: str) -> list[str]:
         ROUTING_HOOK_COMMAND_MARKER,
         event,
     ]
-    if event not in MOD_EVENTS:
+    if event not in MOD_EVENTS and event != ROUTE_ORCH_PROMPT_EVENT:
         return argv
     argv += ["--host", workspace, *workspace_id_args(workspace)]
     profile = state.get("profile")

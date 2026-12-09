@@ -54,7 +54,7 @@ def test_orchestrator_hook_activates_in_fresh_process(tmp_path, agent):
     controls.write_text("{}")
     result = subprocess.run(
         [sys.executable, "-m", "ucode.smart_routing.orchestrator", "--agent", agent],
-        input=json.dumps({"hook_event_name": "UserPromptSubmit"}),
+        input=json.dumps({"hook_event_name": "SessionStart", "source": "compact"}),
         env={
             **os.environ,
             "SMART_ROUTER_CONFIG_VERSION": "subagent_orch_v0",
@@ -68,7 +68,7 @@ def test_orchestrator_hook_activates_in_fresh_process(tmp_path, agent):
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
     output = json.loads(result.stdout)["hookSpecificOutput"]
-    assert output["hookEventName"] == "UserPromptSubmit"
+    assert output["hookEventName"] == "SessionStart"
     assert "Smart Router Orchestrator is on for this session." in output["additionalContext"]
 
 

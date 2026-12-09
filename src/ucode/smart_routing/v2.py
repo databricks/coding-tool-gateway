@@ -743,7 +743,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
             },
         },
     )
-    for name, definition in _routed_claude_agent_definitions(model_ids or []).items():
+    routed = (
+        {}
+        if orchestrator.single_agent_registry()
+        else _routed_claude_agent_definitions(model_ids or [])
+    )
+    for name, definition in routed.items():
         slug = name.partition(":")[2]
         write_text_file(
             plugin_dir / "agents" / f"{slug}.md",
@@ -943,6 +948,12 @@ def route_claude_subagent(
     notice, for hooks that earlier UG versions persisted in settings files.
     """
     started = time.monotonic()
+    brief_input = payload.get("tool_input")
+    orchestrator.note_spawn(payload)
+    payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)
+    available_models = orchestrator.explorer_route_models(
+        payload, available_models, agent=AGENT_CLAUDE
+    )
     attribution = routing.attribution_headers(
         "claude",
         session_id=payload.get("session_id"),
@@ -957,21 +968,28 @@ def route_claude_subagent(
     route = routing.resolve_spawn_route(
         payload,
         is_spawn_agent=claude_routing.is_spawn_agent_tool,
-        decision_fn=lambda task: _request_claude_routing_decision(
-            workspace,
-            token,
-            task,
-            available_models,
-            provider,
-            attribution_headers=attribution,
-            policy_version=policy_version,
-            latest_user_instruction=user_instruction,
+        decision_fn=lambda task: (
+            (routing.RoutingDecision(model=pinned[0], rationale=pinned[1]), None)
+            if (pinned := orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE))
+            else _request_claude_routing_decision(
+                workspace,
+                token,
+                task,
+                available_models,
+                provider,
+                attribution_headers=attribution,
+                policy_version=policy_version,
+                latest_user_instruction=user_instruction,
+            )
         ),
         model_id_mapper=lambda model: model,
     )
     routing_ms = round((time.monotonic() - started) * 1000)
     if route is None:
         return None
+    decline = orchestrator.selective_decline(payload, route.routed_model, agent=AGENT_CLAUDE)
+    if decline:
+        return orchestrator.deny_output(decline) if hook_output else {"deny": decline}
     if audit_decision:
         routing.write_decision_record(
             claude_routing.DECISIONS_PATH,
@@ -989,10 +1007,15 @@ def route_claude_subagent(
             routing_ms=routing_ms,
         )
     if hook_output:
-        updated_input = {
-            **{key: value for key, value in route.tool_input.items() if key != "model"},
-            "subagent_type": _routed_claude_agent_name(route.routed_model),
-        }
+        updated_input = (
+            # With per-model agent registration skipped, the spawn keeps its role and names the model.
+            {**route.tool_input, "model": maybe_add_gpt_1m_suffix(route.routed_model)}
+            if orchestrator.single_agent_registry()
+            else {
+                **{key: value for key, value in route.tool_input.items() if key != "model"},
+                "subagent_type": _routed_claude_agent_name(route.routed_model),
+            }
+        )
         agent_name = updated_input["subagent_type"]
         if orchestrator.enabled(agent=AGENT_CLAUDE):
             agent_name += " [orchestrator on]"
@@ -1018,6 +1041,9 @@ def route_claude_subagent(
     offered = [model for model, _ in route.decision.route_options]
     if routing.launches_as_bare_twin(route.routed_model, offered):
         output["requires_exact_launch"] = True
+    if route.tool_input is not brief_input and isinstance(route.tool_input.get("prompt"), str):
+        # The spawn carries the brief with the user's task attached.
+        output["prompt"] = route.tool_input["prompt"]
     return output
 
 

@@ -14,6 +14,8 @@ export type RoutingExplanation = {
 }
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
+  // The brief Smart Router composed for the child, when it replaces the parent's prompt.
+  prompt?: string
   spawned?: { agentId: string; model?: string; background: boolean }
   exactLaunch?: true
 }
@@ -441,6 +443,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
         rationale: route.rationale,
         seconds,
         ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
+        ...(typeof route.prompt === 'string' && route.prompt ? { prompt: route.prompt } : {}),
       })
     }
     $.ui.invalidate('ui.render')
@@ -560,7 +563,8 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}) } : e)
+    const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}),
+      ...(route.prompt ? { prompt: route.prompt } : {}) } : e)
     if (route && result.agentId && !result.deny) {
       route.spawned = { agentId: result.agentId, model: result.model || undefined, background: e.background }
       routedModels.started(route)
