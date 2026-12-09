@@ -9,7 +9,6 @@ from pathlib import Path
 STRONG_MARKERS = (
     "vmCpuCount",
     "function NFi(",
-    "function xb(",
     "VMConnectionTimeoutError",
     "guest_vsock_connect",
     "guest_ready",
@@ -26,6 +25,8 @@ CONTROL_MARKERS = (
     "vmConfig",
     "Wrr=",
     "aIi=",
+    "xb=",
+    "xpt=",
 )
 CONTEXT_BYTES = 3500
 MAX_OUTPUT_BYTES = 180_000
