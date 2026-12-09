@@ -3,6 +3,9 @@ name: Cowork native lifecycle comparison
 on:
   workflow_call:
     inputs:
+      macos26:
+        type: boolean
+        default: false
       combined:
         type: boolean
         default: false
@@ -49,12 +52,12 @@ jobs:
   native:
     name: Cowork · ${{ matrix.arm }} · attempt ${{ matrix.attempt }}
     needs: build-wheels
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.macos26 && 'macos-26-intel' || 'macos-15-intel' }}
     timeout-minutes: 100
     strategy:
       fail-fast: false
       max-parallel: 1
-      matrix: ${{ fromJSON(inputs.combined && inputs.mcp_acceptance && '{"include":[{"arm":"shared-lifetime-mcp","attempt":1}]}' || inputs.combined && '{"include":[{"arm":"shared-lifetime","attempt":1},{"arm":"shared-lifetime","attempt":2},{"arm":"shared-lifetime","attempt":3},{"arm":"shared-lifetime","attempt":4},{"arm":"shared-lifetime","attempt":5}]}' || inputs.mcp_acceptance && '{"include":[{"arm":"desktop7-mcp","attempt":1}]}' || inputs.desktop7 && '{"include":[{"arm":"desktop7","attempt":1},{"arm":"desktop7","attempt":2},{"arm":"desktop7","attempt":3},{"arm":"desktop7","attempt":4},{"arm":"desktop7","attempt":5}]}' || inputs.sequencing_only && '{"include":[{"arm":"skill-startup-gated","attempt":1},{"arm":"skill-startup-gated","attempt":2},{"arm":"skill-startup-gated","attempt":3}]}' || '{"include":[{"arm":"baseline","attempt":1},{"arm":"graceful-shutdown","attempt":1},{"arm":"baseline","attempt":2},{"arm":"graceful-shutdown","attempt":2},{"arm":"baseline","attempt":3},{"arm":"graceful-shutdown","attempt":3}]}') }}
+      matrix: ${{ fromJSON(inputs.macos26 && inputs.mcp_acceptance && '{"include":[{"arm":"macos26-shared-lifetime-mcp","attempt":1}]}' || inputs.macos26 && '{"include":[{"arm":"macos26-shared-lifetime","attempt":1},{"arm":"macos26-shared-lifetime","attempt":2},{"arm":"macos26-shared-lifetime","attempt":3},{"arm":"macos26-shared-lifetime","attempt":4},{"arm":"macos26-shared-lifetime","attempt":5}]}' || inputs.combined && inputs.mcp_acceptance && '{"include":[{"arm":"shared-lifetime-mcp","attempt":1}]}' || inputs.combined && '{"include":[{"arm":"shared-lifetime","attempt":1},{"arm":"shared-lifetime","attempt":2},{"arm":"shared-lifetime","attempt":3},{"arm":"shared-lifetime","attempt":4},{"arm":"shared-lifetime","attempt":5}]}' || inputs.mcp_acceptance && '{"include":[{"arm":"desktop7-mcp","attempt":1}]}' || inputs.desktop7 && '{"include":[{"arm":"desktop7","attempt":1},{"arm":"desktop7","attempt":2},{"arm":"desktop7","attempt":3},{"arm":"desktop7","attempt":4},{"arm":"desktop7","attempt":5}]}' || inputs.sequencing_only && '{"include":[{"arm":"skill-startup-gated","attempt":1},{"arm":"skill-startup-gated","attempt":2},{"arm":"skill-startup-gated","attempt":3}]}' || '{"include":[{"arm":"baseline","attempt":1},{"arm":"graceful-shutdown","attempt":1},{"arm":"baseline","attempt":2},{"arm":"graceful-shutdown","attempt":2},{"arm":"baseline","attempt":3},{"arm":"graceful-shutdown","attempt":3}]}') }}
     defaults:
       run:
         working-directory: harness
@@ -72,13 +75,16 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
-          ref: ${{ inputs.combined && 'e43e1d5e2ad6b41842ac363d9735b5a0e5b1f89c' || inputs.desktop7 && '08dd8a0e3b9d2e51e3f20f3dd48f7e0cb85b33f6' || matrix.arm == 'baseline' && 'a6e09e6074ee0d8c28bba602fb5c69f848972355' || matrix.arm == 'graceful-shutdown' && '7d934541c42ad20d234b97909960bac69935447c' || github.sha }}
+          ref: ${{ inputs.macos26 && 'ad86a43071ee22e68916d3c0cc2a053f7f2e2aeb' || inputs.combined && 'e43e1d5e2ad6b41842ac363d9735b5a0e5b1f89c' || inputs.desktop7 && '08dd8a0e3b9d2e51e3f20f3dd48f7e0cb85b33f6' || matrix.arm == 'baseline' && 'a6e09e6074ee0d8c28bba602fb5c69f848972355' || matrix.arm == 'graceful-shutdown' && '7d934541c42ad20d234b97909960bac69935447c' || github.sha }}
           path: harness
           persist-credentials: false
+      - name: Require preinstalled comparison Python on macOS 26
+        if: ${{ inputs.macos26 }}
+        run: test -x "$RUNNER_TOOL_CACHE/Python/3.12.10/x64/bin/python3"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         id: python
         with:
-          python-version: '3.12'
+          python-version: ${{ inputs.macos26 && '3.12.10' || '3.12' }}
       - name: Restore existing pinned Node
         id: node-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
