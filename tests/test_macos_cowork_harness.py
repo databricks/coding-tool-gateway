@@ -77,6 +77,43 @@ def test_macos_install_uses_cached_dependencies_but_always_installs_checkout(tmp
     assert "--no-deps ." in calls
 
 
+@pytest.mark.skipif(os.name != "posix", reason="native experiment driver uses POSIX shell")
+@pytest.mark.parametrize(
+    "capability",
+    ["inference-file", "skill", "skill-routing-on", "routing-on", "routing-off", "mcp"],
+)
+def test_native_experiment_driver_forwards_supported_journeys(tmp_path, capability):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "uname").write_text("#!/bin/sh\necho Darwin\n")
+    for command in ("sysctl", "vm_stat", "top", "ps", "sleep"):
+        stub = tools / command
+        stub.write_text("#!/bin/sh\nexit 1\n" if command == "sleep" else "#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
+    recorder = tools / "record-python"
+    recorder.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/probe-arguments"\n')
+    for executable in (tools / "uname", recorder):
+        executable.chmod(0o755)
+    result = subprocess.run(
+        ["/bin/bash", str(SCRIPTS / "experiment-phase.sh"), capability],
+        env={
+            **os.environ,
+            "PATH": f"{tools}:/usr/bin:/bin",
+            "GITHUB_ACTIONS": "true",
+            "RUNNER_TEMP": str(tmp_path),
+            "UG_COWORK_PYTHON": str(recorder),
+        },
+        capture_output=True,
+        timeout=10,
+    )
+    assert result.returncode == 0
+    assert (tmp_path / "probe-arguments").read_text().splitlines() == [
+        "scripts/cowork-inference/macos/terminal.py",
+        "--capability",
+        capability,
+    ]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="macOS native driver uses POSIX executables")
 @pytest.mark.parametrize(
     ("entrypoint", "label", "error", "role", "enabled", "passes"),
@@ -2019,6 +2056,32 @@ def test_native_experiment_summary_retains_failures_and_first_guest_connection(t
         "guest_vsock_timeout": 60.0,
     }
     assert "must not be copied" not in json.dumps(result)
+
+
+def test_native_experiment_summary_requires_each_shared_subphase_and_requested_mcp(tmp_path):
+    summarize = runpy.run_path(str(SCRIPTS / "experiment-summary.py"))["summarize"]
+    names = (
+        "file",
+        "skill",
+        "routing-on",
+        "routing-on/session-off",
+        "routing-on/session-on",
+        "routing-off",
+    )
+    for name in names:
+        phase = tmp_path / name
+        phase.mkdir(parents=True, exist_ok=True)
+        (phase / "result.json").write_text('{"passed":true}')
+    assert summarize(tmp_path)["allPhasesPassed"] is True
+    assert summarize(tmp_path, include_mcp=True)["allPhasesPassed"] is False
+    mcp = tmp_path / "mcp"
+    mcp.mkdir()
+    (mcp / "result.json").write_text('{"passed":true}')
+    assert summarize(tmp_path, include_mcp=True)["allPhasesPassed"] is True
+    (tmp_path / "skill/result.json").unlink()
+    result = summarize(tmp_path, include_mcp=True)
+    assert result["allPhasesPassed"] is False
+    assert result["phases"]["skill"]["status"] == "not_run"
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")

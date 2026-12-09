@@ -2,7 +2,7 @@ set -euo pipefail
 test "$GITHUB_ACTIONS" = true
 test "$(uname -s)" = Darwin
 case "$1" in
-  inference-file|skill|routing-on|routing-off) capability="$1" ;;
+  inference-file|skill|skill-routing-on|routing-on|routing-off|mcp) capability="$1" ;;
   *) exit 2 ;;
 esac
 mkdir -p "$RUNNER_TEMP/macos-cowork-evidence"
