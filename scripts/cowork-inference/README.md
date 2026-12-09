@@ -204,6 +204,14 @@ Component coverage exercises shared-session handoff, missing evidence and startu
 failures, as well as standalone routing-on/off gates. Native validation must cover the current
 consolidated workflow; earlier separate routing-on/off runs do not validate this sequencing.
 
+macOS results retain `taskPassed` when a later VM startup, session-control, or cleanup phase
+fails. `failurePhase` identifies the failed phase; each `vmStartupPhases` entry has its own
+`passed` verdict. `responseAsserted` and the process exit still require the complete journey.
+The Databricks routing lane also requires full current-launch VM startup after its intermediate
+skill task, before requesting shutdown. It reuses the baseline's ordered startup/shutdown
+checks, so native VM failure still fails the journey without replaying inference. Parent
+termination retains its original ten-second wait followed by bounded kill and reap.
+
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,
 offered model and requested/selected model equality. Decisions for explicitly failed or

@@ -279,7 +279,7 @@ def wait_for_vm_startup(log, checkpoint, app, report, phase, timeout=VM_STARTUP_
     """Require full VM startup evidence from the current Desktop launch."""
     started = time.monotonic()
     deadline = started + timeout
-    observation = {}
+    observation = {"passed": False}
     phases = report.setdefault("vmStartupPhases", {})
     phases[phase] = observation
     while True:
@@ -308,6 +308,8 @@ def wait_for_vm_startup(log, checkpoint, app, report, phase, timeout=VM_STARTUP_
                 f"VM startup evidence is incomplete during {phase}; see vm-startup.json"
             )
         if "startup_complete" in events:
+            observation["passed"] = True
+            save("vm-startup.json", json.dumps(phases, indent=2))
             return
         if time.monotonic() >= deadline:
             raise RuntimeError(
@@ -675,10 +677,12 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
         "modelProvider": PROVIDER,
         "relay": RELAY,
         "responseAsserted": False,
+        "taskPassed": False,
     }
     routing_bootstrap = os.environ.get(ROUTING_BOOTSTRAP_ENV) == "true" and (
         (capability == "inference" and shared_app is None)
         or (capability == "file" and vm_state is not None)
+        or capability == "skill"
     )
     startup_gate_passed = False
     app = shared_app[0] if shared_app else None
@@ -692,6 +696,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
     vm_checkpoint = vm_state.get("checkpoint") if vm_state is not None else None
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
     signal.alarm(PROBE_TIMEOUT_SECONDS)
+    phase = "setup"
     try:
         if capability == "inference":
             model_label = configure()
@@ -741,6 +746,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                 else tasks.log_checkpoint(desktop_log)
             )
         if app is None:
+            phase = "launch"
             if (
                 routing_bootstrap
                 or vm_state is not None
@@ -780,22 +786,27 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
         save("cowork-ui.json", snapshot)
         report["initialModel"] = select_model(snapshot, model_label)
         print("Cowork model selected", flush=True)
+        phase = "inference"
         if task:
             tasks.run_task(
                 sys.modules[__name__], task, report, deadline if capability == "mcp" else None
             )
+            report["taskPassed"] = report.get("responseAsserted") is True
             if capability in {"routing-on", "routing-off"}:
                 if not report.get("responseAsserted"):
                     raise RuntimeError("Routing task did not succeed before VM startup check")
+                phase = "vm_startup"
                 wait_for_vm_startup(
                     vm_log, vm_checkpoint, app, report, "startup-after-routing-task"
                 )
             if routing_bootstrap:
                 if not report.get("responseAsserted"):
-                    raise RuntimeError("File task did not succeed before VM startup check")
+                    raise RuntimeError("Task did not succeed before VM startup check")
+                phase = "vm_startup"
                 wait_for_vm_startup(vm_log, vm_checkpoint, app, report, "startup-before-stop")
                 startup_gate_passed = True
             if capability == "routing-on":
+                phase = "session_controls"
                 tasks.run_session_toggles(sys.modules[__name__], task, report)
         else:
             wait_for(NEW_TASK_PAGE, role="AXWebArea")
@@ -809,11 +820,14 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
             )
             save("response-ui.json", snapshot)
             report.update(responseAsserted=True, responseFinished=True, expectedResponse="48213")
+            report["taskPassed"] = True
             if routing_bootstrap:
+                phase = "vm_startup"
                 wait_for_vm_startup(vm_log, vm_checkpoint, app, report, "startup-before-stop")
                 startup_gate_passed = True
     except Exception as exc:
         report["error"] = str(exc)
+        report["failurePhase"] = phase
         report["responseAsserted"] = False
         print("Cowork probe error: " + redact(str(exc)), flush=True)
     finally:
@@ -843,6 +857,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                         )
                     except (OSError, RuntimeError) as exc:
                         report["vmStartupRecheckError"] = str(exc)
+                        report.setdefault("failurePhase", "vm_startup")
                         report["responseAsserted"] = False
                 if (
                     shared_app is not None
@@ -857,6 +872,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                             stop_desktop_processes()
                     except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                         report["cleanupError"] = str(exc)
+                        report.setdefault("failurePhase", "cleanup")
                         report["responseAsserted"] = False
                     if shared_app:
                         shared_app.clear()
@@ -867,9 +883,11 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                         save("vm-startup-after-cleanup.json", json.dumps(summary, indent=2))
                     except OSError as exc:
                         report["vmStartupEvidenceError"] = str(exc)
+                        report.setdefault("failurePhase", "evidence")
                         report["responseAsserted"] = False
                     if error := vm_startup_cleanup_error(summary):
                         report["vmStartupCleanupError"] = error
+                        report.setdefault("failurePhase", "cleanup")
                         report["responseAsserted"] = False
             try:
                 if raw_log.exists():
@@ -881,6 +899,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                         raw_log.unlink()
             except OSError as exc:
                 report["logError"] = str(exc)
+                report.setdefault("failurePhase", "evidence")
                 report["responseAsserted"] = False
             if capability == "inference" and shared_app and not report["responseAsserted"]:
                 try:
@@ -889,6 +908,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                         stop_desktop_processes()
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                     report["cleanupError"] = str(exc)
+                    report.setdefault("failurePhase", "cleanup")
                 shared_app.clear()
             if policy_backup.exists() and "cleanupError" in report:
                 report["policyRestoreError"] = "Desktop may still be running; backup retained"
@@ -908,6 +928,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                     )
                 except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                     report["policyRestoreError"] = str(exc)
+                    report.setdefault("failurePhase", "cleanup")
                     report["responseAsserted"] = False
             if task:
                 report["passed"] = report["responseAsserted"]
