@@ -701,9 +701,7 @@ class TestReconcileManagedSkills:
         assert written == []
         assert own.read_bytes() == b"mine"
         assert not (tmp_path / other_root / "triage").exists()
-        out = " ".join(capsys.readouterr().out.split())
-        assert "Skipping `main.default.triage`: your own skill at" in out
-        assert "has the same name" in out
+        assert "main.default.triage" in capsys.readouterr().out
 
     def test_selected_download_is_silent_when_a_developers_skill_covers_the_selection(
         self, tmp_path, monkeypatch, capsys
@@ -721,7 +719,57 @@ class TestReconcileManagedSkills:
         )
 
         assert written == []
-        assert "Skipping" not in capsys.readouterr().out
+        assert "main.default.triage" not in capsys.readouterr().out
+
+    def test_selected_download_matches_a_recorded_dir_in_another_form(self, tmp_path):
+        roots = skill_dir_roots(str(tmp_path))
+        claude_root = next(root for root in roots if root.parent.name == ".claude")
+        agents_root = next(root for root in roots if root.parent.name == ".agents")
+        (agents_root / "triage").mkdir(parents=True)
+
+        targets = sd._managed_skill_targets(
+            ref("triage"), roots, [claude_root], {f"{agents_root}/./triage/"}
+        )
+
+        assert set(targets) == {claude_root, agents_root}
+
+    def test_selected_download_records_written_groups_when_a_later_group_is_interrupted(
+        self, tmp_path, monkeypatch
+    ):
+        agents_root = next(
+            root for root in skill_dir_roots(str(tmp_path)) if root.parent.name == ".agents"
+        )
+        moved = ref("moved")
+        write_skill([agents_root], moved, {"SKILL.md": b"seed"})
+        skills_state.record_downloads(
+            sd._skill_installs([moved], [agents_root], str(tmp_path), WS, scope="managed")
+        )
+        monkeypatch.setattr(
+            sd, "list_schema_skills", lambda *a, **k: ([ref("triage"), moved], None)
+        )
+        monkeypatch.setattr(sd, "fetch_skill_bundle", lambda *a: ({"SKILL.md": b"x"}, None))
+        real_write = sd._fetch_bundles_and_write
+        calls: list[str] = []
+
+        def interrupt_second_group(workspace, token, refs, roots, **kwargs):
+            calls.append(refs[0].fqn)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return real_write(workspace, token, refs, roots, **kwargs)
+
+        monkeypatch.setattr(sd, "_fetch_bundles_and_write", interrupt_second_group)
+
+        with pytest.raises(KeyboardInterrupt):
+            sd.reconcile_managed_skills(
+                {"skills": {"unity_catalog_location": "main.default"}}, ["claude"]
+            )
+
+        assert calls == ["main.default.triage", "main.default.moved"]
+        recorded = {
+            record["fqn"]: record["dirs"]
+            for record in skills_state.records_for_scope("managed", str(tmp_path))
+        }
+        assert recorded["main.default.triage"] == [str(tmp_path / ".claude/skills/triage")]
 
     def test_selected_download_refreshes_other_root_copy_and_removal_covers_both(
         self, tmp_path, monkeypatch

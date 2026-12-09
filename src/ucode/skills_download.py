@@ -446,7 +446,10 @@ def _managed_skill_targets(
     present = [root for root in roots if (root / bundle_name).exists()]
     if selected_roots is None:
         return () if present else tuple(roots)
-    own = [root / bundle_name for root in present if str(root / bundle_name) not in owned]
+    owned = {os.path.normpath(directory) for directory in owned}
+    own = [
+        root / bundle_name for root in present if os.path.normpath(root / bundle_name) not in owned
+    ]
     if own:
         if any(root not in present for root in selected_roots):
             print_warning(
@@ -507,14 +510,12 @@ def reconcile_managed_skills(
         if targets:
             groups.setdefault(targets, []).append(ref)
     installed: list[SkillRef] = []
-    installs: list[SkillInstall] = []
     for targets, group in groups.items():
         written = _fetch_bundles_and_write(
             workspace, token, group, list(targets), label="Fetching workspace skills"
         )
         installed.extend(written)
-        installs.extend(_skill_installs(written, list(targets), None, workspace, scope="managed"))
-    record_downloads(installs)
+        record_downloads(_skill_installs(written, list(targets), None, workspace, scope="managed"))
     report_skill_usage_in_background(workspace, token, installed)
     return [ref.bundle_name for ref in installed], removed
 
