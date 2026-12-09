@@ -29,9 +29,12 @@ $python = Join-Path $runtime 'Scripts/python.exe'
 $env:PIP_EXTRA_INDEX_URL = ''
 # The cached runtime already holds the uv.lock-pinned dependencies; pin the checkout
 # install to them so pip cannot re-resolve the pyproject ranges on top of the cache.
+# Build isolation also uses the transferred wheels instead of fetching proxy metadata.
 # The @(if) wrapper keeps this an array: a bare if unrolls @('--no-deps') to a string,
 # and splatting a string passes its characters, so pip would see '-' as a requirement.
-$pipArgs = @(if ($CachedDependencies) { '--no-deps' })
+$pipArgs = @(if ($CachedDependencies) {
+    '--no-deps', '--no-index', '--find-links', (Join-Path $runtime 'build-wheels')
+})
 & $python -m pip install --disable-pip-version-check --index-url $packageIndex @pipArgs .
 if ($LASTEXITCODE -ne 0) { throw 'UG installation failed' }
 "UG_COWORK_TEST_BINARY=$(Join-Path $runtime 'Scripts/ug.exe')" | Add-Content $env:GITHUB_ENV

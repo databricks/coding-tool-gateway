@@ -5,7 +5,7 @@ UG's Claude launcher loads `hooks/register.ts` through the existing launch-scope
 newer is required.
 
 Managed routing and `--enable-smart-routing` default to
-`subagent_orch_v0_blind_subagent_model`, with Auto and savings off.
+`subagent_orch_savings_v0_blind_subagent_model`, with savings on and Auto off.
 Select `subagent_auto_savings_v0` explicitly for Auto with savings. `subagent_auto_v0` enables Auto without savings. The older
 `subagent_auto_v0_claude_only` version remains supported for Claude.
 The launcher derives its internal Auto flag and supplies the picker only for these Auto versions.
@@ -420,7 +420,7 @@ Claude savings with blinded subagent routing and orchestration. Select
 Other presets leave savings off.
 Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing flags
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
-`--enable-smart-routing` and managed routing default to `subagent_orch_v0_blind_subagent_model`
+`--enable-smart-routing` and managed routing default to `subagent_orch_savings_v0_blind_subagent_model`
 unless another known version is selected.
 Savings amounts appear on demand. `/smart-router usage` opens a UG pane with actual and baseline
 estimated gateway costs and a request log. Each completed response shows its completion
@@ -445,8 +445,12 @@ to see Claude's full Usage screen, including its API and wall durations, code-ch
 counts, plan limits and own price estimates. Esc closes the pane. Claude exposes no
 render site inside that tab, so the UG pane is separate. Turning routing off closes
 an open UG pane, including after its estimate has expired.
-Without routing, savings opt-in, a reliable estimate and matching usage breakdown,
-`/smart-router usage` reports that usage is unavailable and points to `/usage`.
+Before the first task, the pane shows that there are no completed requests yet,
+alongside available native session figures and the button for Claude's Usage screen.
+It fills in costs after completed responses are priced. Pending, incomplete or expired
+usage keeps the pane available but hides dollar amounts.
+Without routing, enabled savings or readable session state, `/smart-router usage`
+reports that usage is unavailable and points to `/usage`.
 A panel-opening failure also points to `/usage`. The command does not change routing settings.
 UG requests full-window placement; Claude chooses
 the supported layout and scrolls overflowing content.
