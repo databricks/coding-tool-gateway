@@ -695,25 +695,25 @@ class TestReconcileManagedSkills:
         assert own.read_bytes() == b"mine"
         assert not (tmp_path / ".agents/skills/triage").exists()
 
-    def test_selected_download_keeps_other_root_copy_and_removal_covers_both(
+    def test_selected_download_refreshes_other_root_copy_and_removal_covers_both(
         self, tmp_path, monkeypatch
     ):
         listed = [ref("triage")]
+        content = {"SKILL.md": b"old"}
         monkeypatch.setattr(sd, "list_schema_skills", lambda *a, **k: (listed, None))
-        monkeypatch.setattr(
-            sd, "fetch_skill_bundle", lambda ws, tok, c, s, leaf: ({"SKILL.md": b"x"}, None)
-        )
+        monkeypatch.setattr(sd, "fetch_skill_bundle", lambda *a: (dict(content), None))
         managed = {"skills": {"unity_catalog_location": "main.default"}}
         dirs = sorted(
             str(tmp_path / root / "triage") for root in (".claude/skills", ".agents/skills")
         )
 
         sd.reconcile_managed_skills(managed, ["codex"])
+        content["SKILL.md"] = b"new"
         sd.reconcile_managed_skills(managed, ["claude"])
 
         [record] = skills_state.records_for_scope("managed", str(tmp_path))
         assert sorted(record["dirs"]) == dirs
-        assert all(Path(directory, "SKILL.md").exists() for directory in dirs)
+        assert all(Path(directory, "SKILL.md").read_bytes() == b"new" for directory in dirs)
 
         listed.clear()
         _, removed = sd.reconcile_managed_skills(managed, [])

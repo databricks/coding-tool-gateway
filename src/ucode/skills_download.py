@@ -438,14 +438,18 @@ def _managed_skill_targets(
     Without a selection, a skill already on disk under any root is kept and a missing one goes to
     every root. With a selection, a copy ug did not record (``owned`` lists the directories it did) is
     the developer's own skill under that name, so it blocks the download everywhere rather than
-    leaving a managed copy beside it; otherwise only the selected roots still missing it are written.
+    leaving a managed copy beside it. Otherwise, when a selected root is missing the skill, it is
+    written there and ug's existing copies are rewritten with it, so every recorded copy matches the
+    record's update time.
     """
     present = [root for root in roots if (root / bundle_name).exists()]
     if selected_roots is None:
         return () if present else tuple(roots)
     if any(str(root / bundle_name) not in owned for root in present):
         return ()
-    return tuple(root for root in selected_roots if root not in present)
+    if all(root in present for root in selected_roots):
+        return ()
+    return tuple(root for root in roots if root in present or root in selected_roots)
 
 
 def reconcile_managed_skills(
@@ -454,7 +458,8 @@ def reconcile_managed_skills(
     """Make the developer's on-disk skills match the managed config's ``skills`` selector.
 
     ``selected_tools``, when given, limits new downloads to the roots those agents read; removals
-    still cover every root, and a skill ug already placed in another root stays attributed there.
+    still cover every root, and a skill ug already placed in another root is refreshed and stays
+    attributed there.
 
     Called from ``ug configure`` once the enabled agents are configured, mirroring
     :func:`ucode.mcp.reconcile_managed_mcp_servers`. Downloads any desired skill not already on disk
@@ -506,12 +511,7 @@ def reconcile_managed_skills(
             workspace, token, group, list(targets), label="Fetching workspace skills"
         )
         installed.extend(written)
-        for ref in written:
-            owned = claimed.get(ref.fqn, set())
-            record_roots = [
-                root for root in roots if root in targets or str(root / ref.bundle_name) in owned
-            ]
-            installs.extend(_skill_installs([ref], record_roots, None, workspace, scope="managed"))
+        installs.extend(_skill_installs(written, list(targets), None, workspace, scope="managed"))
     record_downloads(installs)
     report_skill_usage_in_background(workspace, token, installed)
     return [ref.bundle_name for ref in installed], removed

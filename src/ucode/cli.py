@@ -4565,11 +4565,11 @@ def _configure_managed_mcp_servers(
     server reaches each agent's `/mcp` list without the developer re-adding it. ``selected_tools``
     limits new registrations to those agents; the others keep their still-published servers and lose
     the rest. ``managed`` is None when the (now-current) workspace has no managed config: the
-    reconcile then unregisters any
-    servers a prior managed workspace registered, so switching workspaces resets the MCP registry.
-    Best-effort: a failure warns and leaves the rest of configure intact. Returns the resolved
-    servers, or ``None`` when reconciliation failed. The full entries also feed Claude Cowork's
-    generated plugin; state alone can't, since #717 writes some servers to OS-managed files.
+    reconcile then unregisters any servers a prior managed workspace registered, so switching
+    workspaces resets the MCP registry. Best-effort: a failure warns and leaves the rest of configure
+    intact. Returns the resolved servers, or ``None`` when reconciliation failed. The full entries
+    also feed Claude Cowork's generated plugin; state alone can't, since #717 writes some servers to
+    OS-managed files.
     """
     managed = managed or {}
     agents = {tool for tool in managed_enabled_tools(managed) if tool in MCP_CLIENTS}
