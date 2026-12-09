@@ -3178,8 +3178,9 @@ reliability results must identify the tested commit; fewer launches do not estab
 Claude Desktop's guest-handshake failure is eliminated.
 
 The Cowork macOS workflow keeps the standard `macos-15-intel` runner and signed Desktop 4
-pin. Only the Databricks row with routing checks requests four native guest CPUs through
-Desktop's typed `preferences.vmCpuCount`; memory remains at its default four GB. The harness
+pin. Only the Databricks row with routing checks requests three native guest CPUs through
+Desktop's typed `preferences.vmCpuCount` on a host with at least four CPUs; memory remains
+at its default four GB. The harness
 preserves other native configuration and requires current-launch Swift allocation evidence,
 including diagnostics when cold startup fails. Fresh native batches must identify the tested
 commit and retain all failures; unit tests do not establish VM-handshake reliability.

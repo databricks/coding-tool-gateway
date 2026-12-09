@@ -342,11 +342,11 @@ def verify_vm_allocation(log, checkpoint):
     report = {
         "cpuCounts": cpus,
         "memoryGB": memory,
-        "passed": bool(cpus and memory) and set(cpus) == {4} and set(memory) == {4},
+        "passed": bool(cpus and memory) and set(cpus) == {3} and set(memory) == {4},
     }
     save("vm-resource-allocation.json", json.dumps(report))
     if not report["passed"]:
-        raise RuntimeError("Expected actual native guest allocation of four CPUs and four GB")
+        raise RuntimeError("Expected actual native guest allocation of three CPUs and four GB")
     return report
 
 

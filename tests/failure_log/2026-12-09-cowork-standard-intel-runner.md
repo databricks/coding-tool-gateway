@@ -16,3 +16,8 @@ native folder dialog. Later launch diagnostics found Terminal not finishing laun
 no command execution receipt despite one active display and an active console session.
 The candidate returns to macOS 15 and tests the native four-CPU preference separately;
 macOS 26 is not claimed as a verified remedy.
+
+The four-CPU comparison later lost hosted-runner communication twice during the
+shared journey. The cause is unknown. The next bounded candidate requests three
+guest CPUs on a host with at least four CPUs, with exact native allocation proof;
+it does not establish a physical CPU reservation or a proven runner-loss cause.
