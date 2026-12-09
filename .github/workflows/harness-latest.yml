@@ -12,11 +12,12 @@ on:
       cowork_experiment_mode:
         description: Lifecycle A/B or three skill-startup-gated candidate attempts
         type: choice
-        options: [lifecycle, sequencing]
+        options: [lifecycle, sequencing, desktop7]
         default: lifecycle
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: harness-latest-${{ github.ref }}
@@ -217,5 +218,6 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.cowork_experiment }}
     uses: ./.github/workflows/cowork-native-experiment.yml
     with:
+      desktop7: ${{ inputs.cowork_experiment_mode == 'desktop7' }}
       sequencing_only: ${{ inputs.cowork_experiment_mode == 'sequencing' }}
     secrets: inherit
