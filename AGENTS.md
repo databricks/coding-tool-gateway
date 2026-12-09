@@ -380,7 +380,8 @@ and its tests.
 
 - When a change makes ug write, strip, or reserve an agent key, update the matching table entry.
   Then run `uv run python -m ucode.ownership --write docs/admin-managed-settings-reference.md`.
-  Otherwise `tests/test_ownership.py` fails.
+  Otherwise `tests/test_ownership.py` fails. Also update the corresponding documentation on the
+  external docs website (`docs.databricks.com`).
 - The run leaves the marker file `/etc/unitygateway/agents-state.json` (or `%ProgramData%\UnityGateway\agents-state.json` on Windows). While the marker file
  exists (`managed_files.published_agent_config_used()`), every other run skips the machine-wide
  files, as `UG_SKIP_OS_SETTINGS` does, and reads the agent configuration that the managed run
