@@ -113,6 +113,8 @@ runs:
             exit 1
           fi
           args+=(--tests-file "$LIVE_IDS_FILE")
+          # Invert the plugin so the quarantined ids run instead of being skipped.
+          export UG_QUARANTINE_ONLY=1
           selection=()
         fi
         uv run --no-project --python 3.12 python scripts/run_integration.py \

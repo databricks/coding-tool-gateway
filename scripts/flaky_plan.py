@@ -487,18 +487,20 @@ def route_tests(tests: list[dict[str, object]], root: Path, collect: bool) -> di
     integration_markers: dict[str, set[str]] = {}
     cuj_markers: dict[str, set[str]] = {}
     if collect and (integration_ids or cuj_ids):
-        # The dumps land outside the checkout: the plan step must not dirty the tree.
-        if integration_ids:
-            integration_markers = collect_markers(
-                root, Path(tempfile.gettempdir()) / "flaky-marker-dump-integration.jsonl",
-                ["-c", "tests/integration/pytest.ini", "--confcutdir=tests/integration",
-                 "tests/integration"],
-            )  # fmt: skip
-        if cuj_ids:
-            cuj_markers = collect_markers(
-                root, Path(tempfile.gettempdir()) / "flaky-marker-dump-cuj.jsonl",
-                ["--confcutdir=tests/e2e_cuj", "tests/e2e_cuj"],
-            )  # fmt: skip
+        # The dumps land outside the checkout (the plan step must not dirty the tree), in a
+        # per-call dir so parallel callers never share a dump.
+        with tempfile.TemporaryDirectory(prefix="flaky-marker-dump-") as dump_dir:
+            if integration_ids:
+                integration_markers = collect_markers(
+                    root, Path(dump_dir) / "integration.jsonl",
+                    ["-c", "tests/integration/pytest.ini", "--confcutdir=tests/integration",
+                     "tests/integration"],
+                )  # fmt: skip
+            if cuj_ids:
+                cuj_markers = collect_markers(
+                    root, Path(dump_dir) / "cuj.jsonl",
+                    ["--confcutdir=tests/e2e_cuj", "tests/e2e_cuj"],
+                )  # fmt: skip
 
     integration_legs: dict[str, list[str]] = routed["integration_legs"]  # type: ignore[assignment]
     lane_test_ids: dict[str, list[str]] = routed["integration_ids"]  # type: ignore[assignment]

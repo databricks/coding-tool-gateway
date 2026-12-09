@@ -219,6 +219,9 @@ jobs:
     if: ${{ needs.flaky-plan.outputs.e2e_count != '0' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -672,8 +675,8 @@ jobs:
       - name: Cache the pinned ChatGPT app
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: ${{ runner.temp }}/ChatGPT.zip
-          key: chatgpt-app-macos-${{ env.CHATGPT_APP_VERSION }}-${{ env.CHATGPT_APP_SHA256 }}
+          path: ${{ runner.temp }}/${{ matrix.os == 'windows-latest' && 'ChatGPT.msix' || 'ChatGPT.zip' }}
+          key: chatgpt-app-${{ matrix.os == 'windows-latest' && 'windows' || 'macos' }}-${{ env.CHATGPT_APP_VERSION }}-${{ env.CHATGPT_APP_SHA256 }}
       - name: Install the pinned ChatGPT desktop app
         if: ${{ matrix.os != 'windows-latest' }}
         run: |
@@ -716,6 +719,7 @@ jobs:
           name: flaky-plan
           path: ${{ runner.temp }}/flaky-plan
       - name: Complete the quarantined Codex turns in the desktop app
+        shell: bash
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.E2E_ADMIN_WORKSPACE }}
           DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
@@ -728,6 +732,7 @@ jobs:
             --desktop-app "${args[@]}"
       - name: Build and validate observed desktop model ledger
         if: ${{ !cancelled() }}
+        shell: bash
         run: |
           uv run --no-project --python 3.12 python tests/integration/utils/traffic_ledger.py \
             "$RUNNER_TEMP/ug-integration" --lane desktop
