@@ -396,7 +396,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
     return result;
   });
 
-  on('command.run', { command: 'smart-router' }, async ($, e, next) => {
+  on('command.run', { command: ['smart-router', 'ug:smart-router'] }, async ($, e, next) => {
     if (e.args.trim() !== 'logs') return next(e);
     if (!launchedEnabled) return { text: 'Smart Router was not enabled for this session.' };
     detailRequest++;

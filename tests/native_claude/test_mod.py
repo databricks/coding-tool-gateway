@@ -22,6 +22,7 @@ from session import Session, install_header_mod
 from test_credentials import _STREAM
 
 from tests.native_claude.messages_api import messages_api
+from ucode import skills
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
 from ucode.constants import SMART_ROUTING_ENV_KEYS
@@ -640,6 +641,31 @@ def test_disabled_savings_does_not_create_usage_file(native_binary, tmp_path, fl
     with Session(native_binary, root, env, options=options) as session:
         session.observe()
     assert not Path(options["savings_usage_dir"]).exists()
+
+
+def test_smart_router_namespaced_command_toggles_without_inference(native_binary, tmp_path):
+    """The installed alias switches routing and orchestration without any model turn."""
+    root = tmp_path / "session"
+    skills.install_skill(skills.SMART_ROUTER_SKILL, "claude", root)
+    # Session uses an isolated CLAUDE_CONFIG_DIR instead of the default ~/.claude.
+    command = root / "config/commands/ug/smart-router.md"
+    command.parent.mkdir(parents=True)
+    shutil.copyfile(root / ".claude/commands/ug/smart-router.md", command)
+    env = {
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        "ENABLE_SMART_ROUTER_ORCHESTRATOR": "1",
+        "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+    }
+    session_env.start_session(env, directory=tmp_path)
+    with Session(native_binary, root, env) as session:
+        for action, enabled in [("off", "0"), ("on", "1")]:
+            result = session.send(f"/ug:smart-router {action}")
+            assert f"Smart Router is {action}" in result["result"]
+            assert result["num_turns"] == 0
+            assert result["usage"]["output_tokens"] == 0
+            environment = session.observe()["environment"]
+            assert environment["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == enabled
+            assert environment["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == enabled
 
 
 def test_orchestrator_instructions_follow_native_toggles(native_binary, tmp_path):

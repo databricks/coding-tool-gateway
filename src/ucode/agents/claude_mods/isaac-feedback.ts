@@ -283,8 +283,7 @@ export function registerIsaacFeedback(
     return { text: 'Could not open the feedback form. Retry /isaac-feedback in the Claude terminal.' };
   });
 
-  // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
-  on('command.run', {command: 'smart-router'}, async ($, e, next) => {
+  on('command.run', {command: ['smart-router', 'ug:smart-router']}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
     if (command?.action !== 'off') return next(e);
     if (!offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING')) || (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni')) {

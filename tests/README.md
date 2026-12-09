@@ -1,5 +1,12 @@
 # Test suites and user journeys
 
+`native_claude/mod_tests/register.test.ts` checks both `/smart-router` and
+`/ug:smart-router` for on/off routing and orchestration flags, inactive launches,
+argument validation, and the Isaac feedback gate. These are native component checks.
+`test_skills.py` covers alias installation, reinstallation, cleanup, and preservation
+of user commands. The native `test_smart_router_namespaced_command_toggles_without_inference`
+journey submits the installed alias and verifies both controls with zero model turns.
+
 Host test workflows use `.github/actions/setup-test-tools` to select Node, uv, and the
 Databricks CLI with explicit inputs. Integration jobs load it from the workflow revision;
 container images install tools separately. Workflow contracts check pins, setup order,

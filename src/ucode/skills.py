@@ -12,6 +12,11 @@ _SKILL_ROOTS = {"claude": ".claude/skills", "codex": ".codex/skills"}
 _LEGACY_SKILL_ROOTS = (".agents/skills",)
 _SKILL_NAME_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 SMART_ROUTER_SKILL = "smart-router"
+_SMART_ROUTER_COMMAND = Path(".claude/commands/ug/smart-router.md")
+_SMART_ROUTER_COMMAND_TEXT = (
+    "---\ndescription: Control Unity Gateway Smart Router\n---\n"
+    "Use the smart-router skill with these arguments: $ARGUMENTS.\n"
+)
 # Install the delegation workflow in the same eligible sessions as Smart Router.
 SMART_ROUTER_ORCHESTRATOR_SKILL = "smart-router-orchestrator"
 
@@ -93,7 +98,30 @@ def install_skill(skill_name: str, agent: str, home: Path | None = None) -> Path
         _remove_skill_path(destination)
         shutil.copytree(source, destination)
         shutil.copy2(entrypoint, destination / "SKILL.md")
+    if skill_name == SMART_ROUTER_SKILL and agent == "claude":
+        command = base / _SMART_ROUTER_COMMAND
+        if command.is_symlink() or (
+            command.exists() and command.read_text(encoding="utf-8") != _SMART_ROUTER_COMMAND_TEXT
+        ):
+            raise RuntimeError(
+                f"Cannot install Smart Router alias over an existing command: {command}"
+            )
+        command.parent.mkdir(parents=True, exist_ok=True)
+        command.write_text(_SMART_ROUTER_COMMAND_TEXT, encoding="utf-8")
     return destination
+
+
+def _remove_smart_router_command(skill_name: str, base: Path) -> Path | None:
+    command = base / _SMART_ROUTER_COMMAND
+    if (
+        skill_name == SMART_ROUTER_SKILL
+        and not command.is_symlink()
+        and command.is_file()
+        and command.read_text(encoding="utf-8") == _SMART_ROUTER_COMMAND_TEXT
+    ):
+        command.unlink()
+        return command
+    return None
 
 
 def uninstall_agent_skill(skill_name: str, agent: str, home: Path | None = None) -> bool:
@@ -105,7 +133,10 @@ def uninstall_agent_skill(skill_name: str, agent: str, home: Path | None = None)
         raise ValueError(f"Unsupported skill agent: {agent!r}") from None
 
     base = Path.home() if home is None else home
-    return _remove_skill_path(base / root / skill_name)
+    removed = _remove_skill_path(base / root / skill_name)
+    if agent == "claude":
+        removed = _remove_smart_router_command(skill_name, base) is not None or removed
+    return removed
 
 
 def uninstall_skill(skill_name: str, home: Path | None = None) -> list[Path]:
@@ -120,4 +151,7 @@ def uninstall_skill(skill_name: str, home: Path | None = None) -> list[Path]:
         destination = base / root / skill_name
         if _remove_skill_path(destination):
             removed.append(destination)
+    command = _remove_smart_router_command(skill_name, base)
+    if command is not None:
+        removed.append(command)
     return removed

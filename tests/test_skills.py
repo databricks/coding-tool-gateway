@@ -132,6 +132,7 @@ def test_uninstalls_one_skill_from_agent_roots(bundled_skill):
     assert removed == [
         home / ".claude/skills/smart-router",
         home / ".codex/skills/smart-router",
+        home / ".claude/commands/ug/smart-router.md",
     ]
     assert all(not path.exists() for path in removed)
     assert home.joinpath(".codex/skills/second-skill/SKILL.md").is_file()
@@ -179,3 +180,35 @@ def test_codex_discovery_completion_requires_coverage_and_validation(tmp_path, m
         "The child returns once every obligation is covered and required validation is complete, "
         "or a named blocker prevents completion" in instructions
     )
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_smart_router_command_alias_follows_claude_skill_lifecycle(bundled_skill, agent):
+    _, home = bundled_skill
+    command = home / ".claude/commands/ug/smart-router.md"
+    skills.install_skill(skills.SMART_ROUTER_SKILL, agent, home)
+    assert command.is_file() is (agent == "claude")
+    if agent == "claude":
+        assert "$ARGUMENTS" in command.read_text()
+        skills.install_skill(skills.SMART_ROUTER_SKILL, agent, home)
+    assert skills.uninstall_agent_skill(skills.SMART_ROUTER_SKILL, agent, home)
+    assert not command.exists()
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_smart_router_alias_preserves_an_existing_user_command(bundled_skill, symlink):
+    _, home = bundled_skill
+    command = home / ".claude/commands/ug/smart-router.md"
+    command.parent.mkdir(parents=True)
+    target = home / "user-command.md"
+    target.write_text("User instructions")
+    if symlink:
+        command.symlink_to(target)
+    else:
+        command.write_text("User instructions")
+    with pytest.raises(RuntimeError, match="existing command"):
+        skills.install_skill(skills.SMART_ROUTER_SKILL, "claude", home)
+    skills.uninstall_agent_skill(skills.SMART_ROUTER_SKILL, "claude", home)
+    skills.uninstall_skill(skills.SMART_ROUTER_SKILL, home)
+    assert command.read_text() == "User instructions"
+    assert target.read_text() == "User instructions"
