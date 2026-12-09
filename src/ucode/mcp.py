@@ -89,7 +89,7 @@ from ucode.ui import (
     spinner,
 )
 from ucode.ui.interactive_picker import CatalogChoice, picker_details
-from ucode.workspace import state_workspace_key, workspace_headers
+from ucode.workspace import mcp_entry_matches_workspace, state_workspace_key, workspace_headers
 
 # Workspace-relative path fragments for the V2 Unity Gateway MCP endpoints, shared by the URL-shape
 # checks (`_is_app_mcp_server`, `_mcp_server_location`) so the set stays in one place.
@@ -1344,7 +1344,8 @@ def _previous_delivery_for_workspace(
     A delivery record names its workspace. Legacy state without one counts only servers whose URL
     host still matches this workspace's resolved server of the same name, so a same-named server
     saved for another workspace is not taken for this one's, while a URL the admin moved within
-    the workspace still counts.
+    the workspace still counts. Its entries carry no workspace selector, so on a host serving
+    several workspaces none of it counts.
     """
     if delivery_workspace is not None:
         return previous if delivery_workspace == workspace_key else []
@@ -1352,7 +1353,8 @@ def _previous_delivery_for_workspace(
     return [
         server
         for server in previous
-        if (_server_name(server), _mcp_entry_url_host(server)) in current
+        if mcp_entry_matches_workspace(server, workspace_key)
+        and (_server_name(server), _mcp_entry_url_host(server)) in current
     ]
 
 

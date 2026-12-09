@@ -4296,6 +4296,23 @@ class TestReconcileManagedMcpServers:
 
         assert changes == [([before], [after])]
 
+    def test_selected_registration_ignores_legacy_state_on_a_multi_workspace_host(
+        self, monkeypatch
+    ):
+        workspace = "https://shared.example.com"
+        both = ["claude", "codex"]
+        server = {"name": "shared", "url": f"{workspace}/mcp", "clients": both}
+
+        changes = self._reconcile_for_selected(
+            monkeypatch,
+            workspace,
+            [server],
+            {"codex"},
+            state={"workspace_id": "222", "managed_mcp_servers": [server]},
+        )
+
+        assert changes == [([server], [{**server, "clients": ["codex"]}])]
+
     def test_selected_registration_ignores_legacy_state_from_another_workspace(self, monkeypatch):
         old, workspace = "https://old.example.com", "https://current.example.com"
         both = ["claude", "codex"]

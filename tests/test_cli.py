@@ -7502,6 +7502,18 @@ class TestConfigureAgentsSelection:
             monkeypatch, agent_args, expected, unavailable, failing_tool=failing_tool
         )
 
+    @pytest.mark.parametrize("scope", [None, "--user", "--global"])
+    def test_selection_without_enabled_agents_in_every_scope(self, monkeypatch, scope):
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **_kw: None)
+        self._assert_managed_config_selection(
+            monkeypatch,
+            ["--agents", "codex", *([scope] if scope else [])],
+            [],
+            "Codex",
+            enabled_agents=("claude", "copilot"),
+            refused="`ug configure --user` can't be used" if scope == "--user" else None,
+        )
+
     def test_selection_emptied_by_the_machine_wide_filter_returns_without_reconciling(
         self, monkeypatch
     ):
@@ -7511,10 +7523,18 @@ class TestConfigureAgentsSelection:
         )
 
     def _assert_managed_config_selection(
-        self, monkeypatch, agent_args, expected, unavailable, failing_tool=None, reconciles=True
+        self,
+        monkeypatch,
+        agent_args,
+        expected,
+        unavailable,
+        failing_tool=None,
+        reconciles=True,
+        enabled_agents=("claude", "codex", "copilot"),
+        refused=None,
     ):
         state = {**MINIMAL_STATE, "available_tools": []}
-        enabled = {"claude": {}, "codex": {}, "copilot": {}}
+        enabled = {name: {} for name in enabled_agents}
         managed = {
             "enabled_agents": enabled,
             "mcp_servers": {"names": ["main.default.server"]},
@@ -7557,9 +7577,16 @@ class TestConfigureAgentsSelection:
         )
 
         output = " ".join(_strip_ansi(result.output).split())
+        if refused:
+            assert result.exit_code == 1, output
+            assert refused in output
+            reconcile_mcp.assert_not_called()
+            reconcile_skills.assert_not_called()
+            install.assert_not_called()
+            return
         assert result.exit_code == 0, output
         assert {call.args[0] for call in install.call_args_list} == set(expected)
-        assert set(managed["enabled_agents"]) == {"claude", "codex", "copilot"}
+        assert set(managed["enabled_agents"]) == set(enabled_agents)
         if unavailable:
             assert (
                 "Skipping agent(s) not enabled by the workspace's published "
@@ -7579,7 +7606,11 @@ class TestConfigureAgentsSelection:
             mcp_agents,
             register_agents=None if selected is None else mcp_agents & set(selected),
         )
-        reconcile_skills.assert_called_once_with(managed, selected)
+        if "--global" in agent_args:
+            reconcile_skills.assert_not_called()
+            assert "Skipped your workspace's skills" in output
+        else:
+            reconcile_skills.assert_called_once_with(managed, selected)
         if not expected:
             assert "No coding agents selected — nothing to configure." in output
             assert "Coding Agents:" not in output
