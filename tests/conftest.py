@@ -195,6 +195,19 @@ def _isolate_route_validation(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_override_resolve(monkeypatch):
+    """Model a gateway without overrides: self-resolve 404s, so reads fall back to the listing."""
+    import ucode.managed_config as managed_config_mod
+
+    monkeypatch.setattr(
+        managed_config_mod,
+        "resolve_managed_coding_agent_config",
+        lambda *args, **kwargs: (None, "HTTP 404 Not Found"),
+    )
+    monkeypatch.setattr(managed_config_mod, "_requested_target", None)
+
+
+@pytest.fixture(autouse=True)
 def _reset_selected_workspace(monkeypatch):
     """Start every test with no multi-workspace host selected, as a fresh process would."""
     import ucode.workspace as workspace_mod
@@ -753,3 +766,21 @@ def metrics_recorder(monkeypatch):
     runtime.wake.set()
     if runtime.thread:
         runtime.thread.join(timeout=2)
+
+
+def assert_poll_hold_hook(group: dict) -> None:
+    """The one ucode PreToolUse settings hook: the subagent poll hold.
+
+    Routing itself stays in the native mod, so this is the only ucode entry a
+    routed launch adds to ``PreToolUse``, and its timeout must cover the hold
+    ceiling without ever gating the call on a timeout.
+    """
+    from ucode.smart_routing import claude_poll_hold
+
+    assert group["matcher"] == claude_poll_hold.POLL_TOOL_MATCHER
+    assert len(group["hooks"]) == 1
+    handler = group["hooks"][0]
+    assert handler["command"].endswith(f"claude-router-hook {claude_poll_hold.HOLD_EVENT}")
+    assert f"-P -m {claude_poll_hold.__name__} " in handler["command"]
+    assert handler["timeout"] == claude_poll_hold.HOOK_TIMEOUT_SECONDS
+    assert claude_poll_hold.MAX_HOLD_SECONDS < handler["timeout"]

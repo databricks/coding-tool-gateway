@@ -66,13 +66,12 @@ UG allows 30 seconds for the Windows package query and distinguishes a missing
 installation from a query timeout, PowerShell launch failure, or package-query error.
 Detection failures still fail the test; the inference assertion is unchanged.
 
-Every step below runs once per Claude model source on each OS:
+Cowork model-source coverage:
 
 | Source | `ug configure` | Target model | Windows lane | macOS lane |
 |--------|----------------|--------------|--------------|------------|
 | Databricks Hosted | no `--provider` | `system.ai.claude-haiku-4-5` | `cowork-inference-windows` | `cowork-inference-macos` |
 | Anthropic MPS | `--provider main.ucode.dont_delete_ci_company_anthropic_mps` (staging) | `claude-haiku-4-5-20251001` | `cowork-inference-staging` | — |
-| Anthropic MPS (legacy) | `--provider main.ucode.ci_e2e_anthropic_nonrelay_mps` | `claude-haiku-4-5-20251001` | — | `cowork-inference-macos` |
 | Anthropic relay MPS | `--provider main.ucode.ci_e2e_anthropic_relay_mps` | `claude-haiku-4-5-20251001` | `cowork-inference-windows` | `cowork-inference-macos` |
 
 The non-relay service lives in the staging workspace that the CLI `anthropic-mps` tests use.
@@ -94,9 +93,10 @@ internal PyPI and npm proxies; the Claude installer still downloads directly. De
 credential helper authenticates with the lane's `ug-ci-sp` service principal through
 `DATABRICKS_BEARER_COMMAND`, which reruns `bearer-token.py` to mint a fresh M2M token on each
 fetch, so long tasks don't outlive the one-hour token; its mint retries resolver outages
-(EAI_AGAIN and EAI_NONAME) alongside the other transient transport failures. No protected macOS runner exists, so
-macOS keeps the legacy non-relay service in the e2e workspace. The configuration check
-requires the profile's `Databricks-Model-Provider-Service` header to equal the selected
+(EAI_AGAIN and EAI_NONAME) alongside the other transient transport failures. Direct Anthropic
+MPS Cowork coverage runs on the protected Windows staging runner; macOS covers Databricks
+Hosted and relay MPS. The configuration check requires the profile's
+`Databricks-Model-Provider-Service` header to equal the selected
 service (absent for Databricks Hosted), and requires the credential helper's `--relay` and
 `--claude-binary` arguments exactly when the source is a relay.
 
@@ -190,6 +190,19 @@ installed `ug cowork-smart-routing` commands. Each macOS routing check configure
 and then reopens Desktop against the account the leg's onboarding created. The off check
 enables then disables routing before its second launch; the on check additionally checks
 off/on toggles within the same task. Their evidence is separate.
+
+For sources that include routing-on/off, the shared baseline/file launch requires current-launch
+`[VM:start] Startup complete` after the successful file task and before shutdown. Its VM-log
+checkpoint is captured before onboarding starts and carried into the file phase. The probe
+rechecks immediately before stopping Desktop, then verifies ordered startup/shutdown evidence
+through cleanup. Each routing launch requires its own full startup after the successful routing
+task; routing-on session toggles run after that gate. Missing or rotated evidence, startup
+failure, app exit, or a 600-second timeout fails the gate. Cold rootfs preparation can consume
+four minutes before guest boot. The existing 900-second probe deadline bounds each phase.
+Other sources keep their existing shared inference/file lifetime without the startup gate.
+Component coverage exercises shared-session handoff, missing evidence and startup/cleanup
+failures, as well as standalone routing-on/off gates. Native validation must cover the current
+consolidated workflow; earlier separate routing-on/off runs do not validate this sequencing.
 
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,

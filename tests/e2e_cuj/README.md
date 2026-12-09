@@ -12,7 +12,7 @@ and tracing are disabled. Tests neither provision nor validate fixture definitio
 | `claude_haiku` | Included | Excluded |
 | `claude_sonnet` | Included; default | Excluded |
 | `kimi` | Included | Included |
-| `gemini_flash` | Excluded | Excluded |
+| `gemini_flash` | Included | Excluded |
 
 Independent gateway catalogs, Codex's native model/list, and exact TUI picker inventories must agree.
 Claude's built-in Default action is not a catalog entry; banners use catalog display names,
@@ -20,9 +20,9 @@ while gateway inference checks require the exact service/alias.
 Compatible `ug_e2e.other_models.claude_decoy` and `codex_decoy` must be discoverable in their
 own schema but absent from the scoped picker. Claude's decoy catalog includes both decoys.
 Claude discovery aliases must be enabled;
-Kimi and GPT Luna use `anthropic-aigw-<8-character SHA-256 prefix>-<service FQN>`.
+Kimi, GPT Luna and Gemini use `anthropic-aigw-<8-character SHA-256 prefix>-<service FQN>`.
 
-Eleven independently configured model cases cover picker discovery, default launches, and explicit models.
+Twelve independently configured model cases cover picker discovery, default launches, and explicit models.
 Picker cases dismiss the menu without changing selection, then complete a task on the default.
 Separate cases cover bare `ug`, `ug claude`, and `ug codex` TUI first tasks and Claude print/Codex
 exec defaults. Each additional compatible model gets its own headless task case.
@@ -167,9 +167,9 @@ integration on. Its headless file task, with no `--model`, must start on `us.ant
 send the provider header on every Messages request that carries the task, and get a non-empty
 HTTP 200 for each.
 
-CUJ3's Copilot case reads Copilot's live registry: exactly the four Claude-visible scoped services,
+CUJ3's Copilot case reads Copilot's live registry: exactly the five Claude-visible scoped services,
 under their full names on the Anthropic route (Copilot picks wires by model name, and these names
-fall back to it), with no Gemini and no decoys. Its TUI task completes on `claude_sonnet`.
+fall back to it), with no decoys. Its TUI task completes on `claude_sonnet`.
 
 A separate CUJ2 Claude TUI case checks default Model Provider Service support with the
 first-prompt/subagent routing preset. It checks the managed MPS header and paired HTTP 200 on
@@ -224,12 +224,19 @@ and verifies its correlated routing decision, real model IDs, and completed answ
 The selector journey has its own class-scoped user session so its saved main-model
 preference cannot change later preset journeys. Its native evidence baseline is captured
 before Claude starts, including sessions whose transcript begins with model commands.
-The parent/child journey runs both agents with `subagent_auto_savings_v0` and Codex with
-`subagent_orch_savings_v0_blind_subagent_model`. After the hidden-file tasks complete,
-it requires numeric dollars and percentages in Claude’s native savings band (or
-dollars in its compact cost line) and Codex’s footer when routing changes a model.
-If every routed child keeps the main model, it requires the ON routing indicator
-without an estimate. Changed models can save money, cost more, or
+The parent/child journey runs both agents with `subagent_auto_savings_v0` and
+`subagent_orch_savings_v0_blind_subagent_model`. Claude opens `/smart-router usage`
+before the first task, requires an empty state with no model request, and retains
+its native ANSI capture. After the hidden-file tasks complete, it requires numeric
+actual and baseline costs, savings and request history in the same usage pane.
+Codex invokes `$smart-router usage` before the first task and after the completed
+tasks, checking fresh successful tool results and the exact report in a completed
+answer. It shows an empty state first, then numeric costs, savings, requests and
+routed-model usage. This skill command makes model calls; its report excludes its
+own turn. Both agents retain separate native captures for each preset.
+Codex also requires a footer estimate when routing changes a model; when every routed
+child keeps the main model, its footer retains the ON indicator without an estimate.
+Claude's usage pane reports zero savings for that case. Changed models can save money, cost more, or
 cost the same; the journey accepts each outcome without fixing a dollar amount.
 It rejects transcript quotations and retains the native ANSI screen and model evidence before exit.
 This uses the workspace's published main model and the router's actual child choice;

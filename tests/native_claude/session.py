@@ -45,6 +45,7 @@ class Session:
         managed_settings=None,
         extra_body='{"caller_field":"keep"}',
         plugin_root=None,
+        tools=("Agent",),
     ):
         assert not {"env", "pluginConfigs"}.intersection(launch_settings or {}), (
             "Use env and auto_picker to configure the native session fixture"
@@ -153,12 +154,12 @@ class Session:
                 json.dumps(settings),
                 *(["--model", model] if model else []),
                 "--tools",
-                "Agent",
-                # The fixture allows Agent explicitly; auto mode adds classifier requests.
+                ",".join(tools),
+                # The fixture allows its tools explicitly; auto mode adds classifier requests.
                 "--permission-mode",
                 "default",
                 "--allowedTools",
-                "Agent",
+                ",".join(tools),
                 "--plugin-dir",
                 str(self.plugin),
             ],
@@ -180,12 +181,12 @@ class Session:
         for reader in self.readers:
             reader.start()
 
-    def send(self, prompt, *, expect_error=False):
+    def send(self, prompt, *, expect_error=False, timeout=30):
         self.proc.stdin.write(
             json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}) + "\n"
         )
         self.proc.stdin.flush()
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + timeout
         while True:
             event = json.loads(self.lines.get(timeout=max(0, deadline - time.monotonic())))
             if event.get("type") == "result":

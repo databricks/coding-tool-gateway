@@ -1270,6 +1270,24 @@ def ensure_hooks_modules_gate() -> None:
         _debug("Could not enable the Claude Code mods gate", traceback.format_exc())
 
 
+def can_batch_initial_mcp_registration() -> bool:
+    """Leave existing or uncertain project/local scopes to the CLI's normal cleanup."""
+    try:
+        config = _read_claude_config_for_rewrite(claude_code_config_path())
+        if config is None or config.get("projects", {}) != {} or config.get("mcpServers", {}) != {}:
+            return False
+        cwd = Path.cwd()
+        for directory in (cwd, *cwd.parents):
+            try:
+                (directory / ".mcp.json").lstat()
+            except FileNotFoundError:
+                continue
+            return False
+    except OSError:
+        return False
+    return True
+
+
 def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
     """Apply ``add``/``remove`` to Claude's user-scope ``mcpServers`` (``~/.claude.json``, or under
     ``$CLAUDE_CONFIG_DIR``) in a single read-modify-write, instead of one ``claude mcp`` subprocess

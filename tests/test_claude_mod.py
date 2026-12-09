@@ -179,6 +179,7 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": "",
+        "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1",
@@ -196,6 +197,7 @@ def test_launch_options_preserve_empty_and_absent_values():
         "ENABLE_SMART_ROUTING_SAVINGS": "",
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "",
+        "ROUTER_POLICIES_VERSION": "",
         "unset": [
             key
             for key in SMART_ROUTING_ENV_KEYS
@@ -204,6 +206,7 @@ def test_launch_options_preserve_empty_and_absent_values():
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": "",
+        "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1",

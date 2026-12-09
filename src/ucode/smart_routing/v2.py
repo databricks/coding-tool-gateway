@@ -46,6 +46,7 @@ from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     LOOPBACK_HOST,
+    ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
 )
@@ -103,6 +104,7 @@ from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
+    session_env_path,
     start_session,
     validation_result_path,
 )
@@ -135,13 +137,12 @@ CLAUDE_ROUTED_AGENT_PREFIX = "ucode-route-"
 # Omnigent matches the "ug-smart-router" plugin name exactly; update Omnigent if it changes.
 CLAUDE_ROUTING_PLUGIN_NAME = "ug-smart-router"
 # Native plugin options for the savings mod, at the values Claude fills in for a launch that omits
-# them: no pricer (the estimate is off) and no orchestrator skill version to show.
+# them: no pricer (the estimate is off).
 CLAUDE_SAVINGS_OPTION_DEFAULTS: dict[str, str | int | list[str]] = {
     "savings_pricer": [],
     "savings_usage_dir": "",
     "savings_statusline_receipt": "",
     "savings_publication_ttl_ms": claude_statusline.PUBLICATION_TTL_MS,
-    "orchestrator_version": "",
 }
 CLAUDE_ROUTED_AGENT_PROMPT = (
     "Complete the delegated task exactly as requested. Follow the parent agent's instructions and "
@@ -443,6 +444,12 @@ def _claude_mod_launch_options(
             if orchestrator.enabled(source, agent=AGENT_CLAUDE)
             else ""
         ),
+        # The native mod cannot read the transcript, so it reads this record the hooks keep.
+        "installedSkillRecord": (
+            str(orchestrator.installed_skill_record_path(session_env_path(source)))
+            if source.get(SESSION_ENV_VAR, "").strip()
+            else ""
+        ),
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
@@ -458,7 +465,7 @@ def savings_enabled(env: Mapping[str, str] | None = None, *, agent: str = AGENT_
 def _claude_savings_launch_options(
     usage_dir: Path, *, price_cache: Path, baseline_session_start: bool
 ) -> dict[str, str | int | list[str]]:
-    """The pricer, durable session directory, and active orchestrator skill version."""
+    """The pricer and durable session directory for the opt-in usage report."""
     options = dict(CLAUDE_SAVINGS_OPTION_DEFAULTS)
     if not savings_enabled():
         return options
@@ -468,8 +475,6 @@ def _claude_savings_launch_options(
         baseline_session_start=baseline_session_start,
     )
     options["savings_usage_dir"] = str(usage_dir)
-    if orchestrator.feature_enabled(agent=AGENT_CLAUDE):
-        options["orchestrator_version"] = orchestrator.skill_version(agent=AGENT_CLAUDE) or ""
     return options
 
 
@@ -660,6 +665,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "title": "Orchestrator delegation instructions",
                     "description": "Agent tool guidance for an eligible orchestration launch",
                 },
+                "installedSkillRecord": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Installed skill record",
+                    "description": "Sidecar path where the routing hooks record an installed skill",
+                },
                 "isaacExecutable": {
                     "type": "string",
                     "default": "",
@@ -735,12 +746,6 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "title": "Savings publication lifetime",
                     "description": "Maximum estimate age accepted by the status-line reader, in milliseconds",
                 },
-                "orchestrator_version": {
-                    "type": "string",
-                    "default": CLAUDE_SAVINGS_OPTION_DEFAULTS["orchestrator_version"],
-                    "title": "Orchestrator skill version",
-                    "description": "Smart Router Orchestrator skill version, when it is active",
-                },
             },
         },
     )
@@ -804,6 +809,8 @@ def _request_claude_routing_decision(
     model_ids: list[str],
     provider: str | None = None,
     attribution_headers: Mapping[str, str] | None = None,
+    policy_version: str | None = None,
+    latest_user_instruction: str | None = None,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
     route_options = _claude_route_options(model_ids)
     if not route_options:
@@ -819,6 +826,8 @@ def _request_claude_routing_decision(
         provider=provider,
         timeout=CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
         attribution_headers=attribution_headers,
+        policy_version=policy_version,
+        latest_user_instruction=latest_user_instruction,
     )
 
 
@@ -839,7 +848,14 @@ def _route_claude_prompt(
                 discovery_error or "Anthropic models endpoint returned no Claude models"
             )
     decision, error = _request_claude_routing_decision(
-        workspace, token, prompt, model_ids, state.get("_claude_launch_provider")
+        workspace,
+        token,
+        prompt,
+        model_ids,
+        state.get("_claude_launch_provider"),
+        # The first prompt is the human's latest message; subagent spawns read the transcript.
+        policy_version=routing.configured_policy_version(),
+        latest_user_instruction=prompt,
     )
     if decision is None:
         raise RuntimeError(error or "router returned no Claude model selection")
@@ -883,6 +899,40 @@ def validate_claude_model_list(
     )
 
 
+def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
+    """The refusal for a spawn of a UG routed agent that an installed skill directs, or None.
+
+    The native mod takes a refusal as its deny field; the PreToolUse hook as its decision.
+    """
+    if not _denied_by_installed_skill(payload):
+        return None
+    if not hook_output:
+        return {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL,
+        }
+    }
+
+
+def _denied_by_installed_skill(payload: dict) -> bool:
+    """Whether a spawn names a UG routed agent while an installed skill directs the session."""
+    if not claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
+        return False
+    # With the orchestrator on, each spawn refreshes the record, so the native description
+    # follows a skill invoked earlier; only the UG-role check below decides the refusal.
+    # Only an orchestrated session has its delegation superseded; routing alone keeps its spawns.
+    installed = orchestrator.enabled(agent=AGENT_CLAUDE) and orchestrator.installed_skill_active(
+        payload
+    )
+    tool_input = payload.get("tool_input")
+    subagent = tool_input.get("subagent_type") if isinstance(tool_input, dict) else None
+    routed = isinstance(subagent, str) and subagent.startswith(f"{CLAUDE_ROUTING_PLUGIN_NAME}:")
+    return installed and routed
+
+
 def route_claude_subagent(
     payload: dict,
     *,
@@ -905,6 +955,11 @@ def route_claude_subagent(
         agent_id=payload.get("agent_id"),
         harness_headers=ug_headers(os.environ.get("ANTHROPIC_CUSTOM_HEADERS", "")),
     )
+    # The router's policy layer needs the human's latest message, never the spawn's
+    # task text; any transcript failure just leaves the field out. The transcript is
+    # only read when the policy layer is opted into.
+    policy_version = routing.configured_policy_version()
+    user_instruction = claude_routing.latest_user_instruction(payload) if policy_version else None
     route = routing.resolve_spawn_route(
         payload,
         is_spawn_agent=claude_routing.is_spawn_agent_tool,
@@ -915,6 +970,8 @@ def route_claude_subagent(
             available_models,
             provider,
             attribution_headers=attribution,
+            policy_version=policy_version,
+            latest_user_instruction=user_instruction,
         ),
         model_id_mapper=lambda model: model,
     )
@@ -959,10 +1016,15 @@ def route_claude_subagent(
                 "permissionDecisionReason": routing_message,
             },
         }
-    return {
+    output = {
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
     }
+    # The mod then reports the bare launch as differing from the selection.
+    offered = [model for model, _ in route.decision.route_options]
+    if routing.launches_as_bare_twin(route.routed_model, offered):
+        output["requires_exact_launch"] = True
+    return output
 
 
 def _is_claude_target_model(value: object) -> bool:
@@ -1217,6 +1279,9 @@ def launch_claude(
         "1" if orchestrator.feature_enabled(agent=AGENT_CLAUDE) else "0"
     )
     env[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] = "1" if savings_enabled() else "0"
+    # The mod's routing command inherits Claude's settings env, not ug's process
+    # env, so the preset's policy version must ride along for the hook to see it.
+    env[ROUTER_POLICIES_VERSION_ENV_VAR] = routing.configured_policy_version()
     if route_first_prompt:
         env[ENABLE_SMART_ROUTING_ENV_VAR] = "1"
     else:

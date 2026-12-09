@@ -15,6 +15,7 @@ import sys
 import textwrap
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -1514,6 +1515,7 @@ SKIPPED_ON_FORK_PRS = {
     "codex-relay",
     "cowork-inference-windows",
     "cowork-inference-macos",
+    "cowork-build-wheels",
     "cowork-inference-staging",
     "workspace",
     "smoke",
@@ -2969,7 +2971,7 @@ def test_cowork_ci_permissions_and_required_gate(job_name):
 
 
 @pytest.mark.parametrize("job_name", ["cowork-inference-windows", "cowork-inference-macos"])
-def test_cowork_ci_covers_each_claude_model_source(job_name):
+def test_cowork_ci_uses_hosted_and_relay_sources_without_legacy_direct_mps(job_name):
     job = _integration_jobs()[job_name]
     assert "      fail-fast: false\n" in job
     hosted = (
@@ -2980,14 +2982,9 @@ def test_cowork_ci_covers_each_claude_model_source(job_name):
         "            provider: main.ucode.ci_e2e_anthropic_relay_mps\n"
         "            model: claude-haiku-4-5-20251001\n            relay: true\n"
     )
-    legacy_anthropic = (
-        "            provider: main.ucode.ci_e2e_anthropic_nonrelay_mps\n"
-        "            model: claude-haiku-4-5-20251001\n            relay: false\n"
-    )
     assert hosted in job
     assert relay in job
-    # Windows runs the non-relay service in the staging anthropic-mps lane instead.
-    assert (legacy_anthropic in job) is job_name.endswith("macos")
+    assert "main.ucode.ci_e2e_anthropic_nonrelay_mps" not in job
     for variable in ("PROVIDER", "MODEL", "RELAY"):
         assert f"      UG_COWORK_{variable}: ${{{{ matrix.source.{variable.lower()} }}}}\n" in job
     # Only the relay source receives the subscription token.
@@ -3111,8 +3108,8 @@ def test_staging_cowork_lane_runs_desktop_tasks_in_parallel_on_protected_runners
     assert "      UG_COWORK_MODEL: claude-haiku-4-5-20251001\n" in job
     assert "      UG_COWORK_RELAY: false\n" in job
     assert "      UG_COWORK_MCP: true\n" in job
-    # The lane runs beside the CLI shards instead of after the first shard's cases.
-    assert not re.search(r"(?m)^    needs:", job)
+    # Build artifacts may precede the lane; CLI test shards must still run beside it.
+    assert re.search(r"(?m)^    needs: \[cowork-build-wheels\]$", job)
     assert "github.event_name != 'merge_group'" in job
     assert f"({FORK_GUARD})" in job
     # The three legs run side by side: the provider service reports no configured rate
@@ -4207,6 +4204,7 @@ def test_integration_suite_holds_exactly_its_lanes():
         "installation-windows",
         "cowork-inference-windows",
         "cowork-inference-macos",
+        "cowork-build-wheels",
         "cowork-inference-staging",
         "workspace",
         "smoke",
@@ -4465,7 +4463,6 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     assert "name: Cowork desktop tasks · macOS · ${{ matrix.source.name }}\n" in job
     expected_checks = {
         "databricks": "[file, skill, mcp, routing-on, routing-off]",
-        "anthropic": "[file, skill, mcp]",
         "anthropic-relay": "[file, skill, mcp]",
         "databricks-gpt": "[file]",
         "databricks-oss": "[file]",
@@ -4491,6 +4488,10 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     )[0]
     assert "timeout-minutes: 38" in inference_step
     assert "--capability inference-file\n" in inference_step
+    assert (
+        "UG_COWORK_ROUTING_BOOTSTRAP: ${{ contains(matrix.source.checks, 'routing-on') || "
+        "contains(matrix.source.checks, 'routing-off') }}"
+    ) in inference_step
     for capability, name in (
         ("file", "file read"),
         ("skill", "skill execution"),
@@ -4587,6 +4588,30 @@ def test_macos_cowork_caches_only_dependency_state_before_checkout_install():
         '-o "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
     )
     assert '-r "$RUNNER_TEMP/cowork-requirements.txt"' in runtime_install_step
+    # A restored runtime must also support an isolated checkout build without DNS.
+    wheels = _integration_jobs()["cowork-build-wheels"]
+    assert "group: databricks-protected-runner-group" in wheels
+    assert "--only-binary=:all:" in wheels
+    assert "--platform macosx_10_13_x86_64 --python-version 3.12" in wheels
+    assert "needs: [cowork-build-wheels]" in job
+    restore_wheels = job.split("      - name: Restore build dependency wheels\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert (
+        "name: cowork-macos-build-wheels" in wheels
+        and "name: cowork-macos-build-wheels" in restore_wheels
+    )
+    assert "path: ${{ runner.temp }}/macos-desktop-runtime/build-wheels" in restore_wheels
+    assert job.index("Restore build dependency wheels") < runtime_save
+    project = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
+    for requirement in project["build-system"]["requires"]:
+        assert requirement in wheels
+    installer = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-dependencies.sh"
+    ).read_text()
+    assert '--no-index --find-links "$runtime/build-wheels" --no-deps .' in installer
+    assert "--no-build-isolation" not in installer
+    assert job.count("key: cowork-runtime-v3-") == 2
     desktop = (
         Path(__file__).parent.parent / "scripts/cowork-inference/macos/install-desktop.sh"
     ).read_text()
@@ -4925,3 +4950,27 @@ def test_unit_test_times_warns_on_materially_stale_weights(tmp_path):
     assert f"{files[0]}: recorded" in result.stdout
     assert f"measured {count}" in result.stdout
     assert output.is_file()
+
+
+def test_staging_cowork_build_isolation_uses_transferred_windows_wheels():
+    jobs = _integration_jobs()
+    producer = jobs["cowork-build-wheels"]
+    staging = jobs["cowork-inference-staging"]
+    assert "--platform win_amd64" in producer
+    assert "--only-binary=:all:" in producer
+    assert "https://pypi-proxy.cloud.databricks.com/simple/" in producer
+    assert "needs: [cowork-build-wheels]" in staging
+    assert "name: cowork-windows-build-wheels" in producer
+    restore = staging.split("      - name: Restore Windows build dependency wheels\n", 1)[1]
+    assert "name: cowork-windows-build-wheels" in restore
+    assert "path: ${{ runner.temp }}/desktop-ug-runtime/build-wheels" in restore
+    assert staging.index("name: Restore Windows build dependency wheels") < staging.index(
+        "name: Install Claude Desktop and the checkout"
+    )
+    installer = (
+        Path(__file__).parent.parent / "scripts/cowork-inference/install-dependencies.ps1"
+    ).read_text()
+    cached = installer.split("$pipArgs = @(if ($CachedDependencies)", 1)[1].split("})", 1)[0]
+    assert "'--no-deps', '--no-index', '--find-links'" in cached
+    assert "(Join-Path $runtime 'build-wheels')" in cached
+    assert "--no-build-isolation" not in installer

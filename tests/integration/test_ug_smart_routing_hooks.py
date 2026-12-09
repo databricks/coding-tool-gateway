@@ -237,6 +237,8 @@ def _toggle_with_skill(
             "ENABLE_SMART_ROUTING_SAVINGS": "0",
             "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
             "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "0",
+            # The flag-style wholesale clear includes the policy version key.
+            "ROUTER_POLICIES_VERSION": "0",
         }
     )
     assert json.loads(controls[0].read_text()) != expected
@@ -422,7 +424,7 @@ CLAUDE_SMART_ROUTER_VERSIONS = pytest.mark.parametrize(
 def _subagent_display_shown(config_version) -> bool:
     """Whether the version shows the child's model row in the main TUI.
 
-    The managed default is subagent_orch_v0_blind_subagent_model, which hides it; the audited decision and the
+    The managed default is subagent_orch_savings_v0_blind_subagent_model, which hides it; the audited decision and the
     recorded gateway traffic still prove the routing.
     """
     return config_version != MANAGED_DEFAULT
@@ -635,7 +637,7 @@ def test_smart_router_routes_claude_subagent_at_launch(
     child sessions; its recorded inference payloads carry smart_router_recipe_name with the
     launch recipe, without a recipe header, and receive non-empty HTTP 200 responses
     (including verified native compatibility retries). The child shows the native
-    model/rationale row (except under the managed default, subagent_orch_v0_blind_subagent_model, which hides it)
+    model/rationale row (except under the managed default, subagent_orch_savings_v0_blind_subagent_model, which hides it)
     and produces one live gateway decision. Claude's
     native task view reports no running tasks before /exit. No first-prompt routing wrapper
     starts.

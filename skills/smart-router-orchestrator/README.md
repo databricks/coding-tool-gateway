@@ -4,7 +4,7 @@ UG bundles the `smart-router-orchestrator` workflow and five Claude role definit
 Smart-routed Claude and Codex launches install and activate this skill alongside
 `smart-router` with `SMART_ROUTER_CONFIG_VERSION=subagent_auto_v0`, `subagent_orch_v0`, `subagent_orch_v1`, or
 `subagent_orch_v2`. With `--enable-smart-routing` or workspace smart routing and no other
-version set, the default `subagent_orch_v0_blind_subagent_model` installs both skills for Claude and Codex. An
+version set, the default `subagent_orch_savings_v0_blind_subagent_model` installs both skills for Claude and Codex. An
 explicitly selected `subagent_orch_v0_claude_only` keeps Codex unrouted.
 UG expands the selected version into the session's feature flags. The `_v1` revision
 enables both V2 and subagent-only routing flags alongside orchestration; subagent-only still
@@ -42,6 +42,13 @@ An installed skill or saved model preference cannot enable orchestration.
 Explicit user requests for subagents still use native harness behavior while routing
 is off, without the Smart Router Orchestrator workflow.
 User instructions take precedence, and easy tasks remain in the root.
+
+When a Claude session invokes an installed skill (a user, project or plugin skill; built-in
+skills and UG's own skills do not count), the prompt and compaction hook replaces this
+workflow with one line deferring to that skill, and spawns of `ug-smart-router:<role>`
+agents are denied by the routing hook, in both the native mod and the PreToolUse path. The
+Agent tool description drops the orchestrator advice too. The hook reads only the transcript
+bytes appended since its last call, so long sessions stay within the hook timeout.
 
 Claude loads the bundled roles as `ug-smart-router:<role>` in its temporary
 routing plugin. Claude omits model overrides; its bundled roles default to Sonnet.

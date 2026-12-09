@@ -437,6 +437,25 @@ test('the comparison selector preserves gateway and full dotted catalog identiti
       selectedId: 'main.default.acme.model-b[1m]', otherId: 'main.default.acme.model-a',
     },
     {
+      selected: 'main.default.model-b[1m]',
+      candidates: ['main.default.model-a', 'main.default.model-b[1m]'],
+      ids: ['main.default.model-a', 'main.default.model-b'],
+      selectedId: 'main.default.model-b', otherId: 'main.default.model-a',
+    },
+    {
+      selected: 'main.default.model-c[1m]',
+      candidates: ['main.default.model-c', 'main.default.model-c[1m]'],
+      ids: ['main.default.model-c', 'main.default.model-c[1m]'],
+      selectedId: 'main.default.model-c[1m]', otherId: 'main.default.model-c',
+    },
+    {
+      // Both literal names are offered, so the bare winner names the other model.
+      selected: 'main.default.model-c[1m]',
+      candidates: ['main.default.model-c', 'main.default.model-c[1m]'],
+      ids: ['main.default.model-c', 'main.default.model-c[1m]'],
+      selectedId: 'main.default.model-c', otherId: 'main.default.model-c[1m]', rejected: true,
+    },
+    {
       selected: 'anthropic-aigw-01234567-system.ai.model-b[1m]',
       candidates: ['system.ai.model-a', 'anthropic-aigw-01234567-system.ai.model-b[1m]'],
       ids: ['model-a', 'model-b'], selectedId: 'model-b', otherId: 'model-a',
@@ -472,6 +491,12 @@ test('the comparison selector preserves gateway and full dotted catalog identiti
   for (caseIndex = 0; caseIndex < cases.length; caseIndex++) {
     await ui.press({ key: 'd1' });
     let tree = JSON.stringify(await ui.drawn());
+    if ('rejected' in cases[caseIndex]) {
+      expect(tree).toContain('No detailed routing explanation is available.');
+      expect(tree).not.toContain('The selected model matches the offered catalog.');
+      if (caseIndex + 1 < cases.length) await ui.press({ key: 'back' });
+      continue;
+    }
     expect(tree).toContain('The selected model matches the offered catalog.');
     expect(tree).not.toContain('No detailed routing explanation is available.');
     await ui.select({ key: 'compare-model', value: cases[caseIndex].otherId });
@@ -891,7 +916,7 @@ test('turn completion and status cleanup do not wait for the open-pane reader', 
 
 test('unrouted launch declines logs and usage includes logs', { options: { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' } }, async ($) => {
   expect((await $.command.run(command)).text).toContain('was not enabled');
-  expect((await $.command.run({ command: 'smart-router', args: 'wrong' })).text).toBe('Usage: /smart-router on|off|logs');
+  expect((await $.command.run({ command: 'smart-router', args: 'wrong' })).text).toBe('Usage: /smart-router on|off|logs|usage');
 });
 
 test('a UG route agent type is not shown as the prompt label', { options }, async ($, on) => {

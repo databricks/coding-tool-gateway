@@ -658,11 +658,6 @@
       }
     },
     "cowork-inference-macos": {
-      "Cowork desktop tasks · macOS · Anthropic MPS": {
-        "setup": 785,
-        "run": 950,
-        "total": 1735
-      },
       "Cowork desktop tasks · macOS · Anthropic relay MPS": {
         "setup": 785,
         "run": 995,
@@ -913,6 +908,13 @@
         "setup": 20,
         "run": 40,
         "total": 45
+      }
+    },
+    "cowork-build-wheels": {
+      "Cowork build wheels": {
+        "setup": 10,
+        "run": 20,
+        "total": 20
       }
     }
   },
@@ -3362,6 +3364,39 @@
           "total": 40.0
         },
         "limited_sample": false,
+        "total_only": 0
+      },
+      "integration/cowork-build-wheels/Cowork build wheels": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C2215",
+        "source_runs": [
+          "https://github.com/databricks/unity-gateway/actions/runs/47970182501",
+          "https://github.com/databricks/unity-gateway/actions/runs/47970186723",
+          "https://github.com/databricks/unity-gateway/actions/runs/47970191008"
+        ],
+        "scope": "Cold protected Linux preparation of macOS CPython 3.12 x86_64 build wheels; same checkout, Python setup, proxy download and artifact steps",
+        "p50": {
+          "setup": 3.0,
+          "run": 8.0,
+          "total": 8.0
+        },
+        "p95": {
+          "setup": 3.0,
+          "run": 9.0,
+          "total": 9.0
+        },
+        "p99": {
+          "setup": 3.0,
+          "run": 9.0,
+          "total": 9.0
+        },
+        "observed_max": {
+          "setup": 3.0,
+          "run": 9.0,
+          "total": 9.0
+        },
+        "limited_sample": true,
         "total_only": 0
       }
     },

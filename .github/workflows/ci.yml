@@ -366,6 +366,7 @@ jobs:
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {
             ./tests/mdm/windows-provision.Tests.ps1
+            if (-not $LASTEXITCODE) { ./tests/mdm/windows-uninstall.Tests.ps1 }
           } finally {
             if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
               $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
@@ -378,6 +379,7 @@ jobs:
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {
             ./tests/mdm/windows-provision.Tests.ps1
+            if (-not $LASTEXITCODE) { ./tests/mdm/windows-uninstall.Tests.ps1 }
           } finally {
             if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
               $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
@@ -478,7 +480,7 @@ jobs:
           if [ "${{ matrix.managed-policy }}" = true ]; then
             cowork_tests+=(tests/native_claude/test_cowork_display.py)
           fi
-          uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py "${cowork_tests[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml"
+          uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py tests/native_claude/test_poll_hold.py "${cowork_tests[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml"
       - *budget-check
 
   vscode-extension:

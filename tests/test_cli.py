@@ -48,7 +48,7 @@ from ucode.databricks import GatewayProbe
 from ucode.managed_config import ManagedConfigResult, normalize_managed_config
 from ucode.mcp import McpRevertResult
 from ucode.smart_routing import config as smart_routing_config
-from ucode.smart_routing import session_log
+from ucode.smart_routing import orchestrator, session_log
 from ucode.smart_routing.claude_hooks import ROUTE_VALIDATION_MOD_EVENT
 from ucode.state import save_state as real_save_state
 
@@ -826,22 +826,22 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("launch_env", "expected_version"),
         [
-            ({}, smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL),
+            ({}, smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL),
             (
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
             ),
             (
                 {"ENABLE_SMART_ROUTING_V2": "0"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
             ),
             (
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
             ),
             (
                 {"SMART_ROUTER_CONFIG_VERSION": "unknown_version"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
             ),
             *(
                 ({"SMART_ROUTER_CONFIG_VERSION": version}, version)
@@ -1168,31 +1168,31 @@ class TestSubcommandRouting:
             (
                 [],
                 {},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "0"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
@@ -1220,7 +1220,7 @@ class TestSubcommandRouting:
             (
                 ["--enable-smart-routing"],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (["--disable-smart-routing"], {}, None, set()),
@@ -13471,3 +13471,68 @@ class TestSpeculativePickerCatalogJoin:
         assert catalog_calls == [
             ("https://example.databricks.com", {"parent_schema": "main.default"})
         ]
+
+
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        ("route-subagent-mod", {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}),
+        (
+            "route-subagent",
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL,
+                }
+            },
+        ),
+    ],
+)
+def test_claude_hook_refuses_an_installed_skill_spawn_without_a_router_token(event, expected):
+    spawn = json.dumps(
+        {
+            "session_id": "s1",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+        }
+    )
+    with (
+        patch("ucode.cli._router_hook_token", return_value=None) as token,
+        patch("ucode.smart_routing.v2.smart_routing_enabled", return_value=True),
+        patch("ucode.smart_routing.orchestrator.enabled", return_value=True),
+        patch("ucode.smart_routing.orchestrator.installed_skill_active", return_value=True),
+    ):
+        result = runner.invoke(
+            app,
+            ["claude-router-hook", event, "--host", "https://example.com"],
+            input=spawn,
+        )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == expected
+    token.assert_not_called()
+
+
+def test_claude_hook_routes_when_the_orchestrator_is_off():
+    spawn = json.dumps(
+        {
+            "session_id": "s1",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+        }
+    )
+    with (
+        patch("ucode.cli._router_hook_token", return_value=None) as token,
+        patch("ucode.smart_routing.v2.smart_routing_enabled", return_value=True),
+        patch("ucode.smart_routing.orchestrator.enabled", return_value=False),
+        patch("ucode.smart_routing.orchestrator.installed_skill_active", return_value=True),
+    ):
+        result = runner.invoke(
+            app,
+            ["claude-router-hook", "route-subagent-mod", "--host", "https://example.com"],
+            input=spawn,
+        )
+    # No refusal: the hook goes on to the router, which here has no token to answer with.
+    assert result.exit_code == 0, result.output
+    assert result.output == ""
+    token.assert_called_once()

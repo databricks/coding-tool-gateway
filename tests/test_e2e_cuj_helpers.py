@@ -22,6 +22,7 @@ from tests.e2e_cuj.helpers.constants import (
     INFERENCE_PATHS,
     CodingAgent,
 )
+from tests.e2e_cuj.helpers.desktop import PERSONAL_DESKTOP_FILES, enable_claude_desktop
 from tests.e2e_cuj.helpers.evidence import (
     assert_inference_evidence,
     assert_models,
@@ -75,6 +76,36 @@ def test_redact_scrubs_bearers_replaced_by_a_refresh_or_phase_switch(tmp_path):
     session.install_bearer("phase-b-token")
     redacted = session.redact("first-token second-token phase-b-token")
     assert redacted == "<redacted> <redacted> <redacted>"
+
+
+def test_desktop_setup_can_repeat_in_a_shared_cuj_home(tmp_path):
+    session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "token")
+    workspace = "https://workspace.example.com"
+    config_library = enable_claude_desktop(session, workspace)
+    unrelated = config_library / "other-profile.json"
+    unrelated.write_bytes(b'{"userSetting":"keep"}')
+
+    assert enable_claude_desktop(session, workspace) == config_library
+
+    assert unrelated.read_bytes() == b'{"userSetting":"keep"}'
+    for name, contents in PERSONAL_DESKTOP_FILES.items():
+        assert (config_library / name).read_bytes() == contents
+    assert Path(session.env["DATABRICKS_CONFIG_FILE"]).read_text() == (
+        f"[cuj-managed]\nhost = {workspace}\nauth_type = databricks-cli\n"
+    )
+
+
+@pytest.mark.parametrize("conflict", ["Claude-3p", "Claude-3p/configLibrary"])
+def test_desktop_setup_rejects_a_file_where_a_directory_is_needed(tmp_path, conflict):
+    session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "token")
+    path = Path(session.env["XDG_CONFIG_HOME"]) / conflict
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"keep")
+
+    with pytest.raises(FileExistsError):
+        enable_claude_desktop(session, "https://workspace.example.com")
+
+    assert path.read_bytes() == b"keep"
 
 
 def _leak_fixture(tmp_path, monkeypatch, leaked_names):

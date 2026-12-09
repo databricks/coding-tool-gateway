@@ -773,6 +773,22 @@ def test_final_network_failure_clears_previous_http_status(metrics_recorder):
     assert "http_status_code" not in labels
 
 
+def test_resolve_endpoint_reports_its_own_operation():
+    resolve = (
+        "https://ws/api/ai-gateway/v2/coding-agent-configs:resolveCodingAgentConfig?principal=a"
+    )
+    listing = "https://ws/api/ai-gateway/v2/coding-agent-configs"
+    assert metrics.api_operation(resolve) == metrics.CODING_AGENT_CONFIG_RESOLVE_OPERATION
+    assert metrics.api_operation(listing) == "coding_agent_config_fetch"
+
+
+def test_resolve_duration_is_a_known_metric(metrics_recorder):
+    with metrics.measure(metrics.CODING_AGENT_CONFIG_RESOLVE_DURATION_MS):
+        pass
+    [(_, labels)] = observations(metrics_recorder, metrics.CODING_AGENT_CONFIG_RESOLVE_DURATION_MS)
+    assert labels["command"] == "claude"
+
+
 @pytest.mark.parametrize("interactive", [False, True])
 @pytest.mark.parametrize("handoff", [False, True])
 def test_prompt_labels_startup_and_enclosing_configuration(

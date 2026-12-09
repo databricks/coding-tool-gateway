@@ -538,8 +538,8 @@ Native macOS Cowork inference is covered by `cowork-inference-macos` in
 `.github/workflows/integration.yml`, alongside the Windows job. On a disposable
 `macos-15-intel` runner it installs signed Claude Desktop 4.23118.0, configures
 installed UG through its CLI, and asserts a completed exact-answer task through macOS
-Accessibility for each model source: Databricks Hosted, the Anthropic MPS, and the
-Anthropic relay MPS (see `scripts/cowork-inference/README.md`). Both jobs block the
+Accessibility for the Claude Databricks Hosted and Anthropic relay MPS sources
+(see `scripts/cowork-inference/README.md`). Both jobs block the
 integration gate. Each macOS model source is one matrix leg that completes first-launch
 onboarding and the folded-in file read in one owned Desktop session, then runs that
 source's remaining capability checks sequentially: skill execution, the separate Smart
@@ -568,6 +568,12 @@ removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capt
 and graceful timeout termination of a real isolated subprocess. Denied process-group signals
 are tolerated only after bounded inspection finds no live members; live groups, failed
 inspection and malformed output still fail cleanup without changing the probe result.
+The same harness verifies the shared baseline/file launch checkpoint, startup before
+intentional shutdown, immediate pre-stop recheck and ordered cleanup evidence for sources
+that include routing. It also checks startup after successful routing-on/off tasks and before
+routing-on toggles. Shared-session cases cover checkpoint handoff, startup failure, missing
+checkpoint and missing shutdown evidence; standalone cases cover a pre-stop race. Native
+validation must cover the current consolidated sequencing.
 Component tests also cover
 transient OAuth and PAT-revocation retries, bounded bearer-command deadlines, and
 fail-closed authentication errors. `test_integration_runner.py` covers the CI OAuth
@@ -919,6 +925,12 @@ not overriding them. `native_claude/test_credentials.py` runs the CI-pinned Clau
 fake API with both shell variables set: the blanks make it send the `apiKeyHelper` token, or on the relayed
 path its own OAuth token, with no empty header; without them the shell's values win (control cases). It
 skips on a machine with Claude managed settings, which would replace the fixture's.
+
+`native_claude/test_poll_hold.py` runs the installed poll-hold PreToolUse and PostToolUse commands inside a real
+Claude session. A scripted model has a subagent start a 20 s background build and poll its output file. With
+routing on, the second poll is held until the harness appends the exit marker, and the finished read lifts the
+subagent's counters; after routing is switched off through the session controls, the next poll of the still-running
+task returns at once and the poll-hold state is left untouched. Component cases are in `test_claude_poll_hold.py`.
 
 `test_claude_header_mod.py` covers installing the Claude header mod's files and managed entries
 (no rewrite when unchanged), keeping an admin's `prependPlugins`, a failed install never enabling
@@ -2134,7 +2146,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_ug_codex_app_server_client_initializes` | Connect a stdio client, direct/`--` separator, with legacy smart routing off/on (routing-on runs in the Codex smart routing lane) | Actual JSON-RPC initialize response; no non-JSON stdout; `hooks/list` shows ug's subagent routing hook with routing on and not with routing off; no routing wrapper |
 | `test_ug_codex_app_server_runs_unrouted_below_routing_floor` | Connect a stdio client with legacy smart routing on, on the baseline lane's Codex below the smart routing floor | Actual JSON-RPC initialize response; no upgrade prompt; stderr warns the app-server runs without smart routing; no routing wrapper |
 | `test_smart_routing_claude_route_subagent_hook`, `test_smart_routing_codex_route_subagent_hook` | Pipe a native spawn payload to the installed Claude mod command or Codex PreToolUse hook with legacy subagent routing or each supported routing preset | Claude returns model/rationale/updatedInput JSON naming the routed agent the mod labels; Codex returns an allow-hook decision; requested model replaced by a routed agent definition (Claude) or ug's dashed-to-dotted native slug for an offered model (Codex); one audited decision matching the session and task |
-| `test_smart_router_routes_claude_subagent_at_launch`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_off`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_back_on` | Configure, launch a real subagent-only TUI with legacy routing-only/orchestration flags or the three subagent-only presets, each in its own fresh session: spawn a tagged child at launch (Claude also with `subagent_only_v0` and a GLM-only menu; Codex launch coverage is the first phase of its back-on journey); invoke the installed Smart Router skill to turn routing off then spawn a child; or spawn a routed child, turn routing off and spawn an unrouted child, then turn routing back on and spawn a routed child | Routing-only cases install `smart-router`; orchestration cases also install `smart-router-orchestrator`; each tagged native child completes; routed children (launch, before off and after back on) produce a live routing decision correlated with the child and, except under the managed default (`subagent_orch_v0_blind_subagent_model`, which hides it), show a native model/rationale row (Claude) or subagent banner (Codex), while each child after off shows neither and has no decision; Claude's recorded task inference payloads carry `smart_router_recipe_name` as the launch recipe (`at_launch`, `back_on`, where the second child must match the launch child) or DISABLED (after off), omit the recipe header, and receive successful gateway responses; opted-in Codex banners include `[orchestrator on]`; no first-prompt routing wrapper; the customer full-mode preset is intentionally outside this journey; normal exit |
+| `test_smart_router_routes_claude_subagent_at_launch`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_off`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_back_on` | Configure, launch a real subagent-only TUI with legacy routing-only/orchestration flags or the three subagent-only presets, each in its own fresh session: spawn a tagged child at launch (Claude also with `subagent_only_v0` and a GLM-only menu; Codex launch coverage is the first phase of its back-on journey); invoke the installed Smart Router skill to turn routing off then spawn a child; or spawn a routed child, turn routing off and spawn an unrouted child, then turn routing back on and spawn a routed child | Routing-only cases install `smart-router`; orchestration cases also install `smart-router-orchestrator`; each tagged native child completes; routed children (launch, before off and after back on) produce a live routing decision correlated with the child and, except under the managed default (`subagent_orch_savings_v0_blind_subagent_model`, which hides it), show a native model/rationale row (Claude) or subagent banner (Codex), while each child after off shows neither and has no decision; Claude's recorded task inference payloads carry `smart_router_recipe_name` as the launch recipe (`at_launch`, `back_on`, where the second child must match the launch child) or DISABLED (after off), omit the recipe header, and receive successful gateway responses; opted-in Codex banners include `[orchestrator on]`; no first-prompt routing wrapper; the customer full-mode preset is intentionally outside this journey; normal exit |
 | `test_smart_router_managed_default_matches_codex_version_at_launch`, `test_smart_router_managed_default_routes_supported_codex_at_launch` | Configure with managed smart routing and no explicit selector, then launch Codex and delegate a tagged calculation | Supported Codex installs both routing skills; the child and parent complete with a correlated live routing decision and no first-prompt routing. The version-aware journey also checks that declining the upgrade on older Codex continues without routing skills or a decision |
 | `test_ug_codex_native_v2_plain_assignment_routing` | Configure and launch the orchestration-enabled `subagent_orch_v0` preset with a native v2 catalog and a user-owned observer hook; delegate a multiline Unicode file task | Requested text begins the plaintext native assignment, optionally enclosed in BEGIN/END lines and followed by orchestration instructions; the full message reaches the router and native child; observer retains the original task name while the child has its enabled attribution suffix; a successful file read and child completion use the routed model; parent completes on its selected model; Databricks provider and user settings are preserved |
 | `test_ug_configure_claude_repeat_and_revert`, `test_ug_configure_codex_repeat_and_revert` | Configure twice over user settings; complete a task; revert twice | Settings preserved; no bearer in ug state; generated config removed; status unconfigured |
@@ -2928,26 +2940,58 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
-`test_claude_statusline.py` covers the green savings/yellow extra-cost segment,
-session and launch isolation, expiry, malformed data, OFF controls, and the native
-stdin/stdout command. Native mod fixtures cover the one-time introduction, reader
-acknowledgement renewal, fallback after reader loss, fresh receipts after same-session
-or cross-session resume, and suppression after failed saves or clear. During pending
-requests the compact amount is hidden while reader acknowledgements continue; the
-fallback banner retains the last completed estimate. Background steps starting before
-or after the parent finishes refresh the cost line without another prompt, including
-successive steps and main-thread side requests after the turn ends. The changed
-amount is checked after those background completions. OFF/ON requires a new
-introduction and reader acknowledgement even
-when the previous receipt has not expired. Recovery from a missing estimate shows the
-full banner until a fresh reader acknowledgement permits collapse. Redraws reuse the cached reader
-state without filesystem reads. Ordinary tool-loop steps save and price once at the turn
-boundary; background completions can trigger later saves until the next main turn.
-The publisher uses the reader's expiry limit passed through native plugin options.
-A native subprocess check verifies the returned amount and brackets the real Python
-reader's receipt timestamp with Claude's own clock, covering timestamp units and clock
-compatibility. Color assertions remain in `test_claude_statusline.py`. These are component
-checks with controlled responses; the live native cost-line UI is unverified here.
+Request-log tests check per-response endpoint prices against cumulative totals, including
+sub-cent GLM costs, cache TTL splits, unrouted children and negative savings. Native
+component tests cover completion ages, precise amounts, history retention through resume,
+the 200-row limit without reducing totals, out-of-order completion timestamps, and
+fresh history after clear. Missing older
+history is labeled rather than reconstructed from totals. These are component checks,
+not a live request-log demonstration.
+Native startup checks verify resolved model aliases and an empty, complete request
+history without rejecting additive snapshot metadata.
+A full request log retains each distinct response in a bounded, scrollable pane.
+Untimed rows cannot crowd out new responses; malformed zero-token history rows
+mark the history incomplete without changing valid session totals.
+
+Native savings component tests cover the on-demand `/smart-router usage` pane, its savings and
+extra-cost colors, actual and baseline gateway cost totals, per-model costs and token
+counts, and Claude's cached context figures without token-count requests. Session elapsed
+uses the native start time across resume and clear; missing, invalid or future start times
+are omitted. Missing, invalid or denied native context leaves savings available. The pane
+shows both cost totals only while the estimate is reliable. Its labeled U button opens
+Claude's built-in Usage screen even if closing the pane is denied. Direct `/usage`
+keeps its original arguments and response when savings are available.
+`test_smart_routing_savings.py` checks that grouped model costs sum to the same
+actual total used for savings, including an unrouted child's unchanged baseline.
+Fresh sessions open the pane before the first task and populate it after a response
+is priced. Incomplete, expired and pending data keep the pane available without dollar
+amounts. Disabled savings or unreadable controls produce an unavailable message that
+points to `/usage`; denied or unplaced panes identify a panel-opening failure.
+The new command leaves routing controls unchanged and works in Auto mode. Clear closes the pane and
+cannot show the previous session's total. Opening the command does not save or reprice
+usage; missing or malformed breakdowns cannot display dollar amounts. Native placement and
+keyboard navigation need separate TUI validation.
+Routing-off launches retain native Usage even when the savings flag is on. Native
+and file-based off toggles close an open pane, including after prices expire, and
+suppress its routing content even if closing is denied. Re-enabling routing restores
+the pane on the next `/smart-router usage`, with amounts only while its estimate is valid.
+If closing is denied while opening native Usage, the pane keeps watching for routing
+off after its estimate expires, even with the prompt hidden.
+Denied-close cases cover native Usage navigation, unavailable and unplaced panes,
+session end and routing toggles with an expired estimate and hidden prompt.
+Clear and resume also complete while an optional pane close remains pending.
+Launch options are checked against the native declared defaults.
+
+Fixtures assert that savings amounts appear only in the requested Usage pane:
+accepted estimates and legacy reader acknowledgements cannot show an amount above
+the prompt, and routing confirmations and warnings remain visible. The shared web
+publication keeps its expiry, session/activation identity, pending state and completed
+background updates, with `compact:false` to suppress older terminal readers. Off/on,
+resume, failed saves and clear still isolate the accounting. Ordinary tool-loop steps
+save and price once at the turn boundary; background completions can trigger later
+saves until the next main turn. Existing `test_claude_statusline.py` tests retain
+compatibility coverage for older launchers. These component
+checks use controlled responses and do not establish a live UI pass.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
@@ -2973,17 +3017,44 @@ during rendering. These checks use controlled native events; they do not establi
 live Codex savings or Windows rendering coverage.
 Collector tests join their background worker before fixture teardown releases the shared locks.
 
+`$smart-router usage` has component coverage through the native `ug_smart_router`
+tool, including an Auto session with real model identities behind its display alias.
+It reports completed turns while excluding only the requesting root turn, keeps
+the footer suppressed during that turn, and leaves routing controls unchanged.
+Tests cover exact cached pricing, per-response costs, bounded history with retained
+totals, extra cost, wrong-root rejection, and disabled, pending, incomplete,
+expired and cold-resumed accounting. A fresh report shows an empty state without
+prices, then numeric costs after completion; pending children or incomplete usage
+cannot produce that empty state. The report path makes no model or price-refresh
+calls. A concurrency regression checks that on/off commands, including the required
+off feedback, complete while a usage report is held pending, and that the report
+does not undo the changed routing state. Collector tests cover report-only failures
+without footer loss and successful reports after recovery. Failed saves suppress
+otherwise-valid completed usage until persistence recovers; the interposer case
+also completes the usage turn and checks that the footer returns. Root-only history
+and worker cases run once because they do not exercise collaboration protocols.
+A native Codex skill invocation with live model calls remains unverified.
+
 CUJ4 runs the complete correlated parent/child file-task journey with
-`subagent_auto_savings_v0` for Claude and Codex, and uses that preset for both Auto
-picker journeys. After the child and parent complete, the delegation journey requires
-numeric dollars and percentages in Claude's native savings band (or dollars in its
-compact cost line) and Codex's footer when routing changed a model. If routing kept
-the main model, the native product hides the estimate and the journey requires absence.
-Router selection cannot guarantee a different model, so an unchanged-model run does
-not establish numeric savings display. Offline negative controls reject quoted prose,
-stale rows, malformed amounts and routing OFF. The journey retains native ANSI output,
-screens and model evidence before exit. Live CI remains required; these assertions do
-not establish a fixed-dollar or billing-reconciliation result.
+`subagent_auto_savings_v0` and `subagent_orch_savings_v0_blind_subagent_model` for Claude
+and Codex, and uses the Auto preset for both Auto picker journeys. Claude first opens
+an empty usage pane and verifies that the command makes no inference request.
+After the child and parent complete, the Claude journey opens
+`/smart-router usage` and requires numeric actual/baseline costs, savings, request
+history and the native Usage button, then closes the pane. Request rows must name
+the routed models, and the report must show zero savings when routing keeps the main model.
+The check accepts a pane beside the conversation and reads its contents independently
+so transcript model names cannot satisfy the request-history checks.
+Codex invokes `$smart-router usage` before and after the tasks, requiring new native
+tool results and a completed answer that reproduces the report. The first report
+has no dollar amounts; the second has costs, savings, requests and routed-model usage.
+The command itself is model-mediated and excludes its current turn. Codex still
+requires a footer estimate only when routing changed a model.
+Offline negative controls reject the old Claude
+banner, quoted panes at a prompt, missing routed models, false savings for unchanged
+models, incomplete reports and malformed amounts. The journey retains native ANSI
+output, screens and model evidence per preset before exit. Live CI
+remains required; these assertions do not establish a billing-reconciliation result.
 
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.
