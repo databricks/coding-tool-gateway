@@ -1,5 +1,10 @@
 # Integration tests
 
+PR babysitter decision tests in [../test_pr_babysitter_scan.py](../test_pr_babysitter_scan.py) cover same-repository PRs
+proceeding without `/integration-test` or a `Fork integration` status, including pending,
+failed and capped previous requests. Fork PRs remain outside the babysitter scope.
+These are offline checks; live GitHub actions are not covered.
+
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
 loaded from the workflow revision. The integration container installs the CLI in its image
 because host tools do not enter containers.

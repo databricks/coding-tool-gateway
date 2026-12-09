@@ -59,7 +59,7 @@ def make_pr(**overrides) -> dict:
         "checks": {"test": "success", "e2e": "success"},
         "failed_runs": {},
         "failed_conclusions": {},
-        "fork_integration": "success",
+        "fork_integration": None,
     }
     pr.update(overrides)
     return pr
@@ -411,59 +411,60 @@ class TestReviewOutcome:
         assert run(pr)["action"] == "comment-ug-review"
 
 
-class TestForkIntegration:
-    def test_missing_status_requests_integration_test(self):
-        assert run(make_pr(fork_integration=None))["action"] == "comment-integration-test"
+class TestSameRepoIntegration:
+    @pytest.mark.parametrize("status", [None, "success", "pending", "failure", "error"])
+    def test_same_repo_status_does_not_request_or_block(self, status):
+        assert run(make_pr(fork_integration=status))["action"] == "merge-ready"
 
-    def test_fresh_head_settles_first(self):
+    def test_fresh_head_does_not_need_to_settle(self):
         pr = make_pr(fork_integration=None, head_started_at=ago(2))
-        assert run(pr)["action"] == "wait"
+        assert run(pr)["action"] == "merge-ready"
 
-    def test_recent_request_waits(self):
+    def test_recent_request_does_not_block(self):
         pr = make_pr(fork_integration=None, events=[acked(), requested("integration-test", 15)])
-        assert run(pr)["action"] == "wait"
+        assert run(pr)["action"] == "merge-ready"
 
-    def test_requests_for_another_head_do_not_count(self):
+    def test_requests_for_another_head_do_not_block(self):
         pr = make_pr(
             fork_integration=None, events=[acked(), requested("integration-test", 5, OLD_HEAD)]
         )
-        assert run(pr)["action"] == "comment-integration-test"
+        assert run(pr)["action"] == "merge-ready"
 
-    def test_stale_requests_escalate_at_cap(self):
+    def test_stale_requests_do_not_escalate_at_cap(self):
         reqs = [requested("integration-test", 200 - 60 * i) for i in range(2)]
-        assert run(make_pr(fork_integration=None, events=[acked(), *reqs]))["action"] == "escalate"
+        assert (
+            run(make_pr(fork_integration=None, events=[acked(), *reqs]))["action"] == "merge-ready"
+        )
 
-    def test_pending_waits(self):
-        assert run(make_pr(fork_integration="pending"))["action"] == "wait"
+    def test_pending_does_not_block(self):
+        assert run(make_pr(fork_integration="pending"))["action"] == "merge-ready"
 
-    def test_unknown_push_time_waits_and_records_a_sighting(self):
+    def test_unknown_push_time_does_not_block_or_record_a_sighting(self):
         entry = run(make_pr(fork_integration=None, head_started_at=None))
-        assert (entry["action"], entry["record_seen"]) == ("wait", True)
+        assert entry["action"] == "merge-ready"
+        assert not entry.get("record_seen")
 
-    def test_known_sighting_allows_the_request(self):
+    def test_known_sighting_does_not_request_integration_test(self):
         pr = make_pr(
             fork_integration=None,
             head_started_at=None,
             events=[acked(), ev("seen", 20, sha=HEAD)],
         )
-        assert run(pr)["action"] == "comment-integration-test"
+        assert run(pr)["action"] == "merge-ready"
 
-    def test_failure_retries_once_then_escalates(self):
+    def test_failure_neither_retries_nor_escalates(self):
         first = [acked(), requested("integration-test", 90)]
-        assert (
-            run(make_pr(fork_integration="failure", events=first))["action"]
-            == "comment-integration-test"
-        )
+        assert run(make_pr(fork_integration="failure", events=first))["action"] == "merge-ready"
         second = [*first, requested("integration-test", 60)]
-        assert run(make_pr(fork_integration="failure", events=second))["action"] == "escalate"
+        assert run(make_pr(fork_integration="failure", events=second))["action"] == "merge-ready"
 
-    def test_failure_after_repost_is_pending_for_45_minutes(self):
+    def test_failure_after_repost_does_not_block(self):
         pr = make_pr(
             fork_integration="failure", events=[acked(), requested("integration-test", 20)]
         )
-        assert run(pr)["action"] == "wait"
+        assert run(pr)["action"] == "merge-ready"
 
-    def test_integration_requested_only_after_review_is_approved(self):
+    def test_review_approval_still_required(self):
         pr = make_pr(fork_integration=None, labels={"babysit"})
         assert run(pr)["action"] == "escalate"
 
@@ -812,23 +813,22 @@ class TestRequiredChecksWhileCiRuns:
         assert entry["action"] == "escalate" and "did not run" in entry["reason"]
 
 
-class TestStuckForkIntegration:
-    def test_recent_pending_waits(self):
+class TestSameRepoStuckIntegration:
+    def test_recent_pending_does_not_block(self):
         pr = make_pr(fork_integration="pending", fork_integration_at=ago(30))
-        assert run(pr)["action"] == "wait"
+        assert run(pr)["action"] == "merge-ready"
 
-    def test_pending_past_the_limit_is_retried(self):
+    def test_pending_past_the_limit_is_ignored(self):
         pr = make_pr(fork_integration="pending", fork_integration_at=ago(150))
         entry = run(pr)
-        assert entry["action"] == "comment-integration-test"
-        assert "stuck pending" in entry["reason"]
+        assert entry["action"] == "merge-ready"
 
-    def test_stuck_pending_retries_are_capped(self):
+    def test_stuck_pending_at_retry_cap_does_not_escalate(self):
         reqs = [requested("integration-test", 300), requested("integration-test", 200)]
         pr = make_pr(
             fork_integration="pending", fork_integration_at=ago(150), events=[acked(), *reqs]
         )
-        assert run(pr)["action"] == "escalate"
+        assert run(pr)["action"] == "merge-ready"
 
 
 class TestPinnedIntegrationRequest:
