@@ -242,7 +242,8 @@ def _check_copilot_app() -> Check | None:
         return Check("GitHub Copilot app", "warn", f"{detail} - {app.warnings[0]}")
     if blocks:
         return Check("GitHub Copilot app", "warn", detail)
-    return Check("GitHub Copilot app", "ok" if "models registered" in detail else "info", detail)
+    healthy = "models registered" in detail or "models through " in detail
+    return Check("GitHub Copilot app", "ok" if healthy else "info", detail)
 
 
 def _check_databricks_auth() -> Check | None:

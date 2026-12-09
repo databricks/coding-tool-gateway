@@ -264,3 +264,47 @@ test("releaseHeldLocks frees every lock this process still holds", () => {
   releaseHeldLocks();
   assert.equal(existsSync(lock), false);
 });
+
+test("a first sync that fails without a refusal is retried, not reported as refused", async () => {
+  const { session } = fakeSession({ sync: () => new Promise(() => {}) });
+  const timers = fakeTimers();
+  const joined = await joinWithModels(async () => session, {
+    providers: [{ name: "p", baseUrl: "u" }],
+    models: [{ id: "m", provider: "p" }],
+    mode: "sync",
+    token: async () => "t",
+    timeoutMs: 10,
+    ...timers,
+  });
+  assert.equal(joined.models, "sync_failed");
+  assert.match(joined.error, /no answer/);
+  assert.equal(timers.live()[0].ms, 60_000);
+});
+
+test("a rejection while a sync is still using the old token syncs once more after it", async () => {
+  const now = 1_000_000;
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  const { session, syncs } = fakeSession({ sync: () => (syncs.length === 2 ? gate : { models: [] }) });
+  const tokens = [jwt(now + 600_000), jwt(now + 700_000), jwt(now + 800_000)];
+  const timers = fakeTimers();
+  const joined = await joinWithModels(async () => session, {
+    providers: [{ name: "p", baseUrl: "u" }],
+    models: [{ id: "m", provider: "p" }],
+    mode: "sync",
+    token: async () => tokens[syncs.length],
+    now: () => now,
+    ...timers,
+  });
+  const expiry = timers.live()[0].fn();
+  await new Promise((resolve) => setImmediate(resolve));
+  const rejected = joined.sync.refresh("rejected");
+  const again = joined.sync.refresh("rejected");
+  release({ models: [] });
+  assert.equal(await expiry, true);
+  assert.equal(await rejected, true);
+  assert.equal(await again, true);
+  assert.deepEqual(syncs.map((sync) => sync.providers[0].bearerToken), tokens);
+  assert.equal(await joined.sync.refresh("rejected"), true);
+  assert.equal(syncs.length, 3);
+});

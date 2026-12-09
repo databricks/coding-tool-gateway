@@ -807,7 +807,8 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
             "load ug's plugin. Remove those keys."
         )
     runtime = copilot_app_plugin.runtime_state()
-    if relayed and (refusal := _copilot_app_refusal(runtime, seat_relay=provider)):
+    version = copilot_app_version()
+    if relayed and (refusal := _copilot_app_refusal(runtime, version, seat_relay=provider)):
         print_kv("GitHub Copilot app", "installed ug's plugin, but the app can't use it yet")
         print_warning(refusal)
         return
@@ -818,14 +819,18 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
             "GitHub Copilot model."
         )
         return
-    if refusal := _copilot_app_refusal(runtime):
+    if refusal := _copilot_app_refusal(runtime, version):
         print_kv("GitHub Copilot app", "installed ug's plugin, but the app can't use it yet")
         print_warning(refusal)
         return
     rows = sum(len(app_provider.models) for app_provider in desired.app)
+    if not rows:
+        print_kv("GitHub Copilot app", "installed ug's plugin, with no Databricks models to add")
+        return
     print_kv(
         "GitHub Copilot app",
-        f"installed ug's plugin; the app adds {rows} Databricks models the next time it starts it",
+        f"installed ug's plugin; the app adds {rows} Databricks models the next time it starts "
+        "the plugin",
     )
     print_note(
         "In the GitHub Copilot app: open it (or start a new chat). It restarts once by itself to "
@@ -948,19 +953,24 @@ _COPILOT_REGISTRATION_LABELS = {
 }
 
 
-def _copilot_app_name() -> str:
-    version = copilot_app_version()
+def _copilot_app_name(version: str | None) -> str:
     return (
         f"The GitHub Copilot app {version}" if version else "This version of the GitHub Copilot app"
     )
 
 
 def _copilot_app_refusal(
-    runtime: copilot_app_plugin.RuntimeState | None = None, *, seat_relay: str | None = None
+    runtime: copilot_app_plugin.RuntimeState | None,
+    version: str | None,
+    *,
+    seat_relay: str | None = None,
 ) -> str | None:
-    """Why the installed app can't use ug's plugin, from its bundled runtime's version or what the
-    plugin's extension last recorded; None when nothing says so."""
+    """Why the installed app (``version``) can't use ug's plugin, from its bundled runtime's version
+    or what the plugin's extension last recorded; None when nothing says so."""
     bundled = copilot_app_runtime_version()
+    # A record from the runtime an app update replaced says nothing about the new one.
+    if runtime and bundled and runtime.runtime_version and runtime.runtime_version != bundled:
+        runtime = None
     runtime_version = bundled or (runtime.runtime_version if runtime else None)
     if seat_relay:
         refused = copilot_app_plugin.runtime_refuses_seat_relay(bundled) or bool(
@@ -976,7 +986,7 @@ def _copilot_app_refusal(
         return None
     detail = f" (its Copilot runtime {runtime_version} refuses them)" if runtime_version else ""
     return (
-        f"{_copilot_app_name()} doesn't let ug's plugin {what}{detail}. Use `ug copilot` or "
+        f"{_copilot_app_name(version)} doesn't let ug's plugin {what}{detail}. Use `ug copilot` or "
         "GitHub Copilot in VS Code for now."
     )
 
@@ -1011,9 +1021,10 @@ def copilot_app_status(
     warnings: list[str] = []
     notes: list[str] = []
     runtime = copilot_app_plugin.runtime_state() if plugin_status == "installed" else None
+    version = copilot_app_version()
     try:
         if provider and _uses_seat_relay(state, provider):
-            if refusal := _copilot_app_refusal(runtime, seat_relay=provider):
+            if refusal := _copilot_app_refusal(runtime, version, seat_relay=provider):
                 registration = "not through the seat relay (the app refuses it)"
                 warnings.append(refusal)
             elif copilot_app_plugin.seat_relay_provider() == provider:
@@ -1028,7 +1039,7 @@ def copilot_app_status(
                 _with_expanded_sources(state), provider=provider, location=location
             )
             registration = copilot_app.status(desired.app)
-            if refusal := _copilot_app_refusal(runtime):
+            if refusal := _copilot_app_refusal(runtime, version):
                 if registration in ("not_registered", "not_running"):
                     registration = "not available in this app version"
                 warnings.append(refusal)
@@ -1066,6 +1077,6 @@ def copilot_app_status(
             "`ug configure --agents copilot` again."
         )
     row = f"plugin {plugin_label}, models {_COPILOT_REGISTRATION_LABELS.get(registration, registration)}"
-    if version := copilot_app_version():
+    if version:
         row += f" (app {version})"
     return CopilotAppStatus(row, tuple(warnings), tuple(notes))

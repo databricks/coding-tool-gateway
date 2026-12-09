@@ -102,7 +102,7 @@ class TestConfigure:
         assert "/opt/databricks/bin" in config["pathDirs"]
         out = _out(capsys)
         rows = sum(len(p.models) for p in desired.app)
-        assert f"the app adds {rows} Databricks models the next time it starts it" in out
+        assert f"the app adds {rows} Databricks models the next time it starts the plugin" in out
         assert "Other providers" in out
         assert "`ug status`" in out
         assert "Settings -> Model providers" not in out
@@ -615,6 +615,16 @@ class TestStatus:
         )
         assert "1.0.119-3" in warning
         assert "`ug copilot`" in warning
+
+    def test_a_refusal_from_a_replaced_runtime_is_ignored(self, app, monkeypatch):
+        monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", lambda: "1.0.125-1")
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+        self._record(runtimeVersion="1.0.119-3", join="sync", models="refused", refused=["x"])
+
+        result = self._status()
+
+        assert result.row == "plugin installed, models not registered"
+        assert result.warnings == (desktop_setup._COPILOT_APP_NOT_REGISTERED,)
 
     def test_a_refused_join_alone_waits_for_the_next_start(self, app):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)

@@ -14,6 +14,7 @@ export const SYNC_SINCE = [1, 0, 119];
 export const SYNC_TIMEOUT_MS = 10_000;
 export const MIN_RESYNC_MS = 30_000;
 export const RETRY_MS = 60_000;
+export const REJECTED_GRACE_MS = 5_000;
 // For a token whose expiry isn't readable.
 export const UNKNOWN_EXPIRY_RESYNC_MS = 180_000;
 const REFUSED_OPTION = /Session option '([^']+)' is not available to extension/;
@@ -98,6 +99,7 @@ async function within(ms, promise) {
 }
 
 class TokenFailure extends Error {}
+class SyncUnavailable extends Error {}
 
 // Keeps the session's copy of ug's providers on a current Databricks token. A runtime that refuses
 // the token callback gets a static bearer token in each provider instead, replaced before it
@@ -120,6 +122,9 @@ export function createProviderSync(
   let timer = null;
   let running = null;
   let published = null;
+  let publishedAt = 0;
+  let runningWhy = null;
+  let lastWhy = null;
 
   function plan(ms, why) {
     cancel(timer);
@@ -136,45 +141,58 @@ export function createProviderSync(
     }
     const wire = providers.map(({ bearerTokenProvider, ...provider }) => ({ ...provider, bearerToken: value }));
     await within(timeoutMs, Promise.resolve().then(() => session.rpc.provider.sync({ providers: wire, models })));
+    publishedAt = now();
+    lastWhy = runningWhy;
     published = value;
     const expiry = jwtExpiryMs(value);
     const at = expiry ? expiry - REFRESH_MARGIN_MS : now() + UNKNOWN_EXPIRY_RESYNC_MS;
     plan(Math.max(at - now(), MIN_RESYNC_MS), "expiry");
   }
 
-  // ``why`` "expiry" asks for a new token even while the cached one is still being reused.
-  function refresh(why) {
-    if (!running) {
-      if (why === "expiry" && published) invalidate(published);
-      running = publish()
-        .then(
-          () => {
-            debug("models.sync", { why, ok: true });
-            return true;
-          },
-          (error) => {
-            debug("models.sync", { why, ok: false, error: String(error?.message ?? error) });
-            plan(RETRY_MS, "retry");
-            return false;
-          },
-        )
-        .finally(() => {
-          running = null;
-        });
-    }
+  function begin(why) {
+    // A token with no readable expiry is synced again as it is, rather than forcing a new one.
+    if (why === "expiry" && published && jwtExpiryMs(published)) invalidate(published);
+    runningWhy = why;
+    running = publish()
+      .then(
+        () => {
+          debug("models.sync", { why, ok: true });
+          return true;
+        },
+        (error) => {
+          debug("models.sync", { why, ok: false, error: String(error?.message ?? error) });
+          plan(RETRY_MS, "retry");
+          return false;
+        },
+      )
+      .finally(() => {
+        running = null;
+      });
     return running;
+  }
+
+  // ``why`` "expiry" asks for a new token even while the cached one is still being reused. After a
+  // rejection, a sync already under way may still carry the rejected token, so another follows it;
+  // one that just synced a new token already answers it.
+  function refresh(why) {
+    if (why === "rejected") {
+      if (running && runningWhy === "rejected") return running;
+      if (running) return running.then(() => running ?? begin("rejected"));
+      if (published && now() - publishedAt < REJECTED_GRACE_MS && lastWhy === "rejected") return Promise.resolve(true);
+    }
+    return running ?? begin(why);
   }
 
   return {
     // The first sync; throws when it fails, so the caller can tell a refusal from a failed token.
     async start() {
       if (typeof session?.rpc?.provider?.sync !== "function") {
-        throw new Error("this Copilot runtime can't sync providers to a session");
+        throw new SyncUnavailable("this Copilot runtime can't sync providers to a session");
       }
       try {
         await publish();
       } catch (error) {
-        if (error instanceof TokenFailure) plan(RETRY_MS, "retry");
+        if (!refusedOption(error)) plan(RETRY_MS, "retry");
         throw error;
       }
     },
@@ -187,9 +205,9 @@ export function createProviderSync(
 
 // Joins the session this extension serves and gives it ug's providers and models. ``models`` in the
 // result is "options" or "synced" when the session has them, "no_token" when the first sync had no
-// Databricks token (it is retried), "none" when there were none to give, and "refused" when the
-// runtime refused them; ``session`` is null only when a refused joinSession left this process
-// without one.
+// Databricks token and "sync_failed" when it failed otherwise (both are retried), "none" when there
+// were none to give, and "refused" when the runtime refused them; ``session`` is null only when a
+// refused joinSession left this process without one.
 export async function joinWithModels(join, { providers, models, mode, token, debug = () => {}, ...syncOptions }) {
   if (!providers.length) return { session: await join(), models: "none" };
   if (mode === "options") {
@@ -211,7 +229,9 @@ export async function joinWithModels(join, { providers, models, mode, token, deb
   } catch (error) {
     const message = String(error?.message ?? error);
     if (error instanceof TokenFailure) return { session, models: "no_token", sync, error: message };
+    const refused = refusedOption(error) ?? (error instanceof SyncUnavailable ? "session.provider.sync" : null);
+    if (!refused) return { session, models: "sync_failed", sync, error: message };
     sync.stop();
-    return { session, models: "refused", refused: refusedOption(error) ?? "session.provider.sync", error: message };
+    return { session, models: "refused", refused, error: message };
   }
 }
