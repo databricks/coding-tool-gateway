@@ -3173,3 +3173,7 @@ task, strict VM gating before routing, separate skill/routing verdicts, and clea
 The initial cold file journey and workspace routing-off launch remain separate. Native
 reliability results must identify the tested commit; fewer launches do not establish that
 Claude Desktop's guest-handshake failure is eliminated.
+
+The Cowork macOS workflow selects the standard `macos-26-intel` runner with the existing
+signed Desktop 4 pin. Earlier macOS 15 results are controls; current native validation must
+record the actual macOS 26 build and verify GUI, task, routing and VM behavior on that image.

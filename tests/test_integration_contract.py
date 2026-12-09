@@ -4467,6 +4467,7 @@ def test_manual_integration_dispatch_keeps_every_lane_input():
 
 def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     job = _integration_jobs()["cowork-inference-macos"]
+    assert "runs-on: macos-26-intel\n" in job
     assert "        check: [file, skill, mcp]\n" not in job
     # One leg per model source runs every check of that source sequentially,
     # named after the source per the #1906 plain-name convention.
