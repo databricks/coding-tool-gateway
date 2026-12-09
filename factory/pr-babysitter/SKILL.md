@@ -64,21 +64,27 @@ During the dry-run rollout phase never pass `--apply`; report the plan. `--apply
 cheap actions, and records each one in the PR's state comment first: the one-time
 acknowledgement comment, `/ug-review` and `/integration-test` comments, `gh run rerun --failed`,
 and escalation (`babysit:needs-human` label plus one comment mentioning the author). It also
-posts the daily summary once per UTC day. It never pushes code.
+posts the daily summary once per UTC day. The only push it makes is `update-branch`: a
+server-side merge of `main` into the head, guarded by `expected_head_sha` so GitHub refuses it
+if the author pushed since the scan. It never rebases and never pushes a fix.
 
 | action | meaning | who executes |
 | --- | --- | --- |
 | `skip`, `wait`, `wait-human-threads`, `merge-ready` | nothing to do | nobody |
-| `comment-ug-review`, `comment-integration-test`, `rerun-failed`, `escalate` | cheap action | `scan.py --apply` |
-| `fix` (`task` = `conflict`, `review-fix`, `ci-fix`) | needs code changes | you, section 3 |
+| `comment-ug-review`, `comment-integration-test`, `rerun-failed`, `update-branch`, `escalate` | cheap action | `scan.py --apply` |
+| `fix` (`task` = `conflict`, `review-fix`, `ci-fix`, `review-ci-fix`) | needs code changes | you, section 3 |
 
 Decision order, first match wins, one action per PR per run: skip rules, merge conflict,
 mergeability still `UNKNOWN` (wait, at most 30 minutes),
-unresolved bot review threads, required checks (`CI` never started for 30 minutes: escalate;
-`CI` running but `test`/`e2e` unreported for 3 hours: escalate; failed:
-pre-existing on main: escalate; infra: rerun up to 2 per head; anything else: one rerun, then a
-fix), no `/ug-review` on the head, review finished without `ready-to-approve`, no
-`Fork integration` status on the head, all green. A requested `/ug-review` or
+unresolved bot review threads (with a finished CI that has failures the branch owns, the one fix
+is `review-ci-fix`; while CI runs, `review-fix` only), required checks (`CI` never started for 30
+minutes: escalate; `CI` running but `test`/`e2e` unreported for 3 hours: escalate; failed: a check
+also failing on main's latest run is pre-existing: one rerun to confirm, then escalate; infra:
+rerun up to 2 per head; anything else: one rerun, then a fix; a repeat failure with the same test
+ids as an earlier head, or a fixer's `pushed-red`, goes straight to a fix), no `/ug-review` on the
+head, review finished without `ready-to-approve`, no
+`Fork integration` status on the head, all green, then `update-branch` if the head is behind
+`main`. A requested `/ug-review` or
 `/integration-test` counts as pending for 45 minutes. `/ug-review` and `/integration-test` wait until the `CI` workflow has started on the head (so
 request caps are not spent before CI runs); they are posted while it is still running, and only the final "ready" verdict waits for `test` and `e2e` to finish. `/integration-test` is
 posted pinned to the head: `/integration-test <head sha>`. A PR
@@ -101,13 +107,18 @@ would be fixed.
   the fix started from. A rejected push means the author pushed meanwhile: discard the work;
   the next cycle starts from the author's head.
 - Never push to a PR that has `ci-factory-approval` and an approval, unless it has a merge
-  conflict. Pushes dismiss factory approvals. (`scan.py` already plans `wait` for those.)
+  conflict. Pushes dismiss factory approvals. (`scan.py` already plans `wait` for fixes on those, and no `update-branch`.)
 - Never touch drafts, PRs without the `babysit` label, PRs labeled `babysit:needs-human`, or
   PRs whose base is not `main`. Never act on a PR the plan does not list with an action.
-- Caps, derived from the state comments: 3 review-fix rounds per PR, 2 flaky (infra) reruns and
+- Caps, derived from the state comments: 6 review-fix rounds per PR, 2 flaky (infra) reruns and
   1 rerun of other failures per head SHA, 2 ci-fix attempts per PR, 2 conflict fixes per PR, 3
-  `/ug-review` and 2 `/integration-test` requests per head, 3 fixes per cycle. Hitting a cap
-  escalates; never loop.
+  `/ug-review` and 2 `/integration-test` requests per head, 3 fixes per cycle, 1 `update-branch`
+  per head and 2 per PR per 24 hours. A `review-ci-fix` counts against both the review and the
+  ci-fix caps, and a plain review-fix counts `review-ci-fix` attempts too. A fix attempt whose
+  work was discarded (`fixer-done` with `author-pushed` for the same task and head) does not
+  count toward its cap. Hitting a fix cap
+  escalates; hitting an update cap does not, the PR is reported merge-ready with the lag noted.
+  Never loop.
 - When a human removes `babysit:needs-human`, the attempt counters restart: only events after
   the latest removal count.
 - Create no Omnigent schedules or other recurring jobs.
