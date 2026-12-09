@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 
-def summarize(root, include_mcp=False):
+def summarize(root, include_mcp=False, file_only=False):
     phases = {}
     names = (
         "file",
@@ -17,6 +17,8 @@ def summarize(root, include_mcp=False):
         "routing-on/session-on",
         "routing-off",
     )
+    if file_only:
+        names = ("file",)
     for name in (*names, "mcp") if include_mcp else names:
         path = root / name / "result.json"
         if not path.exists():
@@ -56,6 +58,7 @@ def summarize(root, include_mcp=False):
                 },
             }
     return {
+        "diagnosticOnly": file_only,
         "testedSha": (root / "tested-sha.txt").read_text().strip()
         if (root / "tested-sha.txt").exists()
         else None,
@@ -70,7 +73,11 @@ def summarize(root, include_mcp=False):
 if __name__ == "__main__":
     evidence = Path(sys.argv[1])
     evidence.mkdir(parents=True, exist_ok=True)
-    result = summarize(evidence, include_mcp=os.environ.get("INCLUDE_MCP") == "true")
+    result = summarize(
+        evidence,
+        include_mcp=os.environ.get("INCLUDE_MCP") == "true",
+        file_only=os.environ.get("FILE_ONLY") == "true",
+    )
     rendered = json.dumps(result, indent=2)
     (evidence / "experiment-summary.json").write_text(rendered + "\n")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):

@@ -3,6 +3,9 @@ name: Cowork native lifecycle comparison
 on:
   workflow_call:
     inputs:
+      modal_diagnostic:
+        type: boolean
+        default: false
       macos26:
         type: boolean
         default: false
@@ -57,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 1
-      matrix: ${{ fromJSON(inputs.macos26 && inputs.mcp_acceptance && '{"include":[{"arm":"macos26-shared-lifetime-mcp","attempt":1}]}' || inputs.macos26 && '{"include":[{"arm":"macos26-shared-lifetime","attempt":1},{"arm":"macos26-shared-lifetime","attempt":2},{"arm":"macos26-shared-lifetime","attempt":3},{"arm":"macos26-shared-lifetime","attempt":4},{"arm":"macos26-shared-lifetime","attempt":5}]}' || inputs.combined && inputs.mcp_acceptance && '{"include":[{"arm":"shared-lifetime-mcp","attempt":1}]}' || inputs.combined && '{"include":[{"arm":"shared-lifetime","attempt":1},{"arm":"shared-lifetime","attempt":2},{"arm":"shared-lifetime","attempt":3},{"arm":"shared-lifetime","attempt":4},{"arm":"shared-lifetime","attempt":5}]}' || inputs.mcp_acceptance && '{"include":[{"arm":"desktop7-mcp","attempt":1}]}' || inputs.desktop7 && '{"include":[{"arm":"desktop7","attempt":1},{"arm":"desktop7","attempt":2},{"arm":"desktop7","attempt":3},{"arm":"desktop7","attempt":4},{"arm":"desktop7","attempt":5}]}' || inputs.sequencing_only && '{"include":[{"arm":"skill-startup-gated","attempt":1},{"arm":"skill-startup-gated","attempt":2},{"arm":"skill-startup-gated","attempt":3}]}' || '{"include":[{"arm":"baseline","attempt":1},{"arm":"graceful-shutdown","attempt":1},{"arm":"baseline","attempt":2},{"arm":"graceful-shutdown","attempt":2},{"arm":"baseline","attempt":3},{"arm":"graceful-shutdown","attempt":3}]}') }}
+      matrix: ${{ fromJSON(inputs.modal_diagnostic && '{"include":[{"arm":"macos26-modal-diagnostic","attempt":1}]}' || inputs.macos26 && inputs.mcp_acceptance && '{"include":[{"arm":"macos26-shared-lifetime-mcp","attempt":1}]}' || inputs.macos26 && '{"include":[{"arm":"macos26-shared-lifetime","attempt":1},{"arm":"macos26-shared-lifetime","attempt":2},{"arm":"macos26-shared-lifetime","attempt":3},{"arm":"macos26-shared-lifetime","attempt":4},{"arm":"macos26-shared-lifetime","attempt":5}]}' || inputs.combined && inputs.mcp_acceptance && '{"include":[{"arm":"shared-lifetime-mcp","attempt":1}]}' || inputs.combined && '{"include":[{"arm":"shared-lifetime","attempt":1},{"arm":"shared-lifetime","attempt":2},{"arm":"shared-lifetime","attempt":3},{"arm":"shared-lifetime","attempt":4},{"arm":"shared-lifetime","attempt":5}]}' || inputs.mcp_acceptance && '{"include":[{"arm":"desktop7-mcp","attempt":1}]}' || inputs.desktop7 && '{"include":[{"arm":"desktop7","attempt":1},{"arm":"desktop7","attempt":2},{"arm":"desktop7","attempt":3},{"arm":"desktop7","attempt":4},{"arm":"desktop7","attempt":5}]}' || inputs.sequencing_only && '{"include":[{"arm":"skill-startup-gated","attempt":1},{"arm":"skill-startup-gated","attempt":2},{"arm":"skill-startup-gated","attempt":3}]}' || '{"include":[{"arm":"baseline","attempt":1},{"arm":"graceful-shutdown","attempt":1},{"arm":"baseline","attempt":2},{"arm":"graceful-shutdown","attempt":2},{"arm":"baseline","attempt":3},{"arm":"graceful-shutdown","attempt":3}]}') }}
     defaults:
       run:
         working-directory: harness
@@ -175,6 +178,12 @@ jobs:
           df -h / >> "$evidence/runner-resources.txt"
           test ! -d "$HOME/Library/Application Support/Claude-3p/vm_bundles"
           echo "$EXPERIMENT_ARM $EXPERIMENT_ATTEMPT" > "$evidence/experiment.txt"
+      - name: Start readonly modal observer through Terminal
+        if: ${{ inputs.modal_diagnostic }}
+        timeout-minutes: 3
+        run: |
+          /usr/bin/swiftc ../scripts/cowork-inference/macos/observe-native-modal.swift -o "$RUNNER_TEMP/native-modal-observer"
+          "$UG_COWORK_PYTHON" ../scripts/cowork-inference/macos/observe-native-modal.py start "$RUNNER_TEMP/native-modal-observer" "$RUNNER_TEMP/macos-cowork-evidence/modal-diagnostic"
       - name: Assert cold-start inference and file task with full VM startup
         id: inference
         timeout-minutes: 38
@@ -183,7 +192,18 @@ jobs:
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
           UG_COWORK_ROUTING_BOOTSTRAP: true
         run: bash ../scripts/cowork-inference/macos/experiment-phase.sh inference-file
+      - name: Stop readonly modal observer
+        if: ${{ always() && inputs.modal_diagnostic }}
+        run: |
+          if [ -n "${UG_COWORK_PYTHON:-}" ]; then
+            "$UG_COWORK_PYTHON" ../scripts/cowork-inference/macos/observe-native-modal.py stop "$RUNNER_TEMP/native-modal-observer" "$RUNNER_TEMP/macos-cowork-evidence/modal-diagnostic"
+          fi
+      - name: Require real modal diagnostic evidence
+        if: ${{ always() && inputs.modal_diagnostic }}
+        run: |
+          /usr/bin/python3 -c 'import json, os, pathlib; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "macos-cowork-evidence/modal-diagnostic/status.json"; r = json.loads(p.read_text()); assert r.get("observedRealFolderDialog") is True and r.get("returncode") == 0, r'
       - name: Assert skill execution and routing on
+        if: ${{ !inputs.modal_diagnostic }}
         timeout-minutes: 38
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -208,6 +228,7 @@ jobs:
           UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6
         run: bash ../scripts/cowork-inference/macos/experiment-phase.sh routing-on
       - name: Assert workspace routing off
+        if: ${{ !inputs.modal_diagnostic }}
         timeout-minutes: 38
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -237,6 +258,7 @@ jobs:
         if: always()
         env:
           INCLUDE_MCP: ${{ inputs.mcp_acceptance }}
+          FILE_ONLY: ${{ inputs.modal_diagnostic }}
         run: python ../scripts/cowork-inference/macos/experiment-summary.py "$RUNNER_TEMP/macos-cowork-evidence"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: always()

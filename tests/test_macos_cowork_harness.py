@@ -143,6 +143,58 @@ def test_vm_static_inspection_extracts_bounded_implementation_from_asar(tmp_path
     assert unrelated.decode() not in contexts
 
 
+@pytest.mark.parametrize("current_dialog", [False, True])
+def test_modal_observer_reads_only_a_new_real_folder_dialog(tmp_path, monkeypatch, current_dialog):
+    main = runpy.run_path(str(SCRIPTS / "observe-native-modal.py"))["main"]
+    root = tmp_path / "home"
+    log = root / "Library/Logs/Claude-3p/main.log"
+    log.parent.mkdir(parents=True)
+    log.write_text(
+        f"2026-12-09 00:00:{'01' if current_dialog else '00'} [info] [file-dialog] browseFolders: opening\n"
+    )
+    destination = tmp_path / "evidence"
+    clock = [0]
+    calls = []
+
+    def query(args, **kwargs):
+        calls.append(args)
+        assert kwargs["timeout"] == 40
+        return SimpleNamespace(
+            stdout='{"AXWindows":{"status":-25204},"AXChildren":{"status":0}}',
+            stderr="",
+            returncode=0,
+        )
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: root))
+    monkeypatch.setitem(
+        main.__globals__,
+        "sys",
+        SimpleNamespace(
+            platform="darwin", argv=["observer", "observe", "/readonly-observer", str(destination)]
+        ),
+    )
+    monkeypatch.setitem(
+        main.__globals__, "signal", SimpleNamespace(SIGTERM=15, signal=lambda *_args: None)
+    )
+    monkeypatch.setitem(main.__globals__, "process", SimpleNamespace(run=query))
+    monkeypatch.setitem(
+        main.__globals__,
+        "time",
+        SimpleNamespace(
+            strftime=lambda *_args: "2026-12-09 00:00:01",
+            gmtime=lambda: None,
+            monotonic=lambda: clock[0],
+            sleep=lambda _seconds: clock.__setitem__(0, 1201),
+        ),
+    )
+    main()
+    status = json.loads((destination / "status.json").read_text())
+    assert status["observedRealFolderDialog"] is current_dialog
+    assert calls == ([["/readonly-observer"]] if current_dialog else [])
+    assert not (destination / "observer.pid").exists()
+
+
 @pytest.mark.skipif(os.name != "posix", reason="macOS native driver uses POSIX executables")
 @pytest.mark.parametrize(
     ("entrypoint", "label", "error", "role", "enabled", "passes"),
@@ -2111,6 +2163,18 @@ def test_native_experiment_summary_requires_each_shared_subphase_and_requested_m
     result = summarize(tmp_path, include_mcp=True)
     assert result["allPhasesPassed"] is False
     assert result["phases"]["skill"]["status"] == "not_run"
+
+
+def test_modal_diagnostic_summary_names_its_deliberate_file_only_scope(tmp_path):
+    summarize = runpy.run_path(str(SCRIPTS / "experiment-summary.py"))["summarize"]
+    phase = tmp_path / "file"
+    phase.mkdir()
+    (phase / "result.json").write_text('{"passed":true}')
+    result = summarize(tmp_path, file_only=True)
+    assert result["diagnosticOnly"] is True
+    assert result["allPhasesPassed"] is True
+    assert set(result["phases"]) == {"file"}
+    assert summarize(tmp_path)["allPhasesPassed"] is False
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
