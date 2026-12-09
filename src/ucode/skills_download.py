@@ -443,21 +443,22 @@ def _managed_skill_targets(
     present = [root for root in roots if (root / bundle_name).exists()]
     if selected_roots is None:
         return () if present else tuple(roots)
-    own = [
+    own_copies = [
         root / bundle_name
         for root in present
         if record is None or not record_claims_dir(record, root / bundle_name)
     ]
-    if own:
-        if any(root not in present for root in selected_roots):
-            print_warning(
-                f"Skipping `{ref.fqn}`: your own skill at {own[0]} has the same name. "
-                "Rename or remove it to get the managed skill."
-            )
+    missing_selected = [root for root in selected_roots if root not in present]
+    blocked_by_own_copy = bool(own_copies)
+    selection_already_covered = not missing_selected
+    if blocked_by_own_copy and not selection_already_covered:
+        print_warning(
+            f"Skipping `{ref.fqn}`: your own skill at {own_copies[0]} has the same name. "
+            "Rename or remove it to get the managed skill."
+        )
+    if blocked_by_own_copy or selection_already_covered:
         return ()
-    if all(root in present for root in selected_roots):
-        return ()
-    return tuple(root for root in roots if root in present or root in selected_roots)
+    return tuple(root for root in roots if root in present or root in missing_selected)
 
 
 def reconcile_managed_skills(
