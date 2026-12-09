@@ -143,7 +143,7 @@ After inference, three fresh Cowork tasks run through the same native UI:
    parameter. Other query parameters and fragments must still match. Search ranking and wording are
    not asserted; Desktop's native web search cannot satisfy it. Desktop asks before the connector's
    first use; the task approves it (**Allow for this task** on Windows 2.42304.2, **Allow once** on macOS
-   7.37095.0) and records the label. This runs in every Desktop job, including the staging
+   4.23118.0) and records the label. This runs in every Desktop job, including the staging
    `cowork-inference-staging` lane.
    UG writes the connector's absolute command from the `ug` on `PATH`, so both install scripts
    add the test runtime to `PATH`, as an installed `ug` would be.
@@ -318,7 +318,7 @@ required integration gate as Windows. Apple Silicon hosted runners are not cover
 Cowork was unavailable on the `macos-15` runner in the feasibility probe.
 No dedicated Mac is required.
 
-The macOS installer is Claude Desktop 7.37095.0, downloaded from Anthropic's official
+The macOS installer is Claude Desktop 4.23118.0, downloaded from Anthropic's official
 universal ZIP. `macos/install-desktop.sh` pins its URL and SHA256, verifies its
 code signature and Anthropic team ID, runs Gatekeeper assessment, and checks the
 installed version. Dependencies use the same approved public npm/PyPI path as Windows.

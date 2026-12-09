@@ -4704,7 +4704,7 @@ def test_macos_cowork_reinstalls_an_unverifiable_app_cache():
         "/usr/bin/codesign --verify --deep --strict",
         "TeamIdentifier=Q6L2SF6YDW",
         "/usr/sbin/spctl --assess",
-        'test "$(cat "$evidence/version.txt")" = 7.37095.0',
+        'test "$(cat "$evidence/version.txt")" = 4.23118.0',
     ):
         assert check in verify
 
