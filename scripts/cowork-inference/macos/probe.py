@@ -83,7 +83,14 @@ def ui(*args, wait_until_enabled=True, timeout=45):
             "Control unavailable: Write your prompt to Claude"
         ):
             try:
-                record_prompt_failure(result.stdout, EVIDENCE)
+                capability = (
+                    "inference"
+                    if EVIDENCE == BASE_EVIDENCE
+                    else EVIDENCE.name
+                    if EVIDENCE.parent == BASE_EVIDENCE
+                    else None
+                )
+                record_prompt_failure(result.stdout, EVIDENCE, BASE_EVIDENCE, capability)
             except ProbeStopped:
                 raise
             except Exception:

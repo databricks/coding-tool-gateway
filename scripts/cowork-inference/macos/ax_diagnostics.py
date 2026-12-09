@@ -14,15 +14,13 @@ def ci_identifier(name, pattern):
     return value if re.fullmatch(pattern, value) else None
 
 
-def record_prompt_failure(output, evidence):
+def record_prompt_failure(output, evidence, base_evidence, capability):
     event = {
         "event": "prompt_control_unavailable",
         "at": datetime.now(UTC).isoformat(),
         "operation": "type",
-        "capability": evidence.name
-        if evidence.name in {"file", "skill", "mcp", "routing-on", "routing-off"}
-        else "inference"
-        if evidence.name == "macos-cowork-evidence"
+        "capability": capability
+        if capability in {"inference", "file", "skill", "mcp", "routing-on", "routing-off"}
         else None,
         "runId": ci_identifier("GITHUB_RUN_ID", r"\d{1,32}"),
         "runAttempt": ci_identifier("GITHUB_RUN_ATTEMPT", r"\d{1,8}"),
@@ -35,8 +33,7 @@ def record_prompt_failure(output, evidence):
         "captureStatus": "unavailable",
     }
     try:
-        root = evidence if evidence.name == "macos-cowork-evidence" else evidence.parent
-        with (root / "version.txt").open(encoding="utf-8") as version_file:
+        with (base_evidence / "version.txt").open(encoding="utf-8") as version_file:
             version = version_file.read(128).strip()
         event["desktopVersion"] = version if re.fullmatch(r"\d+(?:\.\d+){1,3}", version) else None
     except (OSError, UnicodeError):
@@ -50,7 +47,7 @@ def record_prompt_failure(output, evidence):
         counts = {name: data.get(name) for name in COUNT_FIELDS}
         if any(type(value) is not int or not 0 <= value <= 1_000_000 for value in counts.values()):
             raise ValueError("invalid count")
-        if type(data.get("newTaskTitleSeen")) is not bool:
+        if type(data.get("activeNewTaskTitleSeen")) is not bool:
             raise ValueError("invalid title flag")
         statuses = {name: data.get(name) for name in ("childStatuses", "descriptionStatuses")}
         for values in statuses.values():
@@ -64,7 +61,7 @@ def record_prompt_failure(output, evidence):
                 for key, value in values.items()
             ):
                 raise ValueError("invalid status count")
-        event.update(counts, newTaskTitleSeen=data["newTaskTitleSeen"], **statuses)
+        event.update(counts, activeNewTaskTitleSeen=data["activeNewTaskTitleSeen"], **statuses)
         event["captureStatus"] = "available"
     except (TypeError, ValueError, RecursionError):
         pass

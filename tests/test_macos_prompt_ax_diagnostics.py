@@ -11,7 +11,8 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos"
 record_prompt_failure = runpy.run_path(str(SCRIPTS / "ax_diagnostics.py"))["record_prompt_failure"]
 
 
-def test_prompt_failure_metadata_excludes_ui_text_and_credentials(tmp_path):
+@pytest.mark.parametrize(("sheets", "title_seen"), [(0, True), (1, False)])
+def test_prompt_failure_metadata_excludes_ui_text_and_credentials(tmp_path, sheets, title_seen):
     evidence = tmp_path / "skill"
     evidence.mkdir()
     (tmp_path / "version.txt").write_text("4.23118.0\n")
@@ -19,21 +20,21 @@ def test_prompt_failure_metadata_excludes_ui_text_and_credentials(tmp_path):
         "appPid": 123,
         "windows": 1,
         "nodes": 12,
-        "sheets": 0,
+        "sheets": sheets,
         "textAreas": 0,
-        "newTaskTitleSeen": True,
+        "activeNewTaskTitleSeen": title_seen,
         "childStatuses": {"0": 8, "-25204": 2},
         "descriptionStatuses": {"0": 5},
         "prompt": "private-prompt",
         "token": "private-token",
     }
-    record_prompt_failure(json.dumps(payload), evidence)
+    record_prompt_failure(json.dumps(payload), evidence, tmp_path, "skill")
     text = (evidence / "prompt-ax-failures.jsonl").read_text()
     event = json.loads(text)
     assert event["captureStatus"] == "available"
     assert event["capability"] == "skill"
     assert event["desktopVersion"] == "4.23118.0"
-    assert event["newTaskTitleSeen"] is True
+    assert event["sheets"] == sheets and event["activeNewTaskTitleSeen"] is title_seen
     assert event["childStatuses"] == {"0": 8, "-25204": 2}
     assert event["descriptionStatuses"] == {"0": 5}
     assert "private" not in text
@@ -43,12 +44,12 @@ def test_prompt_failure_metadata_excludes_ui_text_and_credentials(tmp_path):
 def test_prompt_failure_invalid_metadata_is_reported_without_raw_output(tmp_path, output):
     evidence = tmp_path / "skill"
     evidence.mkdir()
-    record_prompt_failure(output, evidence)
+    record_prompt_failure(output, evidence, tmp_path, "skill")
     text = (evidence / "prompt-ax-failures.jsonl").read_text()
     assert json.loads(text)["captureStatus"] == "unavailable"
     assert "private" not in text and "x" * 50 not in text
     # Evidence storage can fail without changing the original probe failure.
-    record_prompt_failure("not json", tmp_path / "missing" / "directory")
+    record_prompt_failure("not json", tmp_path / "missing" / "directory", tmp_path, None)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS driver uses POSIX executable semantics")
@@ -71,7 +72,7 @@ def test_prompt_failure_records_evidence_without_changing_native_error(
         "nodes": 12,
         "sheets": 0,
         "textAreas": 0,
-        "newTaskTitleSeen": True,
+        "activeNewTaskTitleSeen": True,
         "childStatuses": {"0": 8, "-25204": 2},
         "descriptionStatuses": {"0": 5},
         "untrusted": "private-prompt",

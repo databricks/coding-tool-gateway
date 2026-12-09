@@ -4,7 +4,7 @@ import ApplicationServices
 var childStatuses: [String: Int] = [:]
 var descriptionStatuses: [String: Int] = [:]
 var captureChildStatuses = false
-var newTaskTitleSeen = false
+var activeNewTaskTitleSeen = false
 var textAreaCount = 0
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -22,7 +22,7 @@ func field(_ element: AXUIElement, _ name: String) -> String {
     guard let value = attribute(element, name) else { return "" }
     let text = String(describing: value)
     if captureChildStatuses && name == "AXTitle" && text == "New task - Claude" {
-        newTaskTitleSeen = true
+        activeNewTaskTitleSeen = true
     }
     return text
 }
@@ -107,7 +107,7 @@ guard let control = (occurrence == -1 ? matchingControls.last : fallbackControl)
             "nodes": min(activeControls.count, 1_000_000),
             "sheets": min(sheets.count, 1_000_000),
             "textAreas": textAreaCount,
-            "newTaskTitleSeen": newTaskTitleSeen,
+            "activeNewTaskTitleSeen": activeNewTaskTitleSeen,
             "childStatuses": childStatuses,
             "descriptionStatuses": descriptionStatuses,
         ]
