@@ -28,6 +28,8 @@ jobs:
     name: Validate release inputs
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ inputs.version }}
@@ -48,8 +50,14 @@ jobs:
             echo "::error::Version '$VERSION' is not a release or pre-release (e.g. 0.2.2, 0.2.2rc1)."
             exit 1
           fi
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
+          # Fail closed: only HTTP 404 proves the tag is free; a permissions error,
+          # rate limit or outage must abort the release, not silently allow it.
+          if api_error=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" 2>&1 >/dev/null); then
             echo "::error::Tag v$VERSION already exists."
+            exit 1
+          fi
+          if ! grep -q "HTTP 404" <<<"$api_error"; then
+            echo "::error::Could not check whether tag v$VERSION exists: $api_error"
             exit 1
           fi
           echo "Releasing $VERSION to $TARGET from $GITHUB_SHA."
