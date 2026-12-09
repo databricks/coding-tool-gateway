@@ -61,7 +61,9 @@ builds (`uv build --no-sources --build-constraint build-constraints.txt --requir
 `twine check --strict`, and wheel/sdist smoke tests; the build environment is hash-pinned by
 `build-constraints.txt` — regenerate it when the build-system requirements in
 `pyproject.toml` change; see the file's header), and only then tags `v<version>` and
-creates the GitHub Release.
+creates the GitHub Release. If the GitHub-release job fails after tagging, use
+"Re-run failed jobs" on the same run — re-dispatching would fail validation because
+the tag already exists.
 
 Publishing to PyPI happens afterwards through the central
 `databricks/secure-public-registry-releases-eng` pipeline (its `release-unity-gateway.yml`,

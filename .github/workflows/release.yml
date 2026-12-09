@@ -128,7 +128,7 @@ jobs:
           # (uv run cannot receive build constraints), and PyPI builds the wheel from
           # the sdist too.
           sdist="dist/unity_gateway-$VERSION.tar.gz"
-          uv build --wheel --no-sources --build-constraints build-constraints.txt \
+          uv build --wheel --no-sources --build-constraint build-constraints.txt \
             --require-hashes --out-dir "$RUNNER_TEMP/sdist-wheel" "$sdist"
           dist="$RUNNER_TEMP/sdist-wheel/unity_gateway-$VERSION-py3-none-any.whl"
           test "$(uv run --isolated --no-project --with "$dist" -- ug --version)" = "$VERSION"
@@ -139,9 +139,10 @@ jobs:
   # Tagging happens last, after the CI gate and the proof build pass, and the tag is
   # created explicitly at the tested commit: `gh release create` would silently reuse
   # an existing tag (ignoring --target), so a tag pushed mid-CI would release a
-  # different commit. No dist assets are attached: the PyPI artifacts come from the
-  # central pipeline's build of this tag, and attaching locally built ones would put
-  # two different artifacts on one version.
+  # different commit. The step is idempotent, so re-running failed jobs never
+  # re-tags or double-releases. No dist assets are attached: the PyPI artifacts
+  # come from the central pipeline's build of this tag, and attaching locally
+  # built ones would put two different artifacts on one version.
   github-release:
     name: GitHub release
     needs: build
@@ -155,17 +156,43 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
-          # Lightweight tag at the tested commit; any error — including HTTP 422
-          # "Reference already exists" — fails the job instead of tagging elsewhere.
-          if ! api_error=$(gh api "repos/$GITHUB_REPOSITORY/git/refs" \
-                -f ref="refs/tags/v$VERSION" -f sha="$GITHUB_SHA" 2>&1); then
-            echo "::error::Could not create tag v$VERSION at $GITHUB_SHA: $api_error"
+          # Safe to re-run: an existing tag is only tolerated when it points at the
+          # tested commit (annotated tags are dereferenced first); a different SHA
+          # and every lookup error other than HTTP 404 fail the job.
+          if tag_json=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" 2>&1); then
+            tag_type=$(printf '%s' "$tag_json" | jq -r .object.type)
+            tag_sha=$(printf '%s' "$tag_json" | jq -r .object.sha)
+            if [ "$tag_type" = tag ]; then
+              tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq .object.sha) || {
+                echo "::error::Could not dereference annotated tag v$VERSION."
+                exit 1
+              }
+            fi
+            if [ "$tag_sha" != "$GITHUB_SHA" ]; then
+              echo "::error::Tag v$VERSION exists at $tag_sha, not the tested commit $GITHUB_SHA."
+              exit 1
+            fi
+            echo "Tag v$VERSION already points at $GITHUB_SHA; skipping creation."
+          elif grep -q "HTTP 404" <<<"$tag_json"; then
+            # Lightweight tag at the tested commit; any error — including HTTP 422
+            # "Reference already exists" — fails the job instead of tagging elsewhere.
+            if ! api_error=$(gh api "repos/$GITHUB_REPOSITORY/git/refs" \
+                  -f ref="refs/tags/v$VERSION" -f sha="$GITHUB_SHA" 2>&1); then
+              echo "::error::Could not create tag v$VERSION at $GITHUB_SHA: $api_error"
+              exit 1
+            fi
+          else
+            echo "::error::Could not look up tag v$VERSION: $tag_json"
             exit 1
           fi
-          # --verify-tag makes gh fail rather than create a tag itself.
-          args=(--verify-tag --repo "$GITHUB_REPOSITORY" --title "v$VERSION" --generate-notes)
-          # Mark a|b|rc versions as pre-releases so they never show as the latest.
-          if [[ "$VERSION" =~ (a|b|rc)[0-9]+$ ]]; then
-            args+=(--prerelease)
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists; nothing to do."
+          else
+            # --verify-tag makes gh fail rather than create a tag itself.
+            args=(--verify-tag --repo "$GITHUB_REPOSITORY" --title "v$VERSION" --generate-notes)
+            # Mark a|b|rc versions as pre-releases so they never show as the latest.
+            if [[ "$VERSION" =~ (a|b|rc)[0-9]+$ ]]; then
+              args+=(--prerelease)
+            fi
+            gh release create "v$VERSION" "${args[@]}"
           fi
-          gh release create "v$VERSION" "${args[@]}"

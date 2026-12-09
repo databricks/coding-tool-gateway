@@ -5283,14 +5283,21 @@ def test_staging_cowork_build_isolation_uses_transferred_windows_wheels():
 
 def test_release_creates_the_tag_atomically_at_the_tested_commit():
     # `gh release create` silently reuses an existing tag and ignores --target, so
-    # a tag pushed mid-CI would release a different commit. The tag must be created
-    # explicitly via the API (which fails on an existing ref) before the release,
-    # and gh must be told to verify it instead of creating it.
+    # a tag pushed mid-CI would release a different commit. The tag must be looked
+    # up and created explicitly via the API (which fails on an existing ref) before
+    # the release, and gh must be told to verify it instead of creating it. Same-SHA
+    # skip paths make re-running failed jobs safe.
     job = _workflow("release.yml").split("\n  github-release:\n", 1)[1]
-    assert job.index("git/refs") < job.index("gh release create")
+    lookup = job.index("git/ref/tags/")
+    creation = job.index("git/refs")
+    release_create = job.index("gh release create")
+    assert lookup < creation < release_create
     assert '-f sha="$GITHUB_SHA"' in job
     assert "--verify-tag" in job
     assert "--target" not in job
+    assert "skipping creation" in job
+    assert "gh release view" in job
+    assert "not the tested commit" in job
 
 
 def test_integration_concurrency_group_separates_reusable_workflow_callers():
