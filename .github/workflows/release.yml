@@ -83,12 +83,13 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: git tag "v$VERSION" "$GITHUB_SHA"
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - uses: ./.github/actions/setup-test-tools
         with:
-          # Same uv version CI pins via setup-test-tools; checksum-verified, no cache.
-          version: '0.13.5'
-          require-checksums: true
-          enable-cache: false
+          # Same uv setup as CI (composite pins setup-uv v8.1.0, uv 0.13.5);
+          # caching off so the release build neither consumes nor poisons caches.
+          uv: 'true'
+          uv-version: '0.13.5'
+          uv-enable-cache: 'false'
       - name: Build the wheel and sdist
         # The constraints file hash-pins the build environment (hatchling,
         # uv-dynamic-versioning and their closure); see its header to regenerate.
@@ -122,8 +123,16 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          dist="dist/unity_gateway-$VERSION.tar.gz"
+          # Rebuild the wheel from the sdist under the same hash-pinned constraints:
+          # `uv run --with <sdist>` would rebuild the sdist with unpinned build deps
+          # (uv run cannot receive build constraints), and PyPI builds the wheel from
+          # the sdist too.
+          sdist="dist/unity_gateway-$VERSION.tar.gz"
+          uv build --wheel --no-sources --build-constraints build-constraints.txt \
+            --require-hashes --out-dir "$RUNNER_TEMP/sdist-wheel" "$sdist"
+          dist="$RUNNER_TEMP/sdist-wheel/unity_gateway-$VERSION-py3-none-any.whl"
           test "$(uv run --isolated --no-project --with "$dist" -- ug --version)" = "$VERSION"
+          # Assignment form: a failing ug --help aborts the step under set -e.
           help_output=$(uv run --isolated --no-project --with "$dist" -- ug --help)
           test -n "$help_output"
 

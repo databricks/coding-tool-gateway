@@ -5291,3 +5291,19 @@ def test_release_creates_the_tag_atomically_at_the_tested_commit():
     assert '-f sha="$GITHUB_SHA"' in job
     assert "--verify-tag" in job
     assert "--target" not in job
+
+
+def test_integration_concurrency_group_separates_reusable_workflow_callers():
+    # github.workflow is the caller's workflow name when integration.yml is called
+    # as a reusable workflow (ci.yml, fork-integration.yml, release.yml), so called
+    # runs get their own group and can't cancel or be cancelled by a direct
+    # workflow_dispatch of integration.yml on the same ref.
+    concurrency = (
+        _workflow("integration.yml").split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
+    )
+    assert (
+        "group: integration-${{ github.event.pull_request.number "
+        "|| github.event.issue.number || github.ref }}-${{ github.workflow }}"
+        "-${{ github.event_name }}" in concurrency
+    )
+    assert "cancel-in-progress: ${{ github.event_name != 'schedule' }}" in concurrency
