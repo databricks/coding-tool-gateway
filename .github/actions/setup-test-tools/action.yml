@@ -82,7 +82,7 @@ runs:
         $file = "databricks_cli_${version}_windows_${arch}.zip"
         $archive = Join-Path $env:RUNNER_TEMP $file
         $url = "https://github.com/databricks/cli/releases/download/v${version}/$file"
-        & curl.exe --fail --silent --show-error --location --output $archive $url
+        & "$env:SystemRoot/System32/curl.exe" --fail --silent --show-error --location --output $archive $url
         if ($LASTEXITCODE -ne 0) { throw "Databricks CLI archive download failed: $LASTEXITCODE" }
         $bin = Join-Path $env:RUNNER_TEMP '.bin'
         Expand-Archive -LiteralPath $archive -DestinationPath $bin -Force
