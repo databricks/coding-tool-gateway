@@ -288,8 +288,9 @@ jobs:
         # Only this shard's files, so it imports and collects only what it runs.
         run: |
           mapfile -t files < "$RUNNER_TEMP/files.txt"
-          # Skips quarantined tests (tests/quarantine.py); the file is absent when the download
-          # failed and holds an empty list on the hourly schedule, so those runs execute every test.
+          # Skips quarantined tests (tests/quarantine.py); every event type applies the skips,
+          # and an absent file (failed download) or an empty list leaves nothing to skip, so
+          # those runs execute every test.
           if [ -f "$RUNNER_TEMP/quarantine/quarantine.json" ]; then
             export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           fi

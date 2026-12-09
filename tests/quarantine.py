@@ -5,9 +5,12 @@ once in JUnit reports that count cases. The file is UG_QUARANTINE_FILE, else the
 `quarantine-list` CI job downloads to $RUNNER_TEMP/quarantine/. Every run type applies the
 list; quarantined tests run for real only in the Scheduled Flaky Test Runs workflow, which sets
 UG_QUARANTINE_ONLY to invert the plugin: everything not quarantined is deselected and the
-quarantined cases run without skip markers, producing real PASS/FAIL outcomes. Every pytest
-root loads this module: the root conftest.py, tests/integration/conftest.py and
-tests/e2e_cuj/conftest.py.
+quarantined cases run without skip markers, producing real PASS/FAIL outcomes. The inverted
+mode applies only to that session pytest run (its xdist workers included): the plugin claims
+UG_QUARANTINE_ONLY at configure time and removes it from os.environ, and hands the decision
+to its xdist workers through workerinput, so nested pytest processes a test starts never
+inherit it and keep the default skip policy. Every pytest root loads this module: the root
+conftest.py, tests/integration/conftest.py and tests/e2e_cuj/conftest.py.
 See docs/flaky-test-quarantine.md.
 """
 
@@ -22,6 +25,9 @@ import pytest
 
 REASON_PREFIX = "quarantined (flaky)"
 ONLY_ENV = "UG_QUARANTINE_ONLY"
+# The workerinput key carrying the controller's inverted-mode decision to an xdist worker.
+_ONLY_WORKER_KEY = "ug_quarantine_only"
+_ONLY_SESSION = pytest.StashKey[bool]()
 
 
 @functools.cache
@@ -73,9 +79,42 @@ def load_quarantine(path: str | None) -> dict[str, str]:
         return {}
 
 
+def pytest_configure(config):
+    """Claim inverted mode for exactly this pytest session, never its subprocesses.
+
+    The top-level run that sees UG_QUARANTINE_ONLY owns the mode and deletes the variable
+    from os.environ, so a nested pytest a test starts never inherits it: with the variable
+    leaking, the nested run deselects its own targets ("no tests ran", exit 5) and a
+    quarantined test that asserts on a nested run's exit code can never recover in the
+    Scheduled Flaky Test Runs lanes. An xdist worker cannot inherit the env var either:
+    workers spawn at session start from the already-cleaned environment and collect on
+    their own, so the controller hands them the decision in workerinput
+    (pytest_configure_node) — a worker without that handoff falls back to skip markers and
+    the quarantined case never runs for real.
+    """
+    workerinput = getattr(config, "workerinput", None)
+    if workerinput is not None:
+        only = bool(workerinput.get(_ONLY_WORKER_KEY))
+        # The controller cleans the environment before spawning workers; scrub the var
+        # here too so it can never escape a worker into a test's subprocess.
+        os.environ.pop(ONLY_ENV, None)
+    else:
+        only = bool(os.environ.get(ONLY_ENV))
+        if only:
+            os.environ.pop(ONLY_ENV, None)
+    if only:
+        config.stash[_ONLY_SESSION] = True
+
+
+def pytest_configure_node(node):
+    """Forward the controller's inverted-mode decision to the worker being configured."""
+    if node.config.stash.get(_ONLY_SESSION, False):
+        node.workerinput[_ONLY_WORKER_KEY] = True
+
+
 def pytest_collection_modifyitems(config, items):
     quarantined = load_quarantine(quarantine_path())
-    if os.environ.get(ONLY_ENV):
+    if config.stash.get(_ONLY_SESSION, False):
         # Inverted mode (Scheduled Flaky Test Runs): run exactly the quarantined cases
         # for real — no skip markers — and deselect everything else. An empty list runs
         # nothing, which pytest reports as "no tests ran" rather than a green full pass.
