@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from diagnostics import process_group_members, redact
+from guest_boot import GuestBootObserver
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
@@ -199,7 +200,18 @@ def main():
         )
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
-    return run_terminal(args.capability)
+    observer = GuestBootObserver(
+        Path.home() / "Library/Logs/Claude-3p/coworkd.log",
+        Path(os.environ["RUNNER_TEMP"])
+        / "macos-cowork-evidence"
+        / f"guest-boot-{args.capability}.json",
+        args.capability,
+    )
+    observer.start()
+    try:
+        return run_terminal(args.capability)
+    finally:
+        observer.stop()
 
 
 def run_terminal(capability="inference"):
