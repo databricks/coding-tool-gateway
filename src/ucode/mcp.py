@@ -1326,10 +1326,10 @@ def _servers_without_clients(servers: list[dict], drop: set[tuple[str, str]]) ->
     return scoped
 
 
-def _server_client_pairs(servers: list[dict]) -> set[tuple[str, str]]:
-    """Every ``(name, client)`` registration in ``servers``."""
+def _server_registrations(servers: list[dict]) -> set[tuple[str, str, str | None]]:
+    """Every ``(name, client, url)`` registration in ``servers``."""
     return {
-        (name, client)
+        (name, client, server.get("url"))
         for server in servers
         if (name := _server_name(server))
         for client in _mcp_server_clients(server)
@@ -1338,16 +1338,18 @@ def _server_client_pairs(servers: list[dict]) -> set[tuple[str, str]]:
 
 def _existing_registrations(
     previous: list[dict], configured: set[str], workspace_key: str
-) -> set[tuple[str, str]]:
-    """The ``(name, client)`` registrations ug already made for this workspace.
+) -> set[tuple[str, str, str | None]]:
+    """The ``(name, client, url)`` registrations ug already made for this workspace.
 
     Combines the prior user-scope delivery with this workspace's entries in each configured agent's
-    managed file, so an agent left out of ``--agents`` keeps them without gaining new ones."""
-    return _server_client_pairs(previous) | {
-        (name, agent)
+    managed file, so an agent left out of ``--agents`` keeps them without gaining new ones. The URL
+    keeps a same-named server from another workspace from counting as one this agent already has.
+    """
+    return _server_registrations(previous) | {
+        (name, agent, url)
         for agent, module in _MANAGED_FILE_AGENTS.items()
         if agent in configured
-        for name in module.read_managed_mcp_urls(workspace_key)
+        for name, url in module.read_managed_mcp_urls(workspace_key).items()
     }
 
 
@@ -1530,8 +1532,8 @@ def reconcile_managed_mcp_servers(
         )
         new_for_unselected = {
             (name, client)
-            for name, client in _server_client_pairs(working)
-            if client not in register_agents and (name, client) not in existing
+            for name, client, url in _server_registrations(working)
+            if client not in register_agents and (name, client, url) not in existing
         }
         working = _servers_without_clients(working, new_for_unselected)
 

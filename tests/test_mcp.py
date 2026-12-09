@@ -4205,10 +4205,11 @@ class TestResolveManagedMcpServers:
 class TestReconcileManagedMcpServers:
     @staticmethod
     def _reconcile_for_selected(
-        monkeypatch, workspace, working, register_agents, managed_file_agents=None
+        monkeypatch, workspace, working, register_agents, managed_file_agents=None, state=None
     ):
         changes = []
-        monkeypatch.setattr(mcp, "load_state", lambda: {"workspace": workspace, "profile": None})
+        loaded = {"workspace": workspace, "profile": None, **(state or {})}
+        monkeypatch.setattr(mcp, "load_state", lambda: loaded)
         monkeypatch.setattr(mcp, "save_state", lambda state: None)
         monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "codex"])
         monkeypatch.setattr(mcp, "configured_mcp_clients", lambda *args: ["claude", "codex"])
@@ -4259,6 +4260,22 @@ class TestReconcileManagedMcpServers:
         state_mod.save_user_mcp_delivery(old, [source])
 
         changes = self._reconcile_for_selected(monkeypatch, workspace, [destination], {"codex"})
+
+        assert changes == [([source], [{**destination, "clients": ["codex"]}])]
+
+    def test_selected_registration_ignores_legacy_state_from_another_workspace(self, monkeypatch):
+        old, workspace = "https://old.example.com", "https://current.example.com"
+        both = ["claude", "codex"]
+        source = {"name": "shared", "url": f"{old}/mcp", "clients": both}
+        destination = {"name": "shared", "url": f"{workspace}/mcp", "clients": both}
+
+        changes = self._reconcile_for_selected(
+            monkeypatch,
+            workspace,
+            [destination],
+            {"codex"},
+            state={"managed_mcp_servers": [source]},
+        )
 
         assert changes == [([source], [{**destination, "clients": ["codex"]}])]
 
