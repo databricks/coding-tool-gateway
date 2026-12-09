@@ -3573,11 +3573,13 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
             state, binary, [*_launch_model_args(tool_args, relayed_start_model), *tool_args]
         )
         return
-    server_side_search = (
-        options.claude_server_side_web_search
-        if options.claude_server_side_web_search is not None
-        else _use_server_side_web_search(state)
-    )
+    server_side_search = _use_server_side_web_search(state)
+    if (
+        not server_side_search
+        and not state.get("web_search_model")
+        and options.claude_web_search_recovery is not None
+    ):
+        state = options.claude_web_search_recovery(state)
     launch_default_model = state.get("_claude_launch_default_model")
     if isinstance(launch_default_model, str) and launch_default_model:
         os.environ["ANTHROPIC_DEFAULT_MODEL"] = launch_default_model

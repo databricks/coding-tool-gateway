@@ -5313,20 +5313,6 @@ class TestServerSideWebSearchOptIn:
         assert len(warnings) == 1
         assert str(denying) in warnings[0]
 
-    def test_launch_uses_final_server_search_decision(
-        self, settings_path, monkeypatch, launch_settings, blocker
-    ):
-        blocker("user")
-
-        settings, warnings = launch_settings(
-            state={"claude_server_side_web_search": True},
-            options=LaunchOptions(claude_server_side_web_search=False),
-        )
-
-        assert "WebSearch" in settings["permissions"]["deny"]
-        assert settings["deniedMcpServers"] == [{"serverName": "web-search"}]
-        assert warnings == []
-
     def test_drop_ins_claude_code_ignores_do_not_block(
         self, settings_path, tmp_path, monkeypatch, launch_settings
     ):

@@ -16,6 +16,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -47,6 +48,7 @@ from ucode.codex_config import CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR
 from ucode.databricks import GatewayProbe
 from ucode.managed_config import ManagedConfigResult, normalize_managed_config
 from ucode.mcp import McpRevertResult
+from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import orchestrator, session_log
 from ucode.smart_routing.claude_hooks import ROUTE_VALIDATION_MOD_EVENT
@@ -10453,11 +10455,17 @@ class TestConfigureSharedStateCachedGatewayVerification:
 
 
 class TestWarmClaudeLaunchGatewayVerification:
-    """Claude launch search discovery behavior against a loopback model-services gateway."""
+    """Two warm `ug claude` launches: the first probes and records, the second sends no request."""
 
     @staticmethod
     def _server_search_launch(
-        gateway, monkeypatch, tmp_path, *, relayed=False, block_search_during_config=False
+        gateway,
+        monkeypatch,
+        tmp_path,
+        *,
+        relayed=False,
+        late_native_deny=False,
+        exercise_writer=False,
     ):
         real_save_state(
             {
@@ -10468,18 +10476,85 @@ class TestWarmClaudeLaunchGatewayVerification:
                 "claude_server_side_web_search": True,
             }
         )
-        policy = tmp_path / "claude-settings.json"
+        config_dir = tmp_path / "claude-config"
+        config_dir.mkdir()
+        claude_config = config_dir / ".claude.json"
+        claude_config.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+        policy = config_dir / "settings.json"
         policy.write_text("{}", encoding="utf-8")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+        monkeypatch.setattr(
+            cli_mod.claude_agent, "CLAUDE_SETTINGS_PATH", config_dir / "ucode-settings.json"
+        )
+        monkeypatch.setattr(cli_mod.claude_agent, "CLAUDE_BACKUP_PATH", tmp_path / "backup.json")
+        monkeypatch.setattr(cli_mod.claude_agent, "_managed_settings_path", lambda: None)
+        monkeypatch.setattr(cli_mod.claude_agent, "managed_file_snapshots", lambda *_: None)
+        monkeypatch.setattr(
+            cli_mod.claude_agent,
+            "refresh_managed_config",
+            lambda *_: SimpleNamespace(manifest=None),
+        )
         configured_models = []
         launch = MagicMock()
+        launched = {}
+        real_subprocess_run = subprocess_cross_os.run
 
         def configure_tool(_tool, state, *_args, **_kwargs):
             configured_models.append(state.get("web_search_model"))
-            if block_search_during_config and len(configured_models) == 1:
+            if exercise_writer:
+                return real_configure_tool(_tool, state, *_args, **_kwargs)
+            return state
+
+        real_configure_tool = cli_mod.configure_tool
+
+        def launch_agent(tool, state, args, *, options):
+            if exercise_writer:
+                return agents.launch(tool, state, args, options=options)
+            return launch(tool, state, args, options=options)
+
+        def run_claude(command, **_kwargs):
+            if Path(command[0]).stem.casefold() != "claude":
+                return real_subprocess_run(command, **_kwargs)
+            if command[1:] == ["--version"]:
+                return subprocess.CompletedProcess(command, 0, "2.1.286 (Claude Code)\n", "")
+            config = json.loads(claude_config.read_text())
+            if command[:3] == ["claude", "mcp", "remove"]:
+                config["mcpServers"].pop(command[3], None)
+            elif command[:3] == ["claude", "mcp", "add-json"]:
+                config["mcpServers"][command[3]] = json.loads(command[4])
+            else:
+                raise AssertionError(f"Unexpected external command: {command}")
+            claude_config.write_text(json.dumps(config), encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        def capture_launch(argv):
+            settings_arg = argv[argv.index("--settings") + 1]
+            launched["settings"] = json.loads(Path(settings_arg).read_text())
+            launched["argv"] = argv
+
+        if late_native_deny:
+
+            def refresh_catalog(*_args, **_kwargs):
                 policy.write_text(
                     json.dumps({"permissions": {"deny": ["WebSearch"]}}), encoding="utf-8"
                 )
-            return state
+                return None
+
+            monkeypatch.setattr(
+                cli_mod.claude_agent, "_refresh_gateway_models_cache", refresh_catalog
+            )
+            monkeypatch.setattr(cli_mod.claude_agent, "exec_or_spawn", capture_launch)
+            monkeypatch.setattr(cli_mod.claude_agent, "ensure_hooks_modules_gate", lambda: None)
+            monkeypatch.setattr(
+                cli_mod.claude_agent, "_warn_if_launch_headers_dropped", lambda: None
+            )
+            monkeypatch.setattr(
+                cli_mod.claude_agent, "_configure_gpt_cache_boundary", lambda _state: None
+            )
+            monkeypatch.setattr(
+                cli_mod.claude_agent, "get_databricks_token", lambda *_args: "token"
+            )
+            monkeypatch.setattr(subprocess_cross_os, "run", run_claude)
 
         monkeypatch.setattr(cli_mod, "save_state", real_save_state)
         monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda *_a, **_k: None)
@@ -10502,20 +10577,20 @@ class TestWarmClaudeLaunchGatewayVerification:
             lambda _tool, state, *_a, **_k: (state, "system.ai.claude-opus-4-8"),
         )
         monkeypatch.setattr(cli_mod, "configure_tool", configure_tool)
-        monkeypatch.setattr(cli_mod, "launch_agent", launch)
+        monkeypatch.setattr(cli_mod, "launch_agent", launch_agent)
         monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", lambda *_a, **_k: None)
         monkeypatch.setattr(cli_mod, "refresh_downloaded_skills_on_launch", lambda *_a, **_k: None)
         monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
 
         result = runner.invoke(app, ["claude"])
-        return result, configured_models, launch
+        return result, configured_models, launch, launched, claude_config
 
     def test_server_side_search_skips_listing_but_still_probes_without_saved_model(
         self, gateways, monkeypatch, tmp_path
     ):
         gateway = gateways()
 
-        result, configured_models, launch = self._server_search_launch(
+        result, configured_models, launch, _, _ = self._server_search_launch(
             gateway, monkeypatch, tmp_path
         )
 
@@ -10523,26 +10598,38 @@ class TestWarmClaudeLaunchGatewayVerification:
         assert len(gateway.probes()) == 1
         assert len(gateway.requests) == 1
         assert configured_models == [None]
-        assert launch.call_args.kwargs["options"].claude_server_side_web_search is True
+        assert launch.call_args.kwargs["options"].claude_web_search_recovery is not None
 
-    def test_late_native_deny_discovers_and_registers_mcp(self, gateways, monkeypatch, tmp_path):
+    def test_refresh_time_native_deny_recovers_through_writer_and_launch_settings(
+        self, gateways, monkeypatch, tmp_path
+    ):
         gateway = gateways()
 
-        result, configured_models, launch = self._server_search_launch(
-            gateway, monkeypatch, tmp_path, block_search_during_config=True
+        result, configured_models, _, launched, claude_config = self._server_search_launch(
+            gateway,
+            monkeypatch,
+            tmp_path,
+            late_native_deny=True,
+            exercise_writer=True,
         )
 
         assert result.exit_code == 0, result.output
         assert len(gateway.probes()) == 1
         assert len(gateway.requests) == 2
         assert configured_models == [None, "system.ai.gpt-5"]
-        assert launch.call_args.args[1]["web_search_model"] == "system.ai.gpt-5"
-        assert launch.call_args.kwargs["options"].claude_server_side_web_search is False
+        assert (
+            json.loads(claude_config.read_text())["mcpServers"]["web_search"]["env"][
+                "UCODE_WEB_SEARCH_MODEL"
+            ]
+            == "system.ai.gpt-5"
+        )
+        assert "WebSearch" in launched["settings"]["permissions"]["deny"]
+        assert "deniedMcpServers" not in launched["settings"]
 
     def test_relayed_launch_keeps_search_model_discovery(self, gateways, monkeypatch, tmp_path):
         gateway = gateways()
 
-        result, configured_models, launch = self._server_search_launch(
+        result, configured_models, launch, _, _ = self._server_search_launch(
             gateway, monkeypatch, tmp_path, relayed=True
         )
 
@@ -10550,7 +10637,7 @@ class TestWarmClaudeLaunchGatewayVerification:
         assert len(gateway.probes()) == 1
         assert len(gateway.requests) == 2
         assert configured_models == ["system.ai.gpt-5"]
-        assert launch.call_args.kwargs["options"].claude_server_side_web_search is None
+        assert launch.call_args.kwargs["options"].claude_web_search_recovery is None
 
     def test_second_claude_launch_makes_no_gateway_request(self, gateways, monkeypatch):
         gateway = gateways()

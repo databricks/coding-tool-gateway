@@ -1691,12 +1691,14 @@ saved web-search model still probe. PAT and external-bearer launches always prob
 write the record. Empty, inconclusive and not-enabled (HTTP 404) probes clear the same workspace's record
 on disk. `TestWarmClaudeLaunchGatewayVerification` runs `ug claude` through the CLI and asserts a
 server-side-search launch with no saved search model still probes but sends no listing; a native
-deny added during configuration triggers lookup and a second config call, and a relayed launch keeps
-the lookup. `test_agent_claude.py::TestServerSideWebSearchOptIn` checks that Claude uses the final
-launch-scoped decision. It also runs two warm launches and asserts the second sends no request.
+deny written during catalog refresh triggers lookup and a second configuration through the real
+writer, then checks the generated MCP registration and launch settings. A relayed launch keeps the
+lookup. Model-services requests use loopback HTTP and the Claude CLI subprocess is simulated. The
+test also runs two warm launches and asserts the second sends no request.
 `TestExplicitConfigureGatewayVerification`
 asserts `ug configure` probes despite a fresh record. Authentication, managed-config and budget
-fetches, agent configuration and the agent launch are faked at the CLI boundary. These are component checks and do not establish live launch-time savings.
+fetches, and most agent configuration and launch behavior are faked at the CLI boundary. These are
+component checks and do not establish live launch-time savings.
 
 `test_mcp_web_search_concurrency.py` drives the real stdio dispatcher with controlled
 HTTP and authentication boundaries. It covers concurrent results and catalog requests,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -19,7 +20,9 @@ class LaunchOptions:
     claude_gateway_catalog: AnthropicModelCatalog | None = field(
         default=None, repr=False, compare=False
     )
-    claude_server_side_web_search: bool | None = None
+    claude_web_search_recovery: Callable[[dict], dict] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 def explicit_model_arg_value(tool_args: list[str]) -> str | None:

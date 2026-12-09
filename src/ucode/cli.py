@@ -649,16 +649,12 @@ def _select_web_search_model(models: list[str], workspace: str, token: str) -> s
     return claude_agent.select_web_search_model(models)
 
 
-def _discover_web_search_model(workspace: str, token: str) -> str | None:
-    _, models, _, _, _ = discover_model_services(workspace, token)
-    return _select_web_search_model(models, workspace, token)
-
-
 def _fetch_and_save_web_search_model(state: dict) -> bool:
     with spinner("Fetching available models..."):
         workspace = state["workspace"]
         token = get_databricks_token(workspace, state_cli_profile(state))
-        web_search_model = _discover_web_search_model(workspace, token)
+        _, models, _, _, _ = discover_model_services(workspace, token)
+        web_search_model = _select_web_search_model(models, workspace, token)
     if not web_search_model:
         return False
     state["web_search_model"] = web_search_model
@@ -4727,11 +4723,11 @@ def _launch_options(
     user_pinned_model: str | None,
     provider: str | None,
     launch_model: str | None = None,
-    claude_server_side_web_search: bool | None = None,
+    claude_web_search_recovery: Callable[[dict], dict] | None = None,
 ) -> LaunchOptions:
     return LaunchOptions(
         launch_model=launch_model,
-        claude_server_side_web_search=claude_server_side_web_search,
+        claude_web_search_recovery=claude_web_search_recovery,
         # Pinned models for providers are resolved above through the provider-specific launch path.
         user_pinned_model=user_pinned_model if provider is None else None,
         launch_smart_routing=_routes_launch(
@@ -5472,16 +5468,15 @@ def _launch_tool(
             else nullcontext()
         ):
             state = configure_tool(tool, state, resolved_model, **tool_config_kwargs)
-        claude_server_side_web_search = None
-        if tool == AGENT_CLAUDE and not relayed:
-            claude_server_side_web_search = claude_agent._use_server_side_web_search(state)
-            if (
-                skip_web_search_model_discovery
-                and not claude_server_side_web_search
-                and not state.get("web_search_model")
-            ):
-                if _fetch_and_save_web_search_model(state):
-                    state = configure_tool(tool, state, resolved_model, **tool_config_kwargs)
+        claude_web_search_recovery = None
+        if tool == AGENT_CLAUDE and not relayed and skip_web_search_model_discovery:
+
+            def recover_claude_web_search(state: dict) -> dict:
+                if not _fetch_and_save_web_search_model(state):
+                    return state
+                return configure_tool(tool, state, resolved_model, **tool_config_kwargs)
+
+            claude_web_search_recovery = recover_claude_web_search
         if first_codex_launch:
             state["available_tools"] = list(set((state.get("available_tools") or []) + [tool]))
             save_state(state)
@@ -5570,7 +5565,7 @@ def _launch_tool(
             # the initial/fallback model and still participates in a routed session.
             user_pinned_model=model or forwarded_model,
             provider=provider,
-            claude_server_side_web_search=claude_server_side_web_search,
+            claude_web_search_recovery=claude_web_search_recovery,
             # Copilot picks its start model from its own catalog; the admin's or budget pick leads.
             # session_model is set for claude only.
             launch_model=managed_model if tool == "copilot" else session_model,
