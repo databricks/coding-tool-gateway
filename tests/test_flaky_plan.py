@@ -438,6 +438,40 @@ def test_cowork_tables_mirror_the_shared_workflow_defaults(input_name, table):
     assert _cowork_default(input_name) == table
 
 
+def test_cowork_windows_check_ids_mirror_the_shared_workflow():
+    """cowork_check_ids hard-codes the Windows leg's checks and its Databricks-only routing
+    check; a rename in cowork.yml would otherwise quietly mark valid rows unrouted."""
+    workflow = COWORK_WORKFLOW.read_text()
+    job = re.search(r"(?ms)^  cowork-inference-windows:\n(.*?)(?=^  \S)", workflow)
+    assert job is not None
+    ids_block = re.search(
+        r"(?m)^      COWORK_QUARANTINE_IDS: >-\n((?:        .+\n)+)", job.group(1)
+    )
+    assert ids_block is not None
+    checks = re.findall(
+        r"(?m)^        [a-z-]+=cowork::windows::\$\{\{ matrix\.source\.id \}\}::([a-z-]+)$",
+        ids_block.group(1),
+    )
+    routing = re.search(
+        r"(?m)^      - name: Assert Cowork Smart Routing on then off\n        if: (.+)$",
+        job.group(1),
+    )
+    assert routing is not None
+    databricks_only = "matrix.source.id == 'databricks'" in routing.group(1)
+    expected = {
+        f"cowork::windows::{source['id']}::{check}"
+        for source in flaky_plan.COWORK_WINDOWS_SOURCES
+        for check in checks
+        if check != "routing" or not databricks_only or source["id"] == "databricks"
+    }
+    planned = {
+        test_id
+        for test_id in flaky_plan.cowork_check_ids()
+        if test_id.startswith("cowork::windows::")
+    }
+    assert planned == expected
+
+
 def _integration_job_legs(job: str) -> list[dict[str, str]]:
     """The (os, agent, smart_routing) legs one integration.yml job body runs."""
     runs_on = re.search(r"(?m)^    runs-on: (\S+)$", job)

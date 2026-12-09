@@ -4,8 +4,9 @@ The workflow's fetch job writes quarantine.json (test ids plus each row's failin
 this script turns it into the workflow's inputs: the pytest node ids each suite lane
 runs and, for the Cowork desktop lanes, the matrix legs with at least one quarantined
 check. A Cowork leg keeps its full check set — a leg's checks share one configured
-Desktop session whose journeys depend on each other — and every assert step runs without
-continue-on-error, so failures are real step failures.
+Desktop session whose journeys depend on each other — and cowork.yml's strict mode runs
+only the quarantined checks plus the journeys they depend on, the quarantined ones without
+continue-on-error, so their failures are real step failures.
 
 Suite routing mirrors the lane that normally runs each id (docs/flaky-test-quarantine.md):
 unit tests and the Claude mod suite on their ci.yml legs, tests/test_e2e.py launch tests

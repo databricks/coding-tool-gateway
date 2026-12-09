@@ -221,7 +221,7 @@ jobs:
             }
           }
       - name: Assert Cowork file read
-        if: ${{ inputs.strict != true || steps.quarantine.outputs.file == 'true' }}
+        if: ${{ inputs.strict != true || (!cancelled() && steps.cowork-inference.outcome == 'success' && steps.quarantine.outputs.file == 'true') }}
         continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.file == 'true' }}
         timeout-minutes: 10
         shell: pwsh
