@@ -74,7 +74,7 @@ All `scan.py` commands below run from the main clone `/tmp/ug-main`, never from 
      adds `ready-to-approve` on an approve recommendation and removes it otherwise. If it comes
      back without the label, the normal "review finished without ready-to-approve" escalation
      applies; do not escalate for that earlier.
-8. Record completion: `cd /tmp/ug-main && python3 factory/pr-babysitter/scan.py mark --pr PR --kind fixer-done --sha START_SHA --outcome <pushed|author-pushed|declined-only|escalated|nothing-to-do>`
+8. Record completion: `cd /tmp/ug-main && python3 factory/pr-babysitter/scan.py mark --pr PR --kind fixer-done --task TASK --sha START_SHA --outcome <pushed|author-pushed|declined-only|escalated|nothing-to-do>`
 
 ## Escalate
 

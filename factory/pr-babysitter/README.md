@@ -35,8 +35,10 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
   to stop everything, pause or delete the Omnigent scheduled task. The cycle lock (the git
   ref `refs/pr-babysitter/lock`, 20 minute TTL renewed by heartbeats) is the only guard against
   overlapping cycles: the Omnigent schedule runs with overlap `allow`, its only supported mode.
-- Caps: 3 review-fix rounds per PR, 2 ci-fix attempts per PR, 2 conflict fixes per PR, 3 fixes
-  per cycle, 3 `/ug-review` and 2 `/integration-test` requests per head.
+- Caps: 6 review-fix rounds per PR, 2 ci-fix attempts per PR, 2 conflict fixes per PR, 3 fixes
+  per cycle, 3 `/ug-review` and 2 `/integration-test` requests per head, 1 `update-branch` per
+  head and 2 per PR per 24 hours. A fix attempt the author's push made moot (`fixer-done` with
+  `author-pushed`) is not counted against its cap.
 - CI failures: a required check that also fails in main's newest completed run is escalated as
   pre-existing. Runner/setup failures (runner lost or shut down, setup or package download
   failures, startup failure, GitHub internal error) are infra: `gh run rerun --failed`, up to 2
@@ -48,6 +50,14 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
   appear only when the jobs they need finish) escalate only after 3 hours.
 - Pushes are plain `git push` after confirming the head is unchanged and contains the start
   SHA; a rejection means the author pushed, and the work is discarded.
+- Keeping the branch current: the ruleset on `main` has `strict_required_status_checks_policy`
+  off, so a branch behind `main` can still merge. The babysitter therefore does not update on
+  every `main` move, which would re-run CI each time. `update-branch` (a server-side merge of
+  `main`, never a rebase) fires only when the PR is otherwise merge-ready, so the update is the
+  last step before `merge-ready`. It is not fired while CI is running, while a human thread is
+  open, or on a factory-approved PR. `expected_head_sha` makes GitHub refuse it if the author
+  pushed. If `main` conflicts with the head, GitHub refuses the update and the
+  next cycle's conflict fix takes over. The lag is read from the compare API (`behind_by`); if that call fails, no update is planned.
 - A decline-only review fix (all threads resolved, nothing pushed) re-posts `/ug-review` once on
   the same head. A same-head re-run re-evaluates the label: `ug-review.yml` adds
   `ready-to-approve` on an approve recommendation and removes it otherwise.

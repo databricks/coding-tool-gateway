@@ -50,7 +50,7 @@ MAX_EVENTS = 200
 
 @dataclass(frozen=True)
 class Caps:
-    review_fix_rounds: int = 3  # per PR
+    review_fix_rounds: int = 6  # per PR; one round can raise many threads
     flaky_reruns_per_sha: int = 2  # infra failures
     other_reruns_per_sha: int = 1  # non-infra failures get one cheap second chance
     ci_fix_attempts: int = 2  # per PR
@@ -58,6 +58,7 @@ class Caps:
     review_requests_per_sha: int = 3  # `/ug-review` posts on one head
     integration_requests_per_sha: int = 2  # `/integration-test` posts on one head
     max_fixes_per_cycle: int = 3
+    branch_updates_per_day: int = 2  # `update-branch` merges of main per PR in 24 hours
     request_pending: timedelta = timedelta(minutes=45)  # ug-review 30 min; fork integration 11-24
     label_lag: timedelta = timedelta(minutes=10)  # bot review -> label
     settle: timedelta = timedelta(minutes=5)  # head must be quiet before /integration-test
@@ -183,6 +184,24 @@ def _matching(events: list[dict], kind: str, **attrs: str) -> list[dict]:
     return [e for e in events if e["kind"] == kind and all(e.get(k) == v for k, v in attrs.items())]
 
 
+def live_dispatches(events: list[dict], task: str) -> list[dict]:
+    """Fix dispatches of `task` whose work was not thrown away.
+
+    A fixer that finds the author pushed mid-cycle records `fixer-done` with `author-pushed` for
+    the same task and head. Its work never landed, so that attempt must not use up a cap. Events
+    written before `fixer-done` carried its task match on the head alone.
+    """
+    discarded = {
+        (e.get("task"), e.get("sha"))
+        for e in _matching(events, "fixer-done", outcome="author-pushed")
+    }
+    return [
+        e
+        for e in _matching(events, "dispatch", task=task)
+        if (task, e.get("sha")) not in discarded and (None, e.get("sha")) not in discarded
+    ]
+
+
 def decide(
     pr: dict,
     *,
@@ -194,7 +213,7 @@ def decide(
     """Pick the single next action for one normalized PR (first matching rule wins).
 
     Actions: skip, wait, wait-human-threads, comment-ug-review, comment-integration-test,
-    rerun-failed, fix, escalate, merge-ready. `post_ack` is set independently.
+    rerun-failed, update-branch, fix, escalate, merge-ready. `post_ack` is set independently.
     """
     failure_classes = failure_classes or {}
     labels = pr["labels"]
@@ -232,7 +251,7 @@ def decide(
     approved_frozen = LABEL_FACTORY_APPROVAL in labels and pr["approved"]
 
     def fix(task: str, cap: int, reason: str, **extra: object) -> dict:
-        if len(_matching(events, "dispatch", task=task)) >= cap:
+        if len(live_dispatches(events, task)) >= cap:
             return escalate(f"{reason}; {task} attempt cap ({cap}) reached")
         return out("fix", reason, task=task, **extra)
 
@@ -387,6 +406,23 @@ def decide(
         return out("wait", f"mergeability is {pr['mergeable']}")
     if any(pr["checks"].get(n) != "success" for n in REQUIRED_CHECKS):
         return out("wait", "required checks pending")
+    # Last, not earlier: updating restarts CI, `/ug-review` and `/integration-test` on the new
+    # head, so it runs only once everything else is green. `main` is not required to be merged
+    # in (the ruleset has strict status checks off), so a capped or already-tried update leaves
+    # the PR merge-ready with the lag noted rather than escalating.
+    behind = pr.get("behind_by") or 0
+    if behind and not approved_frozen:
+        if _matching(events, "branch-update", sha=head):
+            return out("merge-ready", f"{behind} commit(s) behind main; already updated this head")
+        day_ago = now - timedelta(hours=24)
+        recent = [e for e in _matching(events, "branch-update") if e["at"] > day_ago]
+        if len(recent) >= caps.branch_updates_per_day:
+            return out("merge-ready", f"{behind} commit(s) behind main; daily update cap reached")
+        return out(
+            "update-branch",
+            f"{behind} commit(s) behind main; merging main before merge-ready",
+            behind_by=behind,
+        )
     return out("merge-ready", "all merge-readiness conditions met")
 
 
@@ -782,6 +818,15 @@ def comment(repo: str, number: int, body: str) -> None:
     gh("pr", "comment", str(number), "--repo", repo, "--body-file", "-", input_text=body)
 
 
+def behind_by(repo: str, pr: dict) -> int | None:
+    """Commits `main` has that the PR head lacks; None when GitHub can't say (no update then)."""
+    try:
+        out = gh("api", f"repos/{repo}/compare/{pr['base']}...{pr['head_sha']}", "-q", ".behind_by")
+        return int(out.strip())
+    except (RuntimeError, ValueError):
+        return None
+
+
 def apply_entry(repo: str, entry: dict, now: datetime, trusted: set[str]) -> list[str]:
     """Execute the cheap actions of one plan entry; returns what was done.
 
@@ -818,6 +863,14 @@ def apply_entry(repo: str, entry: dict, now: datetime, trusted: set[str]) -> lis
         append_event(repo, number, make_event("rerun", now, sha=sha), trusted)
         for run_id in entry["run_ids"]:
             gh("run", "rerun", str(run_id), "--repo", repo, "--failed")
+    elif action == "update-branch":
+        # Server-side merge of main into the head, not a rebase. expected_head_sha makes GitHub
+        # refuse (422) if the author pushed since the scan, so the author's commits always win.
+        append_event(repo, number, make_event("branch-update", now, sha=sha), trusted)
+        gh(
+            "api", "-X", "PUT", f"repos/{repo}/pulls/{number}/update-branch",
+            "-f", f"expected_head_sha={sha}",
+        )  # fmt: skip
     elif action == "escalate":
         append_event(repo, number, make_event("escalated", now, sha=sha), trusted)
         gh("pr", "edit", str(number), "--repo", repo, "--add-label", LABEL_NEEDS_HUMAN)
@@ -1131,8 +1184,9 @@ def main(argv: list[str] | None = None) -> int:
     trusted = {gh("api", "user", "-q", ".login").strip()}
 
     if args.command == "mark":
-        if args.kind == "dispatch" and not args.task:
-            parser.error("mark --kind dispatch requires --task")
+        if args.kind in ("dispatch", "fixer-done") and not args.task:
+            # fixer-done must name its task: a discarded attempt is matched by (task, sha).
+            parser.error(f"mark --kind {args.kind} requires --task")
         if args.kind == "requested" and not args.cmd:
             parser.error("mark --kind requested requires --cmd")
         event = make_event(
@@ -1188,6 +1242,7 @@ def main(argv: list[str] | None = None) -> int:
     for pr in prs:
         attach_state(repo, pr, trusted)
         classes = build_failure_classes(repo, pr)
+        pr["behind_by"] = behind_by(repo, pr) if not pr["is_draft"] else None
         plan.append(decide(pr, now=now, failure_classes=classes, main_failing=main_failing))
     plan = limit_fixes(plan)
 

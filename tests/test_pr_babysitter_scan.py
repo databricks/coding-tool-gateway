@@ -173,13 +173,17 @@ class TestReviewThreads:
         assert run(make_pr(threads=[bot_thread(resolved=True)]))["action"] == "merge-ready"
 
     def test_round_cap_escalates(self):
-        events = [acked()] + [dispatch("review-fix", 600 - i * 100) for i in range(3)]
+        events = [acked()] + [dispatch("review-fix", 600 - i * 100) for i in range(6)]
         entry = run(make_pr(threads=[bot_thread()], events=events))
         assert entry["action"] == "escalate"
         assert "cap" in entry["reason"]
 
     def test_two_rounds_still_fix(self):
         events = [acked()] + [dispatch("review-fix", 600 - i * 100) for i in range(2)]
+        assert run(make_pr(threads=[bot_thread()], events=events))["action"] == "fix"
+
+    def test_five_rounds_still_fix(self):
+        events = [acked()] + [dispatch("review-fix", 600 - i * 100) for i in range(5)]
         assert run(make_pr(threads=[bot_thread()], events=events))["action"] == "fix"
 
     def test_factory_approved_pr_is_not_pushed_to(self):
@@ -841,6 +845,213 @@ class TestPinnedIntegrationRequest:
         scan.apply_entry("o/r", entry, NOW, {ME})
         assert posted == [f"/integration-test {HEAD}"]
         assert (events[0]["cmd"], events[0]["sha"]) == ("integration-test", HEAD)
+
+
+def author_pushed(task: str, sha: str = OLD_HEAD, minutes_ago: float = 5) -> dict:
+    return ev("fixer-done", minutes_ago, task=task, sha=sha, outcome="author-pushed")
+
+
+class TestDiscardedAttempts:
+    def test_author_pushed_dispatch_does_not_count_toward_review_cap(self):
+        events = [
+            acked(),
+            dispatch("review-fix", 300),
+            dispatch("review-fix", 200),
+            dispatch("review-fix", 100),
+            author_pushed("review-fix"),
+        ]
+        pr = make_pr(threads=[bot_thread()], events=events)
+        assert run(pr)["action"] == "fix"
+        assert run(pr, caps=scan.Caps(review_fix_rounds=3))["action"] == "fix"
+
+    def test_pushed_dispatches_still_count(self):
+        events = [
+            acked(),
+            dispatch("review-fix", 300),
+            dispatch("review-fix", 200),
+            dispatch("review-fix", 100),
+            ev("fixer-done", 5, task="review-fix", sha=OLD_HEAD, outcome="pushed"),
+        ]
+        entry = run(
+            make_pr(threads=[bot_thread()], events=events), caps=scan.Caps(review_fix_rounds=3)
+        )
+        assert entry["action"] == "escalate" and "cap" in entry["reason"]
+
+    def test_legacy_author_pushed_without_task_matches_by_head(self):
+        # Events written before fixer.md passed --task have no task on fixer-done.
+        events = [
+            acked(),
+            dispatch("review-fix", 300),
+            dispatch("review-fix", 200),
+            dispatch("review-fix", 100),
+            ev("fixer-done", 5, sha=OLD_HEAD, outcome="author-pushed"),
+        ]
+        entry = run(
+            make_pr(threads=[bot_thread()], events=events), caps=scan.Caps(review_fix_rounds=3)
+        )
+        assert entry["action"] == "fix"
+
+    def test_author_pushed_for_another_task_does_not_exclude(self):
+        events = [
+            acked(),
+            dispatch("review-fix", 300),
+            dispatch("review-fix", 200),
+            dispatch("review-fix", 100),
+            author_pushed("ci-fix"),
+        ]
+        entry = run(
+            make_pr(threads=[bot_thread()], events=events), caps=scan.Caps(review_fix_rounds=3)
+        )
+        assert entry["action"] == "escalate"
+
+    def test_author_pushed_for_another_head_does_not_exclude(self):
+        events = [
+            acked(),
+            dispatch("review-fix", 300),
+            dispatch("review-fix", 200),
+            dispatch("review-fix", 100),
+            author_pushed("review-fix", sha="c" * 40),
+        ]
+        entry = run(
+            make_pr(threads=[bot_thread()], events=events), caps=scan.Caps(review_fix_rounds=3)
+        )
+        assert entry["action"] == "escalate"
+
+    def test_discarded_conflict_attempt_does_not_use_up_conflict_cap(self):
+        events = [acked(), dispatch("conflict", 200), author_pushed("conflict")]
+        pr = make_pr(mergeable="CONFLICTING", events=events)
+        assert run(pr, caps=scan.Caps(conflict_fix_attempts=2))["action"] == "fix"
+        pr = make_pr(
+            mergeable="CONFLICTING",
+            events=[
+                acked(),
+                dispatch("conflict", 200),
+                dispatch("conflict", 100),
+                author_pushed("conflict"),
+            ],
+        )
+        assert run(pr, caps=scan.Caps(conflict_fix_attempts=2))["action"] == "fix"
+
+    def test_discarded_ci_attempt_does_not_use_up_ci_cap(self):
+        events = [acked(), dispatch("ci-fix", 200), author_pushed("ci-fix")]
+        pr = make_pr(
+            checks={"test": "failure", "e2e": "success"},
+            failed_runs={"test": 1},
+            events=events + [ev("rerun", 150, sha=HEAD)],
+        )
+        entry = run(pr, failure_classes={"test": "other"}, caps=scan.Caps(ci_fix_attempts=1))
+        assert entry["action"] == "fix" and entry["task"] == "ci-fix"
+
+
+class TestBranchUpdate:
+    def test_behind_but_otherwise_green_plans_update_branch(self):
+        entry = run(make_pr(behind_by=3))
+        assert entry["action"] == "update-branch"
+        assert entry["behind_by"] == 3
+
+    def test_behind_while_ci_is_running_does_nothing_yet(self):
+        pr = make_pr(
+            behind_by=3, checks={"test": "success"}, head_started_at=ago(10), ci_started_at=ago(5)
+        )
+        entry = run(pr)
+        assert entry["action"] == "wait"
+        assert entry["reason"] == "required checks pending"
+
+    def test_behind_before_ci_starts_does_nothing_yet(self):
+        pr = make_pr(behind_by=3, checks={}, head_started_at=ago(5), ci_started_at=None)
+        entry = run(pr)
+        assert entry["action"] == "wait"
+
+    def test_behind_with_pending_human_thread_does_not_update(self):
+        entry = run(make_pr(behind_by=3, threads=[bot_thread(author="bob")]))
+        assert entry["action"] == "wait-human-threads"
+
+    def test_conflict_takes_priority_over_update(self):
+        entry = run(make_pr(behind_by=3, mergeable="CONFLICTING"))
+        assert (entry["action"], entry["task"]) == ("fix", "conflict")
+
+    def test_up_to_date_is_merge_ready(self):
+        assert run(make_pr(behind_by=0))["action"] == "merge-ready"
+
+    def test_unknown_lag_is_merge_ready_without_update(self):
+        assert run(make_pr(behind_by=None))["action"] == "merge-ready"
+
+    def test_factory_approved_pr_is_not_pushed_to_for_update(self):
+        pr = make_pr(
+            behind_by=3,
+            labels={"babysit", "ready-to-approve", "ci-factory-approval"},
+            approved=True,
+        )
+        assert run(pr)["action"] == "merge-ready"
+
+    def test_update_is_tried_once_per_head(self):
+        pr = make_pr(behind_by=3, events=[acked(), ev("branch-update", 30, sha=HEAD)])
+        entry = run(pr)
+        assert entry["action"] == "merge-ready" and "already updated" in entry["reason"]
+
+    def test_daily_update_cap_stops_updates_without_escalating(self):
+        events = [
+            acked(),
+            ev("branch-update", 60, sha=OLD_HEAD),
+            ev("branch-update", 300, sha=OLD_HEAD),
+        ]
+        entry = run(make_pr(behind_by=3, events=events))
+        assert entry["action"] == "merge-ready" and "daily update cap" in entry["reason"]
+
+    def test_updates_older_than_a_day_do_not_count(self):
+        events = [
+            acked(),
+            ev("branch-update", 25 * 60, sha=OLD_HEAD),
+            ev("branch-update", 300, sha=OLD_HEAD),
+        ]
+        assert run(make_pr(behind_by=3, events=events))["action"] == "update-branch"
+
+    def test_apply_merges_main_server_side_with_expected_head_and_records_first(self, monkeypatch):
+        calls, events = [], []
+        monkeypatch.setattr(
+            scan,
+            "append_event",
+            lambda repo, number, event, trusted: events.append(("event", event)),
+        )
+        entry = {
+            "number": 7,
+            "author": "alice",
+            "head_sha": HEAD,
+            "action": "update-branch",
+            "reason": "x",
+        }
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: calls.append(args) or "")
+        done = scan.apply_entry("o/r", entry, NOW, {ME})
+        assert done == ["update-branch"]
+        assert events[0][1]["kind"] == "branch-update" and events[0][1]["sha"] == HEAD
+        assert calls == [
+            (
+                "api",
+                "-X",
+                "PUT",
+                "repos/o/r/pulls/7/update-branch",
+                "-f",
+                f"expected_head_sha={HEAD}",
+            )
+        ]
+
+    def test_behind_by_reads_compare_and_fails_closed(self, monkeypatch):
+        pr = {"base": "main", "head_sha": HEAD}
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: "4\n")
+        assert scan.behind_by("o/r", pr) == 4
+
+        def boom(*args, **kw):
+            raise RuntimeError("gh api failed")
+
+        monkeypatch.setattr(scan, "gh", boom)
+        assert scan.behind_by("o/r", pr) is None
+
+    def test_fixer_done_must_name_its_task(self, monkeypatch):
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: f"{ME}\n")
+        with pytest.raises(SystemExit):
+            scan.main(
+                ["mark", "--pr", "7", "--kind", "fixer-done", "--sha", HEAD, "--outcome", "pushed"]
+            )
 
 
 class FakeRefs:
