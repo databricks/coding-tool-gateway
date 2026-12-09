@@ -80,18 +80,9 @@ def load_quarantine(path: str | None) -> dict[str, str]:
 
 
 def pytest_configure(config):
-    """Claim inverted mode for exactly this pytest session, never its subprocesses.
-
-    The top-level run that sees UG_QUARANTINE_ONLY owns the mode and deletes the variable
-    from os.environ, so a nested pytest a test starts never inherits it: with the variable
-    leaking, the nested run deselects its own targets ("no tests ran", exit 5) and a
-    quarantined test that asserts on a nested run's exit code can never recover in the
-    Scheduled Flaky Test Runs lanes. An xdist worker cannot inherit the env var either:
-    workers spawn at session start from the already-cleaned environment and collect on
-    their own, so the controller hands them the decision in workerinput
-    (pytest_configure_node) — a worker without that handoff falls back to skip markers and
-    the quarantined case never runs for real.
-    """
+    """Claim inverted mode for this session only: a nested pytest that inherited the var would
+    deselect its own targets (exit 5), and xdist workers spawn from the cleaned env, so they
+    get the decision through workerinput instead."""
     workerinput = getattr(config, "workerinput", None)
     if workerinput is not None:
         only = bool(workerinput.get(_ONLY_WORKER_KEY))
@@ -106,6 +97,8 @@ def pytest_configure(config):
         config.stash[_ONLY_SESSION] = True
 
 
+# Optional: the hook exists only when xdist is loaded; pluggy rejects it otherwise.
+@pytest.hookimpl(optionalhook=True)
 def pytest_configure_node(node):
     """Forward the controller's inverted-mode decision to the worker being configured."""
     if node.config.stash.get(_ONLY_SESSION, False):
