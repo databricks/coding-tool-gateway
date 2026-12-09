@@ -5307,3 +5307,14 @@ def test_integration_concurrency_group_separates_reusable_workflow_callers():
         "-${{ github.event_name }}" in concurrency
     )
     assert "cancel-in-progress: ${{ github.event_name != 'schedule' }}" in concurrency
+
+
+def test_pyproject_renders_prerelease_stages_in_built_versions():
+    # A pre-release tag (e.g. v0.2.2rc1) must not build as the final version: the
+    # format-jinja template renders the PEP 440 stage + revision in both the
+    # tagged (distance 0) and the off-tag local-segment branches.
+    pyproject = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text()
+    format_jinja = re.search(r'(?m)^format-jinja = "(.*)"$', pyproject).group(1)
+    stage_render = "{% if stage in ['a', 'b', 'rc'] %}{{ stage }}{{ revision }}{% endif %}"
+    assert format_jinja.count(stage_render) == 2
+    assert format_jinja.index(stage_render) < format_jinja.index("+{{ distance }}")
