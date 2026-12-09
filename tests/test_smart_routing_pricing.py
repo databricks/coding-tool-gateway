@@ -140,6 +140,19 @@ class TestTokenCost:
 
 
 class TestPriceCache:
+    def test_custom_service_names_and_verified_billing_model_survive_the_cache(self, tmp_path):
+        path = tmp_path / "model-prices.json"
+        prices = {
+            "team.one-two.codegen": ModelPrice(
+                input=Decimal(1), billing_model="system.ai.gpt-6-luna"
+            ),
+            "team-one.two.codegen": ModelPrice(
+                input=Decimal(2), billing_model="system.ai.gpt-6-sol"
+            ),
+        }
+        pricing.write_price_cache(path, prices)
+        assert pricing.read_price_cache(path) == prices
+
     def test_round_trips_distinct_model_versions(self, tmp_path):
         path = tmp_path / "model-prices.json"
         prices = {

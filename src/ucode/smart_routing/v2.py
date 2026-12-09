@@ -15,7 +15,7 @@ import time
 import urllib.request
 from collections.abc import Callable, Mapping, MutableMapping
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NoReturn, TextIO
@@ -55,9 +55,11 @@ from ucode.databricks import (
     AnthropicModelCatalog,
     build_auth_token_argv,
     fetch_endpoint_rates,
+    get_model_service,
     list_anthropic_model_catalog,
     list_anthropic_models,
     maybe_add_gpt_1m_suffix,
+    model_service_destination_models,
 )
 from ucode.launcher import exec_or_spawn
 from ucode.managed_files import published_agent_config_used
@@ -519,6 +521,37 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     return sorted(services)
 
 
+def _savings_billing_models(
+    workspace: str, token: str, model_services: list[str]
+) -> dict[str, str]:
+    """Resolve custom services only when all destinations share one hosted billing model.
+
+    Called inside the price-refresh worker. Names alone cannot establish a custom
+    service's prices; external, mixed or unreadable destinations remain unpriced.
+    """
+    resolved = {}
+    deadline = time.monotonic() + 10
+    for name in sorted(set(model_services)):
+        if name.startswith("system.ai."):
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        service, reason = get_model_service(name, workspace, token, timeout=remaining)
+        if reason is not None or service is None:
+            continue
+        targets = model_service_destination_models(service, pay_per_token_only=True)
+        if not targets or any(not target.startswith("system.ai.") for target in targets):
+            continue
+        models = {
+            "system.ai." + pricing.model_key(target.removeprefix("system.ai."))
+            for target in targets
+        }
+        if len(models) == 1:
+            resolved[name] = models.pop()
+    return resolved
+
+
 def _refresh_savings_prices(
     workspace: str,
     token: str,
@@ -533,7 +566,12 @@ def _refresh_savings_prices(
     if not model_services:
         return
     try:
-        rates, reason = fetch_endpoint_rates(workspace, token, model_services)
+        aliases = _savings_billing_models(workspace, token, model_services)
+        hosted = {name for name in model_services if name.startswith("system.ai.")}
+        hosted.update(aliases.values())
+        rates, reason = (
+            fetch_endpoint_rates(workspace, token, sorted(hosted)) if hosted else ([], None)
+        )
         if reason is not None:
             metrics.failure(
                 metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -543,6 +581,10 @@ def _refresh_savings_prices(
             )
             return
         prices = pricing.prices_from_endpoint_rates(rates)
+        by_model = {pricing.model_key(name): price for name, price in prices.items()}
+        for name, model in aliases.items():
+            if (price := by_model.get(pricing.model_key(model))) is not None:
+                prices[name] = replace(price, billing_model=model)
         # A late background response must not recreate an exited launch's directory.
         with (file_writes or SessionFileWrites()).publish() as active:
             if active:

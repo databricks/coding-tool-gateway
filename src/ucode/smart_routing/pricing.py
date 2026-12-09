@@ -21,7 +21,7 @@ import re
 import tempfile
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -57,6 +57,13 @@ def model_key(model: str) -> str:
     """
     name = _CONTEXT_SUFFIX_RE.sub("", (model or "").strip().lower())
     name = _ANTHROPIC_AIGW_PREFIX_RE.sub("", name).rsplit("/", 1)[-1]
+    if (
+        not name.startswith("system.ai.")
+        and not _PROVIDER_PREFIX_RE.match(name)
+        and re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", name)
+    ):
+        # UC namespaces are part of the service identity, not model version punctuation.
+        return name
     for prefix in ("databricks-", "system.ai."):
         if name.startswith(prefix):
             name = name[len(prefix) :]
@@ -79,9 +86,11 @@ class ModelPrice:
     cache_read: Decimal | None = None
     cache_write_5m: Decimal | None = None
     cache_write_1h: Decimal | None = None
+    # Set only after resolving every destination of a custom service to this hosted model.
+    billing_model: str | None = None
 
 
-_RATE_FIELDS = tuple(field.name for field in fields(ModelPrice))
+_RATE_FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
 
 
 class TokenUsage(NamedTuple):
@@ -160,15 +169,23 @@ def _rate(raw: object) -> Decimal | None:
 
 
 def _dump_price(price: ModelPrice) -> dict[str, str]:
-    return {
+    values = {
         name: str(value) for name in _RATE_FIELDS if (value := getattr(price, name)) is not None
     }
+    if price.billing_model is not None:
+        values["billing_model"] = price.billing_model
+    return values
 
 
 def _load_price(raw: object) -> ModelPrice | None:
     if not isinstance(raw, Mapping):
         return None
-    return ModelPrice(**{name: _rate(raw.get(name)) for name in _RATE_FIELDS})
+    billing_model = raw.get("billing_model")
+    if billing_model is not None and not isinstance(billing_model, str):
+        return None
+    return ModelPrice(
+        **{name: _rate(raw.get(name)) for name in _RATE_FIELDS}, billing_model=billing_model
+    )
 
 
 # The endpoint-rates API groups each model's costs by unit; the estimate is in dollars.

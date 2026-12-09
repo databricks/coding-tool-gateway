@@ -23,6 +23,10 @@ Claude discovery aliases must be enabled;
 Kimi, GPT Luna and Gemini use `anthropic-aigw-<8-character SHA-256 prefix>-<service FQN>`.
 
 Twelve independently configured model cases cover picker discovery, default launches, and explicit models.
+The Codex Smart Routing usage case adds a delegated file task on the existing custom
+services, followed by `$smart-router usage`. It requires completed native parent/child
+turns, paired gateway responses and a priced report, retaining the native color capture.
+It does not change workspace configuration or create model services.
 Picker cases dismiss the menu without changing selection, then complete a task on the default.
 Separate cases cover bare `ug`, `ug claude`, and `ug codex` TUI first tasks and Claude print/Codex
 exec defaults. Each additional compatible model gets its own headless task case.

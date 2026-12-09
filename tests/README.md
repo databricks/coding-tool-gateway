@@ -3002,6 +3002,12 @@ including the main-model comparison label,
 warning priority, toggles, expiry, wrong-thread suppression and a validation update
 during rendering. These checks use controlled native events; they do not establish
 live Codex savings or Windows rendering coverage.
+Custom-service coverage resolves every primary and fallback to the same hosted billing
+model before using its endpoint prices. A completed GPT/GLM task remains priceable when
+metadata arrives after the native usage events. External services, differing fallback
+models and failed lookups remain unpriced; custom namespaces remain distinct in the cache.
+CUJ3 adds a native routed task and `$smart-router usage` against its existing custom
+model services. Its current live result must be checked separately from component tests.
 Collector tests join their background worker before fixture teardown releases the shared locks.
 
 `$smart-router usage` has component coverage through the native `ug_smart_router`

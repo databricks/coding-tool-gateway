@@ -102,7 +102,7 @@ def record_spawn(payload: dict, output: dict | None, environment: dict[str, str]
         )
 
 
-def message_usage(raw: object, *, model: str | None = None) -> dict[str, int] | None:
+def message_usage(raw: object) -> dict[str, int] | None:
     """Normalize native Responses counts to the shared pricer's token classes."""
     if not isinstance(raw, dict):
         return None
@@ -113,14 +113,13 @@ def message_usage(raw: object, *, model: str | None = None) -> dict[str, int] | 
         return None
     if raw["reasoningOutputTokens"] > raw["outputTokens"]:
         return None
-    # Native Codex drops the cache-write TTL. Hosted GPT Responses use the
-    # existing base-write contract; other providers' writes remain ambiguous.
+    # Native Codex drops the cache-write TTL. Retain its counts until pricing can
+    # resolve the billing model; a custom service's metadata may arrive later.
     writes = raw.get("cacheWriteInputTokens", 0)
     if (
         type(writes) is not int
         or writes < 0
         or raw["cachedInputTokens"] + writes > raw["inputTokens"]
-        or (writes and not savings.uses_base_cache_writes(model or "", native_responses=True))
     ):
         return None
     usage = {
@@ -139,14 +138,6 @@ def _text(value: object) -> str | None:
 
 def _object(value: object) -> dict:
     return value if isinstance(value, dict) else {}
-
-
-def _set_cache_creation(usage: dict) -> None:
-    # Only known base-write Responses models reach accounting with cache writes.
-    if usage.get("cache_creation_input_tokens"):
-        usage["cache_creation"] = {
-            "ephemeral_5m_input_tokens": usage["cache_creation_input_tokens"]
-        }
 
 
 def _report_cost(value: object) -> str:
@@ -471,10 +462,7 @@ class Accounting:
             if enabled is not False and (pending is None or pending.enabled is not False):
                 document["incomplete_usage"] = True
             return
-        model = (pending.model if pending is not None else None) or self.threads.get(
-            _text(thread) or "", {}
-        ).get("model")
-        usage = message_usage(params.get("usage"), model=model)
+        usage = message_usage(params.get("usage"))
         seen = document["codex"]["responses"]
         key = json.dumps([thread, response])
         digest = hashlib.sha256(json.dumps([turn, usage], sort_keys=True).encode()).hexdigest()
@@ -536,14 +524,13 @@ class Accounting:
                     "served": model,
                     "baseline": baseline,
                     "routed": routed,
+                    "native_responses": True,
                     "usage": {},
                 }
                 document["entries"].append(entry)
             for name, value in usage.items():
                 entry["usage"][name] = entry["usage"].get(name, 0) + value
-            _set_cache_creation(entry["usage"])
             counts: dict = dict(usage)
-            _set_cache_creation(counts)
             document["requests"].append({"entry": {**entry, "usage": counts}, "at": at})
         # Responses from overlapping turns can be accounted in a different order.
         document["requests"].sort(key=lambda row: row["at"])

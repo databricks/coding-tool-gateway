@@ -7,9 +7,11 @@ import time
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
+from ucode import databricks
 from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
@@ -229,22 +231,139 @@ def test_dotted_native_gpt_child_cache_writes_preserve_savings(events, model):
     assert events.display()["savings"] == {"saved": True, "amount": "$8.58", "percent": "76%"}
 
 
-@pytest.mark.parametrize(
-    "model,writes",
-    [
-        (MAIN, -1),
-        (MAIN, True),
-        (MAIN, 800_001),
-        (None, 1),
-        ("claude-opus-5-5", 1),
-        ("custom.gpt-6-astra", 1),
-        ("custom.gpt-6.1-sol", 1),
-    ],
-)
-def test_invalid_or_unknown_native_cache_writes_are_not_priced(model, writes):
-    assert (
-        codex_savings.message_usage({**USAGE, "cacheWriteInputTokens": writes}, model=model) is None
+def test_custom_services_price_completed_native_usage_after_background_refresh(events, monkeypatch):
+    main = "ai_devtools_prod.default.gpt-6-1-sol"
+    child = "ai_devtools_prod.default.glm-5-3"
+    targets = {main: "gpt-6-1-sol", child: "glm-5-3"}
+    requested = []
+
+    def get_json(url, token, **_kwargs):
+        assert token == "existing-token"
+        request = urlsplit(url)
+        requested.append(request.path)
+        if "/model-services/" in request.path:
+            target = targets[unquote(request.path.rsplit("/", 1)[-1])]
+            return {
+                "config": {
+                    "routing": {
+                        "destinations": [
+                            {
+                                "traffic_percentage": 100,
+                                "pay_per_token_config": {
+                                    "model": f"models/system.ai.databricks-{target}"
+                                },
+                            }
+                        ]
+                    }
+                }
+            }, None
+        assert request.path.endswith("/endpoint-rates:batchGet")
+        names = parse_qs(request.query)["databricks_hosted_model_services"]
+        assert set(names) == {f"system.ai.{target}" for target in targets.values()}
+        return {
+            "model_service_rates": [
+                {
+                    "model_service": name,
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [
+                                {"token_type": token_type, "cost": cost}
+                                for token_type, cost in zip(
+                                    (
+                                        "TOKEN_TYPE_INPUT",
+                                        "TOKEN_TYPE_OUTPUT",
+                                        "TOKEN_TYPE_CACHE_READ",
+                                        "TOKEN_TYPE_CACHE_CREATION",
+                                    ),
+                                    (10, 20, 5, 12.5)
+                                    if name.endswith("gpt-6-1-sol")
+                                    else (1, 2, 0.5, 1.25),
+                                    strict=True,
+                                )
+                            ],
+                        }
+                    ],
+                }
+                for name in names
+            ]
+        }, None
+
+    monkeypatch.setattr(databricks, "_http_get_json", get_json)
+    events.open(model=main)
+    events.start()
+    events.response(usage={**USAGE, "cacheWriteInputTokens": 100_000})
+    events.spawn(model=child)
+    events.child_turn()
+    events.complete()
+    events.start(turn="usage")
+    assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [main, child], events.prices)
+
+    report = events.account.usage_report("root", "usage")
+    # Main: .7m*10 + .2m*5 + .1m*12.5 + .1m*20 = $11.25.
+    # Child: .8m*1 + .2m*.5 + .1m*2 = $1.10; those tokens cost $11 on main.
+    assert "Actual estimated cost:   $12.3500" in report
+    assert "Baseline estimated cost: $22.2500" in report
+    assert "Est. saved: $9.90 (44%)" in report
+    assert main in report and child in report
+    assert any("/model-services/" in path for path in requested)
+
+
+@pytest.mark.parametrize("writes", [-1, True, 800_001])
+def test_invalid_native_cache_writes_are_not_priced(writes):
+    assert codex_savings.message_usage({**USAGE, "cacheWriteInputTokens": writes}) is None
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5-5", "custom.gpt-6-astra", "custom.gpt-6.1-sol"])
+def test_unknown_native_cache_write_ttl_is_not_guessed_from_prices(events, model):
+    price = ModelPrice(
+        input=Decimal(1),
+        output=Decimal(2),
+        cache_read=Decimal("0.5"),
+        cache_write_5m=Decimal("1.25"),
+        cache_write_1h=Decimal(2),
     )
+    write_price_cache(events.prices, {MAIN: price, model: price})
+    events.spawn(model=model)
+    events.child_turn(usage={**USAGE, "cacheWriteInputTokens": 1})
+    assert events.display()["savings"] is None
+
+
+@pytest.mark.parametrize("failure", ["lookup", "external", "split", "fallback", "budget"])
+def test_custom_service_with_unresolved_billing_has_no_estimate(events, monkeypatch, failure):
+    custom = "ai_devtools_prod.default.gpt-6-luna"
+    hosted = {"pay_per_token_config": {"model": "models/system.ai.databricks-gpt-6-luna"}}
+    other = {"pay_per_token_config": {"model": "models/system.ai.databricks-gpt-6-astra"}}
+    routing = {"destinations": [{**hosted, "traffic_percentage": 100}]}
+    if failure == "external":
+        routing["destinations"] = [{"external_model_config": {"target": {"model": "gpt-6-luna"}}}]
+    elif failure == "split":
+        routing["destinations"] = [
+            {**hosted, "traffic_percentage": 50},
+            {**other, "traffic_percentage": 50},
+        ]
+    elif failure == "fallback":
+        routing["fallback"] = {"destinations": [other]}
+    elif failure == "budget":
+        routing["budget_fallbacks"] = [{"destination": other}]
+
+    def get_json(url, _token, **_kwargs):
+        assert "/model-services/" in url
+        if failure == "lookup":
+            return None, "not readable"
+        return {"config": {"routing": routing}}, None
+
+    monkeypatch.setattr(databricks, "_http_get_json", get_json)
+    write_price_cache(
+        events.prices,
+        {custom: ModelPrice(input=Decimal(1), output=Decimal(2), cache_read=Decimal("0.5"))},
+    )
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+    events.spawn(model=custom)
+    events.child_turn()
+    assert events.display()["savings"] is None
 
 
 @pytest.mark.parametrize(
@@ -807,6 +926,7 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
     requests = []
 
     def endpoint_rates(workspace, token, models):
+        assert all(model.startswith("system.ai.") for model in models)
         requests.append((workspace, token, set(models)))
         return [
             {
@@ -824,6 +944,7 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
         ], None
 
     monkeypatch.setattr(v2, "fetch_endpoint_rates", endpoint_rates)
+    monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, "not readable"))
     controls = tmp_path / "launch" / "env.json"
     controls.parent.mkdir()
     controls.write_text("{}")
@@ -859,7 +980,6 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
                 CHEAP: ModelPrice(input=Decimal(1)),
                 "gpt-6-1-sol": ModelPrice(input=Decimal(1)),
                 "glm-5-3-flash": ModelPrice(input=Decimal(1)),
-                "catalog-schema-custom": ModelPrice(input=Decimal(1)),
             }
             assert requests == [
                 (
@@ -870,7 +990,6 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
                         "system.ai.gpt-6-luna",
                         "system.ai.gpt-6.1-sol",
                         "system.ai.glm-5-3-flash",
-                        "catalog.schema.custom",
                     },
                 )
             ]
