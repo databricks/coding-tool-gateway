@@ -29,7 +29,8 @@ def test_guest_boot_observer_retains_only_new_milestones_after_log_removal(tmp_p
 
     text = output.read_text()
     result = json.loads(text)
-    assert result["status"] == "missing"
+    assert result["status"] == "removed"
+    assert result["logRemoved"] is True
     assert set(result["events"]) == {
         "kernel_output",
         "init_started",
@@ -85,11 +86,33 @@ def test_guest_boot_observer_reports_and_catches_up_bounded_backlog(tmp_path):
     assert "kernel_panic" in observer.events
 
 
+def test_guest_boot_observer_recovers_a_failed_checkpoint_without_reading_stale_data(tmp_path):
+    parent = tmp_path / "not-yet-a-directory"
+    parent.write_text("file")
+    log = parent / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "routing-off")
+    assert observer.state["status"] == "checkpoint_unavailable"
+    parent.unlink()
+    parent.mkdir()
+    log.write_bytes(b"[KERNEL] Kernel panic from an unknown earlier launch\n")
+    observer.observe()
+    assert observer.state["checkpointLate"] is True
+    assert observer.events == {}
+    with log.open("ab") as stream:
+        stream.write(b"[coworkd] starting coworkd\n")
+    observer.observe()
+    assert set(observer.events) == {"coworkd_started"}
+
+
 def test_guest_boot_observer_accepts_new_file_and_survives_evidence_write_failure(tmp_path):
     log = tmp_path / "coworkd.log"
     output = tmp_path / "not-a-directory" / "guest-boot.json"
     output.parent.write_text("file")
     observer = GuestBootObserver(log, output, "routing-off")
+    observer.observe()
+    assert observer.state["status"] == "missing"
+    assert not observer.state.get("logRemoved")
     log.write_bytes(b"[KERNEL] Kernel panic\n")
     observer.observe()
     assert set(observer.events) == {"kernel_output", "kernel_panic"}

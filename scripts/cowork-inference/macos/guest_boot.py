@@ -27,6 +27,7 @@ class GuestBootObserver:
         self.identity = None
         self.offset = 0
         self.carry = b""
+        self.seen_data = False
         self.events = {}
         self.state = {
             "capability": capability,
@@ -60,6 +61,19 @@ class GuestBootObserver:
 
     def observe(self):
         if self.state["status"] == "checkpoint_unavailable":
+            try:
+                stat = self.source.stat()
+                self.identity = (stat.st_dev, stat.st_ino)
+                self.offset = stat.st_size
+                self.state["status"] = "available"
+            except FileNotFoundError:
+                self.state["status"] = "missing"
+            except OSError:
+                self.save()
+                return
+            # A late checkpoint cannot attribute any bytes already present to this probe.
+            self.state["checkpointLate"] = True
+            self.save()
             return
         try:
             with self.source.open("rb") as log:
@@ -78,11 +92,17 @@ class GuestBootObserver:
                         break
                     self.offset += len(data)
                     remaining -= len(data)
+                    self.seen_data = True
                     self.scan(data, observed_at)
                 self.state["behind"] = stat.st_size > self.offset
             self.state["status"] = "available"
         except FileNotFoundError:
-            self.state["status"] = "missing"
+            self.state["status"] = "removed" if self.seen_data else "missing"
+            if self.seen_data:
+                self.state["logRemoved"] = True
+            if self.state.get("behind"):
+                self.state["lostUnreadData"] = True
+                self.state["behind"] = False
             self.save()
             return
         except OSError:
