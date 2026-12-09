@@ -83,7 +83,7 @@ class TestResolveClient:
 def listing(monkeypatch):
     calls: list[str] = []
 
-    def fetch(workspace, token):
+    def fetch(workspace, token, **_kw):
         calls.append("list")
         return [{**CONFIG, "overrides": [{"principals": ["users"]}]}], None
 
@@ -107,14 +107,14 @@ class TestExplicitTarget:
         calls = _resolver(monkeypatch, (CONFIG, None))
         mc_mod.request_managed_config_target("a@b.com")
         assert mc_mod.get_managed_config("https://ws", "tok") == (CONFIG, None)
-        assert calls == [{"principal": "a@b.com", "groups": ()}]
+        assert calls == [{"principal": "a@b.com", "groups": (), "include_opt_in": False}]
         assert listing == []
 
     def test_resolves_for_groups(self, monkeypatch, listing):
         calls = _resolver(monkeypatch, (CONFIG, None))
         mc_mod.request_managed_config_target(None, ["eng", "ml"])
         mc_mod.get_managed_config("https://ws", "tok")
-        assert calls == [{"principal": None, "groups": ("eng", "ml")}]
+        assert calls == [{"principal": None, "groups": ("eng", "ml"), "include_opt_in": False}]
 
     def test_no_config_is_not_an_error(self, monkeypatch, listing):
         _resolver(monkeypatch, (None, NO_CONFIG))
@@ -164,7 +164,7 @@ class TestSelfInstall:
     def test_resolves_for_the_caller_with_no_target(self, monkeypatch, listing):
         calls = _resolver(monkeypatch, ({**CONFIG, "x": 1}, None))
         assert mc_mod.get_managed_config("https://ws", "tok") == ({**CONFIG, "x": 1}, None)
-        assert calls == [{}]
+        assert calls == [{"include_opt_in": False}]
         assert listing == []
 
     @pytest.mark.parametrize(
@@ -208,7 +208,7 @@ class TestSelfInstallScope:
         elif mode == "skip_os_settings":
             monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
         assert mc_mod.get_managed_config("https://ws", "tok") == ({**CONFIG, "x": 1}, None)
-        assert calls == [{}]
+        assert calls == [{"include_opt_in": False}]
         assert listing == []
 
     @pytest.mark.parametrize(
@@ -473,7 +473,7 @@ class TestGlobalManagedRun:
         )
 
         assert result.exit_code == pac_mod.EXIT_FETCH
-        assert calls == [{"principal": None, "groups": ("eng", "ml")}]
+        assert calls == [{"principal": None, "groups": ("eng", "ml"), "include_opt_in": False}]
         assert "turned off" in result.output
         assert not global_chain, "a failed resolve must write nothing"
         assert not mc_mod.MANAGED_CONFIG_PATH.exists()

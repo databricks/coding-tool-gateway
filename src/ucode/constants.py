@@ -68,6 +68,8 @@ AI_GATEWAY_REQUEST_TAGS_ENV_VAR = "AI_GATEWAY_REQUEST_TAGS"
 UG_HEADERS_ENV_VAR = "UG_HEADERS"
 # Launch-scoped opt-in to the Unity Gateway's server-side Anthropic web search for Claude Code.
 UG_CLAUDE_SERVER_SIDE_WEB_SEARCH_ENV_VAR = "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH"
+# Opt-in to pulling workspace coding agent configs marked opt_in_only=true.
+UG_FORCE_AGENT_CONFIG_ENV_VAR = "UG_FORCE_AGENT_CONFIG"
 # Saved by `ug configure --enable-server-side-web-search`; absent means off.
 CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY = "claude_server_side_web_search"
 MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY = "managed_model_source_expansions"

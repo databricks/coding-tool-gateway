@@ -380,7 +380,7 @@ class TestGetManagedConfig:
         monkeypatch.setattr(
             mc_mod,
             "fetch_managed_coding_agent_configs",
-            lambda ws, tok: ([RAW_MANIFEST], None),
+            lambda ws, tok, **_kw: ([RAW_MANIFEST], None),
         )
         cfg, reason = get_managed_config("https://ws", "tok")
         assert reason is None
@@ -388,7 +388,7 @@ class TestGetManagedConfig:
 
     def test_no_config_is_not_an_error(self, monkeypatch):
         monkeypatch.setattr(
-            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok: ([], None)
+            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok, **_: ([], None)
         )
         cfg, reason = get_managed_config("https://ws", "tok")
         assert cfg is None
@@ -398,7 +398,7 @@ class TestGetManagedConfig:
         monkeypatch.setattr(
             mc_mod,
             "fetch_managed_coding_agent_configs",
-            lambda ws, tok: ([], "HTTP 500 Server Error"),
+            lambda ws, tok, **_kw: ([], "HTTP 500 Server Error"),
         )
         cfg, reason = get_managed_config("https://ws", "tok")
         assert cfg is None
@@ -418,7 +418,7 @@ class TestGetManagedConfig:
         monkeypatch.setattr(
             mc_mod,
             "fetch_managed_coding_agent_configs",
-            lambda ws, tok: ([], not_found_reason),
+            lambda ws, tok, **_kw: ([], not_found_reason),
         )
         cfg, reason = get_managed_config("https://ws", "tok")
         assert cfg is None
@@ -430,7 +430,7 @@ class TestGetManagedConfig:
             '"message":"Coding agent config APIs are not enabled for this workspace."}'
         )
         monkeypatch.setattr(
-            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok: ([], reason)
+            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok, **_: ([], reason)
         )
         cfg, reason_out = get_managed_config("https://ws", "tok")
         assert cfg is None
@@ -440,7 +440,9 @@ class TestGetManagedConfig:
         # The raw wire config is returned unchanged (enabled_agents stays a list of {agent, config});
         # normalize_managed_config's translation is covered by its own tests.
         monkeypatch.setattr(
-            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok: ([RAW_MANIFEST], None)
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda ws, tok, **_: ([RAW_MANIFEST], None),
         )
         cfg, reason = get_managed_config("https://ws", "tok")
         assert reason is None
@@ -454,7 +456,7 @@ class TestGetManagedConfig:
             "mcp_servers": {"sources": ["system.ai.*", "main.exa.*"]},
         }
         monkeypatch.setattr(
-            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok: ([raw], None)
+            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok, **_: ([raw], None)
         )
         cfg, reason = get_managed_config("https://ws", "tok")
         assert reason is None
@@ -465,7 +467,7 @@ class TestGetManagedConfig:
     def test_spec_version_newer_than_supported_is_refused(self, monkeypatch):
         raw = {**RAW_MANIFEST, "spec_version": mc_mod.MAX_SPEC_VERSION + 1}
         monkeypatch.setattr(
-            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok: ([raw], None)
+            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok, **_: ([raw], None)
         )
         cfg, reason = get_managed_config("https://ws", "tok")
         # Refused (reason set) rather than misread, so the launch path keeps the last-known-good
@@ -477,7 +479,7 @@ class TestGetManagedConfig:
     def test_malformed_spec_version_is_refused(self, monkeypatch, bad_spec):
         raw = {**RAW_MANIFEST, "spec_version": bad_spec}
         monkeypatch.setattr(
-            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok: ([raw], None)
+            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok, **_: ([raw], None)
         )
         cfg, reason = get_managed_config("https://ws", "tok")
         assert cfg is None
@@ -490,7 +492,7 @@ class TestManagedConfigStub:
         stub.write_text(json.dumps(RAW_MANIFEST), encoding="utf-8")
         monkeypatch.setenv("UCODE_MANAGED_CONFIG_STUB", str(stub))
 
-        def _fail(ws, tok):
+        def _fail(ws, tok, **_kw):
             raise AssertionError("stub set: the HTTP read must not run")
 
         monkeypatch.setattr(mc_mod, "fetch_managed_coding_agent_configs", _fail)
@@ -512,7 +514,9 @@ class TestManagedConfigStub:
     def test_unreadable_stub_falls_through_to_the_http_read(self, tmp_path, monkeypatch):
         monkeypatch.setenv("UCODE_MANAGED_CONFIG_STUB", str(tmp_path / "missing.json"))
         monkeypatch.setattr(
-            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok: ([RAW_MANIFEST], None)
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda ws, tok, **_: ([RAW_MANIFEST], None),
         )
         cfg, reason = get_managed_config("https://ws", "tok")
         assert reason is None
@@ -523,7 +527,7 @@ class TestManagedConfigStub:
         stub.write_text("null", encoding="utf-8")
         monkeypatch.setenv("UCODE_MANAGED_CONFIG_STUB", str(stub))
 
-        def _fail(ws, tok):
+        def _fail(ws, tok, **_kw):
             raise AssertionError("stub set: the HTTP read must not run")
 
         monkeypatch.setattr(mc_mod, "fetch_managed_coding_agent_configs", _fail)
@@ -1246,7 +1250,7 @@ class TestLaunchReplaysSavedConfig:
     def _counting_fetch(monkeypatch, result=(RAW_MANIFEST, None)):
         calls = {"n": 0}
 
-        def fetch(ws, tok):
+        def fetch(ws, tok, **_kw):
             calls["n"] += 1
             return result
 
@@ -1655,7 +1659,7 @@ class TestMachinePolicyRefresh:
         save_managed_state(WORKSPACE, changed)
         fetches = []
 
-        def fetch(*args):
+        def fetch(*args, **_kw):
             fetches.append(args)
             return changed, None
 
@@ -1703,7 +1707,7 @@ class TestMachinePolicyRefresh:
         changed = {**RAW_MANIFEST, "default_agent": "CODING_AGENT_CODEX"}
         fetches = []
 
-        def fetch(workspace, token):
+        def fetch(workspace, token, **_kw):
             fetches.append(workspace)
             return changed, None
 
@@ -2190,7 +2194,7 @@ class TestInstalledWorkspaceLaunch:
             assert profile == "developer"
             return "tok"
 
-        def fetch(workspace, token):
+        def fetch(workspace, token, **_kw):
             calls.append(workspace)
             return RAW_MANIFEST, None
 
@@ -2538,3 +2542,195 @@ class TestMdmOs:
         assert self._saved() == {"mdm_os": "Windows"}
         assert not mc_mod.USER_MANAGED_CONFIG_PATH.exists()
         assert mc_mod.saved_mdm_os() == "Windows"
+
+
+class TestForceAgentConfig:
+    """--force-agent-config / UG_FORCE_AGENT_CONFIG opt-in fetch and cache behavior."""
+
+    def test_fetch_list_adds_include_opt_in_only_when_true(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_get(url, token, timeout=10, headers=None):
+            urls.append(url)
+            return ({"coding_agent_configs": []}, None)
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        db_mod.fetch_managed_coding_agent_configs("https://ws", "tok")
+        db_mod.fetch_managed_coding_agent_configs("https://ws", "tok", include_opt_in=True)
+
+        assert urls == [
+            "https://ws/api/ai-gateway/v2/coding-agent-configs",
+            "https://ws/api/ai-gateway/v2/coding-agent-configs?include_opt_in=true",
+        ]
+
+    def test_resolve_merges_include_opt_in_with_target_params(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_get(url, token, timeout=10, headers=None):
+            urls.append(url)
+            return ({"coding_agent_config": RAW_MANIFEST}, None)
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        db_mod.resolve_managed_coding_agent_config("https://ws", "tok", include_opt_in=True)
+        db_mod.resolve_managed_coding_agent_config(
+            "https://ws", "tok", principal="a@b.com", include_opt_in=True
+        )
+        db_mod.resolve_managed_coding_agent_config(
+            "https://ws", "tok", groups=["g1", "g2"], include_opt_in=True
+        )
+
+        assert urls == [
+            "https://ws/api/ai-gateway/v2/coding-agent-configs:resolveCodingAgentConfig?include_opt_in=true",
+            "https://ws/api/ai-gateway/v2/coding-agent-configs:resolveCodingAgentConfig?principal=a%40b.com&include_opt_in=true",
+            "https://ws/api/ai-gateway/v2/coding-agent-configs:resolveCodingAgentConfig?groups=g1&groups=g2&include_opt_in=true",
+        ]
+
+    def test_normalize_preserves_opt_in_only_only_when_true(self):
+        assert "opt_in_only" not in normalize_managed_config(RAW_MANIFEST)
+        opt_in_raw = {**RAW_MANIFEST, "opt_in_only": True}
+        assert normalize_managed_config(opt_in_raw)["opt_in_only"] is True
+
+    @pytest.mark.parametrize("via_env", [False, True])
+    def test_get_managed_config_passes_include_opt_in_to_resolve_and_list(
+        self, monkeypatch, via_env
+    ):
+        resolve_calls: list[bool] = []
+        list_calls: list[bool] = []
+
+        def fake_resolve(workspace, token, **kwargs):
+            resolve_calls.append(bool(kwargs.get("include_opt_in", False)))
+            return (None, "HTTP 404 Not Found")
+
+        def fake_list(workspace, token, **kwargs):
+            list_calls.append(bool(kwargs.get("include_opt_in", False)))
+            return ([{**RAW_MANIFEST, "opt_in_only": True}], None)
+
+        monkeypatch.setattr(mc_mod, "resolve_managed_coding_agent_config", fake_resolve)
+        monkeypatch.setattr(mc_mod, "fetch_managed_coding_agent_configs", fake_list)
+
+        if via_env:
+            monkeypatch.setenv("UG_FORCE_AGENT_CONFIG", "1")
+        else:
+            mc_mod.request_force_agent_config(True)
+
+        manifest, reason = mc_mod.get_managed_config(WORKSPACE, "tok")
+        assert reason is None
+        assert manifest is not None
+        assert manifest["opt_in_only"] is True
+        assert resolve_calls == [True]
+        assert list_calls == [True]
+
+    def test_machine_cached_none_is_bypassed_when_forced_without_installing(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: True)
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", lambda ws, prof: "tok")
+        opt_in_raw = {**RAW_MANIFEST, "opt_in_only": True}
+
+        fetch_count = {"n": 0}
+
+        def fake_get(ws, tok):
+            fetch_count["n"] += 1
+            if mc_mod.force_agent_config_enabled():
+                return (opt_in_raw, None)
+            return (None, None)
+
+        monkeypatch.setattr(mc_mod, "get_managed_config", fake_get)
+
+        # Plain launch caches outcome=none.
+        assert refresh_managed_config(_state()) == (None, False)
+        assert fetch_count["n"] == 1
+        assert refresh_managed_config(_state()) == (None, False)
+        assert fetch_count["n"] == 1
+
+        # Forced launch bypasses cached none and applies the opt-in config without installing.
+        monkeypatch.setenv("UG_FORCE_AGENT_CONFIG", "1")
+        result = refresh_managed_config(_state())
+        assert fetch_count["n"] == 2
+        assert result == (normalize_managed_config(opt_in_raw), False)
+        assert not mc_mod.MANAGED_CONFIG_PATH.exists()
+
+    def test_user_cache_opt_in_bypasses_none_and_rolls_back_when_unset(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", lambda ws, prof: "tok")
+        opt_in_raw = {**RAW_MANIFEST, "opt_in_only": True}
+
+        fetch_count = {"n": 0}
+
+        def fake_get(ws, tok):
+            fetch_count["n"] += 1
+            if mc_mod.force_agent_config_enabled():
+                return (opt_in_raw, None)
+            return (None, None)
+
+        monkeypatch.setattr(mc_mod, "get_managed_config", fake_get)
+
+        # Plain launch caches outcome=none in user cache.
+        assert refresh_managed_config(_state()) == (None, False)
+        assert fetch_count["n"] == 1
+
+        # Forced launch bypasses cached none and caches the opt-in config.
+        monkeypatch.setenv("UG_FORCE_AGENT_CONFIG", "1")
+        assert refresh_managed_config(_state()) == (normalize_managed_config(opt_in_raw), False)
+        assert fetch_count["n"] == 2
+        # Repeated forced launch replays from cache.
+        assert refresh_managed_config(_state()) == (normalize_managed_config(opt_in_raw), False)
+        assert fetch_count["n"] == 2
+
+        # Unsetting the env var rolls back immediately instead of replaying opt_in_only=True.
+        monkeypatch.delenv("UG_FORCE_AGENT_CONFIG")
+        assert refresh_managed_config(_state()) == (None, False)
+        assert fetch_count["n"] == 3
+
+    def test_cache_readers_ignore_user_cached_opt_in_config_unless_forced(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", lambda ws, prof: "tok")
+        opt_in_raw = {**RAW_MANIFEST, "opt_in_only": True}
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, tok: (opt_in_raw, None))
+
+        monkeypatch.setenv("UG_FORCE_AGENT_CONFIG", "1")
+        refresh_managed_config(_state())
+        assert mc_mod.load_managed_state(WORKSPACE) == normalize_managed_config(opt_in_raw)
+
+        monkeypatch.delenv("UG_FORCE_AGENT_CONFIG")
+        assert mc_mod.load_managed_state(WORKSPACE) is None
+        assert mc_mod._persisted_fallback(WORKSPACE, "HTTP 503") is None
+
+    def test_launch_applies_opt_in_config_only_when_forced(self, monkeypatch):
+        from unittest.mock import patch
+
+        from typer.testing import CliRunner
+
+        from ucode.cli import app
+
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", lambda ws, prof: "tok")
+        opt_in_raw = {**RAW_MANIFEST, "opt_in_only": True}
+
+        def fake_get(ws, tok):
+            return (opt_in_raw, None) if mc_mod.force_agent_config_enabled() else (None, None)
+
+        monkeypatch.setattr(mc_mod, "get_managed_config", fake_get)
+        results = []
+
+        def launch(*args, **kwargs):
+            results.append(refresh_managed_config(_state()).manifest)
+
+        with patch("ucode.cli._launch_tool", side_effect=launch):
+            CliRunner().invoke(app, ["claude"])
+            CliRunner().invoke(app, ["claude", "--force-agent-config"])
+            CliRunner().invoke(app, ["claude"])
+
+        assert results == [None, normalize_managed_config(opt_in_raw), None]
+
+    def test_user_cache_outage_does_not_resurrect_opt_in_config_when_unset(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "_machine_policy_installable", lambda: False)
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", lambda ws, prof: "tok")
+        opt_in_raw = {**RAW_MANIFEST, "opt_in_only": True}
+
+        monkeypatch.setenv("UG_FORCE_AGENT_CONFIG", "1")
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, tok: (opt_in_raw, None))
+        assert refresh_managed_config(_state()) == (normalize_managed_config(opt_in_raw), False)
+
+        # Rollback with an outage must not fall back to the user-cached opt_in_only config.
+        monkeypatch.delenv("UG_FORCE_AGENT_CONFIG")
+        monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, tok: (None, "HTTP 503"))
+        assert refresh_managed_config(_state()) == (None, False)

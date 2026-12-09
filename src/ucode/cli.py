@@ -130,6 +130,7 @@ from ucode.managed_config import (
     ManagedConfigResult,
     ManagedPolicyInstallDenied,
     ManagedPolicySpecIncompatible,
+    export_force_agent_config,
     export_mdm_os,
     get_managed_config,
     get_model_recommendation,
@@ -5567,6 +5568,20 @@ WorkspaceOption = Annotated[
     ),
 ]
 
+ForceAgentConfigOption = Annotated[
+    bool,
+    typer.Option(
+        "--force-agent-config",
+        hidden=True,
+        help="Pull and apply workspace coding agent configs marked opt-in only.",
+    ),
+]
+
+
+def _enable_force_agent_config(ctx: typer.Context, enabled: bool) -> None:
+    if enabled:
+        ctx.call_on_close(export_force_agent_config())
+
 
 _PROMPT_SUFFIX_KEY = "ucode_explicit_prompt_suffix"
 
@@ -5622,6 +5637,7 @@ def default(
     ] = False,
     skip_preflight: SkipPreflightOption = False,
     workspace: WorkspaceOption = None,
+    force_agent_config: ForceAgentConfigOption = False,
     header: Annotated[
         list[str] | None,
         typer.Option(
@@ -5662,6 +5678,7 @@ def default(
     if ctx.invoked_subcommand != "revert":
         set_config_scope(load_config_scope())
     ctx.call_on_close(export_mdm_os())
+    _enable_force_agent_config(ctx, force_agent_config)
     if ctx.invoked_subcommand is not None:
         return
     set_dry_run(dry_run)
@@ -5776,6 +5793,7 @@ def codex_cmd(
     ] = False,
     skip_preflight: SkipPreflightOption = False,
     workspace: WorkspaceOption = None,
+    force_agent_config: ForceAgentConfigOption = False,
     client_id: Annotated[
         str | None,
         typer.Option("--client-id", hidden=True, help="Custom OAuth client ID for Codex auth."),
@@ -5808,6 +5826,7 @@ def codex_cmd(
     ] = False,
 ) -> None:
     """Launch Codex via Databricks."""
+    _enable_force_agent_config(ctx, force_agent_config)
     # Both flags cancel out: the launch behaves as if neither was passed.
     enable_smart_routing_flag = (
         None if enable_smart_routing == disable_smart_routing else enable_smart_routing
@@ -5892,6 +5911,7 @@ def claude_cmd(
     ] = False,
     skip_preflight: SkipPreflightOption = False,
     workspace: WorkspaceOption = None,
+    force_agent_config: ForceAgentConfigOption = False,
     client_id: Annotated[
         str | None,
         typer.Option("--client-id", hidden=True, help="Custom OAuth client ID for apiKeyHelper."),
@@ -5920,6 +5940,7 @@ def claude_cmd(
     ] = None,
 ) -> None:
     """Launch Claude Code via Databricks."""
+    _enable_force_agent_config(ctx, force_agent_config)
     if _toggle_current_smart_routing_session(
         enable_smart_routing_flag, smart_router_feedback, agent=AGENT_CLAUDE
     ):
@@ -5973,8 +5994,10 @@ def gemini_cmd(
         ),
     ] = None,
     skip_preflight: SkipPreflightOption = False,
+    force_agent_config: ForceAgentConfigOption = False,
 ) -> None:
     """Launch Gemini CLI via Databricks."""
+    _enable_force_agent_config(ctx, force_agent_config)
     _launch_tool("gemini", ctx, provider=provider, model=model, skip_preflight=skip_preflight)
 
 
@@ -5995,8 +6018,10 @@ def opencode_cmd(
         ),
     ] = None,
     skip_preflight: SkipPreflightOption = False,
+    force_agent_config: ForceAgentConfigOption = False,
 ) -> None:
     """Launch OpenCode via Databricks."""
+    _enable_force_agent_config(ctx, force_agent_config)
     _launch_tool("opencode", ctx, model=model, skip_preflight=skip_preflight)
 
 
@@ -6017,8 +6042,10 @@ def kilo_cmd(
         ),
     ] = None,
     skip_preflight: SkipPreflightOption = False,
+    force_agent_config: ForceAgentConfigOption = False,
 ) -> None:
     """Launch Kilo via Databricks."""
+    _enable_force_agent_config(ctx, force_agent_config)
     _launch_tool("kilo", ctx, model=model, skip_preflight=skip_preflight)
 
 
@@ -6046,8 +6073,10 @@ def copilot_cmd(
     ] = None,
     skip_preflight: SkipPreflightOption = False,
     workspace: WorkspaceOption = None,
+    force_agent_config: ForceAgentConfigOption = False,
 ) -> None:
     """Launch GitHub Copilot CLI via Databricks."""
+    _enable_force_agent_config(ctx, force_agent_config)
     _launch_tool(
         "copilot",
         ctx,
@@ -6066,8 +6095,10 @@ def copilot_cmd(
 def pi_cmd(
     ctx: typer.Context,
     skip_preflight: SkipPreflightOption = False,
+    force_agent_config: ForceAgentConfigOption = False,
 ) -> None:
     """Launch Pi coding agent via Databricks."""
+    _enable_force_agent_config(ctx, force_agent_config)
     _launch_tool("pi", ctx, skip_preflight=skip_preflight)
 
 
@@ -6097,8 +6128,10 @@ def antigravity_cmd(
         ),
     ] = None,
     skip_preflight: SkipPreflightOption = False,
+    force_agent_config: ForceAgentConfigOption = False,
 ) -> None:
     """Launch Google Antigravity CLI (agy) via Databricks."""
+    _enable_force_agent_config(ctx, force_agent_config)
     _launch_tool("antigravity", ctx, provider=provider, model=model, skip_preflight=skip_preflight)
 
 
@@ -6398,8 +6431,10 @@ def configure(
             "configuration (the JSON `ug export` writes) produces, instead of the published one.",
         ),
     ] = None,
+    force_agent_config: ForceAgentConfigOption = False,
 ) -> None:
     """Configure workspace URL and Unity Gateway."""
+    _enable_force_agent_config(ctx, force_agent_config)
     if ctx.invoked_subcommand is not None:
         return
     if verbose not in ("normal", "low"):
@@ -7058,14 +7093,20 @@ def export_cmd(
 
 
 @app.command("status", rich_help_panel="Manage")
-def status_cmd() -> None:
+def status_cmd(
+    force_agent_config: ForceAgentConfigOption = False,
+) -> None:
     """Show current workspace, tool configs, and live model availability."""
+    restore = export_force_agent_config() if force_agent_config else None
     try:
         status()
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
         raise typer.Exit(1) from None
+    finally:
+        if restore is not None:
+            restore()
 
 
 @app.command("revert", rich_help_panel="Manage")
