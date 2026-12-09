@@ -326,6 +326,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     # Set by the server factory.
     cache: TokenCache
     client: httpx.Client
+    upstream_base: httpx.URL
+    allowed_path_prefixes: tuple[str, ...] = ("/",)
     token_header = AI_GATEWAY_TOKEN_HEADER
     # Applied last so neither the agent nor an admin header can select another workspace.
     workspace_selector: Mapping[str, str] = {}
@@ -368,7 +370,28 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         log_token_refresh_failure(exc)
         return False
 
+    def _is_local_non_browser_client(self) -> bool:
+        port = cast(ThreadingHTTPServer, self.server).server_port
+        hosts = [self.headers[name] for name in self.headers.keys() if name.lower() == "host"]
+        if len(hosts) != 1 or hosts[0] not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return False
+        return not any(
+            name.lower() in _BROWSER_REQUEST_HEADERS
+            or name.lower().startswith(_BROWSER_REQUEST_HEADER_PREFIX)
+            for name in self.headers.keys()
+        )
+
+    def _reject(self, status: int, message: str) -> None:
+        self.close_connection = True
+        self._safe_send_error(status, message)
+
     def _handle(self) -> None:
+        if not _is_allowed_gateway_path(self.path, self.allowed_path_prefixes):
+            self._reject(404, "Not found")
+            return
+        if not self._is_local_non_browser_client():
+            self._reject(403, "Forbidden")
+            return
         self._metric_started = time.monotonic()
         self._metric_labels: dict[str, object] = {
             "proxy_mode": self.metrics_proxy_mode,
@@ -468,11 +491,22 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 self._metric_disconnected = True
 
     def _forward(self) -> None:
+        url = self.upstream_base.join(self.path.lstrip("/"))
+        upstream_path_prefixes = tuple(
+            self.upstream_base.path.rstrip("/") + prefix for prefix in self.allowed_path_prefixes
+        )
+        if (url.scheme, url.host, url.port) != (
+            self.upstream_base.scheme,
+            self.upstream_base.host,
+            self.upstream_base.port,
+        ) or not _is_allowed_gateway_path(url.path, upstream_path_prefixes):
+            self._reject(404, "Not found")
+            return
         diagnostic_id = uuid.uuid4().hex[:12]
         started = time.monotonic()
         length = int(self.headers.get("Content-Length", 0) or 0)
         body = self._request_body(self.rfile.read(length) if length else None)
-        url = self.path.lstrip("/")
+        url = str(url)
         token_header, extra_strip, route_label = self._forward_target(body)
         added = self._added_headers(body)
         added_names = {name.lower() for name in added}
@@ -757,13 +791,24 @@ _SESSION_CREDENTIAL_HEADERS = frozenset({"authorization", "x-api-key"})
 
 
 def _is_allowed_gateway_path(path: str, prefixes: tuple[str, ...]) -> bool:
+    if not path.startswith("/") or path.startswith("//") or "#" in path:
+        return False
     decoded = path.split("?", 1)[0]
     # Decode until stable so a double-encoded dot segment can't reach another API.
     while (next_decoded := unquote(decoded)) != decoded:
         decoded = next_decoded
-    if any(segment in (".", "..") for segment in decoded.split("/")):
+    if (
+        decoded.startswith("//")
+        or any(char in decoded for char in "\\?#")
+        or any(ord(char) <= 32 or ord(char) == 127 for char in decoded)
+        or any(segment in (".", "..") for segment in decoded.split("/"))
+    ):
         return False
-    return decoded.startswith(prefixes)
+    try:
+        relative = httpx.URL(decoded.lstrip("/"))
+    except httpx.InvalidURL:
+        return False
+    return not relative.scheme and not relative.host and decoded.startswith(prefixes)
 
 
 def _bearer_value(value: str | None) -> str | None:
@@ -1068,29 +1113,11 @@ _BROWSER_REQUEST_HEADER_PREFIX = "sec-fetch-"
 class _OtelProxyHandler(_ProxyHandler):
     """Forwards only OTLP POSTs under ``/v1/`` from a local, non-browser client."""
 
-    def _is_local_non_browser_client(self) -> bool:
-        port = cast(ThreadingHTTPServer, self.server).server_port
-        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
-            return False
-        return not any(
-            name.lower() in _BROWSER_REQUEST_HEADERS
-            or name.lower().startswith(_BROWSER_REQUEST_HEADER_PREFIX)
-            for name in self.headers.keys()
-        )
-
-    def _reject(self, status: int, message: str) -> None:
-        length = int(self.headers.get("Content-Length", 0) or 0)
-        if length:
-            self.rfile.read(length)
-        self._safe_send_error(status, message)
-
     def _handle(self) -> None:
         if not _is_allowed_gateway_path(self.path, ("/v1/",)):
             self._reject(404, "Not found")
         elif self.command != "POST":
             self._reject(405, "Method not allowed")
-        elif not self._is_local_non_browser_client():
-            self._reject(403, "Forbidden")
         else:
             super()._handle()
 
@@ -1145,6 +1172,7 @@ def _start_proxy(
             {
                 "cache": cache,
                 "client": client,
+                "upstream_base": client.base_url,
                 "token_header": token_header,
                 "workspace_selector": workspace_headers(workspace),
                 "metrics_workspace": workspace,
@@ -1193,11 +1221,9 @@ def start_relay_proxy(
     ``routes_to_subscription_relay(model, databricks_token)`` tells the relay which UC model
     services keep the relay credentials."""
     upstream_path, handler_type = _RELAY_ROUTES[agent]
-    handler_attrs = (
-        {"routes_to_subscription_relay": staticmethod(routes_to_subscription_relay)}
-        if routes_to_subscription_relay
-        else {}
-    )
+    handler_attrs: dict[str, object] = {"allowed_path_prefixes": ("/v1/",)}
+    if routes_to_subscription_relay:
+        handler_attrs["routes_to_subscription_relay"] = staticmethod(routes_to_subscription_relay)
     if agent == AGENT_CODEX and routes_to_subscription_relay:
         handler_type = _RelayProxyHandler
         handler_attrs.update(
