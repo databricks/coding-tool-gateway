@@ -231,6 +231,29 @@ def integration_test_targets(
     return [str(suite)]
 
 
+def selected_test_ids(tests_file: Path, suite: Path) -> list[str]:
+    """Absolute pytest targets for the repo-relative node ids in `tests_file`.
+
+    The Scheduled Flaky Test Runs workflow routes each quarantined id to the lane whose
+    marker set selects it, then runs exactly that id there. Ids outside the suite or a
+    missing/corrupt file raise, so a stale row fails the lane loudly instead of passing
+    having run nothing."""
+    try:
+        lines = tests_file.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise RuntimeError(f"Cannot read the selected tests file {tests_file}: {exc}") from None
+    targets = []
+    for line in filter(None, (line.strip() for line in lines)):
+        path, separator, node = line.partition("::")
+        absolute = (ROOT / path).resolve()
+        if suite.resolve() not in absolute.parents or not separator:
+            raise RuntimeError(f"Selected test is outside {suite}: {line}")
+        targets.append(f"{absolute}::{node}" if node else str(absolute))
+    if not targets:
+        raise RuntimeError(f"No tests selected in {tests_file}.")
+    return targets
+
+
 def process_group_options() -> dict:
     if os.name == "posix":
         return {"start_new_session": True}
@@ -903,6 +926,13 @@ def arguments(
         help="Lane key into tests/live_test_times.json that balances --test-shard, e.g. full-claude.",
     )
     parser.add_argument(
+        "--tests-file",
+        type=Path,
+        help="Run exactly the repo-relative node ids listed in this file (one per line) "
+        "instead of the lane's marker selection. The Scheduled Flaky Test Runs workflow "
+        "uses this to run only quarantined cases in the lane that owns them.",
+    )
+    parser.add_argument(
         "pytest_args", nargs=argparse.REMAINDER, help="After --, pass pytest filters."
     )
     args = parser.parse_args(argv)
@@ -921,10 +951,18 @@ def arguments(
     marker = select_marker(marker)
     args.pytest_args = []
     for flag, value in (("-k", selected.k), ("-m", marker), ("--maxfail", selected.maxfail)):
-        if value is not None:
+        if value is not None and not args.tests_file:
             args.pytest_args.extend([flag, str(value)])
-    if selected.x:
+    if selected.x and not args.tests_file:
         args.pytest_args.append("-x")
+    if args.tests_file and (selected.m or selected.k or selected.x or selected.maxfail):
+        parser.error("Pass --tests-file alone, without -k/-m/-x/--maxfail filters.")
+    if args.tests_file and args.test_shard:
+        parser.error("Pass --tests-file alone, without --test-shard.")
+    if args.tests_file:
+        # A quarantined case that passes only on rerun has not recovered; override the
+        # suite ini's `--reruns 1` so the recovery run reports its first outcome.
+        args.pytest_args.extend(["--reruns", "0"])
     if args.vscode_version and not args.copilot_version:
         # Without a pinned Copilot CLI, `ug configure --agents copilot` installs the latest one.
         parser.error("--vscode-version requires --copilot-version.")
@@ -1377,6 +1415,9 @@ def main() -> int:
         quarantine_file = quarantine_list_path()
         if quarantine_file:
             runtime_env["UG_QUARANTINE_FILE"] = quarantine_file
+            if os.environ.get("UG_QUARANTINE_ONLY"):
+                # The flaky-run lanes invert the plugin: quarantined cases run for real.
+                runtime_env["UG_QUARANTINE_ONLY"] = os.environ["UG_QUARANTINE_ONLY"]
         runtime_paths = [runtime_bin, agent_bin, native_bin, tool_bin]
         if "vscode" in agents:
             # ug finds VS Code through its `code` command on PATH, as for a user.
@@ -1550,6 +1591,8 @@ def main() -> int:
             installation_only=args.installation_only,
             headless_only=args.headless_only,
         )
+        if args.tests_file:
+            test_targets = selected_test_ids(args.tests_file, suite)
         with managed_process(
             [
                 test_python,
@@ -1584,7 +1627,7 @@ def main() -> int:
             quarantined = require_only_quarantine_skips(junit, totals["skipped"])
             report["results"]["quarantined"] = quarantined
             require_tests_executed(totals, quarantined, exitcode)
-            if args.headless_only and totals["tests"] != len(agents):
+            if args.headless_only and not args.tests_file and totals["tests"] != len(agents):
                 raise RuntimeError(
                     f"Expected {len(agents)} headless integration tests, "
                     f"but {totals['tests']} executed; see junit.xml."
