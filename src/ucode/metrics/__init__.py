@@ -17,6 +17,8 @@ from functools import wraps
 from typing import Any
 from urllib.parse import urlsplit
 
+from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
+
 UG_STARTUP_DURATION_MS = "ug_startup_duration_ms"
 CLI_IMPORT_DURATION_MS = "cli_import_duration_ms"
 DEPENDENCY_SETUP_DURATION_MS = "dependency_setup_duration_ms"
@@ -643,7 +645,7 @@ def set_launcher(headers: Mapping[str, str]) -> None:
     )
     if "isaac" not in (surface.strip().casefold() for surface in surfaces.split(",")):
         launcher = "ug"
-    elif os.environ.get("ISAAC_LAUNCH_MODE", "").strip().casefold() == "omni":
+    elif os.environ.get(ISAAC_LAUNCH_MODE_ENV_VAR, "").strip().casefold() == ISAAC_OMNI_LAUNCH_MODE:
         launcher = "omni"
     else:
         launcher = "isaac"
