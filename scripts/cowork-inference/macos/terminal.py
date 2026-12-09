@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from diagnostics import process_group_members, redact
+from guest_boot import GuestBootObserver
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
@@ -39,6 +40,75 @@ OPTIONAL_PROBE_ENVIRONMENT = (
     "GITHUB_REPOSITORY",
 )
 TERMINAL_TIMEOUT_SECONDS = PROBE_TIMEOUT_SECONDS + PROBE_CLEANUP_SECONDS + 30
+STARTUP_MARKER_PREFIX = "UG_COWORK_STARTUP_RECOVERY "
+STARTUP_OUTCOMES = {"success", "failure", "unknown"}
+
+
+def terminal_outcome_path(capability):
+    evidence = Path(os.environ["RUNNER_TEMP"]) / "macos-cowork-evidence"
+    return evidence / f"terminal-outcome-{capability}.json"
+
+
+def write_terminal_outcome(capability, *, passed, complete):
+    path = terminal_outcome_path(capability)
+    result = json.dumps(
+        {
+            "schemaVersion": 1,
+            "capability": capability,
+            "passed": passed,
+            "complete": complete,
+        }
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(result + "\n")
+    temporary.replace(path)
+
+
+def is_safe_startup_marker(line):
+    if not line.startswith(STARTUP_MARKER_PREFIX) or len(line) > 2048:
+        return False
+    try:
+        marker = json.loads(line.removeprefix(STARTUP_MARKER_PREFIX))
+    except (ValueError, RecursionError):
+        return False
+    required = {
+        "schemaVersion",
+        "journeyId",
+        "firstStartupOutcome",
+        "firstFailureReason",
+        "finalStartupOutcome",
+        "startupAttemptCount",
+        "recovered",
+        "complete",
+    }
+    if not isinstance(marker, dict) or set(marker) != required:
+        return False
+    return (
+        type(marker["schemaVersion"]) is int
+        and marker["schemaVersion"] == 1
+        and isinstance(marker["journeyId"], str)
+        and marker["journeyId"] in {"inference-file", "skill-routing-on", "routing-off"}
+        and isinstance(marker["firstStartupOutcome"], str)
+        and marker["firstStartupOutcome"] in STARTUP_OUTCOMES
+        and (marker["firstFailureReason"] is None or isinstance(marker["firstFailureReason"], str))
+        and marker["firstFailureReason"] in {None, "native_vm_connection_timeout", "other"}
+        and isinstance(marker["finalStartupOutcome"], str)
+        and marker["finalStartupOutcome"] in STARTUP_OUTCOMES
+        and type(marker["startupAttemptCount"]) is int
+        and marker["startupAttemptCount"] in {1, 2}
+        and type(marker["recovered"]) is bool
+        and type(marker["complete"]) is bool
+        and marker["recovered"]
+        is (
+            marker["startupAttemptCount"] == 2
+            and marker["firstStartupOutcome"] == "failure"
+            and marker["firstFailureReason"] == "native_vm_connection_timeout"
+            and marker["finalStartupOutcome"] == "success"
+        )
+        and (marker["firstStartupOutcome"] != "success" or marker["firstFailureReason"] is None)
+        and (marker["firstStartupOutcome"] != "failure" or marker["firstFailureReason"] is not None)
+    )
 
 
 def stop_process_group(private):
@@ -200,16 +270,64 @@ def main():
         )
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
-    return run_terminal(args.capability)
+    observer = GuestBootObserver(
+        Path.home() / "Library/Logs/Claude-3p/coworkd.log",
+        Path(os.environ["RUNNER_TEMP"])
+        / "macos-cowork-evidence"
+        / f"guest-boot-{args.capability}.json",
+        args.capability,
+    )
+    return run_observed(
+        args.capability,
+        observer,
+        lambda capability, lifecycle: run_terminal(
+            capability, record_result=False, lifecycle=lifecycle
+        ),
+    )
 
 
-def run_terminal(capability="inference"):
+def run_observed(capability, observer, run):
+    write_terminal_outcome(capability, passed=False, complete=False)
+    result = 1
+    lifecycle = {}
+    failure = None
+    observer_error = None
+    try:
+        observer.start()
+        result = run(capability, lifecycle)
+    except BaseException as exc:
+        failure = exc
+    finally:
+        try:
+            observer.stop()
+        except BaseException as exc:
+            observer_error = exc
+        complete = lifecycle.get("cleanup_complete") is True and observer_error is None
+        write_terminal_outcome(
+            capability,
+            passed=(
+                complete
+                and result == 0
+                and failure is None
+                and lifecycle.get("cleanup_passed") is True
+            ),
+            complete=complete,
+        )
+    if failure is not None:
+        raise failure
+    if observer_error is not None:
+        raise observer_error
+    return result
+
+
+def run_terminal(capability="inference", *, record_result=True, lifecycle=None):
     private = Path(tempfile.mkdtemp(prefix="macos-probe-", dir=os.environ["RUNNER_TEMP"]))
     environment = private / "environment.json"
     output = private / "output.txt"
     status = private / "status.txt"
     command = private / "probe.command"
     failure = ""
+    result = 1
     capability_started = False
     shared_capabilities = {
         "inference-file": ("inference", "file"),
@@ -217,6 +335,8 @@ def run_terminal(capability="inference"):
         "skill-routing-on": ("skill", "routing-on"),
     }
     try:
+        if record_result:
+            write_terminal_outcome(capability, passed=False, complete=False)
         environment.write_text(
             json.dumps(
                 {key: os.environ[key] for key in REQUIRED_PROBE_ENVIRONMENT}
@@ -281,6 +401,9 @@ def run_terminal(capability="inference"):
                     ) and line not in reported:
                         print(line, flush=True)
                         reported.add(line)
+                    if is_safe_startup_marker(line) and line not in reported:
+                        print(line, flush=True)
+                        reported.add(line)
                     if starts_capability:
                         reported.clear()
                 seen_lines = len(lines)
@@ -299,7 +422,23 @@ def run_terminal(capability="inference"):
         phase_capability = capability
         if capability in shared_capabilities:
             phase_capability = shared_capabilities[capability][int(capability_started)]
-        errors = cleanup(private, failure, phase_capability)
+        cleanup_complete = False
+        try:
+            errors = cleanup(private, failure, phase_capability)
+            cleanup_complete = True
+        except Exception as exc:
+            errors = [type(exc).__name__]
+        if lifecycle is not None:
+            lifecycle.update(
+                cleanup_complete=cleanup_complete,
+                cleanup_passed=cleanup_complete and not errors,
+            )
+        if record_result:
+            write_terminal_outcome(
+                capability,
+                passed=cleanup_complete and result == 0 and not failure and not errors,
+                complete=cleanup_complete,
+            )
     if errors:
         raise RuntimeError("Terminal probe cleanup failed; see diagnostics")
     return result

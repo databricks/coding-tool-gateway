@@ -12,6 +12,11 @@ inputs:
     description: Commit to test; empty checks out the caller's own sha
     default: ''
     required: false
+  ids_file:
+    description: File of repo-relative node ids to run exactly, instead of the marker
+      selection; the Scheduled Flaky Test Runs lanes use it for quarantined cases.
+    default: ''
+    required: false
 
 runs:
   using: composite
@@ -39,6 +44,59 @@ runs:
         uv-version: 0.13.5
         uv-enable-cache: ${{ inputs.ref == '' }}
         databricks-cli-version: 1.17.0
+    - name: Select the checkout build package cache
+      id: build-cache-key
+      if: ${{ env.UG_VERSION == 'checkout' }}
+      shell: bash
+      env:
+        BUILD_INPUTS: ${{ hashFiles('pyproject.toml', 'uv.lock', 'scripts/run_integration.py') }}
+      run: |
+        uv run --no-project --python 3.12 python - <<'PY' >> "$GITHUB_OUTPUT"
+        import hashlib
+        import os
+        import sys
+        index = os.environ["PACKAGE_INDEX"]
+        if index in {"https://pypi.org/simple", "https://pypi-proxy.cloud.databricks.com/simple"}:
+            index_hash = hashlib.sha256(index.encode()).hexdigest()
+            print(f"key=checkout-build-v1-{os.environ['RUNNER_OS']}-{os.environ['RUNNER_ARCH']}"
+                  f"-py{sys.version.split()[0]}-uv0.13.5-{os.environ['BUILD_INPUTS']}-{index_hash}")
+        PY
+    - name: Restore checkout build packages
+      id: build-cache
+      if: ${{ steps.build-cache-key.outputs.key != '' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/ug-build-package-cache/archive-v0
+          ${{ runner.temp }}/ug-build-package-cache/wheels-v*
+          ${{ runner.temp }}/ug-build-package-cache/simple-v*
+        key: ${{ steps.build-cache-key.outputs.key }}
+    - name: Build the checkout wheel before live setup
+      id: build-wheel
+      if: ${{ env.UG_VERSION == 'checkout' }}
+      shell: bash
+      env:
+        BUILD_CACHE_KEY: ${{ steps.build-cache-key.outputs.key }}
+      run: |
+        cache=()
+        if [[ -n "$LIVE_SHARD" ]]; then
+          cache+=(--test-shard "$LIVE_SHARD" --shard-lane "$LIVE_SHARD_LANE")
+        fi
+        if [[ -n "$BUILD_CACHE_KEY" ]]; then
+          cache+=(--build-cache "$RUNNER_TEMP/ug-build-package-cache")
+        fi
+        uv run --no-project --python 3.12 python scripts/run_integration.py \
+          --build-wheel-only --default-index "$PACKAGE_INDEX" \
+          --output "$RUNNER_TEMP/ug-live-build" "${cache[@]+"${cache[@]}"}"
+    - name: Save reviewed checkout build packages before live setup
+      if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.build-wheel.outcome == 'success' && steps.build-cache-key.outputs.key != '' && steps.build-cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/ug-build-package-cache/archive-v0
+          ${{ runner.temp }}/ug-build-package-cache/wheels-v*
+          ${{ runner.temp }}/ug-build-package-cache/simple-v*
+        key: ${{ steps.build-cache-key.outputs.key }}
     - name: Install a virtual display for VS Code
       if: ${{ env.AGENT == 'vscode' && runner.os == 'Linux' }}
       shell: bash
@@ -82,6 +140,8 @@ runs:
       shell: bash
       env:
         UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
+        # Passed through env, never interpolated into the script below.
+        LIVE_IDS_FILE: ${{ inputs.ids_file }}
       run: |
         case "$AGENT" in
           claude) args=(--claude-version "$CLAUDE_VERSION") ;;
@@ -97,11 +157,30 @@ runs:
         if [[ -n "$LIVE_SHARD" ]]; then
           args+=(--test-shard "$LIVE_SHARD" --shard-lane "$LIVE_SHARD_LANE")
         fi
+        selection=(-- -m "$TEST_MARKER")
+        if [[ -n "${LIVE_IDS_FILE:-}" ]]; then
+          # A missing ids file must not fall back to the whole marker lane: its results
+          # would be reported as the quarantined cases' evidence.
+          if [[ ! -f "$LIVE_IDS_FILE" ]]; then
+            echo "::error::ids_file $LIVE_IDS_FILE does not exist"
+            exit 1
+          fi
+          args+=(--tests-file "$LIVE_IDS_FILE")
+          # Invert the plugin so the quarantined ids run instead of being skipped.
+          export UG_QUARANTINE_ONLY=1
+          selection=()
+        fi
+        package=(--ug-version "$UG_VERSION")
+        if [[ "$UG_VERSION" == checkout ]]; then
+          wheels=("$RUNNER_TEMP/ug-live-build/wheels/"*.whl)
+          [[ ${#wheels[@]} == 1 && -f "${wheels[0]}" ]] || exit 1
+          package=(--ug-wheel "${wheels[0]}" --ug-wheel-manifest "$RUNNER_TEMP/ug-live-build/versions.json")
+        fi
         uv run --no-project --python 3.12 python scripts/run_integration.py \
-          --python 3.12 --ug-version "$UG_VERSION" --entry-point "$ENTRY_POINT" \
+          --python 3.12 "${package[@]}" --entry-point "$ENTRY_POINT" \
           --default-index "$PACKAGE_INDEX" --output "$RUNNER_TEMP/ug-integration" \
           --npm-registry "$NPM_REGISTRY" \
-          "${args[@]}" -- -m "$TEST_MARKER"
+          "${args[@]}" "${selection[@]+"${selection[@]}"}"
     - name: Record staging model usage
       if: ${{ !cancelled() && env.UG_MODEL_LEDGER == 'staging' }}
       continue-on-error: true
@@ -123,6 +202,9 @@ runs:
           ${{ runner.temp }}/ug-integration/*.log
           ${{ runner.temp }}/ug-integration/artifacts/
           ${{ runner.temp }}/ug-integration/wheels/
+          ${{ runner.temp }}/ug-live-build/*.json
+          ${{ runner.temp }}/ug-live-build/*.log
+          ${{ runner.temp }}/ug-live-build/wheels/
     - name: Save public OpenCode npm downloads
       if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && !cancelled() && env.AGENT == 'opencode' && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0

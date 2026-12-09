@@ -580,11 +580,24 @@ class Accounting:
         if enabled(self.controls) is not True:
             return USAGE_UNAVAILABLE
         snapshot = {**document, "pending_steps": self._pending_steps(thread, excluding=key)}
-        report = savings.usage_summary(snapshot, price_cache=self.price_cache)
+        if (
+            not snapshot["entries"]
+            and not snapshot["incomplete_usage"]
+            and not snapshot["pending_steps"]
+        ):
+            report = (
+                "Smart Routing usage\n"
+                "Completed turns; current command excluded.\n"
+                "No completed requests yet. Run a task to see costs and savings."
+            )
+        else:
+            report = render_usage_report(
+                savings.usage_summary(snapshot, price_cache=self.price_cache)
+            )
         after = self.controls.stat()
         if (before.st_ino, before.st_mtime_ns) != (after.st_ino, after.st_mtime_ns):
             return USAGE_UNAVAILABLE
-        return render_usage_report(report)
+        return report
 
     def publish(self, *, save: bool = True) -> None:
         display: dict = {"savings": None}

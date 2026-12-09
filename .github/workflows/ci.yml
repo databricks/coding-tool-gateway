@@ -193,8 +193,8 @@ jobs:
 
   # Fetches the flaky-test quarantine list once per run, in a job of its own so the unit shards that
   # run PR code never hold credentials. It never fails the run: without secrets (fork PRs) or on any
-  # error the list is empty. The hourly schedule writes an empty list on purpose so quarantined tests
-  # still run there (docs/flaky-test-quarantine.md).
+  # error the list is empty. Every event type applies the skips; quarantined tests run for real only
+  # in the Scheduled Flaky Test Runs workflow (scheduled-flaky-tests.yml).
   quarantine-list:
     name: Quarantine list
     needs: security-gate
@@ -220,6 +220,8 @@ jobs:
           LAKEBASE_PG_DATABASE: databricks_postgres
           QUARANTINE_TABLE: quarantined_tests
           QUARANTINE_REPO: ${{ github.repository }}
+          # Rows are keyed (repo, branch, test_id); every run consumes main's list.
+          QUARANTINE_BRANCH: main
           DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
           DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
@@ -231,9 +233,7 @@ jobs:
           # psql ships with the runner image; keep a cheap fallback in case a future image drops it.
           command -v psql >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client; }
           mkdir -p "$RUNNER_TEMP/quarantine"
-          disabled=()
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then disabled=(--disabled); fi
-          python3 scripts/quarantine_fetch.py "$RUNNER_TEMP/quarantine/quarantine.json" "${disabled[@]}"
+          python3 scripts/quarantine_fetch.py "$RUNNER_TEMP/quarantine/quarantine.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: quarantine-list

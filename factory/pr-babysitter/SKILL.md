@@ -32,18 +32,26 @@ If `gh auth status` fails, stop the cycle and say so; do nothing else. Run every
 command in this skill (`scan`, `lock`, `mark`, `guard`, `escalate`) from `/tmp/ug-main`, never
 from a PR checkout, so PR code can never change the automation.
 
-Take the cycle lock when applying (skip this in a dry run). If it prints `locked`, another cycle
-holds it (the lock expires after 60 minutes): end this cycle. Otherwise note the printed token.
+Take the cycle lock when applying (skip this in a dry run). The lock is the git ref
+`refs/pr-babysitter/lock`; GitHub refuses a second taker atomically, and it expires 20 minutes
+after its last renewal. If `acquire` prints `locked: ...`, another cycle holds it: end this cycle,
+and quote that whole line (holder, age, expiry) in your report. Otherwise note the token.
 
 ```bash
-python3 factory/pr-babysitter/scan.py lock acquire   # prints "ok token=<TOKEN>"
+python3 factory/pr-babysitter/scan.py lock acquire --holder "pr-babysitter $(date -u +%FT%TZ)"
+# prints "ok token=<TOKEN> | acquired (was: ...)"; `lock status` shows the holder at any time
 ```
 
-A cycle that outlives the TTL may lose the lock to a later cycle. Before every write-side action
-(each fix, and each `mark` or `escalate` run on your own), run
-`python3 factory/pr-babysitter/scan.py lock verify --token <TOKEN>`; if it prints `lost`, abort
-the cycle immediately and do not release. Pass the token to the scan so it checks before each PR:
+Keep it alive: before every write-side action (each fix, and each `mark` or `escalate` run on
+your own) and at least every 10 minutes during long work such as tests, run
+`python3 factory/pr-babysitter/scan.py lock verify --token <TOKEN>`. It renews the lock once half
+its TTL is used. If it prints `lost: ...`, stop all work at once, push nothing, and go to
+section 6. Pass the token to the scan so it checks before each PR:
 `scan --apply --lock-token <TOKEN>`.
+
+**Always finish with section 6**, however the cycle ends: success, `lost`, a failed command, a
+cap, or an abort. Releasing is safe even after `lost`: it frees only a lock that still carries
+your token.
 
 ## 2. Scan and cheap actions
 
@@ -56,22 +64,29 @@ During the dry-run rollout phase never pass `--apply`; report the plan. `--apply
 cheap actions, and records each one in the PR's state comment first: the one-time
 acknowledgement comment, `/ug-review` and `/integration-test` comments, `gh run rerun --failed`,
 and escalation (`babysit:needs-human` label plus one comment mentioning the author). It also
-posts the daily summary once per UTC day. It never pushes code.
+posts the daily summary once per UTC day. The only push it makes is `update-branch`: a
+server-side merge of `main` into the head, guarded by `expected_head_sha` so GitHub refuses it
+if the author pushed since the scan. It never rebases and never pushes a fix.
 
 | action | meaning | who executes |
 | --- | --- | --- |
 | `skip`, `wait`, `wait-human-threads`, `merge-ready` | nothing to do | nobody |
-| `comment-ug-review`, `comment-integration-test`, `rerun-failed`, `escalate` | cheap action | `scan.py --apply` |
-| `fix` (`task` = `conflict`, `review-fix`, `ci-fix`) | needs code changes | you, section 3 |
+| `comment-ug-review`, `comment-integration-test`, `rerun-failed`, `update-branch`, `escalate` | cheap action | `scan.py --apply` |
+| `fix` (`task` = `conflict`, `review-fix`, `ci-fix`, `review-ci-fix`) | needs code changes | you, section 3 |
 
 Decision order, first match wins, one action per PR per run: skip rules, merge conflict,
-unresolved bot review threads, required checks (never started for 30 minutes: escalate; failed:
-pre-existing on main: escalate; infra: rerun up to 2 per head; anything else: one rerun, then a
-fix), no `/ug-review` on the head, review finished without `ready-to-approve`, no
-`Fork integration` status on the head, all green. A requested `/ug-review` or
-`/integration-test` counts as pending for 45 minutes. `/ug-review` and `/integration-test` wait until `test` and `e2e` have started on the head (so
-request caps are not spent before CI runs); they are posted while those checks are still
-running, and only the final "ready" verdict waits for them to finish. `/integration-test` is
+mergeability still `UNKNOWN` (wait, at most 30 minutes),
+unresolved bot review threads (with a finished CI that has failures the branch owns, the one fix
+is `review-ci-fix`; while CI runs, `review-fix` only), required checks (`CI` never started for 30
+minutes: escalate; `CI` running but `test`/`e2e` unreported for 3 hours: escalate; failed: a check
+also failing on main's latest run is pre-existing: one rerun to confirm, then escalate; infra:
+rerun up to 2 per head; anything else: one rerun, then a fix; a repeat failure with the same test
+ids as an earlier head, or a fixer's `pushed-red`, goes straight to a fix), no `/ug-review` on the
+head, review finished without `ready-to-approve`, no
+`Fork integration` status on the head, all green, then `update-branch` if the head is behind
+`main`. A requested `/ug-review` or
+`/integration-test` counts as pending for 45 minutes. `/ug-review` and `/integration-test` wait until the `CI` workflow has started on the head (so
+request caps are not spent before CI runs); they are posted while it is still running, and only the final "ready" verdict waits for `test` and `e2e` to finish. `/integration-test` is
 posted pinned to the head: `/integration-test <head sha>`. A PR
 you fix this cycle gets its commands from the fixer procedure after the push, not from the plan.
 
@@ -92,13 +107,18 @@ would be fixed.
   the fix started from. A rejected push means the author pushed meanwhile: discard the work;
   the next cycle starts from the author's head.
 - Never push to a PR that has `ci-factory-approval` and an approval, unless it has a merge
-  conflict. Pushes dismiss factory approvals. (`scan.py` already plans `wait` for those.)
+  conflict. Pushes dismiss factory approvals. (`scan.py` already plans `wait` for fixes on those, and no `update-branch`.)
 - Never touch drafts, PRs without the `babysit` label, PRs labeled `babysit:needs-human`, or
   PRs whose base is not `main`. Never act on a PR the plan does not list with an action.
-- Caps, derived from the state comments: 3 review-fix rounds per PR, 2 flaky (infra) reruns and
+- Caps, derived from the state comments: 6 review-fix rounds per PR, 2 flaky (infra) reruns and
   1 rerun of other failures per head SHA, 2 ci-fix attempts per PR, 2 conflict fixes per PR, 3
-  `/ug-review` and 2 `/integration-test` requests per head, 3 fixes per cycle. Hitting a cap
-  escalates; never loop.
+  `/ug-review` and 2 `/integration-test` requests per head, 3 fixes per cycle, 1 `update-branch`
+  per head and 2 per PR per 24 hours. A `review-ci-fix` counts against both the review and the
+  ci-fix caps, and a plain review-fix counts `review-ci-fix` attempts too. A fix attempt whose
+  work was discarded (`fixer-done` with `author-pushed` for the same task and head) does not
+  count toward its cap. Hitting a fix cap
+  escalates; hitting an update cap does not, the PR is reported merge-ready with the lag noted.
+  Never loop.
 - When a human removes `babysit:needs-human`, the attempt counters restart: only events after
   the latest removal count.
 - Create no Omnigent schedules or other recurring jobs.
@@ -112,11 +132,14 @@ semantic conflicts, and any cap hit. From a fix:
 `python3 factory/pr-babysitter/scan.py escalate --pr <N> --reason "<why>"`.
 
 The daily summary is a comment on the single open issue titled `PR babysitter daily summary`
-(created if missing), at most one per UTC day. The same issue holds the cycle lock comment.
+(created if missing), at most one per UTC day. The cycle lock no longer lives on this issue;
+an old `pr-babysitter:lock` comment on it is ignored.
 
 ## 6. Finish
 
-Release the lock with your token: `python3 factory/pr-babysitter/scan.py lock release --token <TOKEN>`.
-It refuses (prints `not released`) if another cycle owns the lock now. Report counts per
+Release the lock with your token on every exit path, including after `lost` or an error:
+`python3 factory/pr-babysitter/scan.py lock release --token <TOKEN>`. It prints `released`, or
+`not released: ...` with the current holder if another cycle owns the lock now; include that line
+in the report. Skip this only if `acquire` never printed a token. Report counts per
 action, what `--apply` did (including any per-PR `error` under `applied`), which fixes you made (PR, task, outcome), which PRs are merge-ready,
 and anything escalated.

@@ -45,6 +45,7 @@ from ucode.agents import (
     install_databricks_ai_tools_for_agents,
     install_tool_binary,
     normalize_tool,
+    opencode_family,
     refuse_user_scope_over_managed_config,
     refuse_user_scope_over_managed_files,
     request_vscode_code,
@@ -217,6 +218,7 @@ from ucode.skills_download import (
 )
 from ucode.skills_list import configured_skill_counts_by_agent, list_configured_skills_command
 from ucode.skills_state import records_for_scope
+from ucode.smart_routing import codex_first_prompt_util
 from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.claude_hooks import (
@@ -300,7 +302,7 @@ CustomOAuthConfig = custom_oauth.CustomOAuthConfig
 
 _DISCOVERY_CONSUMERS: dict[str, tuple[str, ...]] = {
     "claude": ("claude", "opencode", "kilo", "copilot", "pi"),
-    "codex": ("codex", "copilot", "pi"),
+    "codex": ("codex", "opencode", "kilo", "copilot", "pi"),
     "gemini": ("gemini", "opencode", "kilo", "pi", "antigravity"),
     "oss": ("opencode", "kilo"),
 }
@@ -926,9 +928,16 @@ def configure_shared_state(
         or "pi" in tools
         or "antigravity" in tools
     )
-    # Claude's web-search server also needs a Responses-capable model.
+    # Claude's web-search server also needs a Responses-capable model, and OpenCode and Kilo
+    # list the GPT models.
     want_codex = (
-        fetch_all or "codex" in tools or "claude" in tools or "copilot" in tools or "pi" in tools
+        fetch_all
+        or "codex" in tools
+        or "claude" in tools
+        or "copilot" in tools
+        or "pi" in tools
+        or "opencode" in tools
+        or "kilo" in tools
     )
     # Codex smart routing can select OSS models such as GLM, so a Codex-only
     # configure must persist that discovered family too.
@@ -987,12 +996,9 @@ def configure_shared_state(
                     list_anthropic_model_catalog(workspace, token),
                 )
                 copilot_reason = ms_reason or claude_reason or codex_reason
-        if claude_models:
-            opencode_models["anthropic"] = list(claude_models.values())
-        if gemini_models:
-            opencode_models["gemini"] = gemini_models
-        if oss_models:
-            opencode_models["oss"] = oss_models
+        opencode_models = opencode_family.discovered_models(
+            claude_models, codex_models, gemini_models, oss_models
+        )
 
     if skip_model_discovery:
         # Don't clobber any previously-discovered Databricks model lists; provider
@@ -2034,14 +2040,9 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
     live["codex_models"] = codex_models
     live["gemini_models"] = gemini_models
     live["oss_models"] = oss_models
-    opencode_models: dict[str, list[str]] = {}
-    if claude_models:
-        opencode_models["anthropic"] = list(claude_models.values())
-    if gemini_models:
-        opencode_models["gemini"] = gemini_models
-    if oss_models:
-        opencode_models["oss"] = oss_models
-    live["opencode_models"] = opencode_models
+    live["opencode_models"] = opencode_family.discovered_models(
+        claude_models, codex_models, gemini_models, oss_models
+    )
     if "copilot" in tools:
         copilot_models = copilot_agent.catalog_from_listings(
             cached_model_service_entries(workspace),
@@ -3716,13 +3717,13 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | N
     token = os.environ.get("DATABRICKS_BEARER", "").strip()
     if token:
         return token
-    token = os.environ.get("OAUTH_TOKEN", "").strip()
-    if _oauth_token_is_fresh(token):
-        return token
+    oauth_token = os.environ.get("OAUTH_TOKEN", "").strip()
+    if _oauth_token_is_fresh(oauth_token):
+        return oauth_token
     # Refresh through the same client the launch used, including CLI-backed custom OAuth.
     state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
     try:
-        return custom_oauth.launch_token(state, host, force_refresh=True)
+        return custom_oauth.launch_token(state, host, force_refresh=bool(oauth_token))
     except RuntimeError:
         return None
 
@@ -3825,6 +3826,32 @@ def smart_router_describe_cmd() -> None:
     config and launch flags are not reflected.
     """
     sys.stdout.write(json.dumps(asdict(smart_routing_v2.describe_routing())) + "\n")
+
+
+@app.command(codex_first_prompt_util.ROUTE_COMMAND, hidden=True)
+def smart_router_first_prompt_route_cmd(
+    host: Annotated[str, typer.Option("--host")],
+    profile: Annotated[str | None, typer.Option("--profile")] = None,
+    use_pat: Annotated[bool, typer.Option("--use-pat")] = False,
+    model: Annotated[list[str] | None, typer.Option("--model")] = None,
+    provider: Annotated[str | None, typer.Option("--provider")] = None,
+    workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+) -> None:
+    """Print the Codex model for the first prompt on stdin, or nothing to keep the current model.
+
+    A Codex app-server launch writes this command for its client; see `codex_first_prompt_util`.
+    """
+    if workspace_id:
+        pin(host, workspace_id)
+    routed = codex_first_prompt_util.route(
+        sys.stdin.buffer.read().decode("utf-8", errors="replace"),
+        workspace=host,
+        token=lambda: _router_hook_token(host, profile, use_pat),
+        available_models=model or [],
+        provider=provider,
+    )
+    if routed:
+        sys.stdout.write(routed + "\n")
 
 
 @app.command("smart-router-logs", hidden=True)

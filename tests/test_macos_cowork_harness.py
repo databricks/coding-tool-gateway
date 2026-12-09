@@ -11,6 +11,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -362,7 +363,7 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     if failure == "inference-result-cleanup":
         (evidence / "result.json").mkdir()
     events = []
-    gated = failure is not None and failure.startswith("gated-")
+    gated = True
     vm_log = harness.root / harness.probe.VM_LOG
     if gated:
         monkeypatch.setenv(harness.probe.ROUTING_BOOTSTRAP_ENV, "true")
@@ -376,7 +377,7 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
 
         def terminate(self):
             self.stopped = True
-            if gated and failure != "gated-missing-shutdown":
+            if failure != "gated-missing-shutdown":
                 with vm_log.open("a") as output:
                     output.write("2026-12-07 01:02:00 [info] [VM:shutdown] App quit, stopping VM\n")
             events.append("terminate")
@@ -392,10 +393,9 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     def launch(*args, **kwargs):
         events.append("launch")
         kwargs["stdout"].write("inference-only\n")
-        if gated:
-            marker = "Startup failed" if failure == "gated-startup-failure" else "Startup complete"
-            with vm_log.open("a") as output:
-                output.write(f"2026-12-07 01:01:00 [info] [VM:start] {marker}\n")
+        marker = "Startup failed" if failure == "gated-startup-failure" else "Startup complete"
+        with vm_log.open("a") as output:
+            output.write(f"2026-12-07 01:01:00 [info] [VM:start] {marker}\n")
         return App()
 
     def configure():
@@ -475,6 +475,9 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
             "inference-log",
             "inference-log-cleanup",
             "file-log",
+            "file",
+            "file-stop",
+            "file-setup",
             "cleanup",
             "gated-startup-failure",
             "gated-missing-checkpoint",
@@ -500,18 +503,21 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     if not baseline_failed:
         second = json.loads((evidence / "file/result.json").read_text())
         assert second["responseAsserted"] is (failure in {None, "gated-success"})
-        if gated:
-            assert first["vmStartupPhases"]["startup-before-stop"]["passed"] is True
-            if failure == "gated-success":
-                assert second["vmStartupPhases"]["startup-before-stop"]["startupState"] == "ready"
-                names = [item["event"] for item in second["vmStartupAfterCleanup"]["events"]]
-                assert names == ["startup_complete", "shutdown_started"]
-                assert (
-                    second["vmStartupPhases"]["startup-before-stop-recheck"]["startupState"]
-                    == "ready"
-                )
-            else:
-                assert second.get("error") or second.get("vmStartupCleanupError")
+        assert first["vmStartupPhases"]["startup-before-stop"]["passed"] is True
+        if failure in {None, "gated-success"}:
+            assert second["vmStartupPhases"]["startup-before-stop"]["startupState"] == "ready"
+            names = [item["event"] for item in second["vmStartupAfterCleanup"]["events"]]
+            assert names == ["startup_complete", "shutdown_started"]
+            assert (
+                second["vmStartupPhases"]["startup-before-stop-recheck"]["startupState"] == "ready"
+            )
+        else:
+            assert (
+                second.get("error")
+                or second.get("cleanupError")
+                or second.get("logError")
+                or second.get("vmStartupCleanupError")
+            )
         if failure not in {"file-setup", "file-log"}:
             assert (evidence / "native.log").read_text() == "inference-only\n"
             assert (evidence / "file/native.log").read_text() == "file-only\n"
@@ -1466,6 +1472,14 @@ def test_terminal_launch_failure_removes_credentials_and_retains_diagnostics(har
     assert "launch failed [REDACTED]" in text
     assert "Terminal launch failed" in text
     assert "test-bearer" not in text
+    assert json.loads(
+        (harness.root / "macos-cowork-evidence/terminal-outcome-inference.json").read_text()
+    ) == {
+        "schemaVersion": 1,
+        "capability": "inference",
+        "passed": False,
+        "complete": True,
+    }
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
@@ -1525,6 +1539,40 @@ def test_terminal_surfaces_wait_and_failure_diagnostics(harness, monkeypatch, ca
     assert "unrelated native chatter" not in console
 
 
+def test_terminal_forwards_only_valid_startup_recovery_markers(harness, monkeypatch, capsys):
+    marker = {
+        "schemaVersion": 1,
+        "journeyId": "inference-file",
+        "firstStartupOutcome": "failure",
+        "firstFailureReason": "native_vm_connection_timeout",
+        "finalStartupOutcome": "success",
+        "startupAttemptCount": 2,
+        "recovered": True,
+        "complete": True,
+    }
+    valid = "UG_COWORK_STARTUP_RECOVERY " + json.dumps(marker, separators=(",", ":"))
+
+    def open_terminal(args, **kwargs):
+        private = Path(args[-1]).parent
+        (private / "output.txt").write_text(
+            valid
+            + '\nUG_COWORK_STARTUP_RECOVERY {"secret":"must-not-forward"}\n'
+            + 'UG_COWORK_STARTUP_RECOVERY {"overallJourneyVerdict":"success"}\n'
+            + "UG_COWORK_STARTUP_RECOVERY malformed\n"
+        )
+        (private / "status.txt").write_text("0")
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=open_terminal))
+    assert harness.terminal.run_terminal() == 0
+    console = capsys.readouterr().out
+    assert console.count("UG_COWORK_STARTUP_RECOVERY ") == 1
+    assert valid in console
+    assert "must-not-forward" not in console
+    assert "overallJourneyVerdict" not in console
+    assert "malformed" not in console
+
+
 @pytest.mark.parametrize(
     ("journey", "first"), [("inference-file", "inference"), ("skill-routing-on", "skill")]
 )
@@ -1580,6 +1628,107 @@ def test_shared_terminal_reports_both_phase_results(
     assert console.count("Cowork task screen ready") == 2
     assert console.count(f"Cowork {first} passed") == 1
     assert console.count(f"Cowork {second} passed") == 1
+
+
+@pytest.mark.parametrize(
+    ("capability", "first_stage"),
+    [
+        ("inference-file", "inference"),
+        ("skill-routing-on", "skill"),
+        ("routing-off", "routing-off"),
+        ("mcp", "mcp"),
+    ],
+)
+def test_terminal_wrapper_records_pending_then_post_cleanup_result(
+    harness, monkeypatch, capability, first_stage
+):
+    def open_terminal(args, **kwargs):
+        private = Path(args[-1]).parent
+        path = harness.terminal.terminal_outcome_path(capability)
+        assert json.loads(path.read_text()) == {
+            "schemaVersion": 1,
+            "capability": capability,
+            "passed": False,
+            "complete": False,
+        }
+        (private / "output.txt").write_text(f"Cowork {first_stage} passed\n")
+        (private / "status.txt").write_text("0")
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=open_terminal))
+    assert harness.terminal.run_terminal(capability) == 0
+    path = harness.terminal.terminal_outcome_path(capability)
+    assert path.parent.name == "macos-cowork-evidence"
+    assert json.loads(path.read_text()) == {
+        "schemaVersion": 1,
+        "capability": capability,
+        "passed": True,
+        "complete": True,
+    }
+
+
+def test_terminal_cleanup_failure_cannot_leave_a_passing_wrapper_result(harness, monkeypatch):
+    def native_boundary(args, **kwargs):
+        if args[0] == "/bin/ps":
+            return subprocess.CompletedProcess(args, 0, stdout="")
+        private = Path(args[-1]).parent
+        phase = harness.root / "macos-cowork-evidence/routing-off"
+        phase.mkdir(parents=True, exist_ok=True)
+        (phase / "result.json").write_text(
+            json.dumps({"capability": "routing-off", "responseAsserted": True, "passed": True})
+        )
+        (private / "pid.txt").write_text("1")
+        (private / "output.txt").write_text("Cowork routing-off passed\n")
+        (private / "status.txt").write_text("0")
+        return subprocess.CompletedProcess(args, 0)
+
+    class Observer:
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    def run(capability, lifecycle):
+        return harness.terminal.run_terminal(capability, record_result=False, lifecycle=lifecycle)
+
+    monkeypatch.setattr(harness.terminal, "process", SimpleNamespace(run=native_boundary))
+    with pytest.raises(RuntimeError, match="Terminal probe cleanup failed"):
+        harness.terminal.run_observed("routing-off", Observer(), run)
+    assert (
+        json.loads((harness.root / "macos-cowork-evidence/routing-off/result.json").read_text())[
+            "passed"
+        ]
+        is True
+    )
+    assert json.loads(
+        (harness.root / "macos-cowork-evidence/terminal-outcome-routing-off.json").read_text()
+    ) == {
+        "schemaVersion": 1,
+        "capability": "routing-off",
+        "passed": False,
+        "complete": True,
+    }
+
+
+def test_guest_boot_observer_cleanup_is_part_of_terminal_wrapper_result(harness):
+    class Observer:
+        def start(self):
+            pass
+
+        def stop(self):
+            raise OSError("observer cleanup failed")
+
+    with pytest.raises(OSError, match="observer cleanup failed"):
+        harness.terminal.run_observed("routing-off", Observer(), lambda _capability, _lifecycle: 0)
+    assert json.loads(
+        (harness.root / "macos-cowork-evidence/terminal-outcome-routing-off.json").read_text()
+    ) == {
+        "schemaVersion": 1,
+        "capability": "routing-off",
+        "passed": False,
+        "complete": False,
+    }
 
 
 @pytest.mark.parametrize("capability", ["file", "mcp"])
@@ -1777,6 +1926,92 @@ def tasks(monkeypatch, tmp_path):
     return module
 
 
+def test_startup_probe_visibly_returns_to_new_task_before_reporting_ready(
+    tasks, tmp_path, monkeypatch
+):
+    session_root = tmp_path / "sessions"
+    session_root.mkdir()
+    monkeypatch.setattr(tasks, "session_root", lambda: session_root)
+    monkeypatch.setattr(
+        tasks.time, "sleep", lambda _seconds: pytest.fail("startup reply was not observed")
+    )
+    events = []
+    new_task_page = json.dumps(
+        [
+            ["AXButton", "New", "", "", "", "1", "0"],
+            ["AXWebArea", "New task - Claude", "", "", "", "1", "0"],
+        ]
+    )
+
+    class Desktop:
+        EVIDENCE = tmp_path / "evidence"
+
+        def __init__(self):
+            self.EVIDENCE.mkdir()
+            self.startup_task = None
+
+        def save(self, name, payload):
+            events.append(("save", name))
+            if name == "startup-probe-task.json":
+                self.startup_task = json.loads(payload)
+            if name == "startup-probe-new-task-ui.json":
+                assert json.loads(payload) == json.loads(new_task_page)
+
+        def wait_for(self, *_args, **_kwargs):
+            events.append(("wait_for", "new-task-page"))
+            return new_task_page
+
+        def ui(self, action, label, value=""):
+            events.append(("ui", action, label))
+            if action == "click" and label == "Start task":
+                transcript = session_root / "org/account/projects/session/startup-probe.jsonl"
+                transcript.parent.mkdir(parents=True)
+                transcript.write_text(
+                    "\n".join(
+                        json.dumps(record)
+                        for record in (
+                            {
+                                "message": {
+                                    "role": "user",
+                                    "content": [
+                                        {"type": "text", "text": self.startup_task["prompt"]}
+                                    ],
+                                }
+                            },
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "model": "claude-haiku-4-5",
+                                    "stop_reason": "end_turn",
+                                    "content": [{"type": "text", "text": "READY"}],
+                                }
+                            },
+                        )
+                    )
+                    + "\n"
+                )
+                future = time.time() + 1
+                os.utime(transcript, (future, future))
+                events.append(("reply", "READY"))
+
+        def open_cowork(self):
+            events.append(("open_cowork",))
+            return new_task_page
+
+    desktop = Desktop()
+    tasks.run_startup_probe(
+        desktop,
+        "system.ai.claude-haiku-4-5",
+        ["system.ai.claude-haiku-4-5"],
+    )
+
+    ready_reply = events.index(("reply", "READY"))
+    new_task_click = events.index(("ui", "click", "New"))
+    new_task_screen = events.index(("open_cowork",))
+    result_saved = events.index(("save", "startup-probe-result.json"))
+    assert ready_reply < new_task_click < new_task_screen < result_saved
+
+
 @pytest.mark.parametrize("capability", ["file", "skill", "mcp", "routing-on", "routing-off"])
 def test_prepared_task_prompts_have_distinct_nonces(harness, tasks, monkeypatch, capability):
     profile = harness.root / harness.probe.DESKTOP_PROFILE
@@ -1890,6 +2125,205 @@ def test_vm_startup_gate_uses_only_current_launch_events(harness):
         "startup_complete",
     ]
     assert report["vmStartupPhases"]["startup-after-routing-task"] == gate
+
+
+def test_vm_startup_gate_exposes_only_checkpointed_native_sixty_second_timeout(harness):
+    log = harness.root / "cowork_vm_node.log"
+    log.write_text("2026-12-06 01:00:00 [info] old launch\n")
+    checkpoint = harness.probe.vm_log_checkpoint(log)
+    with log.open("a") as output:
+        output.write("2026-12-06 01:01:00 [info] Connection timeout after 60s\n")
+    with pytest.raises(harness.probe.NativeGuestStartupTimeout) as raised:
+        harness.probe.wait_for_vm_startup(
+            log, checkpoint, SimpleNamespace(poll=lambda: None), {}, "startup-before-task"
+        )
+    timeout = {
+        "result": "guest_vsock_timeout",
+        "passed": False,
+        "taskPassed": True,
+        "failurePhase": "vm_startup",
+        "checkpointStatus": raised.value.checkpoint["status"],
+        "timelineStatus": raised.value.summary["status"],
+        "eventTypes": raised.value.summary["eventTypes"],
+        "appAlive": True,
+    }
+    assert harness.probe.retryable_native_timeout(timeout)
+    assert raised.value.summary["eventTypes"] == ["guest_vsock_timeout"]
+
+
+def test_native_startup_recovery_controller_retries_only_exact_current_launch_timeout(
+    harness, tmp_path
+):
+    timeout = {
+        "result": "guest_vsock_timeout",
+        "passed": False,
+        "taskPassed": True,
+        "failurePhase": "vm_startup",
+        "checkpointStatus": "checkpointed",
+        "timelineStatus": "available",
+        "eventTypes": ["vm_start_beginning", "guest_vsock_timeout"],
+        "appAlive": True,
+    }
+    cases = [
+        (
+            "recovered",
+            timeout,
+            {"passed": True, "result": "confirmed"},
+            {"result": "passed", "passed": True},
+            2,
+            True,
+        ),
+        ("second-timeout", timeout, {"passed": True, "result": "confirmed"}, timeout, 2, False),
+        (
+            "assertion",
+            {**timeout, "result": "assertion_failure", "failurePhase": "routing_assertion"},
+            {"passed": True, "result": "confirmed"},
+            {"result": "passed", "passed": True},
+            1,
+            False,
+        ),
+        (
+            "stale",
+            {**timeout, "checkpointStatus": "rotated"},
+            {"passed": True, "result": "confirmed"},
+            {"result": "passed", "passed": True},
+            1,
+            False,
+        ),
+        (
+            "missing",
+            {**timeout, "checkpointStatus": "missing_at_checkpoint"},
+            {"passed": True, "result": "confirmed"},
+            {"result": "passed", "passed": True},
+            1,
+            False,
+        ),
+        (
+            "cleanup-failure",
+            timeout,
+            {"passed": False, "result": "vm_cleanup_unconfirmed"},
+            {"result": "passed", "passed": True},
+            1,
+            False,
+        ),
+        (
+            "not-completed",
+            {**timeout, "taskPassed": False},
+            {"passed": True, "result": "confirmed"},
+            {"result": "passed", "passed": True},
+            1,
+            False,
+        ),
+        (
+            "app-exited",
+            {**timeout, "appAlive": False},
+            {"passed": True, "result": "confirmed"},
+            {"result": "passed", "passed": True},
+            1,
+            False,
+        ),
+    ]
+    for name, first, cleanup_result, second, expected_count, recovered in cases:
+        evidence = tmp_path / name
+        calls = []
+
+        def attempt(number, directory, *, calls=calls, first=first, second=second):
+            calls.append(("attempt", number))
+            (directory / "external-ui-evidence.txt").write_text(f"attempt {number}")
+            return first if number == 1 else second
+
+        def cleanup(result, directory, *, calls=calls, cleanup_result=cleanup_result):
+            calls.append(("cleanup", result["result"]))
+            (directory / "stop-reap-vm-cleanup.txt").write_text(cleanup_result["result"])
+            return cleanup_result
+
+        summary = harness.probe.run_startup_recovery(attempt, cleanup, evidence)
+        assert summary["attemptCount"] == expected_count, name
+        assert summary["recovered"] is recovered, name
+        assert len([call for call in calls if call[0] == "attempt"]) == expected_count, name
+        assert (evidence / "attempt-1/external-ui-evidence.txt").read_text() == "attempt 1"
+        if expected_count == 2:
+            assert (evidence / "attempt-2/external-ui-evidence.txt").read_text() == "attempt 2"
+        if name == "cleanup-failure":
+            assert summary["lastResult"] == "cleanup_failure"
+            assert not any(call[0] == "attempt" and call[1] == 2 for call in calls)
+        if name == "second-timeout":
+            assert summary["lastResult"] == "guest_vsock_timeout"
+            assert not any(call[0] == "attempt" and call[1] == 3 for call in calls)
+
+
+def test_native_startup_recovery_controller_does_not_retry_generic_attempt_errors(
+    harness, tmp_path
+):
+    calls = []
+
+    def attempt(number, _directory):
+        calls.append(number)
+        if number == 1:
+            raise RuntimeError("generic UI timeout")
+        return {"result": "passed", "passed": True}
+
+    summary = harness.probe.run_startup_recovery(
+        attempt, lambda *_: pytest.fail("generic UI error must not trigger cleanup"), tmp_path
+    )
+    assert calls == [1]
+    assert summary["attemptCount"] == 1
+    assert summary["lastResult"] == "attempt_error"
+
+
+def test_startup_marker_contract_keeps_only_startup_outcomes(harness, capsys):
+    summary = {
+        "attemptCount": 2,
+        "firstAttemptPassed": False,
+        "recovered": True,
+        "lastResult": "passed",
+        "attempts": [
+            {"result": "guest_vsock_timeout"},
+            {"result": "passed"},
+        ],
+    }
+    harness.probe.emit_startup_recovery_marker("inference-file", summary)
+    marker_line = capsys.readouterr().out.strip()
+    assert marker_line.startswith("UG_COWORK_STARTUP_RECOVERY ")
+    record = json.loads(marker_line.removeprefix("UG_COWORK_STARTUP_RECOVERY "))
+    assert record == {
+        "schemaVersion": 1,
+        "journeyId": "inference-file",
+        "firstStartupOutcome": "failure",
+        "firstFailureReason": "native_vm_connection_timeout",
+        "finalStartupOutcome": "success",
+        "startupAttemptCount": 2,
+        "recovered": True,
+        "complete": True,
+    }
+    retained = json.loads((harness.probe.BASE_EVIDENCE / "startup-recovery.json").read_text())
+    assert retained == {"schemaVersion": 1, "journeys": [record]}
+    harness.probe.emit_startup_recovery_marker("inference-file", summary)
+    assert (
+        len(
+            json.loads((harness.probe.BASE_EVIDENCE / "startup-recovery.json").read_text())[
+                "journeys"
+            ]
+        )
+        == 1
+    )
+
+
+def test_startup_marker_does_not_call_other_startup_failures_recovered(harness):
+    summary = {
+        "attemptCount": 2,
+        "firstAttemptPassed": False,
+        "recovered": True,
+        "lastResult": "passed",
+        "attempts": [
+            {"result": "startup_evidence_failure"},
+            {"result": "passed"},
+        ],
+    }
+    record = harness.probe.startup_marker_record("routing-off", summary)
+    assert record["firstStartupOutcome"] == "failure"
+    assert record["firstFailureReason"] == "other"
+    assert record["recovered"] is False
 
 
 @pytest.mark.parametrize("failure", [False, True])
@@ -2125,7 +2559,7 @@ def test_routing_bootstrap_gates_baseline_startup_through_intentional_close(
             for event in phases["startup-before-stop"]["timeline"]["events"]
         )
     elif failure == "startup_failure":
-        assert "startup failed" in report["error"]
+        assert report["startupRecovery"]["lastResult"] == "startup_evidence_failure"
         assert "startup-before-stop-recheck" not in report["vmStartupPhases"]
     elif failure == "recheck_race":
         assert "startup failed" in report["vmStartupRecheckError"]
@@ -2146,11 +2580,10 @@ def test_routing_bootstrap_gates_baseline_startup_through_intentional_close(
         ("routing-on", True, False, False),
         ("routing-off", True, False, False),
         ("skill", True, True, False),
-        ("skill", True, False, False),
         ("skill", False, True, False),
     ],
 )
-def test_routing_capabilities_gate_after_successful_task_before_toggles(
+def test_routing_capabilities_pass_native_preflight_before_measured_task(
     harness, tasks, monkeypatch, capability, task_succeeds, startup_succeeds, toggles
 ):
     private = harness.root / "private"
@@ -2208,6 +2641,11 @@ def test_routing_capabilities_gate_after_successful_task_before_toggles(
     def run_toggles(*_args):
         events.append("toggles")
 
+    def startup_probe(*_args):
+        events.append("startup-probe")
+        with vm_log.open("a") as output:
+            output.write("2026-12-06 01:00:30 [info] [VM:start] Startup complete\n")
+
     monkeypatch.setattr(
         harness.probe,
         "process",
@@ -2235,6 +2673,7 @@ def test_routing_capabilities_gate_after_successful_task_before_toggles(
         lambda *_args: {"capability": "skill" if capability == "skill" else "routing"},
     )
     monkeypatch.setattr(tasks, "new_task", lambda *_args: "[]")
+    monkeypatch.setattr(tasks, "run_startup_probe", startup_probe)
     monkeypatch.setattr(tasks, "run_task", run_task)
     monkeypatch.setattr(tasks, "run_session_toggles", run_toggles)
     monkeypatch.setattr(tasks, "capture_sessions", lambda *_args: None)
@@ -2243,30 +2682,110 @@ def test_routing_capabilities_gate_after_successful_task_before_toggles(
 
     report = json.loads((evidence / "result.json").read_text())
     assert events.count("task-submitted") == 1
-    assert ("startup-gate" in events) is task_succeeds
-    assert ("toggles" in events) is toggles
+    assert events.count("startup-gate") >= 1
+    journey_succeeds = task_succeeds and (startup_succeeds or capability == "skill")
+    assert ("toggles" in events) is (toggles and journey_succeeds)
     assert report["taskPassed"] is task_succeeds
-    assert report["responseAsserted"] is (task_succeeds and startup_succeeds)
-    startup_phase = "startup-before-stop" if capability == "skill" else "startup-after-routing-task"
-    if task_succeeds and startup_succeeds:
+    assert report["responseAsserted"] is journey_succeeds
+    startup_phase = "startup-before-task" if capability == "skill" else "startup-after-routing-task"
+    gate_positions = [index for index, event in enumerate(events) if event == "startup-gate"]
+    task_position = events.index("task-submitted")
+    assert gate_positions[0] < task_position
+    if task_succeeds and journey_succeeds:
         assert result == 0
-        assert report["vmStartupPhases"][startup_phase]["startupState"] == "ready"
-        assert report["vmStartupPhases"][startup_phase]["passed"] is True
-        assert events.index("task-succeeded") < events.index("startup-gate")
-        assert events.index("startup-gate") < events.index("stop-app")
+        assert report["vmStartupPhases"]["startup-before-task"]["startupState"] == "ready"
+        assert report["vmStartupPhases"]["startup-before-task"]["passed"] is True
+        if capability != "skill":
+            assert report["vmStartupPhases"][startup_phase]["startupState"] == "ready"
+            assert report["vmStartupPhases"][startup_phase]["passed"] is True
+            assert events.index("task-succeeded") < gate_positions[-1]
+        assert events.index("startup-probe") < events.index("task-submitted")
         if toggles:
-            assert events.index("startup-gate") < events.index("toggles")
+            assert gate_positions[-1] < events.index("toggles")
     elif not task_succeeds:
         assert result == 1
-        assert "vmStartupPhases" not in report
+        assert report["vmStartupPhases"]["startup-before-task"]["passed"] is True
         assert report["error"] == "routing task failed"
         assert report["failurePhase"] == "inference"
-    else:
+    elif capability != "skill":
         assert result == 1
         assert report["failurePhase"] == "vm_startup"
         assert report["vmStartupPhases"][startup_phase]["passed"] is False
         assert report["routingDisplayVerified"] is (capability == "routing-on")
-        assert "startup failed" in report["error"]
+        assert "timed out" in report["error"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
+def test_shared_recovered_startup_uses_attempt_two_log_for_followup_phase(
+    harness, tasks, monkeypatch
+):
+    private = harness.root / "private"
+    private.mkdir(mode=0o700)
+    first_attempt_log = private / "native.log"
+    first_attempt_log.write_text("first attempt diagnostic output\n")
+    recovered_log = private / "native-attempt-2.log"
+    recovered_log.write_text("recovered skill phase\n")
+    offset = recovered_log.stat().st_size
+    (private / "native-offset.txt").write_text(str(offset))
+    profile = harness.root / harness.probe.DESKTOP_PROFILE
+    profile.parent.mkdir(parents=True)
+    profile.write_text('{"inferenceModels":[]}')
+    baseline = harness.probe.BASE_EVIDENCE
+    (baseline / "configuration.json").write_text(
+        json.dumps({"label": "model", "model": harness.probe.MODEL})
+    )
+    vm_log = harness.root / harness.probe.VM_LOG
+    vm_log.parent.mkdir(parents=True)
+    vm_log.write_text("")
+
+    class App:
+        def poll(self):
+            return None
+
+    app = App()
+    shared_app = [app, {"logPath": str(recovered_log), "logOffset": offset}]
+    task = {"capability": "routing", "routingEnabled": True}
+
+    def run_task(_desktop, _task, report, _deadline):
+        with recovered_log.open("a") as output:
+            output.write("routing followup phase\n")
+        report["responseAsserted"] = True
+        report["routingDisplayVerified"] = True
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
+    monkeypatch.setattr(harness.probe.sys, "platform", "darwin")
+    monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    monkeypatch.setattr(harness.probe, "configured_model_label", lambda _profile: "model")
+    monkeypatch.setattr(harness.probe, "select_model", lambda *_args: "model")
+    monkeypatch.setattr(harness.probe, "ui", lambda *_args, **_kwargs: "[]")
+    monkeypatch.setattr(harness.probe, "wait_for_vm_startup", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(tasks, "new_task", lambda *_args: "[]")
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(run=lambda args, **_kwargs: subprocess.CompletedProcess(args, 0)),
+    )
+    monkeypatch.setattr(tasks, "run_task", run_task)
+    monkeypatch.setattr(tasks, "run_session_toggles", lambda *_args: None)
+    monkeypatch.setattr(tasks, "capture_sessions", lambda *_args: None)
+
+    result = harness.probe.main(
+        private,
+        "routing-on",
+        shared_app,
+        vm_state={"ready": True},
+        keep_app=True,
+        prepared_task=task,
+    )
+
+    assert result == 0
+    assert (baseline / "routing-on/native.log").read_text() == "routing followup phase\n"
+    assert shared_app[1] == {
+        "logPath": str(recovered_log),
+        "logOffset": recovered_log.stat().st_size,
+    }
+    assert int((private / "native-offset.txt").read_text()) == recovered_log.stat().st_size
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
@@ -2339,6 +2858,11 @@ def test_skill_and_routing_share_one_owned_launch_without_replaying_tasks(
         if failure == "toggles":
             raise RuntimeError("session controls failed")
 
+    def startup_probe(*_args):
+        events.append("startup-probe")
+        with vm_log.open("a") as output:
+            output.write("2026-12-09 01:00:30 [info] [VM:start] Startup complete\n")
+
     monkeypatch.setenv(harness.probe.ROUTING_BOOTSTRAP_ENV, "true")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
     monkeypatch.setitem(sys.modules, "tasks", tasks)
@@ -2359,12 +2883,14 @@ def test_skill_and_routing_share_one_owned_launch_without_replaying_tasks(
     )
     monkeypatch.setattr(tasks, "prepare_task", prepare)
     monkeypatch.setattr(tasks, "new_task", lambda *_args: "[]")
+    monkeypatch.setattr(tasks, "run_startup_probe", startup_probe)
     monkeypatch.setattr(tasks, "run_task", run_task)
     monkeypatch.setattr(tasks, "run_session_toggles", toggles)
     monkeypatch.setattr(tasks, "capture_sessions", lambda *_args: None)
 
     assert harness.probe.run_skill_routing_task(private) == int(failure is not None)
     assert events.count("launch") == events.count("stop") == events.count("skill") == 1
+    assert events.index("startup-probe") < events.index("skill")
     assert selected_models[0] == "baseline-model"
     if "routing-on" in events:
         assert selected_models[1] == "model"

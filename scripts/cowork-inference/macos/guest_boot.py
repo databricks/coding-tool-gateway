@@ -1,0 +1,151 @@
+"""Retain bounded guest boot milestones before Desktop can remove its VM logs."""
+
+import json
+import os
+import threading
+from datetime import UTC, datetime
+
+# The console can contain task output. Only these fixed boot markers are retained.
+MARKERS = {
+    "kernel_output": b"[KERNEL]",
+    "init_started": b"Run /init as init process",
+    "vsock_registered": b"NET: Registered PF_VSOCK protocol family",
+    "coworkd_started": b"[coworkd] starting coworkd",
+    "kernel_panic": b"Kernel panic",
+}
+READ_LIMIT = 65_536
+# shortcut: a final backlog can remain unread, increase the cap if `behind` recurs.
+SAMPLE_LIMIT = 2 * 1024 * 1024
+
+
+class GuestBootObserver:
+    def __init__(self, source, destination, capability):
+        self.source = source
+        self.destination = destination
+        self.stop_event = threading.Event()
+        self.thread = None
+        self.identity = None
+        self.offset = 0
+        self.carry = b""
+        self.seen_data = False
+        self.events = {}
+        self.state = {
+            "capability": capability,
+            "runId": os.environ.get("GITHUB_RUN_ID"),
+            "runAttempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+            "job": os.environ.get("GITHUB_JOB"),
+            "commit": os.environ.get("GITHUB_SHA"),
+            "scope": "after_terminal_checkpoint",
+            "status": "missing",
+            "finished": False,
+            "events": self.events,
+        }
+        try:
+            stat = source.stat()
+            self.identity = (stat.st_dev, stat.st_ino)
+            self.offset = stat.st_size
+            self.state["status"] = "available"
+        except FileNotFoundError:
+            pass
+        except OSError:
+            self.state["status"] = "checkpoint_unavailable"
+
+    def save(self):
+        try:
+            self.destination.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.destination.with_name(self.destination.name + ".tmp")
+            temporary.write_text(json.dumps(self.state, indent=2))
+            temporary.replace(self.destination)
+        except OSError:
+            pass
+
+    def observe(self):
+        if self.state["status"] == "checkpoint_unavailable":
+            try:
+                stat = self.source.stat()
+                self.identity = (stat.st_dev, stat.st_ino)
+                self.offset = stat.st_size
+                self.state["status"] = "available"
+            except FileNotFoundError:
+                self.state["status"] = "missing"
+            except OSError:
+                self.save()
+                return
+            # A late checkpoint cannot attribute any bytes already present to this probe.
+            self.state["checkpointLate"] = True
+            self.save()
+            return
+        try:
+            with self.source.open("rb") as log:
+                stat = os.fstat(log.fileno())
+                identity = (stat.st_dev, stat.st_ino)
+                if identity != self.identity or stat.st_size < self.offset:
+                    self.offset = 0
+                    self.carry = b""
+                    self.identity = identity
+                log.seek(self.offset)
+                observed_at = datetime.now(UTC).isoformat()
+                remaining = min(max(0, stat.st_size - self.offset), SAMPLE_LIMIT)
+                while remaining:
+                    data = log.read(min(READ_LIMIT, remaining))
+                    if not data:
+                        break
+                    self.offset += len(data)
+                    remaining -= len(data)
+                    self.seen_data = True
+                    self.scan(data, observed_at)
+                self.state["behind"] = stat.st_size > self.offset
+            self.state["status"] = "available"
+        except FileNotFoundError:
+            self.state["status"] = "removed" if self.seen_data else "missing"
+            if self.seen_data:
+                self.state["logRemoved"] = True
+            if self.state.get("behind"):
+                self.state["lostUnreadData"] = True
+                self.state["behind"] = False
+            self.save()
+            return
+        except OSError:
+            self.state["status"] = "unreadable"
+            self.save()
+            return
+
+        self.state["lastObservedAt"] = observed_at
+        self.save()
+
+    def scan(self, data, observed_at):
+        text = self.carry + data
+        normalized = text.replace(b"[KERNEL]", b"")
+        for name, marker in MARKERS.items():
+            haystack = text if name == "kernel_output" else normalized
+            if marker in haystack and name not in self.events:
+                self.events[name] = observed_at
+        self.carry = text[-256:]
+
+    def start(self):
+        self.save()
+
+        def sample():
+            try:
+                while not self.stop_event.is_set():
+                    self.observe()
+                    if self.stop_event.wait(0.05 if self.state.get("behind") else 1):
+                        break
+                self.observe()
+            except Exception:
+                self.state["status"] = "observer_failed"
+            finally:
+                self.state["finished"] = True
+                self.save()
+
+        try:
+            self.thread = threading.Thread(target=sample, daemon=True)
+            self.thread.start()
+        except RuntimeError:
+            self.state["status"] = "observer_failed"
+            self.save()
+
+    def stop(self):
+        self.stop_event.set()
+        if self.thread is not None and self.thread.is_alive():
+            self.thread.join(timeout=1)

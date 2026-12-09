@@ -1,10 +1,13 @@
 import base64
+import contextlib
 import errno
 import io
 import json
 import os
+import signal
 import socket
 import ssl
+import sys
 import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
@@ -917,3 +920,232 @@ def test_m2m_oauth_error_body_read_failure_is_sanitized(monkeypatch):
         runner.mint_m2m_token("https://workspace.example", "service-principal-id", "secret")
     assert "HTTP 401" in str(error.value)
     assert "arbitrary-access-token" not in str(error.value)
+
+
+# --- The flaky-run selection: exact node ids instead of a lane marker -----------------------
+
+
+def test_selected_test_ids_reads_repo_relative_ids(tmp_path):
+    suite = Path(runner.ROOT) / "tests/integration"
+    ids = tmp_path / "ids.txt"
+    ids.write_text(
+        "tests/integration/test_installation.py::test_a\n"
+        "tests/integration/test_ug_x.py::TestK::test_b[param]\n\n"
+    )
+    assert runner.selected_test_ids(ids, suite) == [
+        f"{suite.resolve() / 'test_installation.py'}::test_a",
+        f"{suite.resolve() / 'test_ug_x.py'}::TestK::test_b[param]",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("src/ucode/cli.py::test_a\n", "outside"),
+        ("tests/integration/test_ug_x.py\n", "outside"),  # a path without a node is not an id
+        ("", "No tests selected"),
+    ],
+)  # fmt: skip
+def test_selected_test_ids_rejects_ids_the_suite_cannot_run(tmp_path, content, message):
+    """A stale id that passes the prefix check is pytest's to reject: it errors the
+    lane instead of passing having run nothing."""
+    suite = Path(runner.ROOT) / "tests/integration"
+    ids = tmp_path / "ids.txt"
+    ids.write_text(content)
+    with pytest.raises(RuntimeError, match=message):
+        runner.selected_test_ids(ids, suite)
+
+
+def test_tests_file_conflicts_with_filters_and_shards(capsys):
+    # The filters parser is rebuilt inside arguments(); exercise the conflict rules
+    # through the public entrypoint with a stub that captures the parse error.
+    with pytest.raises(SystemExit):
+        runner.arguments(
+            [
+                "--python", "3.12", "--ug-version", "checkout", "--claude-version", "2.1.290",
+                "--tests-file", "ids.txt", "--", "-m", "live",
+            ]
+        )  # fmt: skip
+    assert "Pass --tests-file alone" in capsys.readouterr().err
+
+
+def test_tests_file_runs_report_the_first_outcome_without_reruns():
+    # The suite ini's `--reruns 1` would count a fail-then-pass as recovered.
+    args = runner.arguments(
+        [
+            "--python", "3.12", "--ug-version", "checkout", "--claude-version", "2.1.290",
+            "--installation-only", "--tests-file", "ids.txt",
+        ]
+    )  # fmt: skip
+    assert args.pytest_args[-2:] == ["--reruns", "0"]
+
+
+@pytest.mark.parametrize("shared_cache", [False, True])
+def test_checkout_wheel_cache_changes_only_the_build_environment(
+    tmp_path, monkeypatch, shared_cache
+):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "pyproject.toml").write_text("[build-system]\n")
+    monkeypatch.setattr(runner, "ROOT", checkout)
+    output = tmp_path / "evidence"
+    output.mkdir()
+    base_env = {"UV_CACHE_DIR": str(output / "cache"), "UV_DEFAULT_INDEX": "https://index/simple"}
+    original = base_env.copy()
+    cache = tmp_path / "public packages" if shared_cache else None
+    commands = []
+
+    def run(command, *, cwd, env=None):
+        commands.append((command, (env if env is not None else base_env).copy()))
+        if command[1] == "build":
+            wheels = output / "wheels"
+            wheels.mkdir()
+            (wheels / "ug.whl").write_bytes(b"checkout wheel")
+            return ""
+        return "checkout-sha" if command[1] == "rev-parse" else "checkout-diff"
+
+    wheel, provenance = runner.build_checkout_wheel(
+        run, "/tools/uv", output, base_env, cache, python="3.12"
+    )
+    assert wheel.read_bytes() == b"checkout wheel"
+    assert provenance["git_commit"] == "checkout-sha"
+    assert provenance["tracked_diff"] == "checkout-diff"
+    build_command, build_env = commands[0]
+    assert build_command[build_command.index("--python") + 1] == "3.12"
+    assert build_env["UV_CACHE_DIR"] == str(cache.resolve() if cache else output / "cache")
+    assert build_env["UV_DEFAULT_INDEX"] == original["UV_DEFAULT_INDEX"]
+    assert base_env == original
+    assert all(env == original for _, env in commands[1:])
+
+
+def test_checkout_cache_miss_failure_remains_fatal(tmp_path, monkeypatch):
+    (tmp_path / "pyproject.toml").write_text("[build-system]\n")
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    failure = RuntimeError("build requirements unavailable")
+
+    def run(*args, **kwargs):
+        raise failure
+
+    with pytest.raises(RuntimeError) as caught:
+        runner.build_checkout_wheel(
+            run,
+            "/tools/uv",
+            tmp_path,
+            {"UV_DEFAULT_INDEX": "file:///no-network", "UV_CACHE_DIR": str(tmp_path / "runtime")},
+            tmp_path / "empty package cache",
+        )
+    assert caught.value is failure
+
+
+@pytest.mark.parametrize(
+    "change", [None, "wheel", "git_commit", "tracked_diff", "exitcode", "missing"]
+)
+def test_prebuilt_wheel_requires_matching_digest_and_checkout(tmp_path, change):
+    wheel = tmp_path / "ug.whl"
+    wheel.write_bytes(b"the checkout wheel")
+    provenance = {
+        "wheel_sha256": runner.hashlib.sha256(wheel.read_bytes()).hexdigest(),
+        "git_commit": "current-sha",
+        "tracked_diff": "current-diff",
+        "exitcode": 0,
+    }
+    if change == "wheel":
+        wheel.write_bytes(b"substituted wheel")
+    elif change == "missing":
+        del provenance["git_commit"]
+    elif change:
+        provenance[change] = "different"
+    manifest = tmp_path / "versions.json"
+    manifest.write_text(json.dumps(provenance))
+
+    def run(command, *, cwd):
+        return "current-sha" if command[1] == "rev-parse" else "current-diff"
+
+    if change:
+        with pytest.raises(RuntimeError, match="provenance"):
+            runner.verify_wheel_manifest(run, wheel, manifest)
+    else:
+        verified = runner.verify_wheel_manifest(run, wheel, manifest)
+        assert verified == {key: value for key, value in provenance.items() if key != "exitcode"}
+
+
+def test_build_only_needs_no_agents_or_workspace_and_rejects_noncheckout_cache():
+    args = runner.arguments(["--build-wheel-only", "--build-cache", "cache"], environment={})
+    assert args.build_cache == Path("cache")
+    for arguments in (
+        ["--build-wheel-only", "--ug-version", "1.2.3"],
+        ["--build-wheel-only", "--ug-wheel", "ug.whl"],
+        ["--build-cache", "cache", "--ug-wheel", "ug.whl"],
+        ["--ug-wheel-manifest", "versions.json"],
+    ):
+        with pytest.raises(SystemExit):
+            runner.arguments(arguments, environment={})
+
+
+@pytest.mark.parametrize("succeeds", [False, True])
+def test_build_only_produces_provenance_without_agent_credentials_or_runtime_cache(
+    tmp_path, monkeypatch, succeeds
+):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "pyproject.toml").write_text("[build-system]\n")
+    output = tmp_path / "build evidence"
+    cache = tmp_path / "build packages"
+    monkeypatch.setattr(runner, "ROOT", checkout)
+    monkeypatch.setattr(runner.shutil, "which", lambda name: "/tools/uv" if name == "uv" else None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_integration.py",
+            "--build-wheel-only",
+            "--build-cache",
+            str(cache),
+            "--output",
+            str(output),
+            "--default-index",
+            "file:///no-network",
+        ],
+    )
+    monkeypatch.setenv("DATABRICKS_BEARER", "private-bearer")
+    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "private-client-secret")
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "caller cache"))
+    calls = []
+
+    @contextlib.contextmanager
+    def process(command, *, env, **kwargs):
+        calls.append((command, env.copy()))
+        building = command[1] == "build"
+        if building and succeeds:
+            wheels = Path(command[command.index("--out-dir") + 1])
+            wheels.mkdir()
+            (wheels / "ug.whl").write_bytes(b"new checkout wheel")
+        stdout = "sha" if command[1] == "rev-parse" else ""
+        yield SimpleNamespace(
+            returncode=0 if succeeds or not building else 1,
+            communicate=lambda timeout: (stdout, ""),
+        )
+
+    monkeypatch.setattr(runner, "managed_process", process)
+    previous_handler = signal.getsignal(signal.SIGTERM)
+    try:
+        assert runner.main() == (0 if succeeds else 1)
+    finally:
+        signal.signal(signal.SIGTERM, previous_handler)
+    report = json.loads((output / "versions.json").read_text())
+    assert report["exitcode"] == (0 if succeeds else 1)
+    assert calls[0][1]["UV_CACHE_DIR"] == str(cache)
+    assert calls[0][1]["UV_DEFAULT_INDEX"] == "file:///no-network"
+    assert all(
+        "DATABRICKS_BEARER" not in env and "DATABRICKS_CLIENT_SECRET" not in env for _, env in calls
+    )
+    assert not (output / "ug-runtime").exists()
+    assert not (output / "test-runtime").exists()
+    assert not (output / "npm-cache").exists()
+    if succeeds:
+        assert report["git_commit"] == "sha"
+        assert report["wheel_sha256"] == runner.hashlib.sha256(b"new checkout wheel").hexdigest()
+        assert all(env["UV_CACHE_DIR"] == str(output / "cache") for _, env in calls[1:])
+    else:
+        assert "error" in report
+        assert "wheel_sha256" not in report

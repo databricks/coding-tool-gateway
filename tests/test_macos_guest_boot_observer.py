@@ -1,0 +1,208 @@
+import json
+import runpy
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos"
+GuestBootObserver = runpy.run_path(str(SCRIPTS / "guest_boot.py"))["GuestBootObserver"]
+
+
+def test_guest_boot_observer_retains_only_new_milestones_after_log_removal(tmp_path):
+    log = tmp_path / "coworkd.log"
+    log.write_bytes(b"[KERNEL] Run /init as init process old-secret\n")
+    output = tmp_path / "evidence" / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "routing-off")
+    observer.observe()
+    assert json.loads(output.read_text())["events"] == {}
+
+    with log.open("ab") as stream:
+        stream.write(
+            b"[KERNEL] Run /init as init process private-prompt\n"
+            b"NET: Registered PF_VSOCK protocol family\n"
+            b"[coworkd] starting coworkd private-token\n"
+        )
+    observer.observe()
+    log.unlink()
+    observer.observe()
+
+    text = output.read_text()
+    result = json.loads(text)
+    assert result["status"] == "removed"
+    assert result["logRemoved"] is True
+    assert set(result["events"]) == {
+        "kernel_output",
+        "init_started",
+        "vsock_registered",
+        "coworkd_started",
+    }
+    assert result["scope"] == "after_terminal_checkpoint"
+    assert "private" not in text and "old-secret" not in text
+
+
+def test_guest_boot_observer_handles_split_markers_and_log_rotation(tmp_path):
+    log = tmp_path / "coworkd.log"
+    log.write_bytes(b"previous launch " * 100)
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "routing-off")
+    with log.open("ab") as stream:
+        stream.write(b"[KER")
+    observer.observe()
+    with log.open("ab") as stream:
+        stream.write(b"NEL] Run /init as init process\n")
+    observer.observe()
+    assert set(observer.events) == {"kernel_output", "init_started"}
+
+    # A rename-style rotation keeps a file at least as long as the old offset, so only the
+    # inode change shows it is a new log.
+    previous_size = log.stat().st_size
+    log.rename(log.with_name("coworkd.log.1"))
+    log.write_bytes(b"[KERNEL] Kernel panic\n".ljust(previous_size + 1, b" "))
+    observer.observe()
+    assert set(observer.events) == {"kernel_output", "init_started", "kernel_panic"}
+
+
+def test_guest_boot_observer_drains_output_larger_than_one_read(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "routing-off")
+    log.write_bytes(b"x" * (3 * 65_536) + b"[coworkd] starting coworkd\n")
+    observer.observe()
+    assert "coworkd_started" in observer.events
+    assert json.loads(output.read_text())["behind"] is False
+
+
+def test_guest_boot_observer_reports_and_catches_up_bounded_backlog(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "routing-off")
+    log.write_bytes(b"x" * (3 * 1024 * 1024) + b"[KERNEL] Kernel panic\n")
+    observer.observe()
+    assert json.loads(output.read_text())["behind"] is True
+    assert "kernel_panic" not in observer.events
+    observer.observe()
+    assert json.loads(output.read_text())["behind"] is False
+    assert "kernel_panic" in observer.events
+
+
+def test_guest_boot_observer_recovers_a_failed_checkpoint_without_reading_stale_data(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    log.write_bytes(b"[KERNEL] Kernel panic from an unknown earlier launch\n")
+
+    # Filesystem error codes for an invalid parent differ across platforms.
+    class UnavailableOnce:
+        def __init__(self, path):
+            self.path = path
+            self.first = True
+
+        def stat(self):
+            if self.first:
+                self.first = False
+                raise PermissionError("transient checkpoint error")
+            return self.path.stat()
+
+        def open(self, *args):
+            return self.path.open(*args)
+
+    observer = GuestBootObserver(UnavailableOnce(log), output, "routing-off")
+    assert observer.state["status"] == "checkpoint_unavailable"
+    observer.observe()
+    assert observer.state["checkpointLate"] is True
+    assert observer.events == {}
+    with log.open("ab") as stream:
+        stream.write(b"[coworkd] starting coworkd\n")
+    observer.observe()
+    assert set(observer.events) == {"coworkd_started"}
+
+
+def test_guest_boot_observer_accepts_new_file_and_survives_evidence_write_failure(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "not-a-directory" / "guest-boot.json"
+    output.parent.write_text("file")
+    observer = GuestBootObserver(log, output, "routing-off")
+    observer.observe()
+    assert observer.state["status"] == "missing"
+    assert not observer.state.get("logRemoved")
+    log.write_bytes(b"[KERNEL] Kernel panic\n")
+    observer.observe()
+    assert set(observer.events) == {"kernel_output", "kernel_panic"}
+
+
+def test_guest_boot_observer_samples_while_running(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "routing-off")
+    observer.start()
+    try:
+        log.write_bytes(b"[KERNEL] Kernel panic\n")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if "kernel_panic" in json.loads(output.read_text())["events"]:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("observer did not retain the guest boot event")
+    finally:
+        observer.stop()
+        observer.thread.join(timeout=2)
+        assert not observer.thread.is_alive()
+    log.unlink()
+    assert "kernel_panic" in json.loads(output.read_text())["events"]
+
+
+def test_guest_boot_observer_stop_keeps_markers_logged_just_before_it(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "routing-off")
+    observer.start()
+    log.write_bytes(b"[KERNEL] Kernel panic\n")
+    observer.stop()
+    assert not observer.thread.is_alive()
+    assert "kernel_panic" in json.loads(output.read_text())["events"]
+
+
+def test_terminal_observer_preserves_original_failure(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    script = """
+import sys
+import os
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from guest_boot import GuestBootObserver
+from terminal import run_observed
+log, output = map(Path, sys.argv[2:])
+os.environ["RUNNER_TEMP"] = str(log.parent)
+observer = GuestBootObserver(log, output, "routing-off")
+def fail(capability, lifecycle):
+    assert capability == "routing-off"
+    assert lifecycle == {}
+    log.write_bytes(b"[KERNEL] Kernel panic\\n")
+    raise RuntimeError("original probe failure")
+try:
+    run_observed("routing-off", observer, fail)
+except RuntimeError as error:
+    assert str(error) == "original probe failure"
+else:
+    raise AssertionError("probe failure was swallowed")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(SCRIPTS), str(log), str(output)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "kernel_panic" in json.loads(output.read_text())["events"]
+    assert json.loads(
+        (tmp_path / "macos-cowork-evidence/terminal-outcome-routing-off.json").read_text()
+    ) == {
+        "schemaVersion": 1,
+        "capability": "routing-off",
+        "passed": False,
+        "complete": False,
+    }

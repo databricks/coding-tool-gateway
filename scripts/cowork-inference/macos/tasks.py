@@ -154,8 +154,10 @@ def prepare_task(capability, desktop):
         "startedAfter": datetime.now(UTC).isoformat(),
         "prompt": f"Task {uuid.uuid4().hex[:8]}. {prompt}",
     }
+    expected_response = None
     if not capability.startswith("routing-"):
-        task["expected"] = f"{capability}-proof-{uuid.uuid4().hex[:12]}"
+        expected_response = f"{capability}-proof-{uuid.uuid4().hex[:12]}"
+        task["expected"] = expected_response
     if expected_model := os.environ.get("UG_COWORK_VERIFY_MODEL"):
         task["expectedModel"] = expected_model
     if capability in {"file", "routing-on", "routing-off"}:
@@ -163,7 +165,9 @@ def prepare_task(capability, desktop):
             folder = Path.home() / "Documents/CoworkProbe"
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / "input.txt"
-            path.write_text(task["expected"])
+            if expected_response is None:
+                raise RuntimeError("File task has no expected response")
+            path.write_text(expected_response)
             task.update(
                 folder=str(folder),
                 expectedFile=str(path),
@@ -482,6 +486,81 @@ def runtime_task(task, root):
     if len(copies) > 1:
         raise RuntimeError("Ambiguous native runtime copy of the test skill")
     return {**task, "expectedFile": str(copies[0])} if copies else None
+
+
+def run_startup_probe(desktop, expected_model, candidates):
+    """Verify a neutral native reply before submitting the measured Cowork task."""
+    if not expected_model or not candidates:
+        raise RuntimeError("Startup probe has no pinned model inventory")
+    task = {
+        "capability": "startup-probe",
+        "platform": "macos",
+        "startedAfter": datetime.now(UTC).isoformat(),
+        "prompt": f"Startup probe {uuid.uuid4().hex[:8]}. Reply with only READY. Do not use tools or delegate.",
+    }
+    desktop.save("startup-probe-task.json", json.dumps({**task, "expectedModel": expected_model}))
+    desktop.wait_for(NEW_TASK_PAGE, role="AXWebArea")
+    desktop.ui("type", "Write your prompt to Claude", task["prompt"])
+    desktop.ui("click", "Start task")
+    started = datetime.fromisoformat(task["startedAfter"]).timestamp()
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        for path in session_root().glob("**/projects/session/*.jsonl"):
+            try:
+                if path.stat().st_mtime < started:
+                    continue
+                records = session_evidence["read_records"](path)
+            except FileNotFoundError:
+                continue
+            prompt_index = next(
+                (
+                    index
+                    for index, record in enumerate(records)
+                    if isinstance(record, dict)
+                    and isinstance(message := record.get("message"), dict)
+                    and message.get("role") == "user"
+                    and task["prompt"]
+                    in session_evidence["content_text"](message.get("content", []))
+                ),
+                None,
+            )
+            if prompt_index is None:
+                continue
+            attempt = records[prompt_index:]
+            if error := session_evidence["first_api_error"](attempt):
+                raise RuntimeError(f"Startup probe inference failed: {error}")
+            messages = [
+                record["message"]
+                for record in attempt
+                if isinstance(record, dict) and isinstance(record.get("message"), dict)
+            ]
+            replies = session_evidence["model_replies"](messages)
+            if not session_evidence["completed_reply"](replies):
+                continue
+            if any(
+                block.get("type") == "tool_use"
+                for message in messages
+                for block in session_evidence["content_blocks"](message.get("content"))
+            ):
+                raise RuntimeError("Startup probe used a tool or delegated")
+            actual_models = [message.get("model") for message in replies]
+            if any(
+                not session_evidence["response_matches_model"](model, expected_model, candidates)
+                for model in actual_models
+            ):
+                raise RuntimeError("Startup probe response did not use the pinned model")
+            answer = session_evidence["content_text"](replies[-1].get("content", [])).strip()
+            if answer != "READY":
+                raise RuntimeError("Startup probe reply did not match its neutral prompt")
+            next_task_snapshot = new_task(desktop)
+            desktop.save("startup-probe-new-task-ui.json", next_task_snapshot)
+            desktop.save(
+                "startup-probe-result.json",
+                json.dumps({"passed": True, "model": expected_model, "toolCalls": 0}),
+            )
+            return
+        time.sleep(2)
+    raise RuntimeError("Startup probe did not complete a native reply within 300 seconds")
 
 
 def capture_task_page(desktop, report, *, snapshot=None):

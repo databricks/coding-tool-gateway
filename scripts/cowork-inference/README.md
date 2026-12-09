@@ -191,30 +191,41 @@ and then reopens Desktop against the account the leg's onboarding created. The o
 enables then disables routing before its second launch; the on check additionally checks
 off/on toggles within the same task. Their evidence is separate.
 
-For sources that include routing-on/off, the shared baseline/file launch requires current-launch
-`[VM:start] Startup complete` after the successful file task and before shutdown. Its VM-log
-checkpoint is captured before onboarding starts and carried into the file phase. The probe
-rechecks immediately before stopping Desktop, then verifies ordered startup/shutdown evidence
-through cleanup. Each routing launch requires its own full startup after the successful routing
-task; routing-on session toggles run after that gate. Missing or rotated evidence, startup
-failure, app exit, or a 600-second timeout fails the gate. Cold rootfs preparation can consume
-four minutes before guest boot. The existing 900-second probe deadline bounds each phase.
-Other sources keep their existing shared inference/file lifetime without the startup gate.
-Component coverage exercises shared-session handoff, missing evidence and startup/cleanup
-failures, as well as standalone routing-on/off gates. Native validation must cover the current
-consolidated workflow; earlier separate routing-on/off runs do not validate this sequencing.
+Every macOS file journey requires current-launch `[VM:start] Startup complete` after the
+successful arithmetic task and before the file task. The VM-log checkpoint is captured before
+onboarding and carried into the file phase. Skill and routing journeys first run a neutral native
+startup probe that requires a completed reply from the selected model and no tool use. Routing-off
+uses this probe before its real routing task on its fresh launch. The shared skill/routing-on
+journey passes the gate before the measured skill task, then keeps that app for the Sonnet routing
+task and its classifier, child-model, display, and session-control assertions. Routing-off remains
+a separate launch. Each measured routing task also retains its post-task startup check.
+
+One recovery is allowed only when the completed arithmetic or neutral probe is followed by a
+checkpointed, current-launch `guest_vsock_timeout` event while Desktop remains alive. The harness
+stops and reaps Desktop, confirms the VM shutdown marker, then makes one fresh launch and runs a
+neutral startup probe before any remaining measured task. It never repeats the arithmetic, skill,
+file, or routing task. A failed probe, model/assertion error, generic timeout, missing or rotated
+log, app exit, other startup event, cleanup error, or evidence-write error blocks recovery. Each
+readiness phase stores separate `startup-recovery-attempts/attempt-1/` and
+`startup-recovery-attempts/attempt-2/` evidence, plus `attemptCount`,
+`firstAttemptPassed`, `recovered`, and `lastResult` in its phase result. A second startup failure
+keeps the job red. Cold rootfs preparation can consume four minutes before guest boot; the existing
+900-second probe deadline bounds each phase. Component coverage includes recovered and final
+failure paths as well as shared-session handoff and startup/cleanup failures. Native validation
+must cover the consolidated workflow; earlier separate routing runs do not validate this order.
 
 macOS results retain `taskPassed` when a later VM startup, session-control, or cleanup phase
 fails. `failurePhase` identifies the failed phase; each `vmStartupPhases` entry has its own
 `passed` verdict. `responseAsserted` and the process exit still require the complete journey.
-The Databricks cold journey requires full VM startup after its existing exact-answer
-arithmetic task, before submitting the file/tool task. The Databricks lane installs its account
-skill plugin and enables workspace routing before one fresh Desktop launch shared by the skill
-and routing-on tasks. The skill task and full
-current-launch VM startup must pass before the routing task; routing model cards, same-task
-off/on controls and logs retain their assertions. Shutdown happens after both tasks, with
-ordered startup/shutdown evidence. Workspace routing-off still uses a separate fresh launch.
-This removes a redundant VM boot without replaying inference or masking a failed startup.
+The cold file journey keeps its exact-answer arithmetic task and gates the file task on that same
+launch. The Databricks lane installs its account skill plugin and enables workspace routing before
+one fresh Desktop launch shared by the skill and routing-on tasks. Its neutral startup probe passes
+before the skill task; routing model cards, same-task off/on controls, and logs retain their
+assertions. Workspace routing-off uses a separate fresh launch and neutral probe. Shutdown evidence
+remains ordered around each launch.
+After the neutral reply, the harness visibly opens a fresh Cowork task page before submitting any
+measured task. A recovered shared session carries the active native log path and byte offset into
+its follow-on phase, including when the retained process uses the second-attempt log.
 Parent termination retains its ten-second wait followed by bounded kill and reap.
 The shared driver records separate skill and routing results. Each workflow assertion applies
 its own quarantine flag; the routing assertion also requires successful driver cleanup.
@@ -333,6 +344,20 @@ installed version. Dependencies use the same approved public npm/PyPI path as Wi
 The macOS CLI and Python dependency caches are saved only by main, before installing the
 checkout or exposing credentials; explicit-ref fork runs do not use them. The cached runtime
 holds exactly the `uv.lock` dependency set. Every run installs its own checkout into the runtime.
+The shared workflow's `cached_desktop_only` input defaults to false. When enabled for a fresh
+Mac validation, a preinstall guard requires either a codesign-verified installed-app cache hit or
+the exact pinned archive cache file. A cache miss fails before `install-desktop.sh`, so that run
+cannot fetch a vendor binary.
+
+The bounded startup study reader, `scripts/cowork_startup_study.py`, requires all six native
+phase reports and four complete, passing wrapper outcomes: `terminal-outcome-inference-file.json`,
+`terminal-outcome-skill-routing-on.json`, `terminal-outcome-routing-off.json`, and
+`terminal-outcome-mcp.json` in the base evidence directory. Each outcome names its capability.
+It also requires the three complete startup journey records, Desktop 4.23118.0, and a successful
+native workflow. Outcomes start pending and become complete after Terminal and guest-boot
+observer cleanup; their pass bit requires a zero child exit and clean cleanup. The reader reports
+first-attempt failures and recovered starts separately from final startup failures; quarantine
+settings do not soften its evidence checks.
 
 `macos/ui.swift` drives the installed app through native macOS Accessibility APIs.
 The Python harness runs through Terminal to inherit the hosted image's existing

@@ -1,9 +1,19 @@
 name: harness-latest
+run-name: ${{ inputs.cowork_startup_study && format('Cowork startup study · {0}', inputs.study_sample) || 'harness-latest' }}
 
 on:
   schedule:
     - cron: '0 22 * * 1-5'
   workflow_dispatch:
+    inputs:
+      cowork_startup_study:
+        description: Run one pinned macOS Cowork startup recovery sample
+        type: boolean
+        default: false
+      study_sample:
+        description: Positive sample number for the startup recovery study
+        type: string
+        default: '1'
 
 permissions:
   contents: read
@@ -19,6 +29,7 @@ env:
 
 jobs:
   resolve-versions:
+    if: ${{ inputs.cowork_startup_study != true }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     outputs:
@@ -53,6 +64,7 @@ jobs:
   # The latest-agent harness currently covers smart routing only.
   harness-latest:
     name: harness-latest · ${{ matrix.suite }}
+    if: ${{ inputs.cowork_startup_study != true }}
     needs: resolve-versions
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 70
@@ -178,7 +190,7 @@ jobs:
 
   notify:
     needs: [resolve-versions, harness-latest]
-    if: ${{ always() && (needs.harness-latest.result == 'success' || needs.harness-latest.result == 'failure' || needs.resolve-versions.result == 'failure') }}
+    if: ${{ always() && inputs.cowork_startup_study != true && (needs.harness-latest.result == 'success' || needs.harness-latest.result == 'failure' || needs.resolve-versions.result == 'failure') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:
@@ -200,3 +212,62 @@ jobs:
           CLAUDE_VERSION: ${{ needs.resolve-versions.outputs.claude }}
           CODEX_VERSION: ${{ needs.resolve-versions.outputs.codex }}
         run: python3 .github/scripts/slack-notify/notify.py
+
+  cowork-study-preflight:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cowork_startup_study == true }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    steps:
+      - name: Validate study identity
+        env:
+          STUDY_SAMPLE: ${{ inputs.study_sample }}
+        run: |
+          python3 -c 'import os, re; assert re.fullmatch(r"[1-9][0-9]{0,2}", os.environ["STUDY_SAMPLE"]), "Expected a positive sample number below 1000"'
+
+  cowork-startup-native:
+    needs: cowork-study-preflight
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cowork_startup_study == true }}
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/cowork.yml
+    with:
+      cached_desktop_only: true
+      windows_sources: '[]'
+      staging_checks: '[]'
+      macos_sources: '[{"id":"databricks","name":"Databricks Hosted","provider":"","model":"system.ai.claude-haiku-4-5","relay":false,"checks":["file","skill","mcp","routing-on","routing-off"],"timeout":200}]'
+    secrets: inherit
+
+  cowork-study-result:
+    needs: [cowork-study-preflight, cowork-startup-native]
+    if: ${{ always() && !cancelled() && inputs.cowork_startup_study == true }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Download native evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: cowork-inference-macos-databricks
+          path: ${{ runner.temp }}/cowork-startup-study
+      - name: Require every native phase and retain startup failures
+        if: ${{ always() }}
+        env:
+          STUDY_SAMPLE: ${{ inputs.study_sample }}
+          NATIVE_OUTCOME: ${{ needs.cowork-startup-native.result }}
+        run: |
+          python3 scripts/cowork_startup_study.py "$RUNNER_TEMP/cowork-startup-study" \
+            --sample "$STUDY_SAMPLE" --source-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
+            --native-outcome "$NATIVE_OUTCOME" --output "$RUNNER_TEMP/cowork-startup-study.json"
+      - name: Upload study verdict
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cowork-startup-study-${{ inputs.study_sample }}
+          path: ${{ runner.temp }}/cowork-startup-study.json
+          if-no-files-found: error

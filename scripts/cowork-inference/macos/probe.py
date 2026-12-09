@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import runpy
+import shutil
 import signal
 import subprocess
 import sys
@@ -49,6 +50,41 @@ VM_LOG_MAX_BYTES = 4 * 1024 * 1024
 VM_LOG_EVENT_LIMIT = 64
 VM_STARTUP_TIMEOUT_SECONDS = 600
 ROUTING_BOOTSTRAP_ENV = "UG_COWORK_ROUTING_BOOTSTRAP"
+VM_EVENT_TYPES = {
+    "vm_start_beginning",
+    "download_and_sdk_prepare_started",
+    "download_and_sdk_prepare_completed",
+    "rootfs_stale_cache_dropped",
+    "rootfs_warm_cache_missing",
+    "rootfs_compressed_cache_missing",
+    "rootfs_download_started",
+    "rootfs_decompress_started",
+    "rootfs_checksum_validated",
+    "rootfs_decompress_completed",
+    "load_swift_api_started",
+    "load_swift_api_completed",
+    "stop_existing_vm_started",
+    "stop_existing_vm_completed",
+    "create_vm_config_started",
+    "create_vm_config_completed",
+    "create_network_started",
+    "create_network_completed",
+    "vm_boot_started",
+    "vm_boot_completed",
+    "guest_vsock_connect_started",
+    "guest_vsock_connect_completed",
+    "guest_ready_started",
+    "guest_ready_completed",
+    "guest_connection_wait",
+    "guest_vsock_timeout",
+    "startup_complete",
+    "startup_failed",
+    "auto_reinstall",
+    "already_connected",
+    "shutdown_started",
+    "hvc0_attached",
+    "hvc1_attached",
+}
 PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."
 )
@@ -277,6 +313,235 @@ def vm_event_summary(log, checkpoint):
     return result
 
 
+class NativeGuestStartupTimeout(RuntimeError):
+    def __init__(self, phase, summary, observation, checkpoint):
+        super().__init__(f"Native guest connection timed out during {phase}")
+        self.phase = phase
+        self.summary = summary
+        self.observation = observation
+        self.checkpoint = checkpoint
+
+
+def retryable_native_timeout(result):
+    events = set(result.get("eventTypes", []))
+    return (
+        result.get("result") == "guest_vsock_timeout"
+        and result.get("failurePhase") == "vm_startup"
+        and result.get("taskPassed") is True
+        and result.get("checkpointStatus") == "checkpointed"
+        and result.get("timelineStatus") == "available"
+        and result.get("appAlive") is True
+        and "guest_vsock_timeout" in events
+        and not events
+        & {"startup_complete", "startup_failed", "auto_reinstall", "shutdown_started"}
+    )
+
+
+def startup_attempt_evidence(result):
+    result_code = result.get("result")
+    if result_code not in {
+        "passed",
+        "guest_vsock_timeout",
+        "startup_evidence_failure",
+        "preflight_failure",
+        "attempt_error",
+    }:
+        result_code = "attempt_error"
+    failure_phase = result.get("failurePhase")
+    if failure_phase not in {None, "startup_probe", "vm_startup"}:
+        failure_phase = "unknown"
+    checkpoint_status = result.get("checkpointStatus")
+    if checkpoint_status not in {
+        None,
+        "checkpointed",
+        "missing_at_checkpoint",
+        "unreadable_at_checkpoint",
+        "too_large_at_checkpoint",
+    }:
+        checkpoint_status = "unknown"
+    timeline_status = result.get("timelineStatus")
+    if timeline_status not in {
+        None,
+        "available",
+        "missing",
+        "unreadable",
+        "rotated",
+        "too_large",
+        "not_checkpointed",
+        "missing_at_checkpoint",
+        "unreadable_at_checkpoint",
+        "too_large_at_checkpoint",
+    }:
+        timeline_status = "unknown"
+    return {
+        "result": result_code,
+        "passed": result.get("passed") is True,
+        "taskPassed": result.get("taskPassed") is True,
+        "failurePhase": failure_phase,
+        "checkpointStatus": checkpoint_status,
+        "timelineStatus": timeline_status,
+        "eventTypes": sorted(
+            event
+            for event in result.get("eventTypes", [])
+            if isinstance(event, str) and event in VM_EVENT_TYPES
+        ),
+        "appAlive": result.get("appAlive") is True,
+    }
+
+
+def run_startup_recovery(attempt, cleanup, evidence_root):
+    """Run at most two readiness attempts, with cleanup required between them."""
+    evidence_root.mkdir(parents=True, exist_ok=True)
+    outcomes = []
+    cleanup_result = None
+    for number in (1, 2):
+        directory = evidence_root / f"attempt-{number}"
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            raw_result = attempt(number, directory)
+        except Exception:
+            raw_result = {"result": "attempt_error", "passed": False}
+        result = startup_attempt_evidence(raw_result)
+        outcomes.append(result)
+        (directory / "result.json").write_text(json.dumps(result, indent=2))
+        if result["passed"]:
+            break
+        if number == 2 or not retryable_native_timeout(result):
+            break
+        try:
+            raw_cleanup = cleanup(raw_result, directory)
+        except Exception:
+            raw_cleanup = {"passed": False, "result": "cleanup_error"}
+        if not isinstance(raw_cleanup, dict):
+            raw_cleanup = {}
+        cleanup_name = raw_cleanup.get("result")
+        cleanup_event_types = raw_cleanup.get("eventTypes", [])
+        if not isinstance(cleanup_event_types, list):
+            cleanup_event_types = []
+        cleanup_result = {
+            "passed": raw_cleanup.get("passed") is True,
+            "result": cleanup_name
+            if isinstance(cleanup_name, str)
+            and cleanup_name
+            in {
+                "confirmed",
+                "vm_cleanup_unconfirmed",
+                "app_not_running",
+                "stop_or_reap_failed",
+                "cleanup_error",
+            }
+            else "cleanup_error",
+            "eventTypes": sorted(
+                event
+                for event in cleanup_event_types
+                if isinstance(event, str) and event in VM_EVENT_TYPES
+            ),
+        }
+        (directory / "cleanup.json").write_text(json.dumps(cleanup_result, indent=2))
+        if not cleanup_result["passed"]:
+            break
+
+    summary = {
+        "attemptCount": len(outcomes),
+        "firstAttemptPassed": outcomes[0]["passed"],
+        "recovered": len(outcomes) == 2 and outcomes[1]["passed"],
+        "lastResult": (
+            outcomes[-1]["result"]
+            if cleanup_result is None or cleanup_result["passed"]
+            else "cleanup_failure"
+        ),
+        "attempts": outcomes,
+    }
+    if cleanup_result is not None:
+        summary["cleanup"] = cleanup_result
+    (evidence_root / "summary.json").write_text(json.dumps(summary, indent=2))
+    return summary
+
+
+def startup_marker_record(journey_id, summary):
+    if journey_id not in {"inference-file", "skill-routing-on", "routing-off"}:
+        return None
+    if not isinstance(summary, dict):
+        return None
+    attempts = summary.get("attempts")
+    count = summary.get("attemptCount")
+    if not isinstance(attempts, list) or type(count) is not int or count not in {1, 2}:
+        return None
+    if len(attempts) != count or summary.get("lastResult") not in {
+        "passed",
+        "guest_vsock_timeout",
+        "startup_evidence_failure",
+        "preflight_failure",
+        "attempt_error",
+        "cleanup_failure",
+    }:
+        return None
+    first_result = attempts[0].get("result") if isinstance(attempts[0], dict) else None
+    first_passed = first_result == "passed"
+    first_reason = (
+        None
+        if first_passed
+        else "native_vm_connection_timeout"
+        if first_result == "guest_vsock_timeout"
+        else "other"
+    )
+    final_passed = summary["lastResult"] == "passed"
+    record = {
+        "schemaVersion": 1,
+        "journeyId": journey_id,
+        "firstStartupOutcome": "success" if first_passed else "failure",
+        "firstFailureReason": first_reason,
+        "finalStartupOutcome": "success" if final_passed else "failure",
+        "startupAttemptCount": count,
+        "recovered": (
+            count == 2
+            and not first_passed
+            and first_reason == "native_vm_connection_timeout"
+            and final_passed
+        ),
+        "complete": True,
+    }
+    return record
+
+
+def persist_startup_marker(record):
+    path = BASE_EVIDENCE / "startup-recovery.json"
+    if path.exists():
+        existing = json.loads(path.read_text())
+        if (
+            not isinstance(existing, dict)
+            or existing.get("schemaVersion") != 1
+            or not isinstance(existing.get("journeys"), list)
+        ):
+            raise RuntimeError("Existing startup-recovery.json has an unsupported format")
+        journeys = existing["journeys"]
+    else:
+        journeys = []
+    if record not in journeys:
+        journeys.append(record)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps({"schemaVersion": 1, "journeys": journeys}, indent=2))
+    temporary.replace(path)
+
+
+def emit_startup_recovery_marker(journey_id, summary):
+    record = startup_marker_record(journey_id, summary)
+    if record is None:
+        return
+    persist_startup_marker(record)
+    print(
+        "UG_COWORK_STARTUP_RECOVERY " + json.dumps(record, separators=(",", ":")),
+        flush=True,
+    )
+
+
+def read_phase_result(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
 def wait_for_vm_startup(log, checkpoint, app, report, phase, timeout=VM_STARTUP_TIMEOUT_SECONDS):
     """Require full VM startup evidence from the current Desktop launch."""
     started = time.monotonic()
@@ -301,7 +566,9 @@ def wait_for_vm_startup(log, checkpoint, app, report, phase, timeout=VM_STARTUP_
             else "not_observed"
         )
         save("vm-startup.json", json.dumps(phases, indent=2))
-        if events & {"guest_vsock_timeout", "startup_failed", "auto_reinstall", "shutdown_started"}:
+        if "guest_vsock_timeout" in events:
+            raise NativeGuestStartupTimeout(phase, summary, observation, checkpoint)
+        if events & {"startup_failed", "auto_reinstall", "shutdown_started"}:
             raise RuntimeError(f"VM startup failed during {phase}; see vm-startup.json")
         if observation["appExitCode"] is not None:
             raise RuntimeError(f"Desktop exited before {phase}")
@@ -335,6 +602,19 @@ def vm_startup_cleanup_error(summary):
     if startup > shutdown:
         return "Full VM startup was not recorded before intentional shutdown"
     return None
+
+
+def vm_retry_cleanup_confirmed(before, after):
+    if before.get("status") != "available" or after.get("status") != "available":
+        return False
+    before_events = before.get("eventTypes", [])
+    after_events = after.get("eventTypes", [])
+    try:
+        timeout = before_events.index("guest_vsock_timeout")
+        shutdown = after_events.index("shutdown_started", timeout)
+    except ValueError:
+        return False
+    return shutdown > timeout
 
 
 # Probe-wide, so a restart that starts between two waits still extends the next one.
@@ -683,6 +963,7 @@ def main(
     baseline_evidence = EVIDENCE
     if capability != "inference":
         EVIDENCE = baseline_evidence / capability
+    phase_evidence = EVIDENCE
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     report = {
         "model": model_configuration["model"] if model_configuration else MODEL,
@@ -696,6 +977,11 @@ def main(
         or (capability == "file" and vm_state is not None)
         or capability == "skill"
     )
+    startup_gate_required = (
+        routing_bootstrap
+        or capability in {"skill", "routing-on", "routing-off"}
+        or (capability in {"inference", "file"} and vm_state is not None)
+    )
     startup_gate_passed = False
     retain_app = shared_app is not None and (capability == "inference" or keep_app)
     verify_vm_shutdown = routing_bootstrap or (capability == "routing-on" and vm_state is not None)
@@ -704,13 +990,198 @@ def main(
     policy_backup = TEMP / "cowork-desktop-policy.backup"
     profile_path = Path.home() / DESKTOP_PROFILE
     policy_script = Path(__file__).parents[1] / "desktop-policy.py"
-    raw_log = private / "native.log"
-    native_log_offset = int((private / "native-offset.txt").read_text()) if app is not None else 0
+    shared_log = shared_app[1] if shared_app and len(shared_app) > 1 else {}
+    raw_log = Path(shared_log.get("logPath", private / "native.log"))
+    native_log_offset = shared_log.get(
+        "logOffset",
+        int((private / "native-offset.txt").read_text()) if app is not None else 0,
+    )
     vm_log = Path.home() / VM_LOG
     vm_checkpoint = vm_state.get("checkpoint") if vm_state is not None else None
     handlers = {sig: signal.signal(sig, stop_probe) for sig in (signal.SIGTERM, signal.SIGALRM)}
     signal.alarm(PROBE_TIMEOUT_SECONDS)
     phase = "setup"
+
+    def launch_native_app(attempt_number):
+        nonlocal app, raw_log, native_log_offset, vm_checkpoint
+        if startup_gate_required:
+            vm_checkpoint = vm_log_checkpoint(vm_log)
+            if vm_state is not None:
+                vm_state["checkpoint"] = vm_checkpoint
+        raw_log = private / (
+            "native.log" if attempt_number == 1 else f"native-attempt-{attempt_number}.log"
+        )
+        with os.fdopen(os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as log:
+            app = process.popen(
+                [
+                    "/Applications/Claude.app/Contents/MacOS/Claude",
+                    "--force-renderer-accessibility",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+            )
+        native_log_offset = 0
+
+    def copy_phase_evidence(destination, recovery_root):
+        destination.mkdir(parents=True, exist_ok=True)
+        for source in phase_evidence.iterdir():
+            if source == recovery_root:
+                continue
+            target = destination / source.name
+            if source.is_dir():
+                shutil.copytree(source, target, dirs_exist_ok=True)
+            else:
+                shutil.copy2(source, target)
+
+    def capture_attempt_log(destination):
+        if raw_log.exists():
+            save(
+                "native.log",
+                raw_log.read_bytes()[native_log_offset:].decode("utf-8", errors="replace"),
+                directory=destination,
+            )
+
+    def run_startup_gate(preflight, gate_phase):
+        global EVIDENCE
+        nonlocal app, raw_log, native_log_offset, vm_checkpoint, startup_gate_passed
+        import tasks
+
+        recovery_root = phase_evidence / "startup-recovery-attempts"
+        expected_model = (
+            task.get("parentModel")
+            if task and task.get("capability") == "routing"
+            else (task or {}).get("expectedModel")
+            or (model_configuration or {}).get("model")
+            or MODEL
+        )
+        if task and task.get("capability") == "routing":
+            candidates = task.get("candidates", [])
+        else:
+            try:
+                candidates = [
+                    entry["name"]
+                    for entry in json.loads(profile_path.read_text())["inferenceModels"]
+                ]
+            except (OSError, ValueError, KeyError, TypeError):
+                candidates = []
+
+        def attempt(number, directory):
+            nonlocal app, raw_log, native_log_offset, vm_checkpoint, startup_gate_passed
+            global EVIDENCE
+            if number == 1:
+                copy_phase_evidence(directory, recovery_root)
+            EVIDENCE = directory
+            try:
+                if number == 2:
+                    launch_native_app(number)
+                    snapshot = tasks.new_task(sys.modules[__name__])
+                    report["coworkActivated"] = True
+                    report["initialModel"] = select_model(snapshot, model_label)
+                    save("cowork-ui.json", snapshot)
+                    tasks.run_startup_probe(sys.modules[__name__], expected_model, candidates)
+                elif preflight:
+                    tasks.run_startup_probe(sys.modules[__name__], expected_model, candidates)
+            except Exception:
+                capture_attempt_log(directory)
+                return {
+                    "result": "preflight_failure",
+                    "passed": False,
+                    "taskPassed": False,
+                    "failurePhase": "startup_probe",
+                    "checkpointStatus": (vm_checkpoint or {}).get("status"),
+                    "timelineStatus": None,
+                    "eventTypes": [],
+                    "appAlive": app is not None and app.poll() is None,
+                }
+            task_passed = preflight or report.get("taskPassed") is True
+            try:
+                wait_for_vm_startup(vm_log, vm_checkpoint, app, report, gate_phase)
+            except NativeGuestStartupTimeout as exc:
+                capture_attempt_log(directory)
+                return {
+                    "result": "guest_vsock_timeout",
+                    "passed": False,
+                    "taskPassed": task_passed,
+                    "failurePhase": "vm_startup",
+                    "checkpointStatus": (exc.checkpoint or {}).get("status"),
+                    "timelineStatus": exc.summary.get("status"),
+                    "eventTypes": exc.summary.get("eventTypes", []),
+                    "appAlive": app is not None and app.poll() is None,
+                    "timeline": exc.summary,
+                }
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                capture_attempt_log(directory)
+                return {
+                    "result": "startup_evidence_failure",
+                    "passed": False,
+                    "taskPassed": task_passed,
+                    "failurePhase": "vm_startup",
+                    "checkpointStatus": (vm_checkpoint or {}).get("status"),
+                    "timelineStatus": vm_event_summary(vm_log, vm_checkpoint).get("status"),
+                    "eventTypes": vm_event_summary(vm_log, vm_checkpoint).get("eventTypes", []),
+                    "appAlive": app is not None and app.poll() is None,
+                }
+            capture_attempt_log(directory)
+            startup_gate_passed = True
+            if vm_state is not None:
+                vm_state["ready"] = True
+            return {
+                "result": "passed",
+                "passed": True,
+                "taskPassed": task_passed,
+                "failurePhase": None,
+                "checkpointStatus": (vm_checkpoint or {}).get("status"),
+                "timelineStatus": "available",
+                "eventTypes": vm_event_summary(vm_log, vm_checkpoint).get("eventTypes", []),
+                "appAlive": app is not None and app.poll() is None,
+            }
+
+        def cleanup_failed_startup(result, directory):
+            nonlocal app
+            if app is None or app.poll() is not None:
+                return {"passed": False, "result": "app_not_running"}
+            try:
+                stop_app(app)
+                stop_desktop_processes()
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                return {"passed": False, "result": "stop_or_reap_failed"}
+            app = None
+            deadline = time.monotonic() + 15
+            after = vm_event_summary(vm_log, vm_checkpoint)
+            while time.monotonic() < deadline and not vm_retry_cleanup_confirmed(
+                result.get("timeline", {}), after
+            ):
+                time.sleep(0.5)
+                after = vm_event_summary(vm_log, vm_checkpoint)
+            confirmed = vm_retry_cleanup_confirmed(result.get("timeline", {}), after)
+            save("vm-cleanup-after-timeout.json", json.dumps(after, indent=2), directory=directory)
+            return {
+                "passed": confirmed,
+                "result": "confirmed" if confirmed else "vm_cleanup_unconfirmed",
+                "eventTypes": after.get("eventTypes", []),
+            }
+
+        try:
+            summary = run_startup_recovery(attempt, cleanup_failed_startup, recovery_root)
+        finally:
+            EVIDENCE = phase_evidence
+        report["startupRecovery"] = summary
+        report.update(
+            attemptCount=summary["attemptCount"],
+            firstAttemptPassed=summary["firstAttemptPassed"],
+            recovered=summary["recovered"],
+            lastResult=summary["lastResult"],
+        )
+        save("startup-recovery-summary.json", json.dumps(summary, indent=2))
+        if summary["lastResult"] != "passed":
+            if summary["lastResult"] == "cleanup_failure":
+                report["cleanupError"] = "Could not confirm failed-startup VM cleanup"
+                report["failurePhase"] = "cleanup"
+            else:
+                report["failurePhase"] = "vm_startup"
+            raise RuntimeError("Native VM startup gate failed; see startup-recovery-summary.json")
+
     try:
         if capability == "inference":
             model_label = configure()
@@ -765,26 +1236,7 @@ def main(
             )
         if app is None:
             phase = "launch"
-            if (
-                routing_bootstrap
-                or vm_state is not None
-                or capability in {"routing-on", "routing-off"}
-            ):
-                vm_checkpoint = vm_log_checkpoint(vm_log)
-                if vm_state is not None:
-                    vm_state["checkpoint"] = vm_checkpoint
-            with os.fdopen(
-                os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
-            ) as log:
-                app = process.popen(
-                    [
-                        "/Applications/Claude.app/Contents/MacOS/Claude",
-                        "--force-renderer-accessibility",
-                    ],
-                    stdin=subprocess.DEVNULL,
-                    stdout=log,
-                    stderr=log,
-                )
+            launch_native_app(1)
         phase = "ui"
         if capability == "inference":
             snapshot = wait_for(("Get started", "Continue"), timeout=60)
@@ -805,6 +1257,9 @@ def main(
         save("cowork-ui.json", snapshot)
         report["initialModel"] = select_model(snapshot, model_label)
         print("Cowork model selected", flush=True)
+        if task and startup_gate_required and not (vm_state is not None and vm_state.get("ready")):
+            phase = "vm_startup"
+            run_startup_gate(True, "startup-before-task")
         phase = "inference"
         if task:
             tasks.run_task(
@@ -818,7 +1273,7 @@ def main(
                 wait_for_vm_startup(
                     vm_log, vm_checkpoint, app, report, "startup-after-routing-task"
                 )
-            if routing_bootstrap:
+            if capability == "file" and startup_gate_required:
                 if not report.get("responseAsserted"):
                     raise RuntimeError("Task did not succeed before VM startup check")
                 phase = "vm_startup"
@@ -840,10 +1295,9 @@ def main(
             save("response-ui.json", snapshot)
             report.update(responseAsserted=True, responseFinished=True, expectedResponse="48213")
             report["taskPassed"] = True
-            if routing_bootstrap:
+            if startup_gate_required:
                 phase = "vm_startup"
-                wait_for_vm_startup(vm_log, vm_checkpoint, app, report, "startup-before-stop")
-                startup_gate_passed = True
+                run_startup_gate(False, "startup-before-stop")
     except Exception as exc:
         report["error"] = str(exc)
         report["failurePhase"] = phase
@@ -879,7 +1333,11 @@ def main(
                         report.setdefault("failurePhase", "vm_startup")
                         report["responseAsserted"] = False
                 if retain_app and report["responseAsserted"]:
-                    shared_app.append(app)
+                    shared_state = {"logPath": str(raw_log), "logOffset": native_log_offset}
+                    if shared_app:
+                        shared_app[:] = [app, shared_state]
+                    else:
+                        shared_app.extend((app, shared_state))
                 else:
                     try:
                         report["exitCode"] = stop_app(app)
@@ -953,7 +1411,9 @@ def main(
                     report["sessionCaptureError"] = str(exc)
             save("result.json", json.dumps(report, indent=2))
             if retain_app and shared_app and report["responseAsserted"]:
-                (private / "native-offset.txt").write_text(str(raw_log.stat().st_size))
+                native_log_offset = raw_log.stat().st_size
+                (private / "native-offset.txt").write_text(str(native_log_offset))
+                shared_app[1].update(logPath=str(raw_log), logOffset=native_log_offset)
             if report["responseAsserted"]:
                 message = (
                     f"Cowork {capability} passed"
@@ -973,20 +1433,24 @@ def main(
 def run_inference_task(private, capability):
     shared_app = []
     mcp_state = {} if capability == "mcp" else None
-    vm_state = (
-        {} if capability == "file" and os.environ.get(ROUTING_BOOTSTRAP_ENV) == "true" else None
-    )
+    vm_state = {} if capability == "file" else None
     try:
         result = main(private, "inference", shared_app, mcp_state, vm_state)
+        inference_report = read_phase_result(BASE_EVIDENCE / "result.json")
         if result:
+            summary = inference_report.get("startupRecovery")
+            emit_startup_recovery_marker("inference-file", summary)
             return result
         main(private, capability, shared_app, mcp_state, vm_state)
-        report = json.loads((BASE_EVIDENCE / capability / "result.json").read_text())
+        report = read_phase_result(BASE_EVIDENCE / capability / "result.json")
         # The capability result is asserted separately; unsafe teardown must block later checks.
-        return int(
+        failed = int(
             any(key in report for key in ("cleanupError", "logError", "policyRestoreError"))
-            or (vm_state is not None and not report["responseAsserted"])
+            or (vm_state is not None and not report.get("responseAsserted"))
         )
+        summary = inference_report.get("startupRecovery")
+        emit_startup_recovery_marker("inference-file", summary)
+        return failed
     finally:
         cleanup_shared_app(shared_app)
 
@@ -1038,10 +1502,17 @@ def run_skill_routing_task(private):
             model_configuration=baseline_model,
         )
         if result:
+            skill_report = read_phase_result(BASE_EVIDENCE / "skill/result.json")
+            summary = skill_report.get("startupRecovery")
+            emit_startup_recovery_marker("skill-routing-on", summary)
             return result
-        return main(
+        result = main(
             private, "routing-on", shared_app, vm_state=vm_state, prepared_task=routing_task
         )
+        skill_report = read_phase_result(BASE_EVIDENCE / "skill/result.json")
+        summary = skill_report.get("startupRecovery")
+        emit_startup_recovery_marker("skill-routing-on", summary)
+        return result
     finally:
         cleanup_shared_app(shared_app)
 
@@ -1087,4 +1558,8 @@ if __name__ == "__main__":
         result = run_skill_routing_task(private)
     else:
         result = main(private, capability)
+        if capability == "routing-off":
+            report = read_phase_result(BASE_EVIDENCE / capability / "result.json")
+            summary = report.get("startupRecovery")
+            emit_startup_recovery_marker("routing-off", summary)
     sys.exit(result)

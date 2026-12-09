@@ -30,10 +30,12 @@ from pathlib import Path
 
 if __package__:
     from scripts.ci_http_retry import is_transient_transport as _is_transient_transport
+    from scripts.ci_index_probe import capture as capture_index_connection
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         from ci_http_retry import is_transient_transport as _is_transient_transport
+        from ci_index_probe import capture as capture_index_connection
     finally:
         sys.path.pop(0)
 
@@ -227,6 +229,29 @@ def integration_test_targets(
     if not desktop_app:
         return [str(suite), *(f"--ignore={suite / name}" for name in sorted(DESKTOP_APP_MODULES))]
     return [str(suite)]
+
+
+def selected_test_ids(tests_file: Path, suite: Path) -> list[str]:
+    """Absolute pytest targets for the repo-relative node ids in `tests_file`.
+
+    The Scheduled Flaky Test Runs workflow routes each quarantined id to the lane whose
+    marker set selects it, then runs exactly that id there. Ids outside the suite or a
+    missing/corrupt file raise, so a stale row fails the lane loudly instead of passing
+    having run nothing."""
+    try:
+        lines = tests_file.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise RuntimeError(f"Cannot read the selected tests file {tests_file}: {exc}") from None
+    targets = []
+    for line in filter(None, (line.strip() for line in lines)):
+        path, separator, node = line.partition("::")
+        absolute = (ROOT / path).resolve()
+        if suite.resolve() not in absolute.parents or not separator:
+            raise RuntimeError(f"Selected test is outside {suite}: {line}")
+        targets.append(f"{absolute}::{node}" if node else str(absolute))
+    if not targets:
+        raise RuntimeError(f"No tests selected in {tests_file}.")
+    return targets
 
 
 def process_group_options() -> dict:
@@ -659,6 +684,21 @@ def arguments(
     source.add_argument(
         "--ug-wheel", type=Path, help="Previously built wheel to reproduce a release."
     )
+    parser.add_argument(
+        "--build-cache",
+        type=Path,
+        help="Package cache for checkout wheel construction only; runtime caches stay isolated.",
+    )
+    parser.add_argument(
+        "--build-wheel-only",
+        action="store_true",
+        help="Build the checkout wheel and provenance without installing or running agents/tests.",
+    )
+    parser.add_argument(
+        "--ug-wheel-manifest",
+        type=Path,
+        help="Verify a locally prebuilt wheel against its checkout build versions.json.",
+    )
     parser.add_argument("--entry-point", choices=["ug", "ucode"], default="ug")
     parser.add_argument("--claude-version", type=exact_npm_version)
     parser.add_argument("--codex-version", type=exact_npm_version)
@@ -901,9 +941,22 @@ def arguments(
         help="Lane key into tests/live_test_times.json that balances --test-shard, e.g. full-claude.",
     )
     parser.add_argument(
+        "--tests-file",
+        type=Path,
+        help="Run exactly the repo-relative node ids listed in this file (one per line) "
+        "instead of the lane's marker selection. The Scheduled Flaky Test Runs workflow "
+        "uses this to run only quarantined cases in the lane that owns them.",
+    )
+    parser.add_argument(
         "pytest_args", nargs=argparse.REMAINDER, help="After --, pass pytest filters."
     )
     args = parser.parse_args(argv)
+    if args.build_cache and (args.ug_wheel or args.ug_version != "checkout"):
+        parser.error("--build-cache requires a checkout wheel build.")
+    if args.build_wheel_only and (args.ug_wheel or args.ug_version != "checkout"):
+        parser.error("--build-wheel-only requires checkout source.")
+    if args.ug_wheel_manifest and not args.ug_wheel:
+        parser.error("--ug-wheel-manifest requires --ug-wheel.")
     # Only selection/early-stop controls are accepted. Pytest configuration,
     # plugins and report destinations are part of the suite's isolation contract.
     filters = argparse.ArgumentParser(add_help=False)
@@ -919,10 +972,18 @@ def arguments(
     marker = select_marker(marker)
     args.pytest_args = []
     for flag, value in (("-k", selected.k), ("-m", marker), ("--maxfail", selected.maxfail)):
-        if value is not None:
+        if value is not None and not args.tests_file:
             args.pytest_args.extend([flag, str(value)])
-    if selected.x:
+    if selected.x and not args.tests_file:
         args.pytest_args.append("-x")
+    if args.tests_file and (selected.m or selected.k or selected.x or selected.maxfail):
+        parser.error("Pass --tests-file alone, without -k/-m/-x/--maxfail filters.")
+    if args.tests_file and args.test_shard:
+        parser.error("Pass --tests-file alone, without --test-shard.")
+    if args.tests_file:
+        # A quarantined case that passes only on rerun has not recovered; override the
+        # suite ini's `--reruns 1` so the recovery run reports its first outcome.
+        args.pytest_args.extend(["--reruns", "0"])
     if args.vscode_version and not args.copilot_version:
         # Without a pinned Copilot CLI, `ug configure --agents copilot` installs the latest one.
         parser.error("--vscode-version requires --copilot-version.")
@@ -930,7 +991,7 @@ def arguments(
         parser.error("VS Code has no headless journey; drop --headless-only.")
     if (args.test_shard is None) != (args.shard_lane is None):
         parser.error("Pass --test-shard and --shard-lane together.")
-    if not (
+    if not args.build_wheel_only and not (
         args.claude_version
         or args.codex_version
         or args.opencode_version
@@ -954,7 +1015,7 @@ def arguments(
     for dependency in args.dependency:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+==[A-Za-z0-9_.!+-]+", dependency):
             parser.error("--dependency requires an exact PACKAGE==VERSION constraint.")
-    if not args.installation_only:
+    if not (args.installation_only or args.build_wheel_only):
         if not args.workspace or not args.workspace.startswith("https://"):
             parser.error(
                 "Set UCODE_TEST_WORKSPACE to the existing e2e workspace, or use --workspace."
@@ -999,6 +1060,54 @@ def isolated_base_environment(environment: Mapping[str, str]) -> dict[str, str]:
     return {key: environment[key] for key in keep if key in environment}
 
 
+def build_checkout_wheel(
+    run,
+    uv,
+    output: Path,
+    base_env: dict,
+    cache: Path | None = None,
+    *,
+    python: str = sys.executable,
+    shard: str = "unsharded",
+):
+    if not (ROOT / "pyproject.toml").is_file():
+        raise RuntimeError("No checkout in this image. Pass --ug-version or mount --ug-wheel.")
+    build_env = base_env.copy()
+    if cache is not None:
+        build_env["UV_CACHE_DIR"] = str(cache.resolve())
+    wheels = output / "wheels"
+    try:
+        run(
+            [uv, "build", "--wheel", "--python", python, "--out-dir", wheels, ROOT],
+            cwd=ROOT,
+            env=build_env,
+        )
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        capture_index_connection(base_env["UV_DEFAULT_INDEX"], output, env=base_env, shard=shard)
+        raise
+    (wheel,) = wheels.glob("*.whl")
+    return wheel, {
+        "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+        "git_commit": run(["git", "rev-parse", "HEAD"], cwd=ROOT),
+        "tracked_diff": run(["git", "diff", "HEAD", "--", "src", "pyproject.toml"], cwd=ROOT),
+    }
+
+
+def verify_wheel_manifest(run, wheel: Path, manifest: Path) -> dict:
+    provenance = json.loads(manifest.read_text())
+    if not isinstance(provenance, dict):
+        raise ValueError("Expected a wheel provenance object.")
+    expected = {
+        "exitcode": 0,
+        "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+        "git_commit": run(["git", "rev-parse", "HEAD"], cwd=ROOT),
+        "tracked_diff": run(["git", "diff", "HEAD", "--", "src", "pyproject.toml"], cwd=ROOT),
+    }
+    if any(provenance.get(key) != value for key, value in expected.items()):
+        raise RuntimeError("Prebuilt wheel digest or checkout provenance does not match.")
+    return {key: provenance[key] for key in expected if key != "exitcode"}
+
+
 def main() -> int:
     args = arguments()
     if os.name not in {"nt", "posix"}:
@@ -1011,11 +1120,15 @@ def main() -> int:
     agents = [agent for agent in ALL_AGENTS if getattr(args, f"{agent}_version")]
     npm_agents = [agent for agent in agents if agent in AGENT_PACKAGES]
     binaries = {name: shutil.which(name) for name in ("uv", "npm", "node", "databricks")}
-    required = ["uv", "npm", "node"] + ([] if args.installation_only else ["databricks"])
+    required = (
+        ["uv"]
+        if args.build_wheel_only
+        else ["uv", "npm", "node"] + ([] if args.installation_only else ["databricks"])
+    )
     missing = [name for name in required if not binaries[name]]
     if missing:
         raise SystemExit("Install these prerequisites first: " + ", ".join(missing))
-    if not args.installation_only:
+    if not (args.installation_only or args.build_wheel_only):
         try:
             present = present_policy_paths(managed_policy_paths(agents))
         except RuntimeError as exc:
@@ -1173,6 +1286,19 @@ def main() -> int:
     try:
         print(f"Installing selected versions. Results: {output}", flush=True)
         uv = binaries["uv"]
+        if args.build_wheel_only:
+            _, provenance = build_checkout_wheel(
+                run,
+                uv,
+                output,
+                base_env,
+                args.build_cache,
+                python=args.python,
+                shard=args.test_shard or "unsharded",
+            )
+            report.update(provenance)
+            exitcode = 0
+            return exitcode
         runtime, testenv = output / "ug-runtime", output / "test-runtime"
         for path in (runtime, testenv):
             run([uv, "venv", "--python", args.python, path])
@@ -1189,21 +1315,19 @@ def main() -> int:
             wheel = args.ug_wheel.resolve()
             if not wheel.is_file() or wheel.suffix != ".whl":
                 raise RuntimeError(f"Wheel does not exist: {wheel}")
+            if args.ug_wheel_manifest:
+                report.update(verify_wheel_manifest(run, wheel, args.ug_wheel_manifest))
         elif args.ug_version == "checkout":
-            if not (ROOT / "pyproject.toml").is_file():
-                raise RuntimeError(
-                    "No checkout in this image. Pass --ug-version or mount --ug-wheel."
-                )
-            wheels = output / "wheels"
-            run(
-                [uv, "build", "--wheel", "--out-dir", wheels, ROOT],
-                cwd=ROOT,
+            wheel, provenance = build_checkout_wheel(
+                run,
+                uv,
+                output,
+                base_env,
+                args.build_cache,
+                python=args.python,
+                shard=args.test_shard or "unsharded",
             )
-            (wheel,) = wheels.glob("*.whl")
-            report["git_commit"] = run(["git", "rev-parse", "HEAD"], cwd=ROOT)
-            report["tracked_diff"] = run(
-                ["git", "diff", "HEAD", "--", "src", "pyproject.toml"], cwd=ROOT
-            )
+            report.update(provenance)
         else:
             wheel = None
 
@@ -1369,6 +1493,9 @@ def main() -> int:
         quarantine_file = quarantine_list_path()
         if quarantine_file:
             runtime_env["UG_QUARANTINE_FILE"] = quarantine_file
+            if os.environ.get("UG_QUARANTINE_ONLY"):
+                # The flaky-run lanes invert the plugin: quarantined cases run for real.
+                runtime_env["UG_QUARANTINE_ONLY"] = os.environ["UG_QUARANTINE_ONLY"]
         runtime_paths = [runtime_bin, agent_bin, native_bin, tool_bin]
         if "vscode" in agents:
             # ug finds VS Code through its `code` command on PATH, as for a user.
@@ -1542,6 +1669,8 @@ def main() -> int:
             installation_only=args.installation_only,
             headless_only=args.headless_only,
         )
+        if args.tests_file:
+            test_targets = selected_test_ids(args.tests_file, suite)
         with managed_process(
             [
                 test_python,
@@ -1576,7 +1705,7 @@ def main() -> int:
             quarantined = require_only_quarantine_skips(junit, totals["skipped"])
             report["results"]["quarantined"] = quarantined
             require_tests_executed(totals, quarantined, exitcode)
-            if args.headless_only and totals["tests"] != len(agents):
+            if args.headless_only and not args.tests_file and totals["tests"] != len(agents):
                 raise RuntimeError(
                     f"Expected {len(agents)} headless integration tests, "
                     f"but {totals['tests']} executed; see junit.xml."

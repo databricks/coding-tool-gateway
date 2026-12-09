@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -172,13 +173,17 @@ class TestReviewThreads:
         assert run(make_pr(threads=[bot_thread(resolved=True)]))["action"] == "merge-ready"
 
     def test_round_cap_escalates(self):
-        events = [acked()] + [dispatch("review-fix", 600 - i * 100) for i in range(3)]
+        events = [acked()] + [dispatch("review-fix", 600 - i * 100) for i in range(6)]
         entry = run(make_pr(threads=[bot_thread()], events=events))
         assert entry["action"] == "escalate"
         assert "cap" in entry["reason"]
 
     def test_two_rounds_still_fix(self):
         events = [acked()] + [dispatch("review-fix", 600 - i * 100) for i in range(2)]
+        assert run(make_pr(threads=[bot_thread()], events=events))["action"] == "fix"
+
+    def test_five_rounds_still_fix(self):
+        events = [acked()] + [dispatch("review-fix", 600 - i * 100) for i in range(5)]
         assert run(make_pr(threads=[bot_thread()], events=events))["action"] == "fix"
 
     def test_factory_approved_pr_is_not_pushed_to(self):
@@ -235,8 +240,11 @@ class TestFailedChecks:
         ]
         assert run(make_pr(**self.failed, events=events))["action"] == "escalate"
 
-    def test_failing_on_main_escalates_instead_of_fixing(self):
+    def test_failing_on_main_gets_one_rerun_to_confirm_then_escalates(self):
         entry = run(make_pr(**self.failed), main_failing={"test"})
+        assert (entry["action"], entry["run_ids"]) == ("rerun-failed", [99])
+        pr = make_pr(**self.failed, events=[acked(), ev("rerun", 30, sha=HEAD)])
+        entry = run(pr, main_failing={"test"})
         assert entry["action"] == "escalate"
         assert "pre-existing on main" in entry["reason"]
 
@@ -266,7 +274,7 @@ class TestFailedChecks:
         pr = make_pr(mergeable="CONFLICTING", threads=[bot_thread()], **self.failed)
         assert run(pr)["task"] == "conflict"
         pr = make_pr(threads=[bot_thread()], **self.failed)
-        assert run(pr)["task"] == "review-fix"
+        assert run(pr)["task"] == "review-ci-fix"
 
 
 class TestMissingChecks:
@@ -506,21 +514,43 @@ class TestMalformedState:
 
 
 class TestCycleLock:
-    def test_recent_held_lock_blocks(self):
-        assert scan.lock_is_held(scan.render_lock("held", ago(10)), NOW, timedelta(minutes=30))
+    def _record(self, message: str) -> scan.LockRecord:
+        return scan.parse_lock("sha", "tree", message)
 
-    def test_stale_held_lock_does_not_block(self):
-        assert not scan.lock_is_held(scan.render_lock("held", ago(31)), NOW, timedelta(minutes=30))
+    def held(self, expires_in: float) -> scan.LockRecord:
+        expires = NOW + timedelta(minutes=expires_in)
+        return self._record(
+            scan.render_lock_message("held", "abc123", "box", ago(5), ago(1), expires)
+        )
 
-    def test_released_lock_does_not_block(self):
-        assert not scan.lock_is_held(scan.render_lock("free", ago(1)), NOW, timedelta(minutes=30))
+    def test_unexpired_held_lock_is_live(self):
+        assert self.held(1).live(NOW)
 
-    def test_lock_token_roundtrip(self):
-        match = scan.LOCK_RE.search(scan.render_lock("held", NOW, "abc123"))
-        assert match.group(3) == "abc123"
+    def test_expired_held_lock_is_not_live(self):
+        assert not self.held(-1).live(NOW)
 
-    def test_no_lock(self):
-        assert not scan.lock_is_held(None, NOW, timedelta(minutes=30))
+    def test_released_lock_is_not_live(self):
+        assert not self._record(scan.render_lock_message("free", heartbeat=ago(1))).live(NOW)
+
+    def test_message_roundtrip(self):
+        lock = self.held(10)
+        assert (lock.state, lock.token, lock.holder) == ("held", "abc123", "box")
+        assert lock.expires == NOW + timedelta(minutes=10)
+
+    def test_unreadable_message_counts_as_free(self):
+        assert not self._record("pr-babysitter:lock state=held expires=garbage").live(NOW)
+
+    def test_holder_with_spaces_survives(self):
+        message = scan.render_lock_message("held", "t", "pr-babysitter 2026-12-08", NOW, NOW, NOW)
+        assert self._record(message).holder == "pr-babysitter_2026-12-08"
+
+    def test_status_line_names_holder_age_and_expiry(self):
+        line = scan.describe_lock(self.held(10), NOW)
+        assert "token=abc123" in line and "holder=box" in line
+        assert "acquired 5m00s ago" in line and "expires in 10m00s" in line
+
+    def test_ttl_is_under_two_ticks(self):
+        assert scan.LOCK_TTL < timedelta(minutes=30)
 
 
 class TestAuthorWins:
@@ -628,6 +658,26 @@ class TestNormalize:
         assert pr["fork_integration"] == "success"
         assert pr["touches_cli_py"] is True
 
+    def test_ci_start_and_fork_integration_time(self):
+        ci = self._check(None, "2026-12-08T10:05:00Z", name="Checks")
+        ci["checkSuite"] = {"workflowRun": {"workflow": {"name": "CI"}}}
+        other = self._check("SUCCESS", "2026-12-08T10:01:00Z", name="zizmor")
+        other["checkSuite"] = {"workflowRun": {"workflow": {"name": "zizmor"}}}
+        status = {
+            "__typename": "StatusContext",
+            "context": "Fork integration",
+            "state": "PENDING",
+            "createdAt": "2026-12-08T10:02:00Z",
+        }
+        pr = scan.normalize_pr(self._node([ci, other, status]))
+        assert pr["ci_started_at"] == datetime(2026, 12, 8, 10, 5, tzinfo=UTC)
+        assert pr["head_started_at"] == datetime(2026, 12, 8, 10, 1, tzinfo=UTC)
+        assert pr["fork_integration_at"] == datetime(2026, 12, 8, 10, 2, tzinfo=UTC)
+
+    def test_no_ci_check_runs_means_ci_not_started(self):
+        other = self._check("SUCCESS", "2026-12-08T10:01:00Z", name="zizmor")
+        assert scan.normalize_pr(self._node([other]))["ci_started_at"] is None
+
     def test_rerun_attempt_supersedes_older_failure(self):
         contexts = [
             self._check("SUCCESS", "2026-12-08T11:00:00Z"),
@@ -708,6 +758,79 @@ class TestRequiredChecksNotStarted:
         assert run(pr)["action"] == "comment-ug-review"
 
 
+class TestUnknownMergeability:
+    def test_fresh_head_waits_instead_of_counting_as_conflict_free(self):
+        pr = make_pr(
+            mergeable="UNKNOWN", bot_reviews=[], labels={"babysit"}, head_started_at=ago(5)
+        )
+        entry = run(pr)
+        assert entry["action"] == "wait"
+        assert "still computing" in entry["reason"]
+
+    def test_unseen_head_records_its_first_sighting(self):
+        entry = run(make_pr(mergeable="UNKNOWN", head_started_at=None))
+        assert entry["action"] == "wait" and entry["record_seen"] is True
+
+    def test_persistent_unknown_falls_through_instead_of_wedging(self):
+        pr = make_pr(
+            mergeable="UNKNOWN", bot_reviews=[], labels={"babysit"}, head_started_at=ago(45)
+        )
+        assert run(pr)["action"] == "comment-ug-review"
+
+    def test_persistent_unknown_is_never_merge_ready(self):
+        entry = run(make_pr(mergeable="UNKNOWN", head_started_at=ago(45)))
+        assert entry["action"] == "wait" and "mergeability is UNKNOWN" in entry["reason"]
+
+    def test_conflict_still_wins(self):
+        assert run(make_pr(mergeable="CONFLICTING"))["task"] == "conflict"
+
+
+class TestRequiredChecksWhileCiRuns:
+    def test_review_is_requested_before_the_aggregator_checks_report(self):
+        pr = make_pr(
+            checks={"test": "success"},
+            bot_reviews=[],
+            labels={"babysit"},
+            head_started_at=ago(45),
+            ci_started_at=ago(44),
+        )
+        assert run(pr)["action"] == "comment-ug-review"
+
+    def test_slow_ci_is_not_escalated_as_never_started(self):
+        pr = make_pr(checks={}, head_started_at=ago(90), ci_started_at=ago(89))
+        entry = run(pr)
+        assert entry["action"] == "wait" and entry["reason"] == "required checks pending"
+
+    def test_required_checks_that_never_report_escalate_eventually(self):
+        pr = make_pr(checks={"test": "success"}, head_started_at=ago(200), ci_started_at=ago(190))
+        entry = run(pr)
+        assert entry["action"] == "escalate" and "never reported" in entry["reason"]
+
+    def test_head_whose_ci_never_ran_escalates(self):
+        # e.g. a head the babysitter pushed, or a PR whose workflow files don't load.
+        entry = run(make_pr(checks={}, head_started_at=ago(45), ci_started_at=None))
+        assert entry["action"] == "escalate" and "did not run" in entry["reason"]
+
+
+class TestStuckForkIntegration:
+    def test_recent_pending_waits(self):
+        pr = make_pr(fork_integration="pending", fork_integration_at=ago(30))
+        assert run(pr)["action"] == "wait"
+
+    def test_pending_past_the_limit_is_retried(self):
+        pr = make_pr(fork_integration="pending", fork_integration_at=ago(150))
+        entry = run(pr)
+        assert entry["action"] == "comment-integration-test"
+        assert "stuck pending" in entry["reason"]
+
+    def test_stuck_pending_retries_are_capped(self):
+        reqs = [requested("integration-test", 300), requested("integration-test", 200)]
+        pr = make_pr(
+            fork_integration="pending", fork_integration_at=ago(150), events=[acked(), *reqs]
+        )
+        assert run(pr)["action"] == "escalate"
+
+
 class TestPinnedIntegrationRequest:
     def test_integration_test_is_posted_with_the_head_sha_and_recorded(self, monkeypatch):
         posted, events = [], []
@@ -727,36 +850,624 @@ class TestPinnedIntegrationRequest:
         assert (events[0]["cmd"], events[0]["sha"]) == ("integration-test", HEAD)
 
 
-class TestLockOwnership:
-    def _setup(self, monkeypatch, body):
-        writes = []
-        monkeypatch.setattr(scan, "summary_issue_number", lambda repo: 1)
-        monkeypatch.setattr(
-            scan, "_lock_comment", lambda repo, number, trusted: {"id": 9, "body": body}
+def author_pushed(task: str, sha: str = OLD_HEAD, minutes_ago: float = 5) -> dict:
+    return ev("fixer-done", minutes_ago, task=task, sha=sha, outcome="author-pushed")
+
+
+class TestDiscardedAttempts:
+    def test_author_pushed_dispatch_does_not_count_toward_review_cap(self):
+        events = [
+            acked(),
+            dispatch("review-fix", 300),
+            dispatch("review-fix", 200),
+            dispatch("review-fix", 100),
+            author_pushed("review-fix"),
+        ]
+        pr = make_pr(threads=[bot_thread()], events=events)
+        assert run(pr)["action"] == "fix"
+        assert run(pr, caps=scan.Caps(review_fix_rounds=3))["action"] == "fix"
+
+    def test_pushed_dispatches_still_count(self):
+        events = [
+            acked(),
+            dispatch("review-fix", 300),
+            dispatch("review-fix", 200),
+            dispatch("review-fix", 100),
+            ev("fixer-done", 5, task="review-fix", sha=OLD_HEAD, outcome="pushed"),
+        ]
+        entry = run(
+            make_pr(threads=[bot_thread()], events=events), caps=scan.Caps(review_fix_rounds=3)
         )
-        monkeypatch.setattr(scan, "gh", lambda *args, **kw: writes.append(args) or "")
-        return writes
+        assert entry["action"] == "escalate" and "cap" in entry["reason"]
 
-    def test_release_frees_the_lock_when_the_token_matches(self, monkeypatch):
-        writes = self._setup(monkeypatch, scan.render_lock("held", NOW, "mine"))
-        assert scan.release_lock("o/r", "mine", NOW, {ME}) is True
-        assert len(writes) == 1
+    def test_legacy_author_pushed_without_task_matches_by_head(self):
+        # Events written before fixer.md passed --task have no task on fixer-done.
+        events = [
+            acked(),
+            dispatch("review-fix", 300),
+            dispatch("review-fix", 200),
+            dispatch("review-fix", 100),
+            ev("fixer-done", 5, sha=OLD_HEAD, outcome="author-pushed"),
+        ]
+        entry = run(
+            make_pr(threads=[bot_thread()], events=events), caps=scan.Caps(review_fix_rounds=3)
+        )
+        assert entry["action"] == "fix"
 
-    def test_release_never_frees_another_cycles_lock(self, monkeypatch):
-        writes = self._setup(monkeypatch, scan.render_lock("held", NOW, "theirs"))
-        assert scan.release_lock("o/r", "mine", NOW, {ME}) is False
-        assert writes == []
+    def test_author_pushed_for_another_task_does_not_exclude(self):
+        events = [
+            acked(),
+            dispatch("review-fix", 300),
+            dispatch("review-fix", 200),
+            dispatch("review-fix", 100),
+            author_pushed("ci-fix"),
+        ]
+        entry = run(
+            make_pr(threads=[bot_thread()], events=events), caps=scan.Caps(review_fix_rounds=3)
+        )
+        assert entry["action"] == "escalate"
 
-    def test_release_without_a_token_does_nothing(self, monkeypatch):
-        writes = self._setup(monkeypatch, scan.render_lock("held", NOW, "theirs"))
-        assert scan.release_lock("o/r", "", NOW, {ME}) is False
-        assert writes == []
+    def test_author_pushed_for_another_head_does_not_exclude(self):
+        events = [
+            acked(),
+            dispatch("review-fix", 300),
+            dispatch("review-fix", 200),
+            dispatch("review-fix", 100),
+            author_pushed("review-fix", sha="c" * 40),
+        ]
+        entry = run(
+            make_pr(threads=[bot_thread()], events=events), caps=scan.Caps(review_fix_rounds=3)
+        )
+        assert entry["action"] == "escalate"
 
-    def test_lock_owned_checks_the_current_token(self, monkeypatch):
-        self._setup(monkeypatch, scan.render_lock("held", NOW, "theirs"))
-        assert scan.lock_owned("o/r", "theirs", {ME})
-        assert not scan.lock_owned("o/r", "mine", {ME})
-        assert not scan.lock_owned("o/r", "", {ME})
+    def test_discarded_conflict_attempt_does_not_use_up_conflict_cap(self):
+        events = [acked(), dispatch("conflict", 200), author_pushed("conflict")]
+        pr = make_pr(mergeable="CONFLICTING", events=events)
+        assert run(pr, caps=scan.Caps(conflict_fix_attempts=2))["action"] == "fix"
+        pr = make_pr(
+            mergeable="CONFLICTING",
+            events=[
+                acked(),
+                dispatch("conflict", 200),
+                dispatch("conflict", 100),
+                author_pushed("conflict"),
+            ],
+        )
+        assert run(pr, caps=scan.Caps(conflict_fix_attempts=2))["action"] == "fix"
 
-    def test_ttl_is_an_hour(self):
-        assert scan.DEFAULT_CAPS.lock_ttl == timedelta(minutes=60)
+    def test_discarded_ci_attempt_does_not_use_up_ci_cap(self):
+        events = [acked(), dispatch("ci-fix", 200), author_pushed("ci-fix")]
+        pr = make_pr(
+            checks={"test": "failure", "e2e": "success"},
+            failed_runs={"test": 1},
+            events=events + [ev("rerun", 150, sha=HEAD)],
+        )
+        entry = run(pr, failure_classes={"test": "other"}, caps=scan.Caps(ci_fix_attempts=1))
+        assert entry["action"] == "fix" and entry["task"] == "ci-fix"
+
+
+class TestBranchUpdate:
+    def test_behind_but_otherwise_green_plans_update_branch(self):
+        entry = run(make_pr(behind_by=3))
+        assert entry["action"] == "update-branch"
+        assert entry["behind_by"] == 3
+
+    def test_behind_while_ci_is_running_does_nothing_yet(self):
+        pr = make_pr(
+            behind_by=3, checks={"test": "success"}, head_started_at=ago(10), ci_started_at=ago(5)
+        )
+        entry = run(pr)
+        assert entry["action"] == "wait"
+        assert entry["reason"] == "required checks pending"
+
+    def test_behind_before_ci_starts_does_nothing_yet(self):
+        pr = make_pr(behind_by=3, checks={}, head_started_at=ago(5), ci_started_at=None)
+        entry = run(pr)
+        assert entry["action"] == "wait"
+
+    def test_behind_with_pending_human_thread_does_not_update(self):
+        entry = run(make_pr(behind_by=3, threads=[bot_thread(author="bob")]))
+        assert entry["action"] == "wait-human-threads"
+
+    def test_conflict_takes_priority_over_update(self):
+        entry = run(make_pr(behind_by=3, mergeable="CONFLICTING"))
+        assert (entry["action"], entry["task"]) == ("fix", "conflict")
+
+    def test_up_to_date_is_merge_ready(self):
+        assert run(make_pr(behind_by=0))["action"] == "merge-ready"
+
+    def test_unknown_lag_is_merge_ready_without_update(self):
+        assert run(make_pr(behind_by=None))["action"] == "merge-ready"
+
+    def test_factory_approved_pr_is_not_pushed_to_for_update(self):
+        pr = make_pr(
+            behind_by=3,
+            labels={"babysit", "ready-to-approve", "ci-factory-approval"},
+            approved=True,
+        )
+        assert run(pr)["action"] == "merge-ready"
+
+    def test_update_is_tried_once_per_head(self):
+        pr = make_pr(behind_by=3, events=[acked(), ev("branch-update", 30, sha=HEAD)])
+        entry = run(pr)
+        assert entry["action"] == "merge-ready" and "already updated" in entry["reason"]
+
+    def test_daily_update_cap_stops_updates_without_escalating(self):
+        events = [
+            acked(),
+            ev("branch-update", 60, sha=OLD_HEAD),
+            ev("branch-update", 300, sha=OLD_HEAD),
+        ]
+        entry = run(make_pr(behind_by=3, events=events))
+        assert entry["action"] == "merge-ready" and "daily update cap" in entry["reason"]
+
+    def test_updates_older_than_a_day_do_not_count(self):
+        events = [
+            acked(),
+            ev("branch-update", 25 * 60, sha=OLD_HEAD),
+            ev("branch-update", 300, sha=OLD_HEAD),
+        ]
+        assert run(make_pr(behind_by=3, events=events))["action"] == "update-branch"
+
+    def test_apply_merges_main_server_side_with_expected_head_and_records_first(self, monkeypatch):
+        calls, events = [], []
+        monkeypatch.setattr(
+            scan,
+            "append_event",
+            lambda repo, number, event, trusted: events.append(("event", event)),
+        )
+        entry = {
+            "number": 7,
+            "author": "alice",
+            "head_sha": HEAD,
+            "action": "update-branch",
+            "reason": "x",
+        }
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: calls.append(args) or "")
+        done = scan.apply_entry("o/r", entry, NOW, {ME})
+        assert done == ["update-branch"]
+        assert events[0][1]["kind"] == "branch-update" and events[0][1]["sha"] == HEAD
+        assert calls == [
+            (
+                "api",
+                "-X",
+                "PUT",
+                "repos/o/r/pulls/7/update-branch",
+                "-f",
+                f"expected_head_sha={HEAD}",
+            )
+        ]
+
+    def test_behind_by_reads_compare_and_fails_closed(self, monkeypatch):
+        pr = {"base": "main", "head_sha": HEAD}
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: "4\n")
+        assert scan.behind_by("o/r", pr) == 4
+
+        def boom(*args, **kw):
+            raise RuntimeError("gh api failed")
+
+        monkeypatch.setattr(scan, "gh", boom)
+        assert scan.behind_by("o/r", pr) is None
+
+    def test_fixer_done_must_name_its_task(self, monkeypatch):
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: f"{ME}\n")
+        with pytest.raises(SystemExit):
+            scan.main(
+                ["mark", "--pr", "7", "--kind", "fixer-done", "--sha", HEAD, "--outcome", "pushed"]
+            )
+
+
+class FakeRefs:
+    """GitHub's ref semantics in memory: create refuses an existing ref, and a move must be a fast
+    forward. One mutex stands in for GitHub applying each ref write atomically."""
+
+    def __init__(self, before_write=None):
+        self.refs: dict[str, str] = {}
+        self.commits: dict[str, tuple[str, str, str | None]] = {}
+        self.mutex = threading.Lock()
+        self.before_write = before_write  # called after the lock was read, before any write
+        self.count = 0
+
+    def read(self, ref):
+        with self.mutex:
+            sha = self.refs.get(ref)
+            return None if sha is None else (sha, self.commits[sha][1], self.commits[sha][0])
+
+    def base_tree(self):
+        return "base-tree"
+
+    def commit(self, message, tree, parent):
+        if self.before_write:
+            self.before_write()
+        with self.mutex:
+            self.count += 1
+            sha = f"c{self.count}"
+            self.commits[sha] = (message, tree, parent)
+            return sha
+
+    def create(self, ref, sha):
+        with self.mutex:
+            if ref in self.refs:
+                raise scan.RefConflict("Reference already exists")
+            self.refs[ref] = sha
+
+    def advance(self, ref, sha):
+        with self.mutex:
+            current, walk = self.refs.get(ref), sha
+            while walk is not None and walk != current:
+                walk = self.commits[walk][2]
+            if current is None or walk is None:
+                raise scan.RefConflict("Update is not a fast forward")
+            self.refs[ref] = sha
+
+
+def race(refs: FakeRefs, takers: int, attempt) -> list:
+    """Runs `attempt` in `takers` threads that all read the lock before any of them writes."""
+    barrier = threading.Barrier(takers)
+    refs.before_write = lambda: barrier.wait(timeout=5)
+    results: list = [None] * takers
+
+    def run(i):
+        results[i] = attempt(i)
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(takers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    refs.before_write = None
+    return results
+
+
+class TestRefLock:
+    def test_first_acquire_creates_the_lock(self):
+        refs = FakeRefs()
+        token, why = scan.acquire_lock(refs, NOW, "box")
+        assert token and why.startswith("acquired (was: no lock ref yet)")
+        assert scan.read_lock(refs).token == token
+
+    def test_concurrent_acquire_has_exactly_one_winner(self):
+        refs = FakeRefs()
+        results = race(refs, 5, lambda i: scan.acquire_lock(refs, NOW, f"box{i}"))
+        winners = [token for token, _ in results if token]
+        assert len(winners) == 1
+        assert scan.read_lock(refs).token == winners[0]
+        losers = [why for token, why in results if not token]
+        assert all(why.startswith("locked: another cycle took the lock first") for why in losers)
+
+    def test_live_lock_blocks_and_says_who_holds_it(self):
+        refs = FakeRefs()
+        token, _ = scan.acquire_lock(refs, NOW, "box")
+        later = NOW + timedelta(minutes=5)
+        assert scan.acquire_lock(refs, later, "other") == (
+            None,
+            f"locked: {scan.describe_lock(scan.read_lock(refs), later)}",
+        )
+        assert f"token={token}" in scan.describe_lock(scan.read_lock(refs), later)
+
+    def test_expired_lock_is_reclaimed(self):
+        refs = FakeRefs()
+        dead, _ = scan.acquire_lock(refs, NOW, "crashed")  # never renewed or released
+        later = NOW + scan.LOCK_TTL + timedelta(seconds=1)
+        token, why = scan.acquire_lock(refs, later, "next")
+        assert token and token != dead and "(was: held by token=" + dead in why
+        assert scan.renew_lock(refs, dead, later)[0] is False
+
+    def test_stale_takeover_race_has_exactly_one_winner(self):
+        refs = FakeRefs()
+        scan.acquire_lock(refs, NOW, "crashed")
+        later = NOW + scan.LOCK_TTL + timedelta(minutes=1)
+        results = race(refs, 4, lambda i: scan.acquire_lock(refs, later, f"taker{i}"))
+        winners = [token for token, _ in results if token]
+        assert len(winners) == 1 and scan.read_lock(refs).token == winners[0]
+
+    def test_heartbeat_extends_expiry(self):
+        refs = FakeRefs()
+        token, _ = scan.acquire_lock(refs, NOW, "box")
+        beat = NOW + timedelta(minutes=15)
+        assert scan.renew_lock(refs, token, beat)[0]
+        assert scan.read_lock(refs).expires == beat + scan.LOCK_TTL
+        # Past the original expiry, but inside the renewed one: still held.
+        assert scan.acquire_lock(refs, NOW + timedelta(minutes=25), "other")[0] is None
+
+    def test_verify_early_in_the_ttl_does_not_write(self):
+        refs = FakeRefs()
+        token, _ = scan.acquire_lock(refs, NOW, "box")
+        writes = refs.count
+        assert scan.renew_lock(refs, token, NOW + timedelta(minutes=1))[0]
+        assert refs.count == writes
+
+    def test_renew_races_a_taker_and_only_one_wins(self):
+        refs = FakeRefs()
+        token, _ = scan.acquire_lock(refs, NOW, "slow")
+        late = NOW + scan.LOCK_TTL + timedelta(seconds=5)
+
+        def attempt(i):
+            if i == 0:
+                return scan.renew_lock(refs, token, late)[0]
+            return scan.acquire_lock(refs, late, "taker")[0] is not None
+
+        assert sorted(race(refs, 2, attempt)) == [False, True]
+
+    def test_lost_lock_reports_lost(self):
+        refs = FakeRefs()
+        old, _ = scan.acquire_lock(refs, NOW, "old")
+        later = NOW + scan.LOCK_TTL + timedelta(minutes=1)
+        scan.acquire_lock(refs, later, "new")
+        owned, why = scan.renew_lock(refs, old, later)
+        assert not owned and why.startswith("lost: held by token=")
+
+    def test_release_after_a_failed_step_frees_it_for_the_next_cycle(self):
+        refs = FakeRefs()
+        token, _ = scan.acquire_lock(refs, NOW, "box")
+        try:
+            raise RuntimeError("gh failed mid-cycle")
+        except RuntimeError:
+            pass
+        finally:
+            assert scan.release_lock(refs, token, NOW + timedelta(minutes=2)) == (True, "released")
+        assert scan.acquire_lock(refs, NOW + timedelta(minutes=3), "next")[0]
+
+    def test_release_after_lost_never_frees_the_new_holders_lock(self):
+        refs = FakeRefs()
+        old, _ = scan.acquire_lock(refs, NOW, "old")
+        later = NOW + scan.LOCK_TTL + timedelta(minutes=1)
+        new, _ = scan.acquire_lock(refs, later, "new")
+        released, why = scan.release_lock(refs, old, later)
+        assert not released and why.startswith("not released: the lock is not ours")
+        assert scan.read_lock(refs).token == new and scan.read_lock(refs).live(later)
+
+    def test_release_without_a_token_does_nothing(self):
+        refs = FakeRefs()
+        scan.acquire_lock(refs, NOW, "box")
+        writes = refs.count
+        assert scan.release_lock(refs, "", NOW)[0] is False and refs.count == writes
+
+
+class TestGitHubRefs:
+    def _refs(self, monkeypatch, error: str):
+        def fake_gh(*args, **kw):
+            raise RuntimeError(error)
+
+        monkeypatch.setattr(scan, "gh", fake_gh)
+        return scan.GitHubRefs("o/r")
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "gh api failed: Reference already exists (HTTP 422)",
+            "gh api failed: Update is not a fast forward (HTTP 422)",
+        ],
+    )
+    def test_lost_races_are_conflicts(self, monkeypatch, error):
+        with pytest.raises(scan.RefConflict):
+            self._refs(monkeypatch, error).create(scan.LOCK_REF, "sha")
+
+    def test_other_errors_are_not_mistaken_for_a_held_lock(self, monkeypatch):
+        refs = self._refs(monkeypatch, "gh api failed: Reference name is invalid (HTTP 422)")
+        with pytest.raises(RuntimeError) as raised:
+            refs.create(scan.LOCK_REF, "sha")
+        assert not isinstance(raised.value, scan.RefConflict)
+
+    def test_missing_ref_reads_as_none(self, monkeypatch):
+        assert (
+            self._refs(monkeypatch, "gh api failed: Not Found (HTTP 404)").read("refs/x/y") is None
+        )
+
+    def test_fast_forward_only_update(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: calls.append(args) or "")
+        scan.GitHubRefs("o/r").advance(scan.LOCK_REF, "abc")
+        assert calls == [
+            (
+                "api", "-X", "PATCH", "repos/o/r/git/refs/pr-babysitter/lock",
+                "-f", "sha=abc", "-F", "force=false",
+            )
+        ]  # fmt: skip
+
+
+class TestSummaryIssueNumber:
+    def test_found_by_listing_not_search_lowest_number_first(self, monkeypatch):
+        calls = []
+        listed = "\n".join(
+            [
+                '{"number": 12, "title": "PR babysitter daily summary"}',
+                '{"number": 10, "title": "PR babysitter daily summary"}',
+                '{"number": 11, "title": "Something else"}',
+            ]
+        )
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: calls.append(args) or listed)
+        assert scan.summary_issue_number("o/r", {ME}) == 10
+        assert len(calls) == 1 and calls[0][0] == "api" and f"creator={ME}" in calls[0][2]
+
+    def test_created_when_none_is_open(self, monkeypatch):
+        calls = []
+
+        def fake_gh(*args, **kw):
+            calls.append(args)
+            return "https://github.com/o/r/issues/42\n" if args[:2] == ("issue", "create") else ""
+
+        monkeypatch.setattr(scan, "gh", fake_gh)
+        assert scan.summary_issue_number("o/r", {ME}) == 42
+        assert [c[:2] for c in calls] == [("api", "--paginate"), ("issue", "create")]
+
+
+JOB = "Unit tests · Linux · 17/24"
+
+
+def failing_pr(**overrides) -> dict:
+    """Head whose required roll-up fails because one job fails, with run ids for both."""
+    base = {
+        "checks": {"test": "failure", "e2e": "success", JOB: "failure"},
+        "failed_runs": {"test": 99, JOB: 99},
+    }
+    base.update(overrides)
+    return make_pr(**base)
+
+
+class TestCombinedFix:
+    def test_threads_and_completed_failing_ci_plan_one_combined_fix(self):
+        entry = run(failing_pr(threads=[bot_thread()]), failure_classes={JOB: "other"})
+        assert (entry["action"], entry["task"]) == ("fix", "review-ci-fix")
+        assert entry["thread_ids"] == ["T1"]
+        assert entry["failed_checks"] == [JOB]
+
+    def test_threads_with_running_ci_plan_review_fix_only(self):
+        pr = failing_pr(
+            threads=[bot_thread()],
+            checks={"test": "failure", "e2e": "pending", JOB: "failure"},
+        )
+        entry = run(pr, failure_classes={JOB: "other"})
+        assert (entry["action"], entry["task"]) == ("fix", "review-fix")
+
+    def test_ci_failing_only_on_the_pr_plans_ci_fix(self):
+        pr = failing_pr(events=[acked(), ev("rerun", 30, sha=HEAD)])
+        entry = run(pr, failure_classes={JOB: "other"})
+        assert (entry["action"], entry["task"]) == ("fix", "ci-fix")
+        assert entry["failed_checks"] == [JOB]
+
+    def test_infra_only_failures_are_rerun_not_fixed_alongside_threads(self):
+        entry = run(
+            failing_pr(threads=[bot_thread()]), failure_classes={JOB: "infra", "test": "infra"}
+        )
+        assert entry["task"] == "review-fix"
+
+    def test_combined_fix_counts_against_the_review_cap(self):
+        events = [acked(), dispatch("review-fix", 300), dispatch("review-ci-fix", 200)]
+        entry = run(
+            failing_pr(threads=[bot_thread()], events=events),
+            failure_classes={JOB: "other"},
+            caps=scan.Caps(review_fix_rounds=2),
+        )
+        assert entry["action"] == "escalate" and "review-fix attempt cap" in entry["reason"]
+
+    def test_combined_fix_counts_against_the_ci_cap(self):
+        events = [acked(), dispatch("ci-fix", 300), dispatch("review-ci-fix", 200)]
+        entry = run(
+            failing_pr(threads=[bot_thread()], events=events),
+            failure_classes={JOB: "other"},
+            caps=scan.Caps(ci_fix_attempts=2),
+        )
+        assert entry["action"] == "escalate" and "ci-fix attempt cap" in entry["reason"]
+
+    def test_plain_review_fix_also_counts_combined_rounds(self):
+        events = [acked(), dispatch("review-ci-fix", 200)]
+        entry = run(
+            make_pr(threads=[bot_thread()], events=events), caps=scan.Caps(review_fix_rounds=1)
+        )
+        assert entry["action"] == "escalate"
+
+    def test_discarded_combined_fix_does_not_count(self):
+        events = [
+            acked(),
+            dispatch("review-ci-fix", 300),
+            ev("fixer-done", 250, task="review-ci-fix", sha=OLD_HEAD, outcome="author-pushed"),
+        ]
+        entry = run(
+            failing_pr(threads=[bot_thread()], events=events),
+            failure_classes={JOB: "other"},
+            caps=scan.Caps(review_fix_rounds=1, ci_fix_attempts=1),
+        )
+        assert (entry["action"], entry["task"]) == ("fix", "review-ci-fix")
+
+
+class TestPreExistingBaseline:
+    def test_check_also_failing_on_main_gets_one_rerun_then_escalates(self):
+        pr = failing_pr()
+        entry = run(pr, main_failing={"test", JOB})
+        assert entry["action"] == "rerun-failed"
+        pr = failing_pr(events=[acked(), ev("rerun", 30, sha=HEAD)])
+        entry = run(pr, main_failing={"test", JOB})
+        assert entry["action"] == "escalate"
+        assert "pre-existing on main" in entry["reason"]
+
+    def test_pre_existing_failure_plus_threads_is_fixed_as_review_only(self):
+        pr = failing_pr(threads=[bot_thread()])
+        entry = run(pr, main_failing={"test", JOB})
+        assert (entry["action"], entry["task"]) == ("fix", "review-fix")
+
+    def test_pr_changing_ci_config_keeps_failures_its_own(self):
+        pr = failing_pr(
+            changed_files=[".github/workflows/cowork.yml"],
+            events=[acked(), ev("rerun", 30, sha=HEAD)],
+        )
+        entry = run(pr, failure_classes={JOB: "other"}, main_failing={"test", JOB})
+        assert (entry["action"], entry["task"]) == ("fix", "ci-fix")
+        assert entry["failed_checks"] == [JOB]
+
+    def test_non_required_failure_on_main_does_not_block(self):
+        pr = make_pr(
+            checks={"test": "success", "e2e": "success", JOB: "failure"}, failed_runs={JOB: 9}
+        )
+        assert run(pr, main_failing={JOB})["action"] == "merge-ready"
+
+    def test_leaf_jobs_are_reported_not_the_roll_up(self):
+        own, pre = scan.ci_failures(failing_pr(), main_failing=set())
+        assert own == [JOB] and pre == []
+
+
+class TestRepeatFailure:
+    def test_same_tests_on_a_new_head_skip_the_rerun(self):
+        events = [acked(), ev("rerun", 60, sha=OLD_HEAD, tests="tests/x.py::test_a")]
+        pr = make_pr(
+            checks={"test": "failure", "e2e": "success"}, failed_runs={"test": 99}, events=events
+        )
+        entry = run(
+            pr,
+            failure_classes={"test": "other"},
+            failure_tests={"test": ["tests/x.py::test_a"]},
+        )
+        assert (entry["action"], entry["task"]) == ("fix", "ci-fix")
+
+    def test_different_tests_still_get_the_rerun_first(self):
+        events = [acked(), ev("rerun", 60, sha=OLD_HEAD, tests="tests/x.py::test_a")]
+        pr = make_pr(
+            checks={"test": "failure", "e2e": "success"}, failed_runs={"test": 99}, events=events
+        )
+        entry = run(
+            pr,
+            failure_classes={"test": "other"},
+            failure_tests={"test": ["tests/x.py::test_b"]},
+        )
+        assert entry["action"] == "rerun-failed"
+
+    def test_fixer_reported_pushed_red_on_this_head_goes_straight_to_ci_fix(self):
+        events = [
+            acked(),
+            ev(
+                "fixer-done",
+                10,
+                task="review-fix",
+                sha=OLD_HEAD,
+                pushed_sha=HEAD,
+                outcome="pushed-red",
+            ),
+        ]
+        pr = make_pr(
+            checks={"test": "failure", "e2e": "success"}, failed_runs={"test": 99}, events=events
+        )
+        entry = run(
+            pr, failure_classes={"test": "other"}, failure_tests={"test": ["tests/x.py::t"]}
+        )
+        assert (entry["action"], entry["task"]) == ("fix", "ci-fix")
+
+    def test_failed_test_ids_are_read_from_the_pytest_summary(self):
+        log = "x FAILED tests/a.py::test_x - KeyError: 'k'\nFAILED tests/a.py::test_x - again\n"
+        assert scan.failed_test_ids(log) == ["tests/a.py::test_x"]
+
+    def test_rerun_records_its_failed_tests(self, monkeypatch):
+        events, calls = [], []
+        monkeypatch.setattr(
+            scan, "append_event", lambda repo, n, event, trusted: events.append(event)
+        )
+        monkeypatch.setattr(scan, "gh", lambda *args, **kw: calls.append(args) or "")
+        entry = {
+            "number": 7,
+            "author": "alice",
+            "head_sha": HEAD,
+            "action": "rerun-failed",
+            "run_ids": [5],
+            "tests": "tests/a.py::test_x",
+        }
+        scan.apply_entry("o/r", entry, NOW, {ME})
+        assert events[0]["kind"] == "rerun" and events[0]["tests"] == "tests/a.py::test_x"

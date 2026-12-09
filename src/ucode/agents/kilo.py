@@ -58,7 +58,6 @@ _SETTINGS = opencode_family.FamilySettings(
         "discovered model id or pass a provider/model selector."
     ),
     tool="kilo",
-    stale_provider_ids=("databricks-anthropic", "databricks-google", "databricks-oss"),
 )
 
 _parse_version = opencode_family.parse_version

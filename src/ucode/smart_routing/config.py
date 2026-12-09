@@ -69,7 +69,7 @@ SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY = (
     "subagent_orch_v0_blind_subagent_model_claude_only"
 )
 
-# Blinded subagent orchestration with the Claude savings estimate enabled.
+# Blinded subagent orchestration with savings estimates enabled.
 SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v0_blind_subagent_model"
 
 SUBAGENT_AUTO_V0_CLAUDE_ONLY = "subagent_auto_v0_claude_only"
@@ -86,7 +86,7 @@ FIRST_PROMPT_AND_SUBAGENT_ORCH_V0 = "first_prompt_and_subagent_orch_v0"
 FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY = "first_prompt_and_subagent_orch_v0_claude_only"
 
 # Selected by --enable-smart-routing and managed smart routing when no known version is set.
-DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL
+DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL
 
 _RESTORE_KEYS = (*SMART_ROUTING_ENV_KEYS, SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
 # A version token is at least two characters so a stray flag value ("0"/"1")
@@ -356,6 +356,17 @@ def resolve_environment(env: Mapping[str, str] | None = None, *, agent: str) -> 
     version = resolved.pop(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
     resolved.update(_VERSIONS.get(version, {}).get(agent, {}))
     return resolved
+
+
+def first_prompt_routing_enabled(
+    env: MutableMapping[str, str] | None = None, *, agent: str
+) -> bool:
+    """Whether the first prompt is routed. Subagent-only wins over the full V2 flag."""
+    source = resolve_environment(env, agent=agent)
+    return (
+        source.get(ENABLE_SMART_ROUTING_ENV_VAR) == "1"
+        and source.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) != "1"
+    )
 
 
 def apply_config(

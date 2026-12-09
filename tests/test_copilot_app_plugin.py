@@ -256,6 +256,7 @@ class TestWritePlugin:
             "extension.mjs",
             "ug-plugin.mjs",
             "app-rows.mjs",
+            "app-runtime.mjs",
             "app-remove.mjs",
             "app-restart.mjs",
             "app-state.mjs",
@@ -607,6 +608,7 @@ class TestExtensionSource:
             "extension.mjs",
             "ug-plugin.mjs",
             "app-rows.mjs",
+            "app-runtime.mjs",
             "app-remove.mjs",
             "app-restart.mjs",
             "app-state.mjs",
@@ -854,7 +856,8 @@ class TestSyncLock:
 
     def test_waits_for_an_extension_then_gives_up(self, home):
         root = plugin.install(_config())
-        self._lock(root).write_text("1234-extension")
+        owner = f"{os.getppid()}-extension"
+        self._lock(root).write_text(owner)
         clock = [0.0]
 
         def sleep(seconds):
@@ -863,7 +866,7 @@ class TestSyncLock:
         with plugin.sync_lock(timeout=1.0, sleep=sleep, clock=lambda: clock[0]) as held:
             assert not held
 
-        assert self._lock(root).read_text() == "1234-extension"
+        assert self._lock(root).read_text() == owner
         assert clock[0] >= 1.0
 
     def test_takes_over_a_stale_lock(self, home):
@@ -871,6 +874,15 @@ class TestSyncLock:
         self._lock(root).write_text("1234-dead")
         stale = time.time() - 120
         os.utime(self._lock(root), (stale, stale))
+
+        with plugin.sync_lock(timeout=0) as held:
+            assert held
+
+    def test_takes_over_a_fresh_lock_whose_owner_exited(self, home):
+        root = plugin.install(_config())
+        exited = subprocess.Popen([sys.executable, "-c", ""])
+        exited.wait()
+        self._lock(root).write_text(f"{exited.pid}-extension")
 
         with plugin.sync_lock(timeout=0) as held:
             assert held

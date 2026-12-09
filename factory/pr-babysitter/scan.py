@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -31,6 +32,9 @@ SUMMARY_ISSUE_TITLE = "PR babysitter daily summary"
 
 BOT_LOGIN = "github-actions"
 REQUIRED_CHECKS = ("test", "e2e")
+# The workflow that reports REQUIRED_CHECKS. They are aggregator jobs that GitHub creates only
+# once every job they need has finished, often 15-30 minutes into the run.
+CI_WORKFLOW = "CI"
 FORK_INTEGRATION_CONTEXT = "Fork integration"
 
 LABEL_OPT_IN = "babysit"
@@ -41,13 +45,12 @@ LABEL_FACTORY_APPROVAL = "ci-factory-approval"
 
 STATE_MARKER = "pr-babysitter:state"
 STATE_RE = re.compile(r"<!--\s*pr-babysitter:state\s+(\{.*?\})\s*-->", re.DOTALL)
-LOCK_RE = re.compile(r"<!--\s*pr-babysitter:lock state=(held|free) at=(\S+)(?: token=(\S+))?\s*-->")
 MAX_EVENTS = 200
 
 
 @dataclass(frozen=True)
 class Caps:
-    review_fix_rounds: int = 3  # per PR
+    review_fix_rounds: int = 6  # per PR; one round can raise many threads
     flaky_reruns_per_sha: int = 2  # infra failures
     other_reruns_per_sha: int = 1  # non-infra failures get one cheap second chance
     ci_fix_attempts: int = 2  # per PR
@@ -55,11 +58,14 @@ class Caps:
     review_requests_per_sha: int = 3  # `/ug-review` posts on one head
     integration_requests_per_sha: int = 2  # `/integration-test` posts on one head
     max_fixes_per_cycle: int = 3
+    branch_updates_per_day: int = 2  # `update-branch` merges of main per PR in 24 hours
     request_pending: timedelta = timedelta(minutes=45)  # ug-review 30 min; fork integration 11-24
     label_lag: timedelta = timedelta(minutes=10)  # bot review -> label
     settle: timedelta = timedelta(minutes=5)  # head must be quiet before /integration-test
-    missing_checks: timedelta = timedelta(minutes=30)  # required checks never appeared
-    lock_ttl: timedelta = timedelta(minutes=60)
+    missing_checks: timedelta = timedelta(minutes=30)  # CI never started on the head
+    ci_report_deadline: timedelta = timedelta(hours=3)  # CI started, required checks never reported
+    mergeable_unknown: timedelta = timedelta(minutes=30)  # GitHub still computing mergeability
+    integration_stuck: timedelta = timedelta(hours=2)  # Fork integration pending (runs ~20 min)
 
 
 DEFAULT_CAPS = Caps()
@@ -156,17 +162,6 @@ def main_failing_from_history(commits: list[dict]) -> set[str]:
     return {name for name, state in verdict.items() if state == "failure"}
 
 
-def lock_is_held(body: str | None, now: datetime, ttl: timedelta) -> bool:
-    match = LOCK_RE.search(body or "")
-    return bool(match and match.group(1) == "held" and now - _ts(match.group(2)) < ttl)
-
-
-def render_lock(state: str, now: datetime, token: str = "") -> str:
-    suffix = f" token={token}" if token else ""
-    stamp = f"state={state} at={now.isoformat()}{suffix}"
-    return f"PR babysitter cycle lock.\n<!-- pr-babysitter:lock {stamp} -->"
-
-
 def _entry(pr: dict, action: str, reason: str, **extra: object) -> dict:
     return {
         "number": pr["number"],
@@ -189,18 +184,83 @@ def _matching(events: list[dict], kind: str, **attrs: str) -> list[dict]:
     return [e for e in events if e["kind"] == kind and all(e.get(k) == v for k, v in attrs.items())]
 
 
+# A combined task spends one attempt of each family, so it counts toward both caps.
+REVIEW_TASKS = ("review-fix", "review-ci-fix")
+CI_TASKS = ("ci-fix", "review-ci-fix")
+FIX_TASKS = ("conflict", "review-fix", "ci-fix", "review-ci-fix")
+
+
+def live_dispatches(events: list[dict], *tasks: str) -> list[dict]:
+    """Fix dispatches of `tasks` whose work was not thrown away.
+
+    A fixer that finds the author pushed mid-cycle records `fixer-done` with `author-pushed` for
+    the same task and head. Its work never landed, so that attempt must not use up a cap. Events
+    written before `fixer-done` carried its task match on the head alone.
+    """
+    discarded = {
+        (e.get("task"), e.get("sha"))
+        for e in _matching(events, "fixer-done", outcome="author-pushed")
+    }
+    return [
+        e
+        for e in events
+        if e["kind"] == "dispatch"
+        and e.get("task") in tasks
+        and (e.get("task"), e.get("sha")) not in discarded
+        and (None, e.get("sha")) not in discarded
+    ]
+
+
+CI_CONFIG_PREFIXES = (".github/", "scripts/")
+
+
+def repeated_failure(events: list[dict], head: str, tests: str) -> bool:
+    """True when this head fails the way an earlier one already did, so a rerun would only
+    repeat the failure: the fixer reported it pushed red on this head, or an earlier head failed
+    with the same failed test ids (recorded on its rerun or fix dispatch)."""
+    if any(
+        e["kind"] == "fixer-done"
+        and e.get("pushed_sha") == head
+        and e.get("outcome") == "pushed-red"
+        for e in events
+    ):
+        return True
+    return bool(tests) and any(
+        e["kind"] in ("rerun", "dispatch") and e.get("sha") != head and e.get("tests") == tests
+        for e in events
+    )
+
+
+def ci_failures(pr: dict, main_failing: set[str] | frozenset[str]) -> tuple[list[str], list[str]]:
+    """(own, pre): failing checks the PR must fix, and failing checks that also fail on main.
+
+    The baseline is main's latest completed run of the same check (`main_failing`), never this
+    PR's earlier heads. It is trusted only when the PR changes no CI config: a PR that edits
+    workflows or scripts may have changed how the job behaves, so its failures stay its own even
+    when main fails too. A required roll-up (`test`, `e2e`) is reported only when no job under it
+    is its own.
+    """
+    failing = [n for n, state in pr["checks"].items() if state == "failure"]
+    trusted = not any(p.startswith(CI_CONFIG_PREFIXES) for p in pr.get("changed_files", []))
+    pre = [n for n in failing if trusted and n in main_failing]
+    own = [n for n in failing if n not in pre]
+    jobs = [n for n in own if n not in REQUIRED_CHECKS]
+    return (jobs or own), pre
+
+
 def decide(
     pr: dict,
     *,
     now: datetime,
     failure_classes: dict[str, str] | None = None,
+    failure_tests: dict[str, list[str]] | None = None,
     main_failing: set[str] | frozenset[str] = frozenset(),
     caps: Caps = DEFAULT_CAPS,
 ) -> dict:
     """Pick the single next action for one normalized PR (first matching rule wins).
 
     Actions: skip, wait, wait-human-threads, comment-ug-review, comment-integration-test,
-    rerun-failed, fix, escalate, merge-ready. `post_ack` is set independently.
+    rerun-failed, update-branch, fix, escalate, merge-ready. `post_ack` is set independently.
     """
     failure_classes = failure_classes or {}
     labels = pr["labels"]
@@ -237,8 +297,11 @@ def decide(
 
     approved_frozen = LABEL_FACTORY_APPROVAL in labels and pr["approved"]
 
-    def fix(task: str, cap: int, reason: str, **extra: object) -> dict:
-        if len(_matching(events, "dispatch", task=task)) >= cap:
+    def fix(
+        task: str, cap: int, reason: str, counted: tuple[str, ...] = (), **extra: object
+    ) -> dict:
+        counted = counted or (task,)
+        if len(live_dispatches(events, *counted)) >= cap:
             return escalate(f"{reason}; {task} attempt cap ({cap}) reached")
         return out("fix", reason, task=task, **extra)
 
@@ -260,53 +323,133 @@ def decide(
     # 2. merge conflict (allowed even on approved PRs)
     if pr["mergeable"] == "CONFLICTING":
         return fix("conflict", caps.conflict_fix_attempts, "merge conflict with main")
+    if pr["mergeable"] != "MERGEABLE":
+        # UNKNOWN until GitHub finishes computing it, which reading the PR starts. A head that
+        # stays unknown falls through after a while rather than escalating: every later step is
+        # gated on its own (CI can't run on a conflict, merge-ready needs MERGEABLE), and a
+        # conflict GitHub reports later is fixed on that cycle.
+        age = head_age()
+        if age is None:
+            return out(
+                "wait",
+                f"mergeability is {pr['mergeable']}; recording first sighting of this head",
+                record_seen=True,
+            )
+        if age < caps.mergeable_unknown:
+            return out("wait", f"mergeability is {pr['mergeable']}; GitHub is still computing it")
 
-    # 3. unresolved bot review threads
+    # 3. unresolved bot review threads. When the head's CI has finished with failures the branch
+    # owns, one push fixes both; while CI still runs, only the threads.
     bot_threads = [t for t in pr["threads"] if not t["resolved"] and t["author"] == BOT_LOGIN]
+    own_ci, pre_ci = ci_failures(pr, main_failing)
+    blocking = any(pr["checks"].get(n) == "failure" for n in REQUIRED_CHECKS)
+    ci_running = any(v == "pending" for v in pr["checks"].values()) or (
+        any(n not in pr["checks"] for n in REQUIRED_CHECKS) and pr.get("ci_started_at") is not None
+    )
+    non_infra_own = [n for n in own_ci if failure_classes.get(n, "other") != "infra"]
+    tests_of = failure_tests or {}
+    signature = ",".join(sorted({t for n in own_ci for t in tests_of.get(n, ())}))
     if bot_threads:
         if approved_frozen:
             return out("wait", "approved by factory; not pushing for review threads")
+        reason = f"{len(bot_threads)} unresolved bot review thread(s)"
+        thread_ids = [t["id"] for t in bot_threads]
+        if blocking and non_infra_own and not ci_running:
+            # Counts as one review round and one CI attempt, so it can't slip past either cap.
+            if len(live_dispatches(events, *REVIEW_TASKS)) >= caps.review_fix_rounds:
+                return escalate(
+                    f"{reason} and failed check(s) {own_ci}; review-fix attempt cap "
+                    f"({caps.review_fix_rounds}) reached"
+                )
+            if len(live_dispatches(events, *CI_TASKS)) >= caps.ci_fix_attempts:
+                return escalate(
+                    f"{reason} and failed check(s) {own_ci}; ci-fix attempt cap "
+                    f"({caps.ci_fix_attempts}) reached"
+                )
+            return out(
+                "fix",
+                f"{reason} and failed check(s) {own_ci}; one push for both",
+                task="review-ci-fix",
+                thread_ids=thread_ids,
+                failed_checks=own_ci,
+                failed_tests=signature,
+            )
         return fix(
             "review-fix",
             caps.review_fix_rounds,
-            f"{len(bot_threads)} unresolved bot review thread(s)",
-            thread_ids=[t["id"] for t in bot_threads],
+            reason,
+            counted=REVIEW_TASKS,
+            thread_ids=thread_ids,
         )
 
-    # 4. required checks: never started, or failed
+    # 4. required checks: never started, still running, or failed
     missing = [n for n in REQUIRED_CHECKS if n not in pr["checks"]]
+    ci_started = pr.get("ci_started_at")
+    if missing and ci_started is not None:
+        # CI is running: the required checks appear only when the jobs they need finish, so
+        # their absence is not "never started", and holding /ug-review until then only delays it.
+        if now - ci_started > caps.ci_report_deadline:
+            return escalate(
+                f"required check(s) {missing} never reported, {CI_WORKFLOW} started "
+                f"{int((now - ci_started).total_seconds() // 60)} minutes ago"
+            )
+        missing = []
     if missing:
         age = head_age()
         if age is None:
             return out("wait", "first sighting of this head; recording it", record_seen=True)
         if age > caps.missing_checks:
-            return escalate(f"required check(s) {missing} never started on the head")
+            return escalate(
+                f"required check(s) {missing} never started on the head: {CI_WORKFLOW} did not run"
+            )
         # Hold /ug-review and /integration-test until CI has started so the request caps are
         # not spent before the head is actually being tested.
         return out("wait", f"required check(s) {missing} have not started yet")
-    failed = [n for n in REQUIRED_CHECKS if pr["checks"].get(n) == "failure"]
-    if failed:
-        preexisting = [n for n in failed if n in main_failing]
-        if preexisting:
-            return escalate(f"pre-existing on main: {preexisting} also fail on main's latest run")
-        non_infra = [n for n in failed if failure_classes.get(n, "other") != "infra"]
-        reruns = len(_matching(events, "rerun", sha=head))
-        run_ids = sorted({pr["failed_runs"][n] for n in failed if n in pr["failed_runs"]})
-        if non_infra:
-            if reruns >= caps.other_reruns_per_sha:
-                if approved_frozen:
-                    return out("wait", "approved by factory; not pushing for CI failures")
-                return fix("ci-fix", caps.ci_fix_attempts, f"required check(s) failed: {non_infra}")
-            reason = f"check(s) {failed} failed; one rerun before attempting a fix"
-        else:
-            if reruns >= caps.flaky_reruns_per_sha:
-                return escalate(
-                    f"infra failure of {failed} persists after {caps.flaky_reruns_per_sha} reruns"
-                )
-            reason = f"infra failure of {failed}"
-        if not run_ids:
-            return escalate(f"cannot find the workflow run of failed check(s) {failed}")
-        return out("rerun-failed", reason, run_ids=run_ids, checks=failed)
+    if blocking:
+        if ci_running:
+            return out("wait", "checks still running; acting on failures once they finish")
+        repeat = repeated_failure(events, head, signature)
+        if own_ci:
+            # A check fails on the PR when main's latest run of it passes (see ci_failures).
+            if non_infra_own:
+                reruns = len(_matching(events, "rerun", sha=head))
+                if reruns >= caps.other_reruns_per_sha or repeat:
+                    if approved_frozen:
+                        return out("wait", "approved by factory; not pushing for CI failures")
+                    return fix(
+                        "ci-fix",
+                        caps.ci_fix_attempts,
+                        f"required check(s) failed: {non_infra_own}",
+                        counted=CI_TASKS,
+                        failed_checks=own_ci,
+                        failed_tests=signature,
+                    )
+                reason = f"check(s) {own_ci} failed; one rerun before attempting a fix"
+            else:
+                if len(_matching(events, "rerun", sha=head)) >= caps.flaky_reruns_per_sha:
+                    return escalate(
+                        f"infra failure of {own_ci} persists after {caps.flaky_reruns_per_sha} reruns"
+                    )
+                reason = f"infra failure of {own_ci}"
+            run_ids = sorted({pr["failed_runs"][n] for n in own_ci if n in pr["failed_runs"]})
+            if not run_ids:
+                return escalate(f"cannot find the workflow run of failed check(s) {own_ci}")
+            return out("rerun-failed", reason, run_ids=run_ids, checks=own_ci, tests=signature)
+        # Only checks that also fail on main block: one rerun to confirm, then stop. A fix here
+        # would be spent on a failure this PR didn't cause.
+        run_ids = sorted({pr["failed_runs"][n] for n in pre_ci if n in pr["failed_runs"]})
+        if run_ids and len(_matching(events, "rerun", sha=head)) < caps.other_reruns_per_sha:
+            return out(
+                "rerun-failed",
+                f"pre-existing on main ({pre_ci}): one rerun to confirm",
+                run_ids=run_ids,
+                checks=pre_ci,
+                tests=signature,
+            )
+        return escalate(
+            f"pre-existing on main: {pre_ci} also fail on main's latest run; nothing on this PR "
+            "to fix"
+        )
 
     # 5. ug-review on the current head
     reviews_on_head = [r for r in pr["bot_reviews"] if r["commit"] == head]
@@ -335,7 +478,12 @@ def decide(
     # 7. fork integration on the final head
     state = pr["fork_integration"]
     integration_requests = requests("integration-test")
-    if state is None or state in ("failure", "error"):
+    status_at = pr.get("fork_integration_at")
+    # A run that dies before its report job leaves the status pending forever.
+    stuck = (
+        state == "pending" and status_at is not None and now - status_at > caps.integration_stuck
+    )
+    if state is None or state in ("failure", "error") or stuck:
         age = head_age()
         if state is None and (age is None or age < caps.settle):
             return out("wait", "head just pushed; letting it settle", record_seen=age is None)
@@ -350,7 +498,7 @@ def decide(
             "comment-integration-test",
             "no Fork integration status on the head"
             if state is None
-            else f"Fork integration {state}; retrying",
+            else f"Fork integration {'stuck pending' if stuck else state}; retrying",
         )
     if state == "pending":
         return out("wait", "Fork integration running")
@@ -362,6 +510,23 @@ def decide(
         return out("wait", f"mergeability is {pr['mergeable']}")
     if any(pr["checks"].get(n) != "success" for n in REQUIRED_CHECKS):
         return out("wait", "required checks pending")
+    # Last, not earlier: updating restarts CI, `/ug-review` and `/integration-test` on the new
+    # head, so it runs only once everything else is green. `main` is not required to be merged
+    # in (the ruleset has strict status checks off), so a capped or already-tried update leaves
+    # the PR merge-ready with the lag noted rather than escalating.
+    behind = pr.get("behind_by") or 0
+    if behind and not approved_frozen:
+        if _matching(events, "branch-update", sha=head):
+            return out("merge-ready", f"{behind} commit(s) behind main; already updated this head")
+        day_ago = now - timedelta(hours=24)
+        recent = [e for e in _matching(events, "branch-update") if e["at"] > day_ago]
+        if len(recent) >= caps.branch_updates_per_day:
+            return out("merge-ready", f"{behind} commit(s) behind main; daily update cap reached")
+        return out(
+            "update-branch",
+            f"{behind} commit(s) behind main; merging main before merge-ready",
+            behind_by=behind,
+        )
     return out("merge-ready", "all merge-readiness conditions met")
 
 
@@ -424,13 +589,20 @@ def _status_state(state: str) -> str:
     return {"SUCCESS": "success", "PENDING": "pending", "EXPECTED": "pending"}.get(state, "failure")
 
 
+def _workflow(check_run: dict) -> str | None:
+    run = (check_run.get("checkSuite") or {}).get("workflowRun") or {}
+    return (run.get("workflow") or {}).get("name")
+
+
 def normalize_pr(node: dict) -> dict:
     commit_node = (node["commits"]["nodes"] or [{}])[0].get("commit", {})
     contexts = ((commit_node.get("statusCheckRollup") or {}).get("contexts") or {}).get("nodes", [])
     checks: dict[str, str] = {}
     failed_runs: dict[str, int] = {}
+    failed_jobs: dict[str, int] = {}
     failed_conclusions: dict[str, str] = {}
     fork_integration = None
+    fork_integration_at = None
     latest: dict[str, datetime] = {}
     for ctx in contexts:
         if ctx["__typename"] == "CheckRun":
@@ -444,13 +616,18 @@ def normalize_pr(node: dict) -> dict:
             latest[name] = started
             checks[name] = state
             failed_runs.pop(name, None)
+            failed_jobs.pop(name, None)
             if state == "failure":
                 failed_conclusions[name] = ctx.get("conclusion") or ""
                 match = re.search(r"/actions/runs/(\d+)", ctx.get("detailsUrl") or "")
                 if match:
                     failed_runs[name] = int(match.group(1))
+                job = re.search(r"/job/(\d+)", ctx.get("detailsUrl") or "")
+                if job:
+                    failed_jobs[name] = int(job.group(1))
         elif ctx.get("context") == FORK_INTEGRATION_CONTEXT:
             fork_integration = _status_state(ctx["state"])
+            fork_integration_at = _ts(ctx["createdAt"]) if ctx.get("createdAt") else None
 
     latest_review: dict[str, str] = {}
     for review in node["reviews"]["nodes"]:
@@ -480,12 +657,23 @@ def normalize_pr(node: dict) -> dict:
             ),
             default=None,
         ),
+        "ci_started_at": min(
+            (
+                _ts(c["startedAt"])
+                for c in contexts
+                if c["__typename"] == "CheckRun"
+                and c.get("startedAt")
+                and _workflow(c) == CI_WORKFLOW
+            ),
+            default=None,
+        ),
         "author_association": node["authorAssociation"],
         "cross_repo": node["isCrossRepository"],
         "mergeable": node["mergeable"],
         "labels": {label["name"] for label in node["labels"]["nodes"]},
         "approved": "APPROVED" in latest_review.values(),
         "touches_cli_py": any(f["path"] == "src/ucode/cli.py" for f in node["files"]["nodes"]),
+        "changed_files": [f["path"] for f in node["files"]["nodes"]],
         "reset_at": max(resets, default=None),
         "threads": [
             {
@@ -512,8 +700,10 @@ def normalize_pr(node: dict) -> dict:
         ],
         "checks": checks,
         "failed_runs": failed_runs,
+        "failed_jobs": failed_jobs,
         "failed_conclusions": failed_conclusions,
         "fork_integration": fork_integration,
+        "fork_integration_at": fork_integration_at,
         "events": [],
         "state_comment_id": None,
         "state_error": None,
@@ -538,8 +728,9 @@ PR_FIELDS = """
           pageInfo { hasNextPage endCursor }
           nodes {
           __typename
-          ... on CheckRun { name status conclusion startedAt detailsUrl }
-          ... on StatusContext { context state }
+          ... on CheckRun { name status conclusion startedAt detailsUrl
+                            checkSuite { workflowRun { workflow { name } } } }
+          ... on StatusContext { context state createdAt }
         } } } } } }
 """
 
@@ -579,8 +770,9 @@ query($owner: String!, $name: String!, $oid: GitObjectID!, $cursor: String) {
       pageInfo { hasNextPage endCursor }
       nodes {
         __typename
-        ... on CheckRun { name status conclusion startedAt detailsUrl }
-        ... on StatusContext { context state }
+        ... on CheckRun { name status conclusion startedAt detailsUrl
+                          checkSuite { workflowRun { workflow { name } } } }
+        ... on StatusContext { context state createdAt }
       }
     } } } }
   }
@@ -722,19 +914,58 @@ def failed_log(repo: str, run_id: int, limit: int = 200_000) -> str:
     return gh("run", "view", str(run_id), "--repo", repo, "--log-failed", check=False)[-limit:]
 
 
-def build_failure_classes(repo: str, pr: dict) -> dict[str, str]:
+def job_log(repo: str, job_id: int, limit: int = 200_000) -> str:
+    """One job's log. `gh run view --log-failed` often fails on a stream error and returns
+    nothing, so the job endpoint is the primary source."""
+    out = gh(
+        "api", f"repos/{repo}/actions/jobs/{job_id}/logs", "--allow-escape-sequences", check=False
+    )
+    return out[-limit:]
+
+
+FAILED_TEST_RE = re.compile(r"\bFAILED (\S+::\S+)")
+
+
+def failed_test_ids(log_text: str) -> list[str]:
+    """pytest's `FAILED path::test` summary lines, so a repeat failure can be recognised."""
+    return sorted(set(FAILED_TEST_RE.findall(log_text or "")))
+
+
+def build_failure_info(repo: str, pr: dict) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """(class, failed test ids) per failing check. A run's log is downloaded once, however many
+    of its jobs failed."""
     classes: dict[str, str] = {}
+    tests: dict[str, list[str]] = {}
     if pr["is_draft"] or pr["base"] != "main" or LABEL_NEEDS_HUMAN in pr["labels"]:
-        return classes  # decide() skips these PRs; do not spend a log download on them
-    for name in REQUIRED_CHECKS:
-        if pr["checks"].get(name) == "failure":
-            log = failed_log(repo, pr["failed_runs"][name]) if name in pr["failed_runs"] else ""
-            classes[name] = classify_failure(log, pr["failed_conclusions"].get(name))
-    return classes
+        return classes, tests  # decide() skips these PRs; do not spend a log download on them
+    logs: dict[int, str] = {}
+    for name, state in pr["checks"].items():
+        if state != "failure":
+            continue
+        job_id = pr.get("failed_jobs", {}).get(name)
+        if job_id is not None:
+            log = job_log(repo, job_id)
+        else:
+            run_id = pr["failed_runs"].get(name)
+            if run_id is not None and run_id not in logs:
+                logs[run_id] = failed_log(repo, run_id)
+            log = logs.get(run_id, "") if run_id is not None else ""
+        classes[name] = classify_failure(log, pr["failed_conclusions"].get(name))
+        tests[name] = failed_test_ids(log)
+    return classes, tests
 
 
 def comment(repo: str, number: int, body: str) -> None:
     gh("pr", "comment", str(number), "--repo", repo, "--body-file", "-", input_text=body)
+
+
+def behind_by(repo: str, pr: dict) -> int | None:
+    """Commits `main` has that the PR head lacks; None when GitHub can't say (no update then)."""
+    try:
+        out = gh("api", f"repos/{repo}/compare/{pr['base']}...{pr['head_sha']}", "-q", ".behind_by")
+        return int(out.strip())
+    except (RuntimeError, ValueError):
+        return None
 
 
 def apply_entry(repo: str, entry: dict, now: datetime, trusted: set[str]) -> list[str]:
@@ -770,9 +1001,19 @@ def apply_entry(repo: str, entry: dict, now: datetime, trusted: set[str]) -> lis
         )
         comment(repo, number, f"/integration-test {sha}")
     elif action == "rerun-failed":
-        append_event(repo, number, make_event("rerun", now, sha=sha), trusted)
+        append_event(
+            repo, number, make_event("rerun", now, sha=sha, tests=entry.get("tests", "")), trusted
+        )
         for run_id in entry["run_ids"]:
             gh("run", "rerun", str(run_id), "--repo", repo, "--failed")
+    elif action == "update-branch":
+        # Server-side merge of main into the head, not a rebase. expected_head_sha makes GitHub
+        # refuse (422) if the author pushed since the scan, so the author's commits always win.
+        append_event(repo, number, make_event("branch-update", now, sha=sha), trusted)
+        gh(
+            "api", "-X", "PUT", f"repos/{repo}/pulls/{number}/update-branch",
+            "-f", f"expected_head_sha={sha}",
+        )  # fmt: skip
     elif action == "escalate":
         append_event(repo, number, make_event("escalated", now, sha=sha), trusted)
         gh("pr", "edit", str(number), "--repo", repo, "--add-label", LABEL_NEEDS_HUMAN)
@@ -789,16 +1030,25 @@ def apply_entry(repo: str, entry: dict, now: datetime, trusted: set[str]) -> lis
     return done
 
 
-def summary_issue_number(repo: str) -> int:
-    issues = json.loads(
-        gh(
-            "issue", "list", "--repo", repo, "--state", "open", "--search",
-            f'"{SUMMARY_ISSUE_TITLE}" in:title', "--json", "number,title",
-        )
-    )  # fmt: skip
-    for issue in issues:
-        if issue["title"] == SUMMARY_ISSUE_TITLE:
-            return issue["number"]
+def summary_issue_number(repo: str, trusted: set[str]) -> int:
+    """The open summary issue a trusted identity created, lowest number first.
+
+    Listed through the REST issues endpoint, not `gh issue list --search`, whose index lags a new
+    issue: a lookup just after a create missed it and created a duplicate. The lowest number keeps
+    every caller on one issue if duplicates exist. Only `scan --apply` calls this, under the cycle
+    lock, so two cycles can't both create one.
+    """
+    numbers = []
+    for creator in sorted(trusted):
+        out = gh(
+            "api", "--paginate", f"repos/{repo}/issues?state=open&creator={creator}&per_page=100",
+            "--jq", ".[] | select(.pull_request == null) | {number, title}",
+        )  # fmt: skip
+        for line in out.splitlines():
+            if line.strip() and (issue := json.loads(line))["title"] == SUMMARY_ISSUE_TITLE:
+                numbers.append(issue["number"])
+    if numbers:
+        return min(numbers)
     url = gh(
         "issue", "create", "--repo", repo, "--title", SUMMARY_ISSUE_TITLE,
         "--body", "Daily status of PRs carrying the `babysit` label, one comment per UTC day.",
@@ -808,7 +1058,7 @@ def summary_issue_number(repo: str) -> int:
 
 def post_daily_summary(repo: str, plan: list[dict], now: datetime, trusted: set[str]) -> str:
     date = now.strftime("%Y-%m-%d")
-    number = summary_issue_number(repo)
+    number = summary_issue_number(repo, trusted)
     existing = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "comments"))
     if any(
         f"pr-babysitter:daily date={date}" in c["body"]
@@ -829,55 +1079,198 @@ def post_daily_summary(repo: str, plan: list[dict], now: datetime, trusted: set[
     return f"commented on #{number}"
 
 
-def _lock_comment(repo: str, number: int, trusted: set[str]) -> dict | None:
-    out = gh(
-        "api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100",
-        "--jq", ".[] | {id, author: .user.login, body}",
-    )  # fmt: skip
-    mine = [json.loads(line) for line in out.splitlines() if line.strip()]
-    return next((c for c in mine if c["author"] in trusted and LOCK_RE.search(c["body"])), None)
+# The cycle lock is a git ref whose commit message carries the holder. GitHub applies ref
+# creation and non-force updates atomically: creating an existing ref is refused, and an update
+# is refused unless the new commit descends from the ref's current commit. Every change is a
+# commit whose parent is the commit it read, so of two cycles that read the same lock only the
+# first update lands (compare-and-swap). A namespace outside heads/ and tags/ is covered by no
+# branch ruleset and triggers no workflow.
+LOCK_REF = "refs/pr-babysitter/lock"
+LOCK_BASE_BRANCH = "main"  # its tree is reused for the lock's first commit
+LOCK_TTL = timedelta(minutes=20)  # under two 15-minute ticks, so a dead cycle blocks at most one
+LOCK_FIELDS_RE = re.compile(r"(\w+)=(\S+)")
+REF_CONFLICTS = ("Reference already exists", "not a fast forward", "Reference does not exist")
 
 
-def lock_token(body: str | None) -> str | None:
-    match = LOCK_RE.search(body or "")
-    return match.group(3) if match else None
+class RefConflict(Exception):
+    """GitHub refused a ref change because another writer changed the ref first."""
 
 
-def lock_owned(repo: str, token: str, trusted: set[str]) -> bool:
-    existing = _lock_comment(repo, summary_issue_number(repo), trusted)
-    return bool(existing and token and lock_token(existing["body"]) == token)
+@dataclass(frozen=True)
+class LockRecord:
+    sha: str  # the lock commit the ref points at
+    tree: str
+    state: str  # held | free
+    token: str = ""
+    holder: str = ""
+    acquired: datetime | None = None
+    heartbeat: datetime | None = None
+    expires: datetime | None = None
+
+    def live(self, now: datetime) -> bool:
+        return self.state == "held" and self.expires is not None and now < self.expires
 
 
-def acquire_lock(repo: str, now: datetime, trusted: set[str]) -> str | None:
-    """Take the cycle lock and return this cycle's token, or None if another cycle holds it.
+def render_lock_message(
+    state: str,
+    token: str = "",
+    holder: str = "",
+    acquired: datetime | None = None,
+    heartbeat: datetime | None = None,
+    expires: datetime | None = None,
+) -> str:
+    fields = {"state": state, "token": token, "holder": re.sub(r"\s+", "_", holder)}
+    for name, value in (("acquired", acquired), ("heartbeat", heartbeat), ("expires", expires)):
+        if value is not None:
+            fields[name] = value.isoformat()
+    return "pr-babysitter:lock " + " ".join(f"{k}={v}" for k, v in fields.items() if v)
 
-    Best effort, not atomic: after writing, it re-reads the comment and gives up if another
-    cycle's token won the race. Schedule overlap `skip` is the primary guard.
-    """
-    number = summary_issue_number(repo)
-    existing = _lock_comment(repo, number, trusted)
-    if existing and lock_is_held(existing["body"], now, DEFAULT_CAPS.lock_ttl):
-        return None
+
+def parse_lock(sha: str, tree: str, message: str) -> LockRecord:
+    fields = dict(LOCK_FIELDS_RE.findall(message))
+    # Anything unreadable counts as free, so a mangled message can't wedge the lock forever.
+    try:
+        stamp = {k: _ts(fields[k]) for k in ("acquired", "heartbeat", "expires") if fields.get(k)}
+    except ValueError:
+        stamp, fields = {}, {}
+    state = fields.get("state") if fields.get("state") in ("held", "free") else "free"
+    return LockRecord(sha, tree, state, fields.get("token", ""), fields.get("holder", ""), **stamp)
+
+
+def _age(now: datetime, then: datetime | None) -> str:
+    if then is None:
+        return "?"
+    seconds = int((now - then).total_seconds())
+    sign, seconds = ("-" if seconds < 0 else ""), abs(seconds)
+    return f"{sign}{seconds // 60}m{seconds % 60:02d}s"
+
+
+def describe_lock(lock: LockRecord | None, now: datetime) -> str:
+    """One line saying who holds the lock and for how long, for the cycle's transcript."""
+    if lock is None:
+        return "no lock ref yet"
+    if lock.state == "free":
+        return f"free since {_age(now, lock.heartbeat)} ago"
+    when = "expired" if not lock.live(now) else "expires in"
+    left = _age(lock.expires, now) if lock.live(now) else f"{_age(now, lock.expires)} ago"
+    return (
+        f"held by token={lock.token} holder={lock.holder or '?'}, acquired "
+        f"{_age(now, lock.acquired)} ago, heartbeat {_age(now, lock.heartbeat)} ago, "
+        f"{when} {left} (at {lock.expires.isoformat() if lock.expires else '?'})"
+    )
+
+
+class GitHubRefs:
+    """The git data API calls the lock needs; tests replace this with an in-memory store."""
+
+    def __init__(self, repo: str):
+        self.repo = repo
+
+    def _api(self, *args: str) -> str:
+        try:
+            return gh("api", *args)
+        except RuntimeError as error:
+            if "HTTP 422" in str(error) and any(c in str(error) for c in REF_CONFLICTS):
+                raise RefConflict(str(error)) from error
+            raise
+
+    def read(self, ref: str) -> tuple[str, str, str] | None:
+        """(commit sha, tree sha, message) of the commit `ref` points at, or None if absent."""
+        try:
+            sha = gh("api", f"repos/{self.repo}/git/{_ref_path(ref)}", "-q", ".object.sha")
+        except RuntimeError as error:
+            if "HTTP 404" in str(error):
+                return None
+            raise
+        commit = json.loads(gh("api", f"repos/{self.repo}/git/commits/{sha.strip()}"))
+        return commit["sha"], commit["tree"]["sha"], commit["message"]
+
+    def base_tree(self) -> str:
+        head = self.read(f"refs/heads/{LOCK_BASE_BRANCH}")
+        if head is None:
+            raise RuntimeError(f"branch {LOCK_BASE_BRANCH} not found")
+        return head[1]
+
+    def commit(self, message: str, tree: str, parent: str | None) -> str:
+        args = ["-X", "POST", f"repos/{self.repo}/git/commits", "-f", f"message={message}"]
+        args += ["-f", f"tree={tree}"] + (["-f", f"parents[]={parent}"] if parent else [])
+        return self._api(*args, "-q", ".sha").strip()
+
+    def create(self, ref: str, sha: str) -> None:
+        self._api(
+            "-X", "POST", f"repos/{self.repo}/git/refs", "-f", f"ref={ref}", "-f", f"sha={sha}"
+        )
+
+    def advance(self, ref: str, sha: str) -> None:
+        """Moves `ref` to `sha` only as a fast forward, so it fails if `ref` moved since read."""
+        path = f"repos/{self.repo}/git/refs/{ref.removeprefix('refs/')}"
+        self._api("-X", "PATCH", path, "-f", f"sha={sha}", "-F", "force=false")
+
+
+def _ref_path(ref: str) -> str:
+    return "ref/" + ref.removeprefix("refs/")
+
+
+def read_lock(refs) -> LockRecord | None:
+    found = refs.read(LOCK_REF)
+    return parse_lock(*found) if found else None
+
+
+def acquire_lock(
+    refs, now: datetime, holder: str, ttl: timedelta = LOCK_TTL
+) -> tuple[str | None, str]:
+    """(this cycle's token or None, a line saying why). Takes a free or expired lock atomically."""
+    current = read_lock(refs)
+    if current is not None and current.live(now):
+        return None, f"locked: {describe_lock(current, now)}"
     token = uuid.uuid4().hex[:12]
-    body = render_lock("held", now, token)
-    if existing:
-        path = f"repos/{repo}/issues/comments/{existing['id']}"
-        gh("api", "-X", "PATCH", path, "-F", "body=@-", input_text=body)
-    else:
-        gh("issue", "comment", str(number), "--repo", repo, "--body-file", "-", input_text=body)
-    time.sleep(3)
-    return token if lock_owned(repo, token, trusted) else None
+    message = render_lock_message("held", token, holder, now, now, now + ttl)
+    previous = describe_lock(current, now)
+    try:
+        if current is None:
+            refs.create(LOCK_REF, refs.commit(message, refs.base_tree(), None))
+        else:
+            refs.advance(LOCK_REF, refs.commit(message, current.tree, current.sha))
+    except RefConflict:
+        winner = describe_lock(read_lock(refs), now)
+        return None, f"locked: another cycle took the lock first; now {winner}"
+    return token, f"acquired (was: {previous}); expires at {(now + ttl).isoformat()}"
 
 
-def release_lock(repo: str, token: str, now: datetime, trusted: set[str]) -> bool:
-    """Free the lock only if it still carries this cycle's token (a later cycle may own it)."""
-    number = summary_issue_number(repo)
-    existing = _lock_comment(repo, number, trusted)
-    if not existing or not token or lock_token(existing["body"]) != token:
-        return False
-    path = f"repos/{repo}/issues/comments/{existing['id']}"
-    gh("api", "-X", "PATCH", path, "-F", "body=@-", input_text=render_lock("free", now))
-    return True
+def renew_lock(
+    refs, token: str, now: datetime, ttl: timedelta = LOCK_TTL, force: bool = False
+) -> tuple[bool, str]:
+    """Confirms `token` still holds the lock, extending it once half its TTL is used (always with
+    `force`). An expired lock nobody took is still ours to renew; the compare-and-swap decides any
+    race with a taker."""
+    current = read_lock(refs)
+    if not token or current is None or current.state != "held" or current.token != token:
+        return False, f"lost: {describe_lock(current, now)}"
+    if not force and current.expires is not None and current.expires - now > ttl / 2:
+        return True, f"ok: {describe_lock(current, now)}"
+    message = render_lock_message("held", token, current.holder, current.acquired, now, now + ttl)
+    try:
+        refs.advance(LOCK_REF, refs.commit(message, current.tree, current.sha))
+    except RefConflict:
+        return (
+            False,
+            f"lost: another cycle took the lock; now {describe_lock(read_lock(refs), now)}",
+        )
+    return True, f"ok: renewed; expires at {(now + ttl).isoformat()}"
+
+
+def release_lock(refs, token: str, now: datetime) -> tuple[bool, str]:
+    """Frees the lock only while it carries `token`, so it is safe on every exit path, including
+    after the lock was lost: a later holder's lock is never touched."""
+    current = read_lock(refs)
+    if not token or current is None or current.state != "held" or current.token != token:
+        return False, f"not released: the lock is not ours; {describe_lock(current, now)}"
+    message = render_lock_message("free", heartbeat=now)
+    try:
+        refs.advance(LOCK_REF, refs.commit(message, current.tree, current.sha))
+    except RefConflict:
+        return False, f"not released: another cycle took it; {describe_lock(read_lock(refs), now)}"
+    return True, "released"
 
 
 def pr_head(repo: str, number: int) -> str:
@@ -903,10 +1296,12 @@ def build_parser() -> argparse.ArgumentParser:
     mark_p = sub.add_parser("mark", help="record a fix attempt, completion, or posted command")
     mark_p.add_argument("--pr", type=int, required=True)
     mark_p.add_argument("--kind", required=True, choices=["dispatch", "fixer-done", "requested"])
-    mark_p.add_argument("--task", choices=["conflict", "review-fix", "ci-fix"])
+    mark_p.add_argument("--task", choices=FIX_TASKS)
     mark_p.add_argument("--cmd", choices=["ug-review", "integration-test"])
     mark_p.add_argument("--sha", required=True)
     mark_p.add_argument("--outcome", default="")
+    mark_p.add_argument("--tests", default="", help="failed test ids, comma separated")
+    mark_p.add_argument("--pushed-sha", default="", help="fixer-done: the head the fix pushed")
 
     esc_p = sub.add_parser("escalate", help="label babysit:needs-human and mention the author")
     esc_p.add_argument("--pr", type=int, required=True)
@@ -916,9 +1311,12 @@ def build_parser() -> argparse.ArgumentParser:
     guard_p.add_argument("--pr", type=int, required=True)
     guard_p.add_argument("--start-sha", required=True)
 
-    lock_p = sub.add_parser("lock", help="cycle lock held on the summary issue")
-    lock_p.add_argument("action", choices=["acquire", "verify", "release"])
-    lock_p.add_argument("--token", default="", help="this cycle's token (verify, release)")
+    lock_p = sub.add_parser("lock", help=f"cycle lock, the git ref {LOCK_REF}")
+    lock_p.add_argument("action", choices=["acquire", "verify", "renew", "release", "status"])
+    lock_p.add_argument("--token", default="", help="this cycle's token (verify, renew, release)")
+    lock_p.add_argument(
+        "--holder", default=socket.gethostname(), help="who holds it, shown to blocked cycles"
+    )
     return parser
 
 
@@ -931,12 +1329,20 @@ def main(argv: list[str] | None = None) -> int:
     trusted = {gh("api", "user", "-q", ".login").strip()}
 
     if args.command == "mark":
-        if args.kind == "dispatch" and not args.task:
-            parser.error("mark --kind dispatch requires --task")
+        if args.kind in ("dispatch", "fixer-done") and not args.task:
+            # fixer-done must name its task: a discarded attempt is matched by (task, sha).
+            parser.error(f"mark --kind {args.kind} requires --task")
         if args.kind == "requested" and not args.cmd:
             parser.error("mark --kind requested requires --cmd")
         event = make_event(
-            args.kind, now, sha=args.sha, task=args.task, cmd=args.cmd, outcome=args.outcome
+            args.kind,
+            now,
+            sha=args.sha,
+            task=args.task,
+            cmd=args.cmd,
+            outcome=args.outcome,
+            tests=args.tests,
+            pushed_sha=args.pushed_sha,
         )
         append_event(repo, args.pr, event, trusted)
         return 0
@@ -959,16 +1365,20 @@ def main(argv: list[str] | None = None) -> int:
         print("ok" if ok else f"abort: head moved {args.start_sha[:8]} -> {remote[:8]}")
         return 0 if ok else 1
     if args.command == "lock":
+        refs = GitHubRefs(repo)
+        if args.action == "status":
+            print(f"lock {describe_lock(read_lock(refs), now)}")
+            return 0
         if args.action == "acquire":
-            token = acquire_lock(repo, now, trusted)
-            print(f"ok token={token}" if token else "locked: another cycle holds the lock")
+            token, why = acquire_lock(refs, now, args.holder)
+            print(f"ok token={token} | {why}" if token else why)
             return 0 if token else 1
-        if args.action == "verify":
-            owned = lock_owned(repo, args.token, trusted)
-            print("ok" if owned else "lost: another cycle owns the lock; abort this cycle")
+        if args.action in ("verify", "renew"):
+            owned, why = renew_lock(refs, args.token, now, force=args.action == "renew")
+            print(why if owned else f"{why}; abort this cycle")
             return 0 if owned else 1
-        released = release_lock(repo, args.token, now, trusted)
-        print("released" if released else "not released: the lock is not ours any more")
+        released, why = release_lock(refs, args.token, now)
+        print(why)
         return 0 if released else 1
 
     if args.apply and args.label != LABEL_OPT_IN:
@@ -983,8 +1393,17 @@ def main(argv: list[str] | None = None) -> int:
     plan = []
     for pr in prs:
         attach_state(repo, pr, trusted)
-        classes = build_failure_classes(repo, pr)
-        plan.append(decide(pr, now=now, failure_classes=classes, main_failing=main_failing))
+        classes, tests = build_failure_info(repo, pr)
+        pr["behind_by"] = behind_by(repo, pr) if not pr["is_draft"] else None
+        plan.append(
+            decide(
+                pr,
+                now=now,
+                failure_classes=classes,
+                failure_tests=tests,
+                main_failing=main_failing,
+            )
+        )
     plan = limit_fixes(plan)
 
     applied = {}
@@ -993,9 +1412,11 @@ def main(argv: list[str] | None = None) -> int:
             if entry["action"] == "skip":
                 applied[entry["number"]] = []
                 continue
-            if args.lock_token and not lock_owned(repo, args.lock_token, trusted):
-                applied[entry["number"]] = {"error": "cycle lock lost; not acting"}
-                break
+            if args.lock_token:
+                owned, why = renew_lock(GitHubRefs(repo), args.lock_token, datetime.now(UTC))
+                if not owned:
+                    applied[entry["number"]] = {"error": f"cycle lock {why}; not acting"}
+                    break
             try:
                 applied[entry["number"]] = apply_entry(repo, entry, now, trusted)
             except RuntimeError as error:  # one failing gh call must not abort the other PRs

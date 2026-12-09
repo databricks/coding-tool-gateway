@@ -3,7 +3,8 @@
 Host test workflows use `.github/actions/setup-test-tools` to select Node, uv, and the
 Databricks CLI with explicit inputs. Integration jobs load it from the workflow revision;
 container images install tools separately. Workflow contracts check pins, setup order,
-Windows PATH and cache gates; native runner behavior still requires CI.
+Windows PATH and cache gates. Recovery workflow contracts also check planner outputs,
+matrices, and empty Cowork lanes; native runner behavior still requires CI.
 
 The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. Standalone live suites using `--confcutdir` do not load the root plugin.
 
@@ -300,6 +301,22 @@ The remote TUI and app-server receive matching feature overrides so the footer's
 forwarded feature table preserves plaintext subagent routing and collaboration guidance.
 `test_codex_statusline.py` and `test_codex_smart_routing_v2.py` cover this configuration
 boundary; they do not establish a live routed-child pass.
+
+An app-server launch whose launcher sets `UG_CODEX_FIRST_PROMPT_ROUTING_FILE` gets the first
+prompt's route command at that path. `test_codex_smart_routing_v2.py` checks that a first-prompt
+preset writes the command and the launch env it needs, a subagent-only preset writes nothing, and
+Codex never inherits the variable. `test_codex_first_prompt_util.py` runs
+`smart-router-first-prompt-route` through the CLI with mocked HTTP: the router's pick prints as
+Codex's model slug, while a router failure, a missing token, or a session whose routing was turned
+off or whose controls can't be read prints nothing. It also runs the command a launch signed in
+through the Databricks CLI writes, in an environment without the launch's variables, and checks it
+signs in the same way without forcing a token refresh. It also checks that an unwritable routing
+file path only warns, and runs the written command in its own process through `ug`'s entry point,
+from a checkout that holds another `ucode` package. That run sends an empty prompt, so it stops
+before the token lookup and router request.
+`test_workspace_selection.py::TestHelperArgv` checks that on a host serving several workspaces the
+written command carries `--workspace-id` and its `routes:select` request carries that workspace.
+None of these cover a live client applying the model.
 
 The Codex smart-routing floor is stable 0.171.0. `test_agent_codex.py` covers the
 stable boundary, prerelease rejection at the minimum, and slow-probe recovery.
@@ -832,21 +849,33 @@ OpenCode or Kilo behavior.
 
 `test_opencode_family_models.py` covers how both agents resolve an explicit model, pick a default
 model and check the installed version: the exact error messages, Kilo's configure hint and Kilo
-ignoring `opencode_default_model`. The installed version is patched on each wrapper module, so these
-are component checks and do not establish live OpenCode or Kilo behavior.
+ignoring `opencode_default_model`. The default is the first model of the first non-empty bucket in
+the order anthropic, gemini, oss, openai, so a workspace with only GPT models still gets a
+default. The installed version is patched on each wrapper module, so these are component checks
+and do not establish live OpenCode or Kilo behavior.
 
 `test_opencode_family_write.py` covers how both agents write their config file and `mcp` table:
 the tool name and keys recorded as managed, the one state save, when a token is fetched, the
-backup, the stale provider list (OpenCode also removes `databricks-openai`, Kilo does not), and
+backup, the stale provider list (both agents remove every managed provider id), and
 the MCP writers' return values and untouched files. The version, token, state and path names are
 patched on each wrapper module, so these are component checks and do not establish live
 OpenCode or Kilo behavior.
 
 `test_opencode_family_overlay.py` covers the overlay both agents render into their config file: the
-whole output for all three providers, the User-Agent and request-tag headers on every model, the
+whole output for all four providers, the User-Agent and request-tag headers on every model, the
 workspace selector taken from the first base URL, and token limits only on OSS models. The version
 and base URL inputs are patched or passed in, so these are component checks and do not establish
 live OpenCode or Kilo behavior.
+
+The `openai` bucket holds the discovered Codex-family models minus ids whose name contains
+`gpt-oss` (`openai_models` in `agents/opencode_family.py`); `codex_models` itself keeps them.
+`test_cli.py` covers this on discovery: an opencode-only or kilo-only configure stores
+`codex_models` and the filtered `openai` bucket
+(`test_opencode_or_kilo_only_configure_persists_gpt_models`), and the state built for live
+`ug status` has the bucket, with the buckets in the order anthropic, gemini, oss, openai
+(`TestStatusLiveModels`). `test_managed_resolve.py` covers the managed path: OpenCode's buckets
+include GPT models, a GPT-only config is servable and a gpt-oss-only config is unservable. These
+are component checks.
 
 `ug configure --global` (machine-wide settings only) is covered by unit/component checks:
 `TestConfigureScopeFlags` in `test_cli.py` (the flag lasts one run, per-user-only agents are
@@ -2119,6 +2148,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_vscode_copilot_chat_reads_a_file_on_a_provider_service_model` | `ug configure --agents copilot --provider` with the OpenAI MPS, then in the real window: first launch as above, pick the service's GPT model, read a file | The extension lists the service's model id; the answer contains the file value; every request hits `/ai-gateway/openai/v1/responses` with the provider service header, for that model, with a non-empty 200; the gateway's backend is not asserted (blocking CI lane on Linux; the Windows leg runs in the scheduled advisory workflow) |
 | `test_vscode_copilot_chat_lists_the_new_models_after_reconfigure` | Claude turn, quit VS Code from the keyboard, `ug configure --agents copilot --provider` with the OpenAI MPS, reopen the same profile | After reconfigure the extension lists only the service's models; a turn on the service's model hits `/ai-gateway/openai/v1/responses` with the provider header and a non-empty 200; then the picker's search finds no workspace Claude model (blocking CI lane on Linux; the Windows leg runs in the scheduled advisory workflow) |
 | `test_ug_opencode_headless_prompt_argument` | Run OpenCode from a script (`run --format json --auto`) with an argument prompt | Completed Read tool call; final text answer contains the file value; exit zero (blocking CI lane) |
+| `test_ug_opencode_headless_gpt_model` | Configure OpenCode through a recording proxy, then run the same headless task with `ug opencode --model <GPT model>` from the configured `openai` bucket | Completed Read tool call and final answer as above; every request on `/ai-gateway/codex/v1/responses` gets a non-empty 200; at least one request for the chosen model carries a `function_call_output` input item; other models on that route only from the `openai` bucket; no request counts (blocking CI lane) |
 | `test_ug_agents_self_managed_opencode_journey` | Under the injected `managed_workspace_default` config (enables Claude/Codex, not OpenCode): bare configure, `ug agents list`, refused OpenCode launch, `ug agents add opencode`, real headless task, `ug agents remove opencode` (marker `managed_fixture and opencode`, blocking CI lane) | OpenCode absent from the list and launch fails with "doesn't enable OpenCode" / `ug agents add opencode`; after add it is listed self-managed and the headless Read task returns the fixture value; after remove it is hidden and refused again |
 | `test_ug_agents_admin_managed_guardrails` | `ug agents add` / `remove` on an agent the admin config enables | Add is a no-op noting the admin manages it; remove is rejected with nonzero exit |
 | `test_ug_claude_headless_fresh_workspace`, `test_ug_codex_headless_fresh_workspace` | From fresh state, launch an agent with `--workspace` against a workspace with no managed config | Claude Haiku 4.5 and Codex GPT-5.4 Nano read an unpredictable file value through the gateway and return it in a structured completed answer; exit zero; no routing |
@@ -2138,7 +2168,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_ug_codex_app_server_client_initializes` | Connect a stdio client, direct/`--` separator, with legacy smart routing off/on (routing-on runs in the Codex smart routing lane) | Actual JSON-RPC initialize response; no non-JSON stdout; `hooks/list` shows ug's subagent routing hook with routing on and not with routing off; no routing wrapper |
 | `test_ug_codex_app_server_runs_unrouted_below_routing_floor` | Connect a stdio client with legacy smart routing on, on the baseline lane's Codex below the smart routing floor | Actual JSON-RPC initialize response; no upgrade prompt; stderr warns the app-server runs without smart routing; no routing wrapper |
 | `test_smart_routing_claude_route_subagent_hook`, `test_smart_routing_codex_route_subagent_hook` | Pipe a native spawn payload to the installed Claude mod command or Codex PreToolUse hook with legacy subagent routing or each supported routing preset | Claude returns model/rationale/updatedInput JSON naming the routed agent the mod labels; Codex returns an allow-hook decision; requested model replaced by a routed agent definition (Claude) or ug's dashed-to-dotted native slug for an offered model (Codex); one audited decision matching the session and task |
-| `test_smart_router_routes_claude_subagent_at_launch`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_off`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_back_on` | Configure, launch a real subagent-only TUI with legacy routing-only/orchestration flags or the three subagent-only presets, each in its own fresh session: spawn a tagged child at launch (Claude also with `subagent_only_v0` and a GLM-only menu; Codex launch coverage is the first phase of its back-on journey); invoke the installed Smart Router skill to turn routing off then spawn a child; or spawn a routed child, turn routing off and spawn an unrouted child, then turn routing back on and spawn a routed child | Routing-only cases install `smart-router`; orchestration cases also install `smart-router-orchestrator`; each tagged native child completes; routed children (launch, before off and after back on) produce a live routing decision correlated with the child and, except under the managed default (`subagent_orch_v0_blind_subagent_model`, which hides it), show a native model/rationale row (Claude) or subagent banner (Codex), while each child after off shows neither and has no decision; Claude's recorded task inference payloads carry `smart_router_recipe_name` as the launch recipe (`at_launch`, `back_on`, where the second child must match the launch child) or DISABLED (after off), omit the recipe header, and receive successful gateway responses; opted-in Codex banners include `[orchestrator on]`; no first-prompt routing wrapper; the customer full-mode preset is intentionally outside this journey; normal exit |
+| `test_smart_router_routes_claude_subagent_at_launch`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_off`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_back_on` | Configure, launch a real subagent-only TUI with legacy routing-only/orchestration flags or the three subagent-only presets, each in its own fresh session: spawn a tagged child at launch (Claude also with `subagent_only_v0` and a GLM-only menu; Codex launch coverage is the first phase of its back-on journey); invoke the installed Smart Router skill to turn routing off then spawn a child; or spawn a routed child, turn routing off and spawn an unrouted child, then turn routing back on and spawn a routed child | Routing-only cases install `smart-router`; orchestration cases also install `smart-router-orchestrator`; each tagged native child completes; routed children (launch, before off and after back on) produce a live routing decision correlated with the child and, except under the managed default (`subagent_orch_savings_v0_blind_subagent_model`, which hides it), show a native model/rationale row (Claude) or subagent banner (Codex), while each child after off shows neither and has no decision; Claude's recorded task inference payloads carry `smart_router_recipe_name` as the launch recipe (`at_launch`, `back_on`, where the second child must match the launch child) or DISABLED (after off), omit the recipe header, and receive successful gateway responses; opted-in Codex banners include `[orchestrator on]`; no first-prompt routing wrapper; the customer full-mode preset is intentionally outside this journey; normal exit |
 | `test_smart_router_managed_default_matches_codex_version_at_launch`, `test_smart_router_managed_default_routes_supported_codex_at_launch` | Configure with managed smart routing and no explicit selector, then launch Codex and delegate a tagged calculation | Supported Codex installs both routing skills; the child and parent complete with a correlated live routing decision and no first-prompt routing. The version-aware journey also checks that declining the upgrade on older Codex continues without routing skills or a decision |
 | `test_ug_codex_native_v2_plain_assignment_routing` | Configure and launch the orchestration-enabled `subagent_orch_v0` preset with a native v2 catalog and a user-owned observer hook; delegate a multiline Unicode file task | Requested text begins the plaintext native assignment, optionally enclosed in BEGIN/END lines and followed by orchestration instructions; the full message reaches the router and native child; observer retains the original task name while the child has its enabled attribution suffix; a successful file read and child completion use the routed model; parent completes on its selected model; Databricks provider and user settings are preserved |
 | `test_ug_configure_claude_repeat_and_revert`, `test_ug_configure_codex_repeat_and_revert` | Configure twice over user settings; complete a task; revert twice | Settings preserved; no bearer in ug state; generated config removed; status unconfigured |
@@ -2615,8 +2645,8 @@ verify that neither a sudo capability probe nor a prompting worker is started.
 | Full allow/deny tool-permission matrix | Not covered; onboarding/trust uses actual TUI choices |
 | Desktop Codex app, Isaac itself, auto-upgrades | Not covered by command forwarding or pinned-version tests. Codex desktop's shared-config catalog pointer (repeat configure and a user-owned pointer) is covered by `integration/test_ug_configure_codex_desktop.py`; GUI inference, local skill execution and MCP web-search invocation on macOS and Windows by `integration/test_ug_codex_desktop_macos.py` and `integration/test_ug_codex_desktop_windows.py`; UC skill downloads through the desktop, connector browser sign-in, desktop tracing and Linux GUI are not |
 | Native macOS/Windows live TUI, managed settings, resize/signals | Windows fresh-install, CLI, local helpers, and the Claude headless gateway journey run in required lanes; Codex Windows CI is blocked on npm proxy access. Live PTY/TUI, managed settings, and signal behavior still need separate platform implementation and coverage |
-| Other agents | Live scope is Claude Code and Codex, plus a required OpenCode headless case |
-| OpenCode `--model` / `-m` | Unit/component tests cover raw CLI forwarding, configured model selection, launch arguments, rejection of unknown models before starting the native process, and the existing failure when no default model is available; no dedicated live integration journey |
+| Other agents | Live scope is Claude Code and Codex, plus two required OpenCode headless cases. OpenCode and Kilo provider journey via TUI: not covered. Kilo has no live journey |
+| OpenCode `--model` / `-m` | Unit/component tests cover raw CLI forwarding, configured model selection, launch arguments, rejection of unknown models before starting the native process, and the existing failure when no default model is available. Live: `test_ug_opencode_headless_gpt_model` passes `--model` with a GPT model; `-m` and other providers have no live journey |
 
 See [integration/README.md](integration/README.md) for commands, CI, artifacts,
 and reproduction. Follow [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md) when
@@ -2955,16 +2985,18 @@ Claude's built-in Usage screen even if closing the pane is denied. Direct `/usag
 keeps its original arguments and response when savings are available.
 `test_smart_routing_savings.py` checks that grouped model costs sum to the same
 actual total used for savings, including an unrouted child's unchanged baseline.
-Disabled, unreadable, incomplete, expired and pending data produce an unavailable
-message that points to `/usage`; denied or unplaced panes identify a panel-opening failure.
+Fresh sessions open the pane before the first task and populate it after a response
+is priced. Incomplete, expired and pending data keep the pane available without dollar
+amounts. Disabled savings or unreadable controls produce an unavailable message that
+points to `/usage`; denied or unplaced panes identify a panel-opening failure.
 The new command leaves routing controls unchanged and works in Auto mode. Clear closes the pane and
 cannot show the previous session's total. Opening the command does not save or reprice
-usage; missing or malformed breakdowns cannot display a savings report. Native placement and
+usage; missing or malformed breakdowns cannot display dollar amounts. Native placement and
 keyboard navigation need separate TUI validation.
 Routing-off launches retain native Usage even when the savings flag is on. Native
 and file-based off toggles close an open pane, including after prices expire, and
 suppress its routing content even if closing is denied. Re-enabling routing restores
-the pane on the next `/smart-router usage` when its estimate remains valid.
+the pane on the next `/smart-router usage`, with amounts only while its estimate is valid.
 If closing is denied while opening native Usage, the pane keeps watching for routing
 off after its estimate expires, even with the prompt hidden.
 Denied-close cases cover native Usage navigation, unavailable and unplaced panes,
@@ -3013,7 +3045,9 @@ It reports completed turns while excluding only the requesting root turn, keeps
 the footer suppressed during that turn, and leaves routing controls unchanged.
 Tests cover exact cached pricing, per-response costs, bounded history with retained
 totals, extra cost, wrong-root rejection, and disabled, pending, incomplete,
-expired and cold-resumed accounting. The report path makes no model or price-refresh
+expired and cold-resumed accounting. A fresh report shows an empty state without
+prices, then numeric costs after completion; pending children or incomplete usage
+cannot produce that empty state. The report path makes no model or price-refresh
 calls. A concurrency regression checks that on/off commands, including the required
 off feedback, complete while a usage report is held pending, and that the report
 does not undo the changed routing state. Collector tests cover report-only failures
@@ -3024,18 +3058,24 @@ and worker cases run once because they do not exercise collaboration protocols.
 A native Codex skill invocation with live model calls remains unverified.
 
 CUJ4 runs the complete correlated parent/child file-task journey with
-`subagent_auto_savings_v0` for Claude and Codex, and uses that preset for both Auto
-picker journeys. After the child and parent complete, the Claude journey opens
+`subagent_auto_savings_v0` and `subagent_orch_savings_v0_blind_subagent_model` for Claude
+and Codex, and uses the Auto preset for both Auto picker journeys. Claude first opens
+an empty usage pane and verifies that the command makes no inference request.
+After the child and parent complete, the Claude journey opens
 `/smart-router usage` and requires numeric actual/baseline costs, savings, request
 history and the native Usage button, then closes the pane. Request rows must name
 the routed models, and the report must show zero savings when routing keeps the main model.
 The check accepts a pane beside the conversation and reads its contents independently
 so transcript model names cannot satisfy the request-history checks.
-Codex still requires a footer estimate only when routing changed a model.
+Codex invokes `$smart-router usage` before and after the tasks, requiring new native
+tool results and a completed answer that reproduces the report. The first report
+has no dollar amounts; the second has costs, savings, requests and routed-model usage.
+The command itself is model-mediated and excludes its current turn. Codex still
+requires a footer estimate only when routing changed a model.
 Offline negative controls reject the old Claude
 banner, quoted panes at a prompt, missing routed models, false savings for unchanged
 models, incomplete reports and malformed amounts. The journey retains native ANSI
-output, screens and model evidence before exit. Live CI
+output, screens and model evidence per preset before exit. Live CI
 remains required; these assertions do not establish a billing-reconciliation result.
 
 Config tests preserve model blinding and legacy defaults,
