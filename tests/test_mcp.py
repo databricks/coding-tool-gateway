@@ -6306,7 +6306,12 @@ def test_setup_mcp_clients_names_vs_code_for_copilot(monkeypatch, capsys):
     )
 
 
-def test_setup_mcp_clients_announces_only_registering_agents(monkeypatch, capsys):
+@pytest.mark.parametrize(
+    ("announced", "expected_note"), [({"claude"}, "Registering for: Claude Code"), (set(), None)]
+)
+def test_setup_mcp_clients_announces_only_registering_agents(
+    monkeypatch, capsys, announced, expected_note
+):
     monkeypatch.setattr(mcp, "purge_cross_workspace_mcp_residue", lambda *a, **k: None)
     monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "codex"])
     monkeypatch.setattr(mcp, "configured_mcp_clients", lambda state, installed: ["claude", "codex"])
@@ -6316,13 +6321,17 @@ def test_setup_mcp_clients_announces_only_registering_agents(monkeypatch, capsys
         "Managed MCP Servers",
         require_auth=False,
         action_note="Registering for",
-        announced_agents={"claude"},
+        announced_agents=announced,
     )
 
     assert clients == ["claude", "codex"]
     out = _unwrap(capsys.readouterr().out)
-    assert "Registering for: Claude Code" in out
     assert "Codex" not in out
+    if expected_note is None:
+        assert out == ""
+    else:
+        assert "Managed MCP Servers" in out
+        assert expected_note in out
 
 
 class TestSameHostWorkspaceSwitch:

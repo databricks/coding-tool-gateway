@@ -430,6 +430,24 @@ def _selected_skill_roots(selected_tools: list[str]) -> list[Path]:
     return [Path.home() / name for name in SKILL_BASE_DIR_NAMES if name in wanted]
 
 
+def _managed_skill_targets(
+    bundle_name: str, roots: list[Path], selected_roots: list[Path] | None, owned: set[str]
+) -> tuple[Path, ...]:
+    """The roots to write a managed skill into; empty when it should not be downloaded.
+
+    Without a selection, a skill already on disk under any root is kept and a missing one goes to
+    every root. With a selection, a copy ug did not record (``owned`` lists the directories it did) is
+    the developer's own skill under that name, so it blocks the download everywhere rather than
+    leaving a managed copy beside it; otherwise only the selected roots still missing it are written.
+    """
+    present = [root for root in roots if (root / bundle_name).exists()]
+    if selected_roots is None:
+        return () if present else tuple(roots)
+    if any(str(root / bundle_name) not in owned for root in present):
+        return ()
+    return tuple(root for root in selected_roots if root not in present)
+
+
 def reconcile_managed_skills(
     managed: dict, selected_tools: list[str] | None = None
 ) -> tuple[list[str], list[str]]:
@@ -476,15 +494,9 @@ def reconcile_managed_skills(
     selected_roots = None if selected_tools is None else _selected_skill_roots(selected_tools)
     groups: dict[tuple[Path, ...], list[SkillRef]] = {}
     for ref in refs:
-        present = [root for root in roots if (root / ref.bundle_name).exists()]
-        owned = claimed.get(ref.fqn, set())
-        has_unrecorded_copy = any(str(root / ref.bundle_name) not in owned for root in present)
-        if selected_roots is None:
-            targets = () if present else tuple(roots)
-        elif has_unrecorded_copy:
-            targets = ()
-        else:
-            targets = tuple(root for root in selected_roots if root not in present)
+        targets = _managed_skill_targets(
+            ref.bundle_name, roots, selected_roots, claimed.get(ref.fqn, set())
+        )
         if targets:
             groups.setdefault(targets, []).append(ref)
     installed: list[SkillRef] = []

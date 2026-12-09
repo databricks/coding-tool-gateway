@@ -1326,6 +1326,31 @@ def _servers_without_clients(servers: list[dict], drop: set[tuple[str, str]]) ->
     return scoped
 
 
+def _server_client_pairs(servers: list[dict]) -> set[tuple[str, str]]:
+    """Every ``(name, client)`` registration in ``servers``."""
+    return {
+        (name, client)
+        for server in servers
+        if (name := _server_name(server))
+        for client in _mcp_server_clients(server)
+    }
+
+
+def _existing_registrations(
+    previous: list[dict], configured: set[str], workspace_key: str
+) -> set[tuple[str, str]]:
+    """The ``(name, client)`` registrations ug already made for this workspace.
+
+    Combines the prior user-scope delivery with this workspace's entries in each configured agent's
+    managed file, so an agent left out of ``--agents`` keeps them without gaining new ones."""
+    return _server_client_pairs(previous) | {
+        (name, agent)
+        for agent, module in _MANAGED_FILE_AGENTS.items()
+        if agent in configured
+        for name in module.read_managed_mcp_urls(workspace_key)
+    }
+
+
 def _agent_managed_file_entries(
     agent: str,
     servers: list[dict],
@@ -1498,32 +1523,17 @@ def reconcile_managed_mcp_servers(
     delivery_key = state_workspace_key(state) or workspace
     use_pat = bool(state.get("use_pat"))
     if register_agents is not None:
-        existing = (
-            {
-                (name, client)
-                for server in previous
-                if (name := _server_name(server))
-                for client in _mcp_server_clients(server)
-            }
-            if delivery_workspace in (None, delivery_key)
-            else set()
+        existing = _existing_registrations(
+            previous if delivery_workspace in (None, delivery_key) else [],
+            configured,
+            delivery_key,
         )
-        existing.update(
-            (name, agent)
-            for agent, module in _MANAGED_FILE_AGENTS.items()
-            if agent in configured
-            for name in module.read_managed_mcp_urls(delivery_key)
-        )
-        working = _servers_without_clients(
-            working,
-            {
-                (name, client)
-                for server in working
-                if (name := _server_name(server))
-                for client in _mcp_server_clients(server)
-                if client not in register_agents and (name, client) not in existing
-            },
-        )
+        new_for_unselected = {
+            (name, client)
+            for name, client in _server_client_pairs(working)
+            if client not in register_agents and (name, client) not in existing
+        }
+        working = _servers_without_clients(working, new_for_unselected)
 
     oauth_clients = (
         {
@@ -2569,7 +2579,8 @@ def setup_mcp_clients(
 
     ``quiet`` suppresses the section header and the ``action_note`` line so a repeat,
     no-op registration prints nothing; the missing-client warnings are kept.
-    ``announced_agents`` limits the ``action_note`` line to those of the returned clients.
+    ``announced_agents`` limits the ``action_note`` line to those of the returned clients, and skips
+    the header and that line when none of them are among the clients.
     """
     workspace = state.get("workspace")
     if not workspace:
@@ -2614,15 +2625,14 @@ def setup_mcp_clients(
         apply_pat_environment(state)
         ensure_databricks_auth(workspace, profile)
 
-    if not quiet:
+    client_names = ", ".join(
+        str(MCP_CLIENTS[client]["display"])
+        for client in clients
+        if announced_agents is None or client in announced_agents
+    )
+    if not quiet and client_names:
         print_section(section)
-        client_names = ", ".join(
-            str(MCP_CLIENTS[client]["display"])
-            for client in clients
-            if announced_agents is None or client in announced_agents
-        )
-        if client_names:
-            print_note(f"{action_note}: {client_names}")
+        print_note(f"{action_note}: {client_names}")
     for client in missing_clients:
         print_warning(
             f"{MCP_CLIENTS[client]['display']} is configured in ug but not installed; "
