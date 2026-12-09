@@ -208,8 +208,9 @@ macOS results retain `taskPassed` when a later VM startup, session-control, or c
 fails. `failurePhase` identifies the failed phase; each `vmStartupPhases` entry has its own
 `passed` verdict. `responseAsserted` and the process exit still require the complete journey.
 The Databricks cold journey requires full VM startup after its existing exact-answer
-arithmetic task, before submitting the file/tool task. The Databricks lane installs its account skill plugin and enables workspace routing before
-one fresh Desktop launch shared by the skill and routing-on tasks. The skill task and full
+arithmetic task, before submitting the file/tool task. The Databricks lane installs its account
+skill plugin and enables workspace routing before one fresh Desktop launch shared by the skill
+and routing-on tasks. The skill task and full
 current-launch VM startup must pass before the routing task; routing model cards, same-task
 off/on controls and logs retain their assertions. Shutdown happens after both tasks, with
 ordered startup/shutdown evidence. Workspace routing-off still uses a separate fresh launch.
@@ -217,6 +218,7 @@ This removes a redundant VM boot without replaying inference or masking a failed
 Parent termination retains its ten-second wait followed by bounded kill and reap.
 The shared driver records separate skill and routing results. Each workflow assertion applies
 its own quarantine flag; the routing assertion also requires successful driver cleanup.
+These changes do not resolve Desktop's native guest-handshake timeout on hosted runners.
 
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,
@@ -384,13 +386,3 @@ model labels, and rejection of partial, incorrect, or unfinished responses. Comp
 tests cover launch, cleanup, and evidence-write failures, plus graceful termination of
 a real isolated subprocess.
 These checks do not replace running the native macOS job.
-
-
-The macOS Databricks routing row sets `UG_COWORK_VM_CPU_COUNT=1` only on disposable CI.
-After UG configuration, the harness updates the native user-data
-`claude_desktop_config.json` preference `vmCpuCount`, preserving other fields and file
-ownership. It requires at least four host CPUs, leaving three advertised CPUs of concurrency headroom with one
-guest CPU (without CPU pinning), and rejects a nondefault memory allocation. The
-current launch must report one CPU and four GB in the native Swift VM log; missing,
-stale or mismatched allocation evidence fails. Failed cold-start diagnostics retain any
-observed allocation without replacing the original startup error.
