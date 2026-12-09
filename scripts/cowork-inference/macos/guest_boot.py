@@ -14,6 +14,8 @@ MARKERS = {
     "kernel_panic": b"Kernel panic",
 }
 READ_LIMIT = 65_536
+# shortcut: a final backlog can remain unread, increase the cap if `behind` recurs.
+SAMPLE_LIMIT = 2 * 1024 * 1024
 
 
 class GuestBootObserver:
@@ -34,6 +36,7 @@ class GuestBootObserver:
             "commit": os.environ.get("GITHUB_SHA"),
             "scope": "after_terminal_checkpoint",
             "status": "missing",
+            "finished": False,
             "events": self.events,
         }
         try:
@@ -67,14 +70,14 @@ class GuestBootObserver:
                     self.carry = b""
                     self.identity = identity
                 log.seek(self.offset)
-                # Drain to the size seen at open so a fast-growing console cannot outrun
-                # the sampler before Desktop deletes the log.
                 observed_at = datetime.now(UTC).isoformat()
-                while self.offset < stat.st_size:
-                    data = log.read(READ_LIMIT)
+                remaining = min(max(0, stat.st_size - self.offset), SAMPLE_LIMIT)
+                while remaining:
+                    data = log.read(min(READ_LIMIT, remaining))
                     if not data:
                         break
                     self.offset += len(data)
+                    remaining -= len(data)
                     self.scan(data, observed_at)
                 self.state["behind"] = stat.st_size > self.offset
             self.state["status"] = "available"
@@ -104,10 +107,15 @@ class GuestBootObserver:
 
         def sample():
             try:
-                while not self.stop_event.wait(1):
+                while not self.stop_event.is_set():
                     self.observe()
+                    if self.stop_event.wait(0.05 if self.state.get("behind") else 1):
+                        break
+                self.observe()
             except Exception:
                 self.state["status"] = "observer_failed"
+            finally:
+                self.state["finished"] = True
                 self.save()
 
         try:
@@ -119,12 +127,5 @@ class GuestBootObserver:
 
     def stop(self):
         self.stop_event.set()
-        if self.thread is not None:
-            self.thread.join(timeout=5)
-        # A sampler still alive after the join could race a final sample on the shared state.
-        if self.thread is None or not self.thread.is_alive():
-            try:
-                self.observe()
-            except Exception:
-                self.state["status"] = "observer_failed"
-                self.save()
+        if self.thread is not None and self.thread.is_alive():
+            self.thread.join(timeout=1)

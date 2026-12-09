@@ -207,9 +207,13 @@ def main():
         / f"guest-boot-{args.capability}.json",
         args.capability,
     )
+    return run_observed(args.capability, observer, run_terminal)
+
+
+def run_observed(capability, observer, run):
     observer.start()
     try:
-        return run_terminal(args.capability)
+        return run(capability)
     finally:
         observer.stop()
 

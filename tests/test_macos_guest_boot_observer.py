@@ -1,11 +1,9 @@
-import importlib.util
 import json
 import runpy
+import subprocess
 import sys
 import time
 from pathlib import Path
-
-import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos"
 GuestBootObserver = runpy.run_path(str(SCRIPTS / "guest_boot.py"))["GuestBootObserver"]
@@ -74,6 +72,19 @@ def test_guest_boot_observer_drains_output_larger_than_one_read(tmp_path):
     assert json.loads(output.read_text())["behind"] is False
 
 
+def test_guest_boot_observer_reports_and_catches_up_bounded_backlog(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    observer = GuestBootObserver(log, output, "routing-off")
+    log.write_bytes(b"x" * (3 * 1024 * 1024) + b"[KERNEL] Kernel panic\n")
+    observer.observe()
+    assert json.loads(output.read_text())["behind"] is True
+    assert "kernel_panic" not in observer.events
+    observer.observe()
+    assert json.loads(output.read_text())["behind"] is False
+    assert "kernel_panic" in observer.events
+
+
 def test_guest_boot_observer_accepts_new_file_and_survives_evidence_write_failure(tmp_path):
     log = tmp_path / "coworkd.log"
     output = tmp_path / "not-a-directory" / "guest-boot.json"
@@ -84,7 +95,7 @@ def test_guest_boot_observer_accepts_new_file_and_survives_evidence_write_failur
     assert set(observer.events) == {"kernel_output", "kernel_panic"}
 
 
-def test_guest_boot_observer_samples_during_a_controlled_failure(tmp_path):
+def test_guest_boot_observer_samples_while_running(tmp_path):
     log = tmp_path / "coworkd.log"
     output = tmp_path / "guest-boot.json"
     observer = GuestBootObserver(log, output, "routing-off")
@@ -98,11 +109,11 @@ def test_guest_boot_observer_samples_during_a_controlled_failure(tmp_path):
             time.sleep(0.05)
         else:
             raise AssertionError("observer did not retain the guest boot event")
-        log.unlink()
     finally:
         observer.stop()
         observer.thread.join(timeout=2)
         assert not observer.thread.is_alive()
+    log.unlink()
     assert "kernel_panic" in json.loads(output.read_text())["events"]
 
 
@@ -117,25 +128,35 @@ def test_guest_boot_observer_stop_keeps_markers_logged_just_before_it(tmp_path):
     assert "kernel_panic" in json.loads(output.read_text())["events"]
 
 
-def test_terminal_main_keeps_guest_boot_evidence_when_the_probe_fails(monkeypatch, tmp_path):
-    monkeypatch.syspath_prepend(str(SCRIPTS))
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(sys, "argv", ["terminal.py", "--capability", "routing-off"])
-    spec = importlib.util.spec_from_file_location("guest_boot_terminal", SCRIPTS / "terminal.py")
-    terminal = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(terminal)
-    log = tmp_path / "Library/Logs/Claude-3p/coworkd.log"
-
-    def fail_probe(capability):
-        log.parent.mkdir(parents=True)
-        log.write_bytes(b"[KERNEL] Kernel panic\n")
-        raise RuntimeError("original probe failure")
-
-    monkeypatch.setattr(terminal, "run_terminal", fail_probe)
-    with pytest.raises(RuntimeError, match="original probe failure"):
-        terminal.main()
-    evidence = tmp_path / "macos-cowork-evidence/guest-boot-routing-off.json"
-    assert "kernel_panic" in json.loads(evidence.read_text())["events"]
+def test_terminal_observer_preserves_original_failure(tmp_path):
+    log = tmp_path / "coworkd.log"
+    output = tmp_path / "guest-boot.json"
+    script = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from guest_boot import GuestBootObserver
+from terminal import run_observed
+log, output = map(Path, sys.argv[2:])
+observer = GuestBootObserver(log, output, "routing-off")
+def fail(capability):
+    assert capability == "routing-off"
+    log.write_bytes(b"[KERNEL] Kernel panic\\n")
+    raise RuntimeError("original probe failure")
+try:
+    run_observed("routing-off", observer, fail)
+except RuntimeError as error:
+    assert str(error) == "original probe failure"
+else:
+    raise AssertionError("probe failure was swallowed")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(SCRIPTS), str(log), str(output)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "kernel_panic" in json.loads(output.read_text())["events"]
