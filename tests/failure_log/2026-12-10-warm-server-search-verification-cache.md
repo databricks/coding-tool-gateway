@@ -7,5 +7,5 @@ With managed Claude defaults and effective server-side web search, the first lau
 skipped web-search model discovery and saved a successful gateway verification. After clearing
 the process caches, a second launch still sent the probe because the cached-verification predicate
 treated the intentionally unsaved web-search model as requiring a probe, even though this launch
-also skipped web-search discovery. Include the existing `skip_web_search_model_discovery` decision
-in that predicate so the saved verification is reused.
+also skipped web-search discovery. Use `search_model_required` consistently for discovery and
+verification reuse so an intentionally absent model does not force another probe.

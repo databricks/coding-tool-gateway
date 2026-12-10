@@ -10425,7 +10425,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
             gateway.url,
             allow_cached_gateway_verification=True,
             claude_server_side_web_search=True,
-            skip_web_search_model_discovery=True,
+            require_web_search_model=False,
         )
 
         assert len(gateway.requests) == 2

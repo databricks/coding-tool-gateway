@@ -674,7 +674,7 @@ def configure_shared_state(
     clear_custom_oauth: bool = False,
     claude_server_side_web_search: bool | None = None,
     allow_cached_gateway_verification: bool = False,
-    skip_web_search_model_discovery: bool = False,
+    require_web_search_model: bool = True,
 ) -> dict:
     """Log into Databricks, verify Unity Gateway, fetch model lists, persist state.
 
@@ -880,6 +880,7 @@ def configure_shared_state(
         or "copilot" in tools
         or "pi" in tools
     )
+    search_model_required = want_claude and (not skip_model_discovery or require_web_search_model)
     cacheable_auth = auth_mode in ("cli", "custom_oauth")
     verification = state.get(GATEWAY_VERIFICATION_STATE_KEY)
     if not isinstance(verification, dict):
@@ -895,11 +896,7 @@ def configure_shared_state(
         and (verification.get("profile"), verification.get("auth"), verification.get("version"))
         == (profile, auth_mode, ug_version())
         and verification.get("custom_oauth") == oauth_verification
-        and not (
-            want_claude
-            and not skip_web_search_model_discovery
-            and not state.get("web_search_model")
-        )
+        and not (search_model_required and not state.get("web_search_model"))
     )
 
     def clear_saved_gateway_verification() -> None:
@@ -917,11 +914,7 @@ def configure_shared_state(
             token = get_databricks_token(workspace, profile)
         # The listing is independent of the probe, so overlap the two round trips. The probe still
         # gates the launch; its failure abandons the listing rather than waiting for it.
-        needs_web_search_model = (
-            want_claude
-            and not gateway_verified
-            and not (skip_model_discovery and skip_web_search_model_discovery)
-        )
+        needs_web_search_model = search_model_required and not gateway_verified
         needs_model_listing = not skip_model_discovery or needs_web_search_model
         model_services_discovery = (
             _start_in_background(discover_model_services, workspace, token)
@@ -5192,11 +5185,8 @@ def _launch_tool(
             managed_parent_schema=managed_parent_schema,
             family_defaults=family_defaults,
         )
-        skip_web_search_model_discovery = (
-            tool == AGENT_CLAUDE
-            and skip_model_discovery
-            and not skip_preflight
-            and claude_agent.use_server_side_web_search(state, warn=False)
+        server_side_search = tool == AGENT_CLAUDE and claude_agent.use_server_side_web_search(
+            state, warn=False
         )
         state = configure_shared_state(
             state["workspace"],
@@ -5205,7 +5195,7 @@ def _launch_tool(
             skip_model_discovery=skip_model_discovery,
             skip_preflight=skip_preflight,
             allow_cached_gateway_verification=not needs_auto_configure,
-            skip_web_search_model_discovery=skip_web_search_model_discovery,
+            require_web_search_model=not server_side_search,
             **configure_kwargs,
         )
         # An admin-published managed config wins over the developer's own settings. Layered on after
@@ -5323,7 +5313,9 @@ def _launch_tool(
         if (
             tool == AGENT_CLAUDE
             and relayed
-            and skip_web_search_model_discovery
+            and server_side_search
+            and skip_model_discovery
+            and not skip_preflight
             and not state.get("web_search_model")
         ):
             _fetch_and_save_web_search_model(state)
