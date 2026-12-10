@@ -1,5 +1,15 @@
 # Integration tests
 
+The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
+then requires current-launch readiness before every actual test prompt. MCP tasks also
+wait for a current-launch `web_search` connection before preparing or opening the test task.
+The warm-up reply must finish before the first test starts; it does not count as test coverage.
+Recognized native startup failures permit five launch attempts within a 1,500-second budget;
+functional failures are never retried. Component coverage checks recovery, exhaustion,
+cleanup failures, stale readiness, MCP gate ordering and onboarding appearing after a
+transient task screen.
+Native repeated-run validation is pending.
+
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
 loaded from the workflow revision. The integration container installs the CLI in its image
 because host tools do not enter containers.
@@ -278,6 +288,8 @@ A forwarding recorder confirmed the full service ID, `medium` effort, and HTTP 2
 The opaque service was also tested with 50/50 GPT-6 Luna and GPT-6.1 Sol destinations; the shared
 catalog passed native validation and completed the same task with recorded `medium` requests.
 External services and provisioned endpoints have no new live coverage.
+Region- and provider-prefixed GPT destination and fallback metadata have component coverage only;
+the prefix normalization has not been validated through live inference.
 
 `../test_agent_codex.py::TestCodexManagedConfig` covers managed catalog backup and rollback with
 real backup/revert logic and temporary-file privileged writers: a second user's configure/revert,
@@ -1087,7 +1099,8 @@ does not yet have a live integration journey.
 
 Fresh Claude-only and provider-mode search discovery and registration are covered by component
 tests in `../test_claude_search_discovery.py`, including legacy catalog fallback,
-an explicit model override, and no available GPT model. `../test_cli.py` checks provider mode
+a UG-owned saved search model refreshed on full discovery, and no available GPT model.
+`../test_cli.py` checks provider mode
 replaces saved legacy search names with UC model-service IDs and preserves agent models,
 including fallback when UC discovery is empty or unavailable. Live search remains
 outside this integration suite. The component discovery matrix covers preferring UC GPT-6 Luna,
@@ -1934,6 +1947,8 @@ MPS CUJs select preprovisioned services:
   CI supplies this environment variable from the repository secret `CODEX_OAUTH_TOKEN`.
   Renew the secret before it expires. The ChatGPT workspace IP allowlist must cover both the
   runner's login egress and the gateway's inference egress.
+- Copilot (relayed GitHub Copilot seat): `main.ucode.ci_e2e_copilot_seat_relay_mps` (a seat-relay
+  MPS that must exist on the e2e workspace), which also requires `COPILOT_SEAT_GITHUB_TOKEN`.
 - Codex and Copilot (OpenAI): `main.ucode.ci_openai_mps`, using its allowed `gpt-6-luna` model.
 - Antigravity CLI (Gemini Enterprise): `main.ucode.ci-gemini-mps`, using its `gemini-3.8-flash`
   target (`--antigravity-provider`, `--antigravity-provider-models`).
@@ -3026,6 +3041,21 @@ Configure loading indicators: skill download component coverage verifies the sha
 starts before bundle requests and reports completed/total downloads. MCP and skill
 reconciliation behavior retains existing component coverage; terminal appearance is not an E2E claim.
 
+GitHub Copilot seat relay journeys carry the `copilot_seat` marker and run in their own non-blocking
+lane. They need `main.ucode.ci_e2e_copilot_seat_relay_mps`, a Model Provider Service that relays
+Copilot seats and must exist on the e2e workspace (override it with `--copilot-seat-provider`), and
+a GitHub token for an account with a Copilot seat (`COPILOT_SEAT_GITHUB_TOKEN`, a repository secret
+that the runner passes to Copilot CLI as `GH_TOKEN`). `test_ug_copilot_seat_relay.py` completes a
+headless task through the relay with a plain HTTP proxy named in the environment and shows nothing
+bound for ug's loopback relay reaches the proxy, and that neither the Databricks bearer nor the GitHub token lands in ug's or
+Copilot's files. `test_ug_copilot_vscode_seat_relay.py` configures a stand-in VS Code install and,
+on Linux, starts ug's runtime wrapper the way VS Code would, checking the bundled runtime's
+environment; the real `code.cmd` and `ug.exe` chain on Windows remains a manual check.
+`test_ug_copilot_plugin_isolation.py` (plain `copilot` marker) installs ug's desktop-app plugin into
+the Copilot home with the step configure runs once it finds the app, turns Copilot's experimental
+features on, and shows a `ug copilot` session still completes on its Databricks model while the
+plugin's extension records that it was not under the app. None of these drive the real desktop app,
+which needs a signed-in GitHub account.
 Native Windows global deployment validation (separate test branch):
 [run 42948740241](https://github.com/databricks/unity-gateway/actions/runs/42948740241)
 passed public configure/reconfigure, standard-user read/execute and write denial,

@@ -1127,6 +1127,30 @@ def test_codex_relay_ci_uses_allowlisted_runner_and_blocks_gate():
     assert "codex-relay" in {name.strip() for name in needs.group(1).split(",")}
 
 
+def test_copilot_seat_ci_is_its_own_non_blocking_lane(monkeypatch):
+    monkeypatch.setenv("UG_INTEGRATION_AGENTS", "copilot")
+    jobs = _integration_jobs()
+    seat = jobs["copilot-seat"]
+    assert "COPILOT_SEAT_GITHUB_TOKEN: ${{ secrets.COPILOT_SEAT_GITHUB_TOKEN }}" in seat
+    # Other jobs may clear the token before their budget steps, but only the seat lane reads it.
+    assert not [
+        name for name in jobs if name != "copilot-seat" and "secrets.COPILOT_SEAT" in jobs[name]
+    ]
+    assert "continue-on-error: true" in seat
+    assert LIVE_STEPS_USE in seat
+    seat_cases = _collect_integration_cases(_ci_marker_expression(seat, "copilot"))
+    assert seat_cases == {
+        "test_ug_copilot_seat_relay.py::test_ug_copilot_seat_relay_headless_task",
+        "test_ug_copilot_vscode_seat_relay.py::"
+        "test_ug_configure_routes_vscode_copilot_through_the_seat_relay",
+    }
+    copilot_cases = _collect_integration_cases(_ci_marker_expression(jobs["copilot"], "copilot"))
+    assert not copilot_cases & seat_cases
+    needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", jobs["cujs"])
+    assert needs is not None
+    assert "copilot-seat" not in {name.strip() for name in needs.group(1).split(",")}
+
+
 def test_anthropic_mps_ci_uses_staging_service_principal_and_preserves_coverage(monkeypatch):
     monkeypatch.setenv("UG_INTEGRATION_AGENTS", "claude,codex,copilot")
     jobs = _integration_jobs()
@@ -1544,6 +1568,7 @@ SKIPPED_ON_FORK_PRS = {
     "full-codex-windows",
     "opencode",
     "copilot",
+    "copilot-seat",
     "antigravity",
     "vscode",
     "managed",
@@ -4274,6 +4299,7 @@ def test_integration_suite_holds_exactly_its_lanes():
         "antigravity",
         "opencode",
         "copilot",
+        "copilot-seat",
         "vscode",
         "managed",
         "managed-smart",
@@ -4309,7 +4335,7 @@ def test_integration_suite_holds_exactly_its_lanes():
             assert condition.group(1) == f"${{{{ {FORK_GUARD} }}}}" or (
                 f"({FORK_GUARD})" in condition.group(1)
             ), name
-    assert _cujs_needs() == expected - {"cujs"}
+    assert _cujs_needs() == expected - {"cujs", "copilot-seat"}
 
 
 def test_promoted_lanes_start_alongside_their_required_siblings():
@@ -4538,17 +4564,17 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         assert sources[source_id]["checks"] == checks
     inference = job.index("      - name: Configure and assert Cowork inference")
     # Every source folds the file check into its onboarding Desktop session, so
-    # the inference step always runs the combined journey on a 38-minute clock,
+    # the inference step always runs the combined journey with startup and task budgets,
     # and each source's job ceiling covers the sum of its own step ceilings.
-    check_ceilings = {"file": 19, "skill": 19, "mcp": 19, "routing-on": 38, "routing-off": 38}
+    check_ceilings = {"file": 19, "skill": 47, "mcp": 47, "routing-on": 53, "routing-off": 53}
     # Each source's job ceiling comes from its matrix entry (cowork.yml's input default).
     for source_id, checks in expected_checks.items():
         assert "file" in checks
-        assert sources[source_id]["timeout"] >= 38 + sum(check_ceilings[check] for check in checks)
+        assert sources[source_id]["timeout"] >= 94 + sum(check_ceilings[check] for check in checks)
     inference_step = job.split("      - name: Configure and assert Cowork inference", 1)[1].split(
         "      - name: ", 1
     )[0]
-    assert "timeout-minutes: 38" in inference_step
+    assert "timeout-minutes: 94" in inference_step
     assert "--capability inference-file\n" in inference_step
     assert "UG_COWORK_ROUTING_BOOTSTRAP" not in inference_step
     bootstrap = job.split("      - name: Configure routing bootstrap for this leg\n", 1)[1].split(
@@ -4579,7 +4605,7 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
             assert "macos-cowork-evidence/file/result.json" in step
         else:
             assert f"--capability {capability}\n" in step
-        assert "timeout-minutes: 19" in step
+        assert f"timeout-minutes: {check_ceilings[capability]}" in step
     for direction, capability in (("on", "routing-on"), ("off", "routing-off")):
         step = job.split(f"      - name: Assert Cowork global Smart Routing {direction}\n", 1)[
             1
@@ -4588,7 +4614,7 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         assert f"contains(matrix.source.checks, '{capability}')" in step
         assert f"--capability {capability}\n" in step
         assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in step
-        assert "timeout-minutes: 38" in step
+        assert f"timeout-minutes: {check_ceilings[capability]}" in step
     # The off check starts from routing enabled, as its standalone leg did.
     off = job.split("      - name: Assert Cowork global Smart Routing off\n", 1)[1]
     assert "cowork-smart-routing on\n" in off.split("      - name: ", 1)[0]

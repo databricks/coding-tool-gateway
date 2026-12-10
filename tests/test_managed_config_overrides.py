@@ -83,7 +83,7 @@ class TestResolveClient:
 def listing(monkeypatch):
     calls: list[str] = []
 
-    def fetch(workspace, token):
+    def fetch(workspace, token, **_kw):
         calls.append("list")
         return [{**CONFIG, "overrides": [{"principals": ["users"]}]}], None
 
@@ -107,14 +107,14 @@ class TestExplicitTarget:
         calls = _resolver(monkeypatch, (CONFIG, None))
         mc_mod.request_managed_config_target("a@b.com")
         assert mc_mod.get_managed_config("https://ws", "tok") == (CONFIG, None)
-        assert calls == [{"principal": "a@b.com", "groups": ()}]
+        assert calls == [{"principal": "a@b.com", "groups": (), "include_opt_in": False}]
         assert listing == []
 
     def test_resolves_for_groups(self, monkeypatch, listing):
         calls = _resolver(monkeypatch, (CONFIG, None))
         mc_mod.request_managed_config_target(None, ["eng", "ml"])
         mc_mod.get_managed_config("https://ws", "tok")
-        assert calls == [{"principal": None, "groups": ("eng", "ml")}]
+        assert calls == [{"principal": None, "groups": ("eng", "ml"), "include_opt_in": False}]
 
     def test_no_config_is_not_an_error(self, monkeypatch, listing):
         _resolver(monkeypatch, (None, NO_CONFIG))
@@ -164,7 +164,7 @@ class TestSelfInstall:
     def test_resolves_for_the_caller_with_no_target(self, monkeypatch, listing):
         calls = _resolver(monkeypatch, ({**CONFIG, "x": 1}, None))
         assert mc_mod.get_managed_config("https://ws", "tok") == ({**CONFIG, "x": 1}, None)
-        assert calls == [{}]
+        assert calls == [{"include_opt_in": False}]
         assert listing == []
 
     @pytest.mark.parametrize(
@@ -188,36 +188,27 @@ class TestSelfInstall:
 
 
 class TestSelfInstallScope:
-    """Only an MDM-provisioned machine-wide run uses the base listing; every other read
-    self-resolves for the signed-in caller and falls back to it on any failure."""
-
-    def test_mdm_provisioning_uses_the_listing(self, monkeypatch, listing):
-        # `ug configure --global --mdm`: a provisioning service principal must never match user
-        # overrides, so the read never resolves and always uses the base listing.
-        calls = _resolver(monkeypatch, ({"other": 1}, None))
-        monkeypatch.setattr(mc_mod, "_mdm_requested", True)
-        assert mc_mod.get_managed_config("https://ws", "tok") == (CONFIG, None)
-        assert calls == []
-        assert listing == ["list"]
+    """Every untargeted read self-resolves for the signed-in caller (with or without `--mdm`) and
+    falls back to the base listing on any failure."""
 
     @pytest.mark.parametrize(
-        ("non_mdm", "mdm"),
+        ("mode", "mdm"),
         [
+            ("global_with_mdm", True),
             ("global_without_mdm", False),
             ("user_scope", True),
             ("skip_os_settings", False),
         ],
     )
-    def test_non_mdm_runs_self_resolve(self, monkeypatch, listing, non_mdm, mdm):
+    def test_untargeted_runs_always_self_resolve(self, monkeypatch, listing, mode, mdm):
         calls = _resolver(monkeypatch, ({**CONFIG, "x": 1}, None))
         monkeypatch.setattr(mc_mod, "_mdm_requested", mdm)
-        if non_mdm == "user_scope":
-            # `--user` can't hold the machine policy, so it self-resolves even with `--mdm`.
+        if mode == "user_scope":
             monkeypatch.setattr(mf_mod, "_config_scope", "user")
-        elif non_mdm == "skip_os_settings":
+        elif mode == "skip_os_settings":
             monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
         assert mc_mod.get_managed_config("https://ws", "tok") == ({**CONFIG, "x": 1}, None)
-        assert calls == [{}]
+        assert calls == [{"include_opt_in": False}]
         assert listing == []
 
     @pytest.mark.parametrize(
@@ -234,7 +225,7 @@ class TestSelfInstallScope:
     )
     def test_any_failure_falls_back_to_the_listing(self, monkeypatch, listing, reason):
         _resolver(monkeypatch, (None, reason))
-        monkeypatch.setattr(mc_mod, "_mdm_requested", False)
+        monkeypatch.setattr(mc_mod, "_mdm_requested", True)
         config, failure = mc_mod.get_managed_config("https://ws", "tok")
         assert failure is None
         assert config == CONFIG
@@ -482,7 +473,7 @@ class TestGlobalManagedRun:
         )
 
         assert result.exit_code == pac_mod.EXIT_FETCH
-        assert calls == [{"principal": None, "groups": ("eng", "ml")}]
+        assert calls == [{"principal": None, "groups": ("eng", "ml"), "include_opt_in": False}]
         assert "turned off" in result.output
         assert not global_chain, "a failed resolve must write nothing"
         assert not mc_mod.MANAGED_CONFIG_PATH.exists()
