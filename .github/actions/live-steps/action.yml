@@ -69,6 +69,7 @@ runs:
         DATABRICKS_CLIENT_SECRET: ''
         CLAUDE_CODE_OAUTH_TOKEN: ''
         CODEX_ACCESS_TOKEN: ''
+        COPILOT_SEAT_GITHUB_TOKEN: ''
         UG_CUJ1_WORKSPACE: ''
         UG_CUJ_SP_CLIENT_ID: ''
         UG_CUJ_SP_CLIENT_SECRET: ''

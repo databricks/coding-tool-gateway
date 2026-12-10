@@ -13,6 +13,7 @@ from time import monotonic
 
 from ucode.codex_config import ModelVisibility
 from ucode.databricks import (
+    bare_model_name,
     custom_model_services,
     get_model_service,
     model_service_destination_models,
@@ -68,6 +69,10 @@ _HOSTED_DEFAULTS = {
 
 
 def _model_key(slug: str) -> str:
+    if "/" in slug:
+        bare = bare_model_name(slug)
+        if bare.startswith("gpt-"):
+            slug = bare
     # Reuse Codex's known gateway/legacy GPT aliases. Arbitrary UC service
     # names do not establish which underlying model serves them.
     return (
