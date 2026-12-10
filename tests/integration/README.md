@@ -497,11 +497,17 @@ including null omitted selectors. They do not verify inherited model resolution,
 actual execution or a remote metrics export.
 The local component tests also cover out-of-order audit correlation, exact
 tool-call IDs, and ambiguous starts remaining unmatched. Every start retains
-its reported model and agent ID in the audit. An unidentified start may be
-unrouted, so a model outside the pending choices cannot prove a routing failure.
-An unstarted decision also cannot be distinguished from a delayed start by age;
-the component tests retain it and verify later exact-ID matches in either order.
-This is not live concurrent-agent coverage.
+its reported model and agent ID in the audit. Without a tool-call ID, a sole
+pending decision is still matched, including a model mismatch. With several
+pending decisions and no unique model match, a start remains unidentified and
+cannot establish a routing failure. An explicit unknown ID never falls back to
+model matching, even if older decisions lack IDs.
+Unstarted decisions remain candidates because age cannot distinguish cancellation
+from a delayed start. On clients without start IDs, later starts can consequently
+remain unmatched without affecting routing or agent execution. The component
+tests retain the old decision and verify later exact-ID matches in either order.
+This is not live concurrent-agent coverage or a guarantee that every native start
+can be correlated.
 
 `test_ug_smart_routing_hooks.py::test_smart_router_claude_resumes_same_subagent_with_send_message`
 checks live continuation with orchestration enabled on Claude 2.1.314+: Agent/Task calls

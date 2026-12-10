@@ -933,14 +933,20 @@ header at the gateway.
 original model selector, agent type and tool-call ID alongside the routed target.
 Omitted selectors stay null. These local audit checks do not establish a resolved
 inherited model, an executed-model match, or a remote metrics export.
-Audit correlation uses an exact tool-call ID when available, or a unique model
-match among pending decisions. Ambiguous concurrent starts remain unmatched;
-unknown tool-call IDs do not claim another decision. Single-pending behavior is
-preserved. Unmatched starts still retain their agent ID and reported model; an
-unidentified, potentially unrouted start cannot prove a model mismatch. Old
-unstarted decisions remain candidates because age cannot prove cancellation;
-exact-ID starts still match correctly when an older call has not started.
-These checks do not run live agents.
+Audit correlation uses a unique exact tool-call ID when supplied. An unknown ID
+does not fall back to a model match, including when older decisions lack IDs.
+Without an ID, a start still claims the sole pending decision; a different reported
+model records a mismatch, and a missing model records an unknown verdict. With
+multiple pending decisions, only a unique model match can identify the decision.
+Ambiguous starts remain unmatched while retaining their agent ID and reported
+model. Those unidentified starts may be unrouted and cannot prove a model mismatch.
+
+Unstarted decisions remain candidates because age cannot distinguish cancellation
+from a delayed start. Clients without start IDs may therefore leave later starts
+unmatched; expiring or consuming a candidate would risk a false association.
+Routing and the agents continue independently of this audit. The delayed-start
+regression verifies that later exact-ID starts still match both the newer decision
+and the older one. These checks do not run live agents.
 `test_smart_router_session_log.py` covers per-session records, privacy, retention,
 permissions, failure handling and Claude subagent wiring; these are local component checks,
 not live agent, Windows, or gateway coverage.
