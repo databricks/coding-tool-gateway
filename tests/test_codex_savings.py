@@ -874,6 +874,11 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
                     },
                 )
             ]
+        elif selector == "subagent_orch_v0":
+            # The orchestrator is on with the savings display off: prices still
+            # refresh for its rules, and no savings config is written.
+            wait_until(lambda: requests)
+            assert requests[0][0] == WORKSPACE and requests[0][1] == "existing-token"
         else:
             assert requests == []
     assert not controls.parent.exists()

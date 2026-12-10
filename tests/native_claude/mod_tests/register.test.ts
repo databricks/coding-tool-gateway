@@ -585,8 +585,9 @@ test('a native-turn marker read beside a Windows-style session path still lands'
   env.UCODE_SESSION_ENV_FILE = 'C:\\controls\\session-env.json';
   let readable = true;
   on('fs.read', ($, e) => {
-    if (readable && e.path === 'C:\\controls\\orchestrator-turn-native') return { value: '1' };
-    throw new Error('missing');
+    if (e.path !== 'C:\\controls\\orchestrator-turn-native') return { value: '{}' };
+    if (readable) return { value: '1' };
+    throw new Error('marker unreadable');
   });
   on('tool.describe', ($, e) => ({ description: e.description }));
   const host = 'Host Agent tool instructions.';

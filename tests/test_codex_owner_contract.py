@@ -1065,12 +1065,17 @@ def test_cli_prompt_route_makes_no_router_call_without_v2_prompt_routing(
 
 
 @pytest.mark.parametrize("agent", [AGENT_CODEX, AGENT_CLAUDE])
-@pytest.mark.skipif(sys.platform == "win32", reason="the async route needs a POSIX fork")
 def test_cli_prompt_route_skips_a_child_prompt_and_routes_root_prompts(monkeypatch, capsys, agent):
     """The cli hook makes no router call for a Codex child's brief; Claude prompts route as before."""
+    import os
+
     from ucode import cli
     from ucode.smart_routing import codex_routing, routing, v2
 
+    if agent == AGENT_CODEX and not hasattr(os, "fork"):
+        # The detached worker needs a fork; without one the route runs synchronously,
+        # which the Claude parameterization above already covers on this platform.
+        pytest.skip("the async route needs a POSIX fork")
     _feature_on(monkeypatch)
     _priced_root(monkeypatch, agent)
     calls = []
@@ -1108,8 +1113,6 @@ def test_cli_prompt_route_skips_a_child_prompt_and_routes_root_prompts(monkeypat
     }
     if agent == AGENT_CODEX:
         # The async route returns before any router call; the detached worker makes it.
-        import os
-
         monkeypatch.setattr(os, "fork", lambda: 1)
         cli._orchestrator_prompt_route(
             {**root, "prompt": "Fix the failing test."}, agent=agent, **args
@@ -1124,6 +1127,43 @@ def test_cli_prompt_route_skips_a_child_prompt_and_routes_root_prompts(monkeypat
             {**root, "prompt": "Fix the failing test."}, agent=agent, **args
         )
     assert len(calls) == 1
+
+
+def test_without_a_fork_the_codex_prompt_route_delivers_synchronously(monkeypatch, capsys):
+    """A platform with no fork runs the Codex route inline and still delivers the instruction."""
+    import json
+    import os
+
+    from ucode import cli
+    from ucode.smart_routing import codex_routing, routing
+
+    monkeypatch.delattr(os, "fork", raising=False)
+    assert not orchestrator.async_route_enabled(AGENT_CODEX)
+    _feature_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CODEX)
+    calls = []
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *args: "t")
+    monkeypatch.setattr(
+        codex_routing,
+        "request_routing_decision",
+        lambda *a, **k: (
+            calls.append(a) or (routing.RoutingDecision(model="system.ai.gpt-6-luna"), None)
+        ),
+    )
+    cli._orchestrator_prompt_route(
+        {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the failing test."},
+        agent=AGENT_CODEX,
+        host="https://w",
+        profile=None,
+        use_pat=False,
+        models=["system.ai.gpt-6-luna"],
+        provider=None,
+    )
+    assert len(calls) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["hookSpecificOutput"]["additionalContext"] == (
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CODEX] + orchestrator.CODEX_ONE_OWNER_NOTE
+    )
 
 
 def _async_session(monkeypatch) -> None:
