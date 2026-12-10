@@ -3087,10 +3087,12 @@ mark the history incomplete without changing valid session totals.
 Native component startup checks cover resolved aliases and empty initial request history;
 they do not make live model calls.
 Codex savings accounting and footer component coverage includes
-custom-service prices resolved from a single hosted billing model across all destinations,
+custom-service prices resolved from a single hosted billing model across primary, error
+fallback and budget fallback destinations,
 late price arrival after GPT/GLM usage, and rejection of external or mixed billing.
 Component checks also cover lookup failures retaining verified prices without extending
-their expiry, while unverified prices and confirmed unpriceable destinations are removed.
+their expiry and reporting fallback telemetry, while unverified prices and confirmed
+unpriceable destinations are removed.
 Rates-outage cases retain only unchanged verified billing and invalidate custom prices
 after authoritative metadata reports a changed or unpriceable destination.
 CUJ7's isolated routing and usage journey selects its existing custom GPT main model

@@ -3065,16 +3065,16 @@ including the main-model comparison label,
 warning priority, toggles, expiry, wrong-thread suppression and a validation update
 during rendering. These checks use controlled native events; they do not establish
 live Codex savings or Windows rendering coverage.
-Custom-service coverage resolves every primary and fallback to the same hosted billing
-model before using its endpoint prices. A completed GPT/GLM task remains priceable when
-metadata arrives after the native usage events. External services, differing fallback
+Custom-service coverage resolves every primary, error fallback and budget fallback to
+the same hosted billing model before using its endpoint prices. A completed GPT/GLM task
+remains priceable when metadata arrives after the native usage events. External services, differing fallback
 models and failed lookups without verified cached prices remain unpriced;
 custom namespaces remain distinct in the cache. Lookup failures retain previously verified
 prices only until their original expiry; confirmed unpriceable destinations remove old prices.
 If the rates API fails, confirmed changed or unpriceable billing still removes the old
 custom price; unchanged verified billing preserves its original expiry.
-Dotted hosted destination IDs are sent unchanged to endpoint-rates; failed lookups and
-exhausted lookup budgets emit fallback telemetry.
+Dotted hosted destination IDs are sent unchanged to endpoint-rates; the failed-lookup
+retention cases also verify fallback telemetry for failed and timed-out lookups.
 Served IDs with numeric dotted versions match their hosted prices while custom
 namespaces, including numeric schemas, remain distinct. Verified non-GPT billing
 does not price unknown cache-write TTLs, and an external destination with a

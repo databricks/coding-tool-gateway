@@ -246,17 +246,13 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(
         requested.append(request.path)
         if "/model-services/" in request.path:
             target = targets[unquote(request.path.rsplit("/", 1)[-1])]
+            hosted = {"pay_per_token_config": {"model": f"models/system.ai.databricks-{target}"}}
             return {
                 "config": {
                     "routing": {
-                        "destinations": [
-                            {
-                                "traffic_percentage": 100,
-                                "pay_per_token_config": {
-                                    "model": f"models/system.ai.databricks-{target}"
-                                },
-                            }
-                        ]
+                        "destinations": [{**hosted, "traffic_percentage": 100}],
+                        "fallback": {"destinations": [hosted]},
+                        "budget_fallbacks": [{"destination": hosted}],
                     }
                 }
             }, None
@@ -314,35 +310,10 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(
     assert any("/model-services/" in path for path in requested)
 
 
-@pytest.mark.parametrize("failure", ["lookup", "deadline"])
-def test_custom_service_lookup_failure_reports_fallback(monkeypatch, metrics_recorder, failure):
-    if failure == "deadline":
-        clock = iter([0, 11])
-        monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=lambda: next(clock)))
-    else:
-        monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, "HTTP 503"))
-
-    assert v2._savings_billing_models(WORKSPACE, "token", ["catalog.schema.service"]) == (
-        {},
-        {"catalog.schema.service"},
-    )
-    errors = [
-        (workspace, attrs)
-        for workspace, metric, _value, attrs in metrics_recorder.pending
-        if metric == metrics.UG_CLI_ERROR
-    ]
-    assert len(errors) == 1
-    workspace, attrs = errors[0]
-    assert workspace == WORKSPACE
-    assert attrs["operation"] == metrics.SAVINGS_PRICE_REFRESH_OPERATION
-    assert attrs["continued_with_fallback"] is True
-    assert attrs["error_code"] == ("timeout" if failure == "deadline" else "http_503")
-
-
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
 @pytest.mark.parametrize("failure", ["lookup", "deadline"])
 def test_custom_service_lookup_failure_preserves_verified_price_until_expiry(
-    events, monkeypatch, failure
+    events, monkeypatch, metrics_recorder, failure
 ):
     custom = "team.models.worker"
     price = ModelPrice(
@@ -370,6 +341,17 @@ def test_custom_service_lookup_failure_preserves_verified_price_until_expiry(
     assert events.display()["savings"] == before
     assert pricing.read_price_cache_with_expiry(events.prices)[custom] == (price, expiry)
     assert custom not in (read_price_cache(events.prices, now=expiry) or {})
+    errors = [
+        (workspace, attrs)
+        for workspace, metric, _value, attrs in metrics_recorder.pending
+        if metric == metrics.UG_CLI_ERROR
+    ]
+    assert len(errors) == 1
+    workspace, attrs = errors[0]
+    assert workspace == WORKSPACE
+    assert attrs["operation"] == metrics.SAVINGS_PRICE_REFRESH_OPERATION
+    assert attrs["continued_with_fallback"] is True
+    assert attrs["error_code"] == ("timeout" if failure == "deadline" else "http_503")
 
 
 @pytest.mark.parametrize("writes", [-1, True, 800_001])
