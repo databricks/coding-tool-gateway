@@ -10799,7 +10799,9 @@ class TestWarmClaudeLaunchGatewayVerification:
         monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *_a, **_k: None)
         monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda _tool: cli_mod.load_state())
         monkeypatch.setattr(
-            cli_mod, "get_provider_service", lambda *_a, **_k: "main.default.provider"
+            cli_mod,
+            "get_provider_service",
+            lambda *_a, **_k: None if managed_defaults else "main.default.provider",
         )
         monkeypatch.setattr(
             cli_mod,
