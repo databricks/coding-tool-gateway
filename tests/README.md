@@ -1692,11 +1692,13 @@ always probe live and never write the record. Empty, inconclusive and not-enable
 clear the same workspace's record on disk. `TestWarmClaudeLaunchGatewayVerification` runs
 `ug claude` through the CLI and asserts a server-side-search launch with managed defaults and no
 saved search model probes once without listing; after clearing process caches, the next launch
-reuses saved verification and sends no request. A native deny written during catalog refresh
-is honored in final launch permissions without another listing or configuration pass; no fallback
-MCP is created during that startup. Restart is required to discover a missing fallback model.
-A relayed launch keeps the lookup. Model-services requests use loopback HTTP and the Claude CLI
-subprocess is simulated.
+reuses saved verification and sends no request. A relayed launch retains the search-model lookup
+and saves the selected model to state. Model-services requests use loopback HTTP; agent
+configuration and launch are faked at the CLI boundary. These cases do not exercise policy changes
+during startup or fallback discovery after restart. Unchanged native-deny selection is covered by
+`TestServerSideWebSearchOptIn` in `test_agent_claude.py`, including
+`test_unchangeable_deny_keeps_gpt_search_and_warns` and
+`test_project_settings_deny_keeps_gpt_search_and_warns` for normal and routed launches.
 Full Claude model discovery saves UG's selected web-search model, refreshing a stale value. Empty
 listings, listings without GPT models, and failed listings preserve it. Loopback component tests
 verify the saved model enables a subsequent warm launch without workspace discovery requests.

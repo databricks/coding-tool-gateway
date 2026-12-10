@@ -649,17 +649,16 @@ def _select_web_search_model(models: list[str], workspace: str, token: str) -> s
     return claude_agent.select_web_search_model(models)
 
 
-def _fetch_and_save_web_search_model(state: dict) -> bool:
+def _fetch_and_save_web_search_model(state: dict) -> None:
     with spinner("Fetching available models..."):
         workspace = state["workspace"]
         token = get_databricks_token(workspace, state_cli_profile(state))
         _, models, _, _, _ = discover_model_services(workspace, token)
         web_search_model = _select_web_search_model(models, workspace, token)
     if not web_search_model:
-        return False
+        return
     state["web_search_model"] = web_search_model
     save_state(state)
-    return True
 
 
 def configure_shared_state(
