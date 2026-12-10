@@ -152,11 +152,18 @@ After inference, three fresh Cowork tasks run through the same native UI:
    `desktop-pat.py` mints a two-hour workspace PAT with the job's `DATABRICKS_BEARER`, or in the
    staging lane its `DATABRICKS_BEARER_COMMAND` (comment
    `ug-ci-cowork-desktop`), writes it to the `desktop-ci` profile in `~/.databrickscfg`, and
-   `ug configure` runs with `--use-pat`. An always-run step revokes the PAT. Only its token id
-   is kept outside the profile, the job masks it in logs, and evidence redaction covers its value
-   and any `dapi…` token. PAT creation permits three DNS-resolution attempts with short
-   backoff; HTTP failures, response loss, timeouts and TLS failures are not retried because
-   creation may already have succeeded. Persistent DNS failures still fail setup.
+   `ug configure` runs with `--use-pat`. An always-run advisory step attempts revocation and
+   records `confirmed`, `unconfirmed` or `no-record` in the job artifact and summary. The
+   producer publishes a `status_saved` step output only after the final atomic status write;
+   the reporter trusts the file only when that current-step acknowledgment is `true`. Missing
+   acknowledgment and malformed records, including duplicate keys, report as unknown. No-record
+   means no token-id record was available and does not prove that no token exists. Cleanup
+   warnings do not change a passing task result. Only its token id is kept outside the profile,
+   the job masks it in logs, and evidence redaction covers its value and any `dapi…` token. PAT
+   creation permits three
+   DNS-resolution attempts with short backoff; HTTP failures, response loss, timeouts and TLS
+   failures are not retried because creation may already have succeeded. Persistent DNS
+   failures still fail setup.
 
 `session-evidence.py` reads the native Desktop transcript belonging to the submitted
 prompt and requires an assistant `end_turn`. Every prepared macOS and Windows file, skill,

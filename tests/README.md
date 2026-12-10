@@ -149,7 +149,13 @@ then routing-off journey with delegated inference, correlated classifier decisio
 identity; no reply value or file Read is required. Desktop restarts between phases; each keeps its
 own evidence.
 Desktop PAT component checks cover DNS-only creation retries, bounded exhaustion without
-credential-file writes, and fail-fast HTTP, timeout, TLS and dropped-response failures.
+credential-file writes, and fail-fast HTTP, timeout, TLS and dropped-response failures. The
+Windows, staging and macOS Cowork jobs retain the existing bounded revoke attempts but report
+cleanup separately: artifacts and job summaries say confirmed, unconfirmed or no-record, with
+missing or malformed status reported as unknown. The report trusts a status file only when the
+current revoke step acknowledged its final write; duplicate keys and missing acknowledgments
+remain unknown even if a confirmed file exists. An unconfirmed revoke warns without changing a
+passing model/routing task result; actual test, setup and UI failures still fail the job.
 The same shared helper (`scripts/ci_http_retry.py::retry_on_dns_failure`) backs the
 quarantine fetcher, CUJ 5 spend seed and ug-review bot mints; the helper's own
 component checks cover the retry itself. These use a controlled workspace boundary, not a live resolver outage.

@@ -307,7 +307,9 @@ jobs:
             }
           }
       - name: Revoke the Desktop PAT
+        id: desktop-pat-cleanup
         if: always()
+        continue-on-error: true
         shell: pwsh
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
@@ -315,9 +317,18 @@ jobs:
         run: |
           $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
           if (Test-Path -LiteralPath $python) {
-            & $python scripts/cowork-inference/desktop-pat.py revoke --state "$env:RUNNER_TEMP/cowork-pat-id"
+            & $python scripts/cowork-inference/desktop-pat.py revoke `
+              --state "$env:RUNNER_TEMP/cowork-pat-id" `
+              --status-file "$env:RUNNER_TEMP/cowork-inference/desktop-pat-cleanup-status.json"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Report Desktop PAT cleanup advisory
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        env:
+          UG_COWORK_CLEANUP_STATUS_SAVED: ${{ steps.desktop-pat-cleanup.outputs.status_saved || 'false' }}
+        run: python scripts/cowork-inference/desktop-pat-status.py "$env:RUNNER_TEMP/cowork-inference/desktop-pat-cleanup-status.json" "$env:UG_COWORK_CLEANUP_STATUS_SAVED"
       - name: Upload Cowork inference evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -742,14 +753,25 @@ jobs:
               "$HOME/Library/Application Support/Claude-3p/configLibrary/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json" "$backup"
           fi
       - name: Revoke the Desktop PAT
+        id: desktop-pat-cleanup
         if: always()
+        continue-on-error: true
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
         run: |
           if [ -n "${UG_COWORK_PYTHON:-}" ]; then
-            "$UG_COWORK_PYTHON" scripts/cowork-inference/desktop-pat.py revoke --state "$RUNNER_TEMP/cowork-pat-id"
+            "$UG_COWORK_PYTHON" scripts/cowork-inference/desktop-pat.py revoke \
+              --state "$RUNNER_TEMP/cowork-pat-id" \
+              --status-file "$RUNNER_TEMP/macos-cowork-evidence/desktop-pat-cleanup-status.json"
           fi
+      - name: Report Desktop PAT cleanup advisory
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          UG_COWORK_CLEANUP_STATUS_SAVED: ${{ steps.desktop-pat-cleanup.outputs.status_saved || 'false' }}
+        run: python3 scripts/cowork-inference/desktop-pat-status.py "$RUNNER_TEMP/macos-cowork-evidence/desktop-pat-cleanup-status.json" "$UG_COWORK_CLEANUP_STATUS_SAVED"
       - name: Upload Cowork inference evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -1017,12 +1039,23 @@ jobs:
             --sessions-root "$LOCALAPPDATA/Claude-3p/local-agent-mode-sessions" \
             --since-file "$RUNNER_TEMP/cowork-inference/configuration.json" --model "$UG_COWORK_MODEL"
       - name: Revoke the Desktop PAT
+        id: desktop-pat-cleanup
         if: ${{ always() && steps.desktop-dependencies.outcome == 'success' }}
+        continue-on-error: true
         shell: pwsh
         run: |
           $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
-          & $python scripts/cowork-inference/desktop-pat.py revoke --state "$env:RUNNER_TEMP/cowork-pat-id"
+          & $python scripts/cowork-inference/desktop-pat.py revoke `
+            --state "$env:RUNNER_TEMP/cowork-pat-id" `
+            --status-file "$env:RUNNER_TEMP/cowork-inference/desktop-pat-cleanup-status.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Report Desktop PAT cleanup advisory
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        env:
+          UG_COWORK_CLEANUP_STATUS_SAVED: ${{ steps.desktop-pat-cleanup.outputs.status_saved || 'false' }}
+        run: python scripts/cowork-inference/desktop-pat-status.py "$env:RUNNER_TEMP/cowork-inference/desktop-pat-cleanup-status.json" "$env:UG_COWORK_CLEANUP_STATUS_SAVED"
       - name: Upload Cowork evidence
         if: ${{ !cancelled() && steps.desktop-dependencies.outcome != 'skipped' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2

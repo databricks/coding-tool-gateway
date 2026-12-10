@@ -861,6 +861,60 @@ def _cowork_input_default(name):
     return json.loads(match.group(1).strip("'"))
 
 
+@pytest.mark.parametrize(
+    "job_name",
+    ["cowork-inference-windows", "cowork-inference-macos", "cowork-inference-staging"],
+)
+def test_cowork_pat_cleanup_is_advisory_and_uploaded(job_name):
+    job = _cowork_jobs()[job_name]
+    revoke = job.split("      - name: Revoke the Desktop PAT\n", 1)[1].split("      - name: ", 1)[0]
+    assert "        continue-on-error: true\n" in revoke
+    assert "        id: desktop-pat-cleanup\n" in revoke
+    assert "desktop-pat.py revoke" in revoke
+    assert "status_saved" not in revoke
+    status_file = (
+        "$RUNNER_TEMP/macos-cowork-evidence/desktop-pat-cleanup-status.json"
+        if job_name.endswith("macos")
+        else "$env:RUNNER_TEMP/cowork-inference/desktop-pat-cleanup-status.json"
+    )
+    assert status_file in revoke
+    report = job.split("      - name: Report Desktop PAT cleanup advisory\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "        if: always()\n" in report
+    assert "        continue-on-error: true\n" in report
+    assert "desktop-pat-status.py" in report
+    assert "desktop-pat-cleanup-status.json" in report
+    assert (
+        "UG_COWORK_CLEANUP_STATUS_SAVED: ${{ steps.desktop-pat-cleanup.outputs.status_saved || 'false' }}"
+        in report
+    )
+    status_saved_arg = (
+        "$UG_COWORK_CLEANUP_STATUS_SAVED"
+        if job_name.endswith("macos")
+        else "$env:UG_COWORK_CLEANUP_STATUS_SAVED"
+    )
+    assert f'desktop-pat-status.py "{status_file}" "{status_saved_arg}"' in report
+    assert job.index("name: Report Desktop PAT cleanup advisory") < job.index("name: Upload Cowork")
+
+    upload = job.split("      - name: Upload Cowork", 1)[1]
+    if job_name.endswith("macos"):
+        assert "path: ${{ runner.temp }}/macos-cowork-evidence/" in upload
+    else:
+        assert "${{ runner.temp }}/cowork-inference/*.json" in upload
+
+    assert (
+        "      - name: Assert Cowork" in job or "      - name: Configure and assert Cowork" in job
+    )
+    for step in re.split(r"(?m)^      - ", job)[1:]:
+        if re.match(r"name: (?:Configure and assert|Assert) Cowork", step.split("\n", 1)[0]):
+            assert re.search(
+                r"(?m)^        continue-on-error: \$\{\{ inputs\.strict != true && steps\.quarantine\.outputs\.",
+                step,
+            )
+            assert "steps.revoke" not in step and "desktop-pat-cleanup-status" not in step
+
+
 def _advisory_jobs():
     return _jobs("integration-advisory.yml")
 
@@ -3124,8 +3178,8 @@ def test_cowork_ci_runs_mcp_web_search_after_inference(job_name):
 def test_cowork_lanes_quarantine_only_their_assert_steps(job_name, ids):
     """The Cowork lanes are UI automation, not pytest, so the plugin cannot skip them:
     the check step maps their cowork:: ids onto flags that soften exactly the assert
-    steps, never the setup, cleanup or evidence steps
-    (docs/flaky-test-quarantine.md)."""
+    steps, never setup or evidence steps (docs/flaky-test-quarantine.md). PAT cleanup has
+    a separate advisory contract and does not use quarantine."""
     job = _cowork_jobs()[job_name]
     for pair in ids:
         assert pair in job, pair

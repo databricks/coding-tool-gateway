@@ -143,7 +143,7 @@ def _revoke_with_retries(token_id, deadline, progress):
 
 def revoke(state):
     if not state.exists():
-        return
+        return False
     token_id = state.read_text().strip()
     deadline = time.monotonic() + REVOKE_TOTAL_TIMEOUT
     progress = [0]
@@ -173,6 +173,63 @@ def revoke(state):
     if failure is not None:
         raise RuntimeError(failure)
     state.unlink()
+    return True
+
+
+def _write_cleanup_status(path, record):
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(json.dumps(record, separators=(",", ":")) + "\n", encoding="utf-8")
+        temporary.replace(path)
+    except OSError:
+        return False
+    return True
+
+
+def revoke_for_workflow(state, status_path):
+    record = {
+        "schemaVersion": 1,
+        "status": "unconfirmed",
+        "reason": "attempt_interrupted",
+    }
+    _write_cleanup_status(status_path, record)
+
+    try:
+        revoked = revoke(state)
+    except Exception:
+        record = {
+            "schemaVersion": 1,
+            "status": "unconfirmed",
+            "reason": "cleanup_failed",
+        }
+    else:
+        if revoked:
+            record = {
+                "schemaVersion": 1,
+                "status": "confirmed",
+                "reason": None,
+            }
+        else:
+            record = {
+                "schemaVersion": 1,
+                "status": "no-record",
+                "reason": "token_id_record_missing",
+            }
+
+    return record, _write_cleanup_status(status_path, record)
+
+
+def _write_status_saved_output(saved):
+    output_path = os.environ.get("GITHUB_OUTPUT")
+    if not output_path:
+        return False
+    try:
+        with Path(output_path).open("a", encoding="utf-8") as output:
+            output.write(f"status_saved={'true' if saved else 'false'}\n")
+    except OSError:
+        return False
+    return True
 
 
 def main():
@@ -181,9 +238,18 @@ def main():
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--profile", default="desktop-ci")
+    parser.add_argument("--status-file", type=Path)
     args = parser.parse_args()
     if args.action == "create":
         create(args.config, args.profile, args.state)
+    elif args.status_file is not None:
+        record, saved = revoke_for_workflow(args.state, args.status_file)
+        output_saved = _write_status_saved_output(saved)
+        print(f"Desktop PAT cleanup status: {record['status']}")
+        if not saved:
+            print("::warning::Desktop PAT cleanup status could not be saved.")
+        elif not output_saved:
+            print("::warning::Desktop PAT cleanup status acknowledgment could not be saved.")
     else:
         revoke(args.state)
 
