@@ -505,7 +505,7 @@ model matching, even if older decisions lack IDs.
 Unstarted decisions remain candidates because age cannot distinguish cancellation
 from a delayed start. On clients without start IDs, later starts can consequently
 remain unmatched without affecting routing or agent execution. The component
-tests retain the old decision and verify later exact-ID matches in either order.
+tests retain the old decision and verify later exact-ID matches, newest first.
 This is not live concurrent-agent coverage or a guarantee that every native start
 can be correlated.
 

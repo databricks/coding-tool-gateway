@@ -261,8 +261,12 @@ def test_canary_and_audit_are_written(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("include_task_text", [True, False])
+@pytest.mark.parametrize(
+    ("actual_model", "matches_router_decision"),
+    [("system.ai.claude-opus-4-8", True), ("system.ai.claude-sonnet-5", False)],
+)
 def test_decision_is_reconciled_with_actual_subagent_model(
-    tmp_path, monkeypatch, include_task_text
+    tmp_path, monkeypatch, include_task_text, actual_model, matches_router_decision
 ):
     decisions = tmp_path / "decisions.jsonl"
     audit = tmp_path / "audit.jsonl"
@@ -297,12 +301,13 @@ def test_decision_is_reconciled_with_actual_subagent_model(
     assert saved["raw_rationale"] == decision.raw_rationale
 
     record = claude_routing.record_subagent_start(
-        {"session_id": "s1", "agent_id": "a1", "model": "system.ai.claude-opus-4-8"}
+        {"session_id": "s1", "agent_id": "a1", "model": actual_model}
     )
 
+    assert record["decision_id"] == saved["decision_id"]
     assert record["router_model"] == "system.ai.claude-opus-4-8"
     assert record["requested_model"] == "system.ai.claude-opus-4-8"
-    assert record["matches_router_decision"] is True
+    assert record["matches_router_decision"] is matches_router_decision
 
 
 def test_subagent_start_without_model_reports_unknown_not_mismatch(tmp_path, monkeypatch):
@@ -414,12 +419,15 @@ def test_subagent_start_correlates_exact_tool_id_before_model(tmp_path, actual_m
         )
 
 
-def test_unknown_tool_id_does_not_claim_another_pending_decision(tmp_path):
+@pytest.mark.parametrize(
+    "decision_identity", [{"tool_use_id": "known"}, {}], ids=["known-id", "no-id"]
+)
+def test_unknown_tool_id_does_not_claim_another_pending_decision(tmp_path, decision_identity):
     decisions = tmp_path / "decisions.jsonl"
     audit = tmp_path / "audit.jsonl"
     routing.write_decision_record(
         decisions,
-        {"session_id": "s1", "tool_use_id": "known"},
+        {"session_id": "s1", **decision_identity},
         "review",
         routing.RoutingDecision(model="same-model"),
         "same-model",
