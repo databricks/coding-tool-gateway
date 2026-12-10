@@ -3109,6 +3109,8 @@ The journey saves service routing metadata, actual price responses and isolated 
 snapshots before routing and report assertions, including an unavailable-estimate failure.
 The raw gateway selection must be hosted and match the receipt; native Codex aliases
 and the report's normalized names must identify the same model.
+Report evidence compares the completed answer with the tool result line by line,
+allowing only invisible trailing padding to differ. Values and visible layout remain exact.
 The journey records startup validation and fails on
 an unsupported list before submitting a model task. Further component coverage includes
 stalled-accounting/controls forwarding, native raw-event subscriptions, colliding

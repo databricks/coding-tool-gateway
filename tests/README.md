@@ -3089,6 +3089,8 @@ The journey saves service routing metadata, actual price responses and the sessi
 usage and price snapshots before routing assertions and again before checking the report,
 so an unavailable estimate is diagnosable. Hosted gateway selections match the receipt
 exactly, while native Codex aliases and report names must identify the same models.
+Report evidence requires a new completed answer preserving all visible text and
+layout; invisible trailing table padding may be trimmed by native Markdown.
 Collector tests join their background worker before fixture teardown releases the shared locks.
 
 `$smart-router usage` has component coverage through the native `ug_smart_router`

@@ -51,7 +51,11 @@ def completed_codex_usage_reports(session, previous_records):
             assert all(isinstance(report, str) and report.strip() for report in new_reports), (
                 results
             )
-            assert answers[-1].strip() == f"```text\n{new_reports[-1]}\n```", answers[-1]
+            # Native Markdown may trim invisible table padding at line ends.
+            # Preserve every visible value, line break, and column indentation.
+            answer_lines = [line.rstrip() for line in answers[-1].strip().splitlines()]
+            report_lines = [line.rstrip() for line in new_reports[-1].splitlines()]
+            assert answer_lines == ["```text", *report_lines, "```"], answers[-1]
             reports.extend(new_reports)
     return reports
 
