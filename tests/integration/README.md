@@ -1,5 +1,9 @@
 # Integration tests
 
+Codex Smart Router toggle journeys require both `smart-router` and `ug-smart-router`
+skill directories (plus the orchestration skill when enabled), then verify routing
+controls and completed native toggle results through the existing canonical commands.
+
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
 loaded from the workflow revision. The integration container installs the CLI in its image
 because host tools do not enter containers.

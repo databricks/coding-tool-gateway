@@ -7,7 +7,9 @@ argument validation, and the Isaac feedback gate. These are native component che
 of user commands. The native `test_smart_router_namespaced_command_toggles_without_inference`
 journey submits the installed alias and verifies both controls with zero model turns.
 Codex skill lifecycle tests cover the `ug:smart-router` name, instruction refresh,
-and cleanup. `test_smart_router_feedback.py` checks both names against the same
+and cleanup. Shared Codex TUI toggle journeys require the canonical skill and alias
+directories before checking routing controls and completed native tool results.
+`test_smart_router_feedback.py` checks both names against the same
 explicit-command gate, including quoted commands, extra reasons, and natural-language refusals.
 
 Host test workflows use `.github/actions/setup-test-tools` to select Node, uv, and the

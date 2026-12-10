@@ -210,6 +210,8 @@ def _toggle_with_skill(
     expected_skills = (
         ["smart-router", "smart-router-orchestrator"] if orchestration_enabled else ["smart-router"]
     )
+    if agent == "codex":
+        expected_skills.append("ug-smart-router")
     assert installed_skills == expected_skills, installed_skills
 
     state = "on" if enabled else "off"

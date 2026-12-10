@@ -1,7 +1,7 @@
 - date: 2026-12-09
 - test: `tests/native_claude/mod_tests/register.test.ts` (ug:smart-router cases)
 - kind: caught regression
-- PR: pending
+- PR: #2267
 
 The namespaced command did not reach the toggle, inactive-launch guard, or Isaac
 feedback gate. The three alias component cases fail against the original hooks
