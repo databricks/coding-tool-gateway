@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import sys
+import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -454,6 +455,103 @@ def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch)
         json.loads(Path(status["controls_path"]).read_text())["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"]
         == "0"
     )
+
+
+@pytest.fixture
+def stallable_router():
+    """A loopback Smart Router whose first validation requests can stall past the deadline.
+
+    ``stalls["validations"]`` counts how many ``routes:validate`` requests sleep 0.5 s, past the
+    client's shrunk deadline; ``routes:select`` always answers with a selection. A stalled request
+    never answers, so no response write races a client that already timed out.
+    """
+    stalls = {"validations": 0}
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            requests.append(self.path)
+            if self.path.endswith("routes:validate") and stalls["validations"] > 0:
+                stalls["validations"] -= 1
+                time.sleep(0.5)
+                return
+            body = json.dumps(
+                {"route_selection": [{"route_option": {"model": SONNET, "harness": "claude"}}]}
+                if self.path.endswith("routes:select")
+                else {"is_supported": True}
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield requests, f"http://127.0.0.1:{server.server_port}", stalls
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def _real_transport_config(configured, monkeypatch, url):
+    """Point the hook at a loopback router and run the real HTTP transport against it."""
+    for name in (
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(route_validation, "_http_post_json", db._http_post_json)
+    # The shrunk deadline keeps the stall-based timeout fast instead of sleeping 10 s.
+    monkeypatch.setattr(route_validation, "VALIDATION_TIMEOUT_SECONDS", 0.2)
+    # The enabled preference is saved per workspace, so move it to the loopback one.
+    state.save_state({**state.load_state(), "workspace": url})
+    return {**configured, "workspace": url}
+
+
+def test_session_start_retries_a_transient_validation_timeout(
+    configured, monkeypatch, stallable_router
+):
+    requests, url, stalls = stallable_router
+    stalls["validations"] = 1
+    config = _real_transport_config(configured, monkeypatch, url)
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    start = cowork_routing.hook_output(session, config)
+    assert "Smart Routing is enabled" in start["hookSpecificOutput"]["additionalContext"]
+    assert cowork_routing.hook_output(spawn(), config)["model"] == SONNET
+    verdict = config_io.read_json_safe(cowork_routing._validation_path(config, session))
+    assert verdict == {"routing_disabled": False}
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 2
+    assert [row["selected_model"] for row in session_log.read_decisions("cowork", "session")] == [
+        SONNET
+    ]
+
+
+def test_two_validation_timeouts_still_disable_the_session(
+    configured, monkeypatch, stallable_router
+):
+    requests, url, stalls = stallable_router
+    stalls["validations"] = 5
+    config = _real_transport_config(configured, monkeypatch, url)
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    assert cowork_routing.hook_output(session, config) == {
+        "systemMessage": "Cowork Smart Routing could not validate this model list. "
+        "Continuing with normal delegation."
+    }
+    assert cowork_routing.hook_output(spawn(), config) == {}
+    controls = json.loads(cowork_routing._controls_path(config, session).read_text())
+    assert controls["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 2
 
 
 def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monkeypatch, tmp_path):

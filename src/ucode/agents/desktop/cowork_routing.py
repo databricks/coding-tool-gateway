@@ -269,19 +269,27 @@ def _validation_path(config: dict, payload: dict) -> Path | None:
     return directory / f"{key}.json"
 
 
+def _validate_models(config: dict, token: str) -> dict:
+    return route_validation.validate(
+        config["workspace"],
+        token,
+        routing.route_options_for(config["models"], "claude"),
+        router_name=config["router_name"],
+        provider=_provider(config),
+    )
+
+
 def _validated(config: dict, payload: dict, token: str) -> bool:
     path = _validation_path(config, payload)
     if path is None:
         return False
     verdict = config_io.read_json_safe(path)
     if not verdict:
-        verdict = route_validation.validate(
-            config["workspace"],
-            token,
-            routing.route_options_for(config["models"], "claude"),
-            router_name=config["router_name"],
-            provider=_provider(config),
-        )
+        verdict = _validate_models(config, token)
+        if verdict.get("validation_failure_reason") == route_validation.TIMED_OUT_FAILURE_REASON:
+            # A connect-phase stall is transient, so one bounded retry runs before the
+            # timeout verdict disables the session; the hook's 60 s budget covers both.
+            verdict = _validate_models(config, token)
         config_io.atomic_write_json(path, verdict)
         _prune_cache(path.parent)
         if verdict.get("routing_disabled"):
