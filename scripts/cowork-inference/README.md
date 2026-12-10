@@ -235,6 +235,11 @@ measured task that already completed.
 After the neutral reply, the harness visibly opens a fresh Cowork task page before submitting any
 measured task. A recovered shared session carries the active native log path and byte offset into
 its follow-on phase, including when the retained process uses the second-attempt log.
+Terminal cleanup slices the active log identified by that handoff. When probe finalization has
+already saved the redacted phase log and removed its private source, a private capture record binds
+the saved evidence digest to that log name and offset; cleanup verifies it before accepting the
+captured file. Ambiguous or unsafe log identity, invalid capture metadata, and negative or
+out-of-range offsets still fail cleanup.
 Parent termination retains its ten-second wait followed by bounded kill and reap.
 The shared driver records separate skill and routing results. Each workflow assertion applies
 its own quarantine flag; the routing assertion also requires successful driver cleanup.

@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -162,6 +163,47 @@ def stop_process_group(private):
             time.sleep(2)
 
 
+def unique_json_object(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("Duplicate native log capture field")
+        value[key] = item
+    return value
+
+
+def native_log_capture(private, evidence, log_name, offset):
+    capture_path = private / "native-log-capture.json"
+    if not capture_path.exists():
+        return False
+    try:
+        capture = json.loads(capture_path.read_text(), object_pairs_hook=unique_json_object)
+        if (
+            not isinstance(capture, dict)
+            or set(capture)
+            != {"schemaVersion", "logName", "offset", "sourceSize", "evidenceSha256"}
+            or type(capture["schemaVersion"]) is not int
+            or capture["schemaVersion"] != 1
+            or capture["logName"] != log_name
+            or type(capture["offset"]) is not int
+            or capture["offset"] != offset
+            or capture["offset"] < 0
+            or type(capture["sourceSize"]) is not int
+            or capture["sourceSize"] < 0
+            or capture["offset"] > capture["sourceSize"]
+            or not isinstance(capture["evidenceSha256"], str)
+            or len(capture["evidenceSha256"]) != 64
+            or any(character not in "0123456789abcdef" for character in capture["evidenceSha256"])
+        ):
+            raise ValueError
+        evidence_log = (evidence / "native.log").read_bytes()
+        if hashlib.sha256(evidence_log).hexdigest() != capture["evidenceSha256"]:
+            raise ValueError
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        raise ValueError("Invalid native log phase capture") from exc
+    return True
+
+
 def cleanup(private, failure, capability="inference"):
     errors = []
     try:
@@ -200,20 +242,48 @@ def cleanup(private, failure, capability="inference"):
         for source, destination in (("output.txt", "terminal.txt"), ("native.log", "native.log")):
             try:
                 path = private / source
-                if path.exists():
+                if source == "native.log":
+                    phase_path = private / "native-log-path.txt"
+                    if phase_path.exists():
+                        phase_log = phase_path.read_text()
+                        if phase_log not in {"native.log", "native-attempt-2.log"}:
+                            raise ValueError("Invalid native log phase path")
+                        path = private / phase_log
+                    else:
+                        candidates = [
+                            private / name
+                            for name in ("native.log", "native-attempt-2.log")
+                            if (private / name).is_file()
+                        ]
+                        if len(candidates) > 1:
+                            raise ValueError("Native log phase identity is missing")
+                        if candidates:
+                            path = candidates[0]
+                offset = 0
+                captured = False
+                if source == "native.log":
                     offset_path = private / "native-offset.txt"
                     offset = (
                         int(offset_path.read_text())
-                        if source == "native.log"
-                        and capability != "inference"
-                        and offset_path.exists()
+                        if capability != "inference" and offset_path.exists()
                         else 0
                     )
+                    if (private / "native-log-capture.json").exists():
+                        captured = native_log_capture(private, evidence, path.name, offset)
+                if path.exists():
                     data = path.read_bytes()
-                    if offset < 0 or offset > len(data):
+                    if source == "native.log" and (offset < 0 or offset > len(data)):
                         raise ValueError("Invalid native log phase offset")
                     text = data[offset:].decode("utf-8", errors="replace")
                     (evidence / destination).write_text(redact(text))
+                elif source == "native.log" and (
+                    (private / "native-log-path.txt").exists()
+                    or (private / "native-log-capture.json").exists()
+                ):
+                    if offset < 0:
+                        raise ValueError("Invalid native log phase offset")
+                    if not captured:
+                        raise ValueError("Native log phase file is missing")
             except (OSError, ValueError) as exc:
                 errors.append(str(exc))
         if failure or errors:

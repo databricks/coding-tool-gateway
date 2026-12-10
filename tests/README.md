@@ -576,7 +576,10 @@ plugin/config preparation before launch, per-phase Terminal timeouts, isolated l
 bounded Desktop termination. These component checks do not establish native VM reliability. The
 retry controller also requires a new Cowork page, model selection, and completed neutral probe on
 each launch before accepting that launch's VM readiness; it preserves the first timeout and cleanup
-evidence and does not replay a completed measured task.
+evidence and does not replay a completed measured task. Terminal cleanup tests verify that a shared
+phase offset selects the active retry log, that a completed redacted capture remains consumable
+after private-log removal, and that missing or ambiguous identity, corrupt capture metadata,
+invalid offsets, and unsafe log names still fail.
 
 `test_macos_cowork_harness.py` checks sanitized evidence, private raw logs, multiline prompt
 fields, exact enabled controls, bounded Accessibility retries, unambiguous model labels,

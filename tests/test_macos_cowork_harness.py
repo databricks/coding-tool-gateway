@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import io
 import json
@@ -550,6 +551,16 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
             assert second["logError"]
     else:
         assert not (evidence / "file/result.json").exists()
+    if failure is None:
+        active_log = private / (private / "native-log-path.txt").read_text()
+        assert not active_log.exists()
+        capture = json.loads((private / "native-log-capture.json").read_text())
+        assert capture["logName"] == "native.log"
+        assert capture["offset"] == len("inference-only\n")
+        assert capture["sourceSize"] == len("inference-only\nfile-only\n")
+        assert harness.terminal.cleanup(private, "", "file") == []
+        assert not private.exists()
+        assert (evidence / "file/native.log").read_text() == "file-only\n"
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
@@ -1786,6 +1797,152 @@ def test_shared_terminal_timeout_keeps_phase_evidence(harness, monkeypatch, capa
     assert "did not finish" in (evidence / capability / "terminal.txt").read_text()
 
 
+def test_terminal_cleanup_applies_phase_offset_to_active_retry_log(harness, monkeypatch):
+    private = harness.root / "private"
+    private.mkdir()
+    first_log = private / "native.log"
+    first_log.write_bytes(b"first launch log")
+    first_log_size = first_log.stat().st_size
+    retry_log = private / "native-attempt-2.log"
+    prefix = b"recovered skill and routing output before this phase\n"
+    suffix = b"routing phase output\n"
+    retry_log.write_bytes(prefix + suffix)
+    retry_log_size = retry_log.stat().st_size
+    (private / "native-log-path.txt").write_text(retry_log.name)
+    (private / "native-offset.txt").write_text(str(len(prefix)))
+    monkeypatch.setattr(harness.terminal, "stop_process_group", lambda *_args: None)
+
+    errors = harness.terminal.cleanup(private, "", "routing-on")
+
+    evidence = harness.root / "macos-cowork-evidence/routing-on/native.log"
+    assert len(prefix) > first_log_size
+    assert len(prefix) <= retry_log_size
+    assert errors == []
+    assert evidence.read_bytes() == suffix
+
+
+@pytest.mark.parametrize("offset", [-1, 100])
+def test_terminal_cleanup_still_rejects_invalid_offset_for_active_log(harness, monkeypatch, offset):
+    private = harness.root / "private"
+    private.mkdir()
+    (private / "native.log").write_bytes(b"first launch log with other length")
+    retry_log = private / "native-attempt-2.log"
+    retry_log.write_bytes(b"short retry log")
+    (private / "native-log-path.txt").write_text(retry_log.name)
+    (private / "native-offset.txt").write_text(str(offset))
+    monkeypatch.setattr(harness.terminal, "stop_process_group", lambda *_args: None)
+
+    errors = harness.terminal.cleanup(private, "", "routing-on")
+
+    evidence = harness.root / "macos-cowork-evidence/routing-on"
+    assert errors == ["Invalid native log phase offset"]
+    assert not (evidence / "native.log").exists()
+    assert "Invalid native log phase offset" in (evidence / "terminal.txt").read_text()
+
+
+def test_terminal_cleanup_rejects_untrusted_active_log_name(harness, monkeypatch):
+    private = harness.root / "private"
+    private.mkdir()
+    (private / "native.log").write_bytes(b"first launch log")
+    (private / "native-attempt-2.log").write_bytes(b"retry log")
+    (private / "native-log-path.txt").write_text("../native-attempt-2.log")
+    (private / "native-offset.txt").write_text("0")
+    monkeypatch.setattr(harness.terminal, "stop_process_group", lambda *_args: None)
+
+    errors = harness.terminal.cleanup(private, "", "routing-on")
+
+    evidence = harness.root / "macos-cowork-evidence/routing-on"
+    assert errors == ["Invalid native log phase path"]
+    assert not (evidence / "native.log").exists()
+    assert "Invalid native log phase path" in (evidence / "terminal.txt").read_text()
+
+
+def test_terminal_cleanup_rejects_missing_active_log_file(harness, monkeypatch):
+    private = harness.root / "private"
+    private.mkdir()
+    (private / "native.log").write_bytes(b"first launch log")
+    (private / "native-log-path.txt").write_text("native-attempt-2.log")
+    (private / "native-offset.txt").write_text("0")
+    monkeypatch.setattr(harness.terminal, "stop_process_group", lambda *_args: None)
+
+    errors = harness.terminal.cleanup(private, "", "routing-on")
+
+    evidence = harness.root / "macos-cowork-evidence/routing-on"
+    assert errors == ["Native log phase file is missing"]
+    assert not (evidence / "native.log").exists()
+    assert "Native log phase file is missing" in (evidence / "terminal.txt").read_text()
+
+
+def test_terminal_cleanup_rejects_missing_identity_when_both_launch_logs_exist(
+    harness, monkeypatch
+):
+    private = harness.root / "private"
+    private.mkdir()
+    (private / "native.log").write_bytes(b"FIRST-A-only\n")
+    (private / "native-attempt-2.log").write_bytes(b"RETRY-B-only\n")
+    (private / "native-offset.txt").write_text("0")
+    monkeypatch.setattr(harness.terminal, "stop_process_group", lambda *_args: None)
+
+    errors = harness.terminal.cleanup(private, "", "routing-on")
+
+    evidence = harness.root / "macos-cowork-evidence/routing-on"
+    assert errors == ["Native log phase identity is missing"]
+    assert not (evidence / "native.log").exists()
+    assert "Native log phase identity is missing" in (evidence / "terminal.txt").read_text()
+
+
+@pytest.mark.parametrize("source_exists", [False, True])
+def test_terminal_cleanup_rejects_corrupt_phase_capture(harness, monkeypatch, source_exists):
+    private = harness.root / "private"
+    private.mkdir()
+    (private / "native-log-path.txt").write_text("native-attempt-2.log")
+    (private / "native-offset.txt").write_text("0")
+    if source_exists:
+        (private / "native-attempt-2.log").write_text("private phase\n")
+    (private / "native-log-capture.json").write_text(
+        '{"schemaVersion":1,"schemaVersion":1,"logName":"native-attempt-2.log",'
+        '"offset":0,"evidenceSha256":"' + "0" * 64 + '"}'
+    )
+    evidence = harness.root / "macos-cowork-evidence/routing-on"
+    evidence.mkdir(parents=True)
+    (evidence / "native.log").write_text("captured phase\n")
+    monkeypatch.setattr(harness.terminal, "stop_process_group", lambda *_args: None)
+
+    errors = harness.terminal.cleanup(private, "", "routing-on")
+
+    assert errors == ["Invalid native log phase capture"]
+    assert (evidence / "native.log").read_text() == "captured phase\n"
+    assert "Invalid native log phase capture" in (evidence / "terminal.txt").read_text()
+
+
+def test_terminal_cleanup_rejects_out_of_range_captured_offset(harness, monkeypatch):
+    private = harness.root / "private"
+    private.mkdir()
+    (private / "native-log-path.txt").write_text("native-attempt-2.log")
+    (private / "native-offset.txt").write_text("4")
+    evidence = harness.root / "macos-cowork-evidence/routing-on"
+    evidence.mkdir(parents=True)
+    evidence_log = b"captured phase\n"
+    (evidence / "native.log").write_bytes(evidence_log)
+    (private / "native-log-capture.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "logName": "native-attempt-2.log",
+                "offset": 4,
+                "sourceSize": 3,
+                "evidenceSha256": hashlib.sha256(evidence_log).hexdigest(),
+            }
+        )
+    )
+    monkeypatch.setattr(harness.terminal, "stop_process_group", lambda *_args: None)
+
+    errors = harness.terminal.cleanup(private, "", "routing-on")
+
+    assert errors == ["Invalid native log phase capture"]
+    assert (evidence / "native.log").read_bytes() == evidence_log
+
+
 @pytest.mark.skipif(os.name != "posix", reason="macOS cleanup uses POSIX process groups")
 @pytest.mark.parametrize(
     ("snapshot", "exit_code"),
@@ -2323,6 +2480,7 @@ def test_startup_retry_submits_fresh_neutral_task_per_launch_without_replaying_m
 
     assert result == (1 if fail_second_probe else 0)
     assert recovery["attemptCount"] == 2
+    assert (private / "native-log-path.txt").read_text() == "native-attempt-2.log"
     assert first["result"] == "guest_vsock_timeout"
     assert first["taskPassed"] is True
     assert first["nativeEvents"] == timeout_timeline["events"]
@@ -2388,6 +2546,13 @@ def test_startup_retry_submits_fresh_neutral_task_per_launch_without_replaying_m
         if capability == "inference":
             expected_vm_gates.append(("vm-ready", 2))
         assert [event for event in events if event[0] == "vm-ready"] == expected_vm_gates
+        if capability == "skill":
+            capture = json.loads((private / "native-log-capture.json").read_text())
+            assert capture["logName"] == "native-attempt-2.log"
+            assert not (private / "native-attempt-2.log").exists()
+            assert harness.terminal.cleanup(private, "", "skill") == []
+            assert not private.exists()
+            assert (phase_evidence / "native.log").read_text() == "launch 2\n"
 
 
 @pytest.mark.parametrize("capability", ["file", "skill", "mcp", "routing-on", "routing-off"])
@@ -3683,6 +3848,7 @@ def test_shared_recovered_startup_uses_attempt_two_log_for_followup_phase(
         "logPath": str(recovered_log),
         "logOffset": recovered_log.stat().st_size,
     }
+    assert (private / "native-log-path.txt").read_text() == recovered_log.name
     assert int((private / "native-offset.txt").read_text()) == recovered_log.stat().st_size
 
 

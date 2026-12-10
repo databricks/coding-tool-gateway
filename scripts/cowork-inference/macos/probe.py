@@ -1477,6 +1477,30 @@ def main(
     signal.alarm(PROBE_TIMEOUT_SECONDS)
     phase = "setup"
 
+    def save_native_log_phase():
+        if raw_log.parent != private or raw_log.name not in {
+            "native.log",
+            "native-attempt-2.log",
+        }:
+            raise RuntimeError("Active native log is outside the private probe directory")
+        (private / "native-log-path.txt").write_text(raw_log.name)
+        (private / "native-offset.txt").write_text(str(native_log_offset))
+
+    def save_native_log_capture(raw_data):
+        if native_log_offset < 0 or native_log_offset > len(raw_data):
+            raise ValueError("Invalid native log phase offset")
+        captured_log = EVIDENCE / "native.log"
+        capture = {
+            "schemaVersion": 1,
+            "logName": raw_log.name,
+            "offset": native_log_offset,
+            "sourceSize": len(raw_data),
+            "evidenceSha256": hashlib.sha256(captured_log.read_bytes()).hexdigest(),
+        }
+        temporary = private / "native-log-capture.json.tmp"
+        temporary.write_text(json.dumps(capture))
+        temporary.replace(private / "native-log-capture.json")
+
     def launch_native_app(attempt_number):
         nonlocal app, raw_log, native_log_offset, vm_checkpoint
         if startup_gate_required:
@@ -1488,7 +1512,9 @@ def main(
         raw_log = private / (
             "native.log" if attempt_number == 1 else f"native-attempt-{attempt_number}.log"
         )
+        native_log_offset = 0
         with os.fdopen(os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as log:
+            save_native_log_phase()
             app = process.popen(
                 [
                     "/Applications/Claude.app/Contents/MacOS/Claude",
@@ -1498,7 +1524,6 @@ def main(
                 stdout=log,
                 stderr=log,
             )
-        native_log_offset = 0
 
     def copy_phase_evidence(destination, recovery_root):
         destination.mkdir(parents=True, exist_ok=True)
@@ -1862,13 +1887,17 @@ def main(
                         report["responseAsserted"] = False
             try:
                 if raw_log.exists():
+                    raw_data = raw_log.read_bytes()
+                    if native_log_offset < 0 or native_log_offset > len(raw_data):
+                        raise ValueError("Invalid native log phase offset")
                     save(
                         "native.log",
-                        raw_log.read_bytes()[native_log_offset:].decode("utf-8", errors="replace"),
+                        raw_data[native_log_offset:].decode("utf-8", errors="replace"),
                     )
                     if not shared_app:
+                        save_native_log_capture(raw_data)
                         raw_log.unlink()
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 report["logError"] = str(exc)
                 report.setdefault("failurePhase", "evidence")
                 report["responseAsserted"] = False
@@ -1910,7 +1939,7 @@ def main(
             save("result.json", json.dumps(report, indent=2))
             if retain_app and shared_app and report["responseAsserted"]:
                 native_log_offset = raw_log.stat().st_size
-                (private / "native-offset.txt").write_text(str(native_log_offset))
+                save_native_log_phase()
                 shared_app[1].update(logPath=str(raw_log), logOffset=native_log_offset)
             if report["responseAsserted"]:
                 message = (
