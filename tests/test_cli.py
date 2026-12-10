@@ -10910,13 +10910,31 @@ class TestLaunchGatewayProbeOptOut:
 
     def test_first_workspace_setup_still_probes(self, gateways, monkeypatch):
         gateway = gateways()
+        monkeypatch.setattr(cli_mod, "configure_single_tool", lambda tool, state, **kw: state)
         monkeypatch.setattr(
             cli_mod, "_prompt_for_configuration", lambda tool: (gateway.url, "DEFAULT")
         )
 
-        cli_mod._first_run_workspace("claude", None)
+        result = runner.invoke(app, ["claude"])
 
-        assert len(gateway.probes()) == 1
+        assert result.exit_code == 0, result.output
+        assert gateway.probes()
+
+    def test_workspace_switch_discovers_a_search_model_for_the_destination(self, gateways):
+        previous, destination = gateways(), gateways()
+        self._seed(previous.url, web_search_model="other_catalog.schema.model")
+
+        state = cli_mod.configure_shared_state(
+            destination.url,
+            profile="DEFAULT",
+            tools=["claude"],
+            skip_model_discovery=True,
+            skip_gateway_probe=True,
+        )
+
+        assert not destination.probes()
+        assert len(destination.requests) == 1
+        assert state["web_search_model"] == "system.ai.gpt-5"
 
     def test_external_bearer_skips_probe_without_marking_verified(self, gateways, monkeypatch):
         monkeypatch.setenv("DATABRICKS_BEARER", "external-token")

@@ -900,7 +900,7 @@ def configure_shared_state(
         needs_web_search_model = (
             want_claude
             and not gateway_verified
-            and not (skip_gateway_probe and state.get("web_search_model"))
+            and not (skip_gateway_probe and previous_key == key and state.get("web_search_model"))
         )
         needs_model_listing = not skip_model_discovery or needs_web_search_model
         model_services_discovery = (
