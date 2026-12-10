@@ -347,8 +347,43 @@ def test_concurrent_starts_without_unique_identity_leave_decisions_unmatched(
         assert "decision_id" not in record
         assert record["agent_id"] == name
         assert record["model"] == actual_model
+        # An unidentified start may be unrouted; it cannot prove a routing failure.
+        assert record.get("matches_router_decision") is None
 
-    assert all("decision_id" not in json.loads(line) for line in audit.read_text().splitlines())
+    saved = [json.loads(line) for line in audit.read_text().splitlines()]
+    assert [row["agent_id"] for row in saved] == ["second", "first"]
+    assert all(row["model"] == actual_model and "decision_id" not in row for row in saved)
+
+
+def test_unstarted_decision_does_not_steal_later_or_delayed_starts(tmp_path):
+    decisions = tmp_path / "decisions.jsonl"
+    audit = tmp_path / "audit.jsonl"
+    for name in ("older", "newer"):
+        routing.write_decision_record(
+            decisions,
+            {"session_id": "s1", "tool_use_id": name},
+            name,
+            routing.RoutingDecision(model="same-model"),
+            "same-model",
+        )
+    saved = [json.loads(line) for line in decisions.read_text().splitlines()]
+    # Age alone cannot distinguish an abandoned call from one that will start late.
+    saved[0]["at"] = 0
+    decisions.write_text("".join(json.dumps(row) + "\n" for row in saved))
+    by_tool = {row["tool_use_id"]: row["decision_id"] for row in saved}
+
+    unidentified = routing.record_subagent_start(
+        decisions, audit, {"session_id": "s1", "agent_id": "unidentified", "model": "same-model"}
+    )
+    assert "decision_id" not in unidentified
+    for name in ("newer", "older"):
+        record = routing.record_subagent_start(
+            decisions,
+            audit,
+            {"session_id": "s1", "agent_id": name, "tool_use_id": name, "model": "same-model"},
+        )
+        assert record["decision_id"] == by_tool[name]
+        assert record["matches_router_decision"] is True
 
 
 @pytest.mark.parametrize("actual_model", [None, "same-model", "different-model"])

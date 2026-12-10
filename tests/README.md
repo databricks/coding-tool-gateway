@@ -936,7 +936,11 @@ inherited model, an executed-model match, or a remote metrics export.
 Audit correlation uses an exact tool-call ID when available, or a unique model
 match among pending decisions. Ambiguous concurrent starts remain unmatched;
 unknown tool-call IDs do not claim another decision. Single-pending behavior is
-preserved. These checks do not run live agents.
+preserved. Unmatched starts still retain their agent ID and reported model; an
+unidentified, potentially unrouted start cannot prove a model mismatch. Old
+unstarted decisions remain candidates because age cannot prove cancellation;
+exact-ID starts still match correctly when an older call has not started.
+These checks do not run live agents.
 `test_smart_router_session_log.py` covers per-session records, privacy, retention,
 permissions, failure handling and Claude subagent wiring; these are local component checks,
 not live agent, Windows, or gateway coverage.
