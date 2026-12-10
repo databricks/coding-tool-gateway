@@ -191,18 +191,31 @@ and then reopens Desktop against the account the leg's onboarding created. The o
 enables then disables routing before its second launch; the on check additionally checks
 off/on toggles within the same task. Their evidence is separate.
 
-For sources that include routing-on/off, the shared baseline/file launch requires current-launch
-`[VM:start] Startup complete` after the successful file task and before shutdown. Its VM-log
-checkpoint is captured before onboarding starts and carried into the file phase. The probe
-rechecks immediately before stopping Desktop, then verifies ordered startup/shutdown evidence
-through cleanup. Each routing launch requires its own full startup after the successful routing
-task; routing-on session toggles run after that gate. Missing or rotated evidence, startup
-failure, app exit, or a 600-second timeout fails the gate. Cold rootfs preparation can consume
-four minutes before guest boot. The existing 900-second probe deadline bounds each phase.
-Other sources keep their existing shared inference/file lifetime without the startup gate.
-Component coverage exercises shared-session handoff, missing evidence and startup/cleanup
-failures, as well as standalone routing-on/off gates. Native validation must cover the current
-consolidated workflow; earlier separate routing-on/off runs do not validate this sequencing.
+Every macOS Desktop launch must record current-launch `[VM:start] Startup complete`
+before an actual test prompt is submitted. Onboarding, model selection and a small
+setup-only warm-up task request startup: opening Cowork without a task produced no
+VM-start or guest-boot events in native CI. The warm-up must finish before opening the
+first test task, and its reply does not satisfy any functional assertion.
+MCP checks also wait for a new `web_search` connection from the current Desktop launch
+before preparing or opening the functional MCP task. A relaunch takes a fresh VM and
+connector log checkpoint; warm-up work may repeat, but the functional task is never replayed.
+A native guest connection timeout or startup failure permits up to five total launch attempts
+within a 1,500-second startup budget. Each retry waits for automatic recovery to
+exit (up to 30 seconds), stops remaining Desktop processes, and takes a fresh log checkpoint.
+Unrelated UI errors, missing/rotated evidence, exhausted startup budgets and functional
+assertion failures are not retried. Attempt timelines and redacted native logs are retained.
+
+Inference/file and inference/MCP share the successful launch checkpoint. Routing checks
+also recheck startup health before session toggles. Routing bootstrap retains its readiness
+recheck before intentional shutdown and its ordered startup/shutdown verification. Each
+phase reserves 1,500 seconds for startup, 240 for warm-up completion, and the existing
+900-second allowance for configuration and functional work. Component tests exercise retry
+recovery, exhaustion, cleanup failure, stale readiness and suppression of prompts until
+readiness; native reliability requires repeated runs of the complete desktop job.
+The startup window includes cold image preparation and all relaunches; a native run
+spent nearly five minutes preparing its first image and exhausted 600 seconds during
+attempt two. PR runtime budgets add the bounded startup/warm-up allowance once per
+Desktop launch (five Hosted, three relay, one GPT or OSS) to the previous task limits.
 
 Each task asks a subagent for a greeting; no file or particular answer is required.
 Enabled evidence checks every classifier decision's assignment digest, tool-use ID,
