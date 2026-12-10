@@ -64,24 +64,27 @@ test('logs use the local Cowork reader and native command output without inferen
   }
 });
 
-for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 'unavailable', 'denied', 'host-records-original', 'no-streamed-input', 'host-no-spawn']) {
+for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 'unavailable', 'denied', 'host-records-original', 'no-streamed-input', 'host-no-spawn', 'hidden', 'hidden-server-review', 'hidden-fallback-off', 'hidden-status-unavailable']) {
   test(`native stream selection and permission preservation: ${mode}`, async ($, on) => {
     const host = $;
     const requests: any[] = [];
     const forwarded: any[] = [];
     const spawns: any[] = [];
     const traces: any[] = [];
+    const hidden = mode.startsWith('hidden');
     const selectedModel = (id: string) => (mode === 'gateway-alias' ? 'anthropic-aigw-77df06ea-' : '')
       + (id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5');
-    on('env.get', ($, e) => ({value: (['server-review', 'gateway-alias'].includes(mode) && e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER')
-      || (mode === 'fallback-off' && e.name === 'DISABLE_TELEMETRY') ? '1' : undefined}));
+    on('env.get', ($, e) => ({value: (['server-review', 'gateway-alias', 'hidden-server-review'].includes(mode) && e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER')
+      || (['fallback-off', 'hidden-fallback-off'].includes(mode) && e.name === 'DISABLE_TELEMETRY') ? '1' : undefined}));
     on('fs.read', () => ({value: '{"routeCommand":["/runtime/python","-m","ucode.cli","cowork-router-hook"]}'}));
     on('session.id', () => ({value: 'session-one'}));
     on('env.set', () => ({value: undefined}));
     // Only the external router process and native host are controlled; run the real module.
     on('process.run', ($, e) => {
       const payload = JSON.parse(e.init.stdin);
-      if (payload.hook_event_name === 'NativeControl') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+      if (payload.hook_event_name === 'NativeControl') return {value: mode === 'hidden-status-unavailable'
+        ? {exitCode: 1, stderr: '', stdout: ''}
+        : {exitCode: 0, stderr: '', stdout: JSON.stringify({enabled: true, show_model: !hidden})}};
       if (payload.hook_event_name === 'NativeDisplay') {
         traces.push(payload); return {value: {exitCode: 0, stderr: '', stdout: '{}'}};
       }
@@ -91,6 +94,7 @@ for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 
       const repeat = mode === 'server-review' ? `Selected ${model.replace('system.ai.', '')}. ` : '';
       return {value: {exitCode: 0, stderr: '', stdout: mode === 'unavailable' ? '{}' : JSON.stringify({
         model, ...(mode === 'gateway-alias' ? {display_model: `Team ${payload.tool_use_id}`} : {}),
+        ...(hidden ? {show_model: false} : {}),
         rationale: `${repeat}Clear target for ${payload.tool_use_id}.`,
       })}};
     });
@@ -117,38 +121,42 @@ for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 
     let item = await stream.next();
     while (!item.done) {chunks.push(item.value); item = await stream.next();}
     expect(item.value.answer).toBe('Delegating.');
-    const early = !['fallback-off', 'no-streamed-input', 'host-no-spawn'].includes(mode);
+    const early = (!hidden || mode === 'hidden-status-unavailable') && !['fallback-off', 'no-streamed-input', 'host-no-spawn'].includes(mode);
     expect(requests.length).toBe(early ? 2 : 0);
     for (const [index, id] of [[1, 'one'], [2, 'two']] as const) {
       const rewritten = ['no-streamed-input', 'host-no-spawn'].includes(mode) ? input : JSON.parse(chunks.filter(c => c.kind === 'input' && c.index === index).map(c => c.json).join(''));
-      if (mode === 'gateway-alias') {
+      if (!hidden && mode === 'gateway-alias') {
         expect(rewritten).toEqual({...input, description: `Read invoice · Team ${id}`});
-      } else if (mode === 'server-review') {
+      } else if (!hidden && mode === 'server-review') {
         // Only the description changes, so the server-reviewed call otherwise runs as streamed.
         expect(rewritten).toEqual({...input, description: `Read invoice · ${id === 'one' ? 'claude-haiku-5-5' : 'claude-sonnet-5-5'}`});
-      } else if (early && mode !== 'unavailable') {
+      } else if (!hidden && early && mode !== 'unavailable') {
         expect(rewritten).toEqual({...input, description: `Smart Router · Selected: ${id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5'} · Task: Read invoice.txt · Reason: Clear target for ${id}.`});
-      } else {expect(rewritten).toEqual(input);}
+      } else if (!hidden) {expect(rewritten).toEqual(input);}
       const event = {tool: 'Agent' as const, tool_use_id: id, ...(mode === 'host-records-original' ? input : rewritten)};
       const result = await $.tool.call(event);
       expect(forwarded.at(-1)).toEqual(event);
       if (mode === 'denied') {expect(result.deny).toBe('User denied'); continue;}
       // A call that runs without its label gets the CLI's launch receipt so the parent can report the routing.
       const receipt = (result.context ?? []).filter((c: string) => c.startsWith('Smart Router launch: '));
-      if (['fallback-off', 'host-records-original', 'no-streamed-input'].includes(mode)) {
+      if (!hidden && ['fallback-off', 'host-records-original', 'no-streamed-input'].includes(mode)) {
         expect(receipt.length).toBe(1);
         expect(receipt[0]).toContain(`"agent_id":"child-${id}"`);
         expect(receipt[0]).toContain(`"router_reason":"Clear target for ${id}."`);
-      } else {expect(receipt).toEqual([]);}
-      if (mode !== 'host-no-spawn') expect(spawns.at(-1)).toEqual(mode === 'unavailable' ? spawn(id)
+      } else if (!hidden) {expect(receipt).toEqual([]);}
+      if (hidden) {
+        expect(spawns.at(-1)?.model).toBe(selectedModel(id));
+      } else if (mode !== 'host-no-spawn') expect(spawns.at(-1)).toEqual(mode === 'unavailable' ? spawn(id)
           : {...spawn(id), model: selectedModel(id)});
     }
     expect(requests.length).toBe(2);
     expect(requests.map(r => r.tool_input)).toEqual([input, input]);
     if (mode !== 'unavailable') {
       expect(traces.map(t => t.tool_use_id)).toEqual(['one', 'two']);
-      expect(traces[0].display.native_call_has_label).toBe(!['fallback-off', 'host-records-original', 'no-streamed-input', 'host-no-spawn'].includes(mode));
-      expect(traces[0].display.stream_label_produced).toBe(early);
+      if (!hidden) {
+        expect(traces[0].display.native_call_has_label).toBe(!['fallback-off', 'host-records-original', 'no-streamed-input', 'host-no-spawn'].includes(mode));
+        expect(traces[0].display.stream_label_produced).toBe(early);
+      }
       expect(traces[0].display.spawn_observed).toBe(!['denied', 'host-no-spawn'].includes(mode));
       expect(traces[0].display.tool_denied).toBe(mode === 'denied');
       expect(traces.every(t => t.tool_input === undefined)).toBe(true);

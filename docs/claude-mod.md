@@ -5,7 +5,7 @@ UG's Claude launcher loads `hooks/register.ts` through the existing launch-scope
 newer is required.
 
 Managed routing and `--enable-smart-routing` default to
-`subagent_orch_savings_v0_blind_subagent_model`, with savings on and Auto off.
+`subagent_orch_v0_blind_subagent_model_router_policies_v1`, with savings and Auto off.
 Select `subagent_auto_savings_v0` explicitly for Auto with savings. `subagent_auto_v0` enables Auto without savings. The older
 `subagent_auto_v0_claude_only` version remains supported for Claude.
 The launcher derives its internal Auto flag and supplies the picker only for these Auto versions.
@@ -420,8 +420,8 @@ Claude savings with blinded subagent routing and orchestration. Select
 Other presets leave savings off.
 Without a preset, `ENABLE_SMART_ROUTING_SAVINGS=1` opts in with legacy routing flags
 (`ENABLE_SMART_ROUTING_V2=1` or `ENABLE_SMART_ROUTING_SUBAGENT_ONLY=1`).
-`--enable-smart-routing` and managed routing default to `subagent_orch_savings_v0_blind_subagent_model`
-unless another known version is selected.
+`--enable-smart-routing` and managed routing default to `subagent_orch_v0_blind_subagent_model_router_policies_v1`
+unless another known version is selected, so select a savings preset for the estimate.
 Savings amounts appear on demand. `/smart-router usage` opens a UG pane with actual and baseline
 estimated gateway costs and a request log. Each completed response shows its completion
 age, served model, baseline model, would-cost, actual cost and savings. Positive savings use green;
