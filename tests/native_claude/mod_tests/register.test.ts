@@ -45,12 +45,16 @@ function aliasFile(on: On, text = '---\nug-owner: smart-router\n---\n', isLink =
 test('foreign namespaced commands pass through every routing handler', { options: ROUTED }, async ($, on) => {
   const { env } = setup(on);
   aliasFile(on, 'user command');
+  const runs: unknown[] = [];
+  on('process.run', (_, e) => { runs.push(e.argv); return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
   on('command.run', (_, e) => ({ text: `native ${e.command} ${e.args}` }));
   env.ISAAC_SMART_ROUTER_FEEDBACK = '1';
-  for (const args of ['on', 'off', 'logs', 'usage']) {
+  env.ISAAC_LAUNCH_MODE = 'omni';
+  for (const args of ['on', 'off', 'off --feedback-collected', 'logs', 'usage']) {
     expect((await $.command.run({ command: 'ug:smart-router', args })).text).toBe(`native ug:smart-router ${args}`);
   }
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  expect(runs).toEqual([]);
 });
 
 test('alias ownership stays consistent within a session and resets on clear', { options: ROUTED }, async ($, on) => {

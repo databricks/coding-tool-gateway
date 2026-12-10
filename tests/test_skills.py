@@ -368,3 +368,104 @@ def test_explicit_home_is_not_redirected_by_config_environment(tmp_path, monkeyp
     installed = skills.install_skill(skills.SMART_ROUTER_SKILL, AGENT_CLAUDE, tmp_path / "home")
     assert installed == tmp_path / "home/.claude/skills/smart-router"
     assert not (tmp_path / "elsewhere").exists()
+
+
+@pytest.mark.parametrize(
+    "skill_name", [skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL]
+)
+@pytest.mark.parametrize("operation", ["install", "agent", "global"])
+@pytest.mark.parametrize("alias_kind", ["owned", "foreign", "symlink"])
+def test_custom_claude_root_cleans_legacy_ug_paths_without_touching_user_files(
+    tmp_path, monkeypatch, skill_name, operation, alias_kind
+):
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    home, custom = tmp_path / "home", tmp_path / "custom"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "unrelated-config"))
+    skills.install_skill(skill_name, AGENT_CLAUDE, home, claude_config_dir=custom)
+    legacy = skills.install_skill(skill_name, AGENT_CLAUDE, home)
+    alias = home / ".claude/commands/ug" / f"{skill_name}.md"
+    other = home / ".claude/skills/user-skill/SKILL.md"
+    other.parent.mkdir(parents=True)
+    other.write_text("keep user skill")
+    target = tmp_path / "user-command.md"
+    target.write_text("keep user command")
+    if alias_kind != "owned":
+        alias.unlink()
+        if alias_kind == "symlink":
+            alias.symlink_to(target)
+        else:
+            alias.write_text("keep user command")
+    if operation == "install":
+        assert skills.install_skill(
+            skill_name, AGENT_CLAUDE, home, claude_config_dir=custom
+        ).is_dir()
+    elif operation == "agent":
+        assert skills.uninstall_agent_skill(
+            skill_name, AGENT_CLAUDE, home, claude_config_dir=custom
+        )
+    else:
+        removed = skills.uninstall_skill(skill_name, home, claude_config_dir=custom)
+        assert custom / "skills" / skill_name in removed
+        assert custom / "commands/ug" / f"{skill_name}.md" in removed
+    assert not legacy.exists()
+    assert other.read_text() == "keep user skill"
+    assert target.read_text() == "keep user command"
+    if alias_kind == "owned":
+        assert not alias.exists()
+    else:
+        assert alias.read_text() == "keep user command"
+        assert alias.is_symlink() is (alias_kind == "symlink")
+
+
+def test_custom_claude_root_matching_legacy_symlink_keeps_installed_skill(tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    custom = tmp_path / "custom"
+    custom.symlink_to(home / ".claude", target_is_directory=True)
+    installed = skills.install_skill(
+        skills.SMART_ROUTER_SKILL, AGENT_CLAUDE, home, claude_config_dir=custom
+    )
+    assert (installed / "SKILL.md").is_file()
+    assert (custom / "commands/ug/smart-router.md").is_file()
+
+
+def test_custom_root_does_not_clean_unrelated_skill_name(bundled_skill):
+    source, home = bundled_skill
+    _write_skill(source.parent, "user-skill")
+    legacy = skills.install_skill("user-skill", AGENT_CLAUDE, home)
+    skills.install_skill("user-skill", AGENT_CLAUDE, home, claude_config_dir=home / "custom")
+    assert (legacy / "SKILL.md").read_text() == "version one"
+
+
+@pytest.mark.parametrize(
+    "skill_name", [skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL]
+)
+def test_custom_alias_conflict_still_cleans_legacy_skill(tmp_path, monkeypatch, skill_name):
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    home, custom = tmp_path / "home", tmp_path / "custom"
+    skills.install_skill(skill_name, AGENT_CLAUDE, home, claude_config_dir=custom)
+    custom_alias = custom / "commands/ug" / f"{skill_name}.md"
+    custom_alias.write_text("user command")
+    legacy = skills.install_skill(skill_name, AGENT_CLAUDE, home)
+    skills.install_skill(skill_name, AGENT_CLAUDE, home, claude_config_dir=custom)
+    assert custom_alias.read_text() == "user command"
+    assert not legacy.exists()
+
+
+@pytest.mark.parametrize(
+    "skill_name", [skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL]
+)
+def test_bundled_skill_frontmatter_and_codex_alias_rewrite(tmp_path, monkeypatch, skill_name):
+    source = Path(__file__).parents[1] / "skills"
+    monkeypatch.setattr(skills, "_skills_source", lambda: source)
+    for agent in (AGENT_CLAUDE, AGENT_CODEX):
+        entrypoint = skills.skill_entrypoint(source / skill_name, agent)
+        assert entrypoint.read_text().startswith(f"---\nname: {skill_name}\n")
+    skills.install_skill(skill_name, AGENT_CODEX, tmp_path)
+    alias = tmp_path / ".codex/skills" / f"ug-{skill_name}" / "SKILL.md"
+    text = alias.read_text()
+    assert text.startswith(f"---\nname: ug:{skill_name}\n")
+    if skill_name == skills.SMART_ROUTER_ORCHESTRATOR_SKILL:
+        assert "read `SKILL.md` from the skill directory" in text
+        assert (alias.parent / "SKILL.md").is_file()

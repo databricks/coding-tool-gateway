@@ -142,6 +142,8 @@ def install_skill(
         _remove_skill_path(destination)
         shutil.copytree(source, destination)
         shutil.copy2(entrypoint, destination / "SKILL.md")
+    if agent == AGENT_CLAUDE:
+        _remove_legacy_claude_skill(skill_name, base, claude_root)
     if skill_name in _ALIASED_SKILLS:
         alias = _alias_location(skill_name, agent, base, claude_root)
         if (alias.exists() or alias.is_symlink()) and not _owned_alias(alias, agent, skill_name):
@@ -191,6 +193,20 @@ def _remove_alias(skill_name: str, agent: str, base: Path, claude_root: Path) ->
     return None
 
 
+def _remove_legacy_claude_skill(skill_name: str, base: Path, claude_root: Path) -> list[Path]:
+    legacy = base / ".claude"
+    if skill_name not in _ALIASED_SKILLS or legacy.resolve() == claude_root.resolve():
+        return []
+    removed = []
+    destination = legacy / "skills" / skill_name
+    if _remove_skill_path(destination):
+        removed.append(destination)
+    alias = _remove_alias(skill_name, AGENT_CLAUDE, base, legacy)
+    if alias is not None:
+        removed.append(alias)
+    return removed
+
+
 def uninstall_agent_skill(
     skill_name: str, agent: str, home: Path | None = None, *, claude_config_dir: Path | None = None
 ) -> bool:
@@ -206,15 +222,19 @@ def uninstall_agent_skill(
     destination = (claude_root / "skills" if agent == AGENT_CLAUDE else base / root) / skill_name
     removed = _remove_skill_path(destination)
     removed = _remove_alias(skill_name, agent, base, claude_root) is not None or removed
+    if agent == AGENT_CLAUDE:
+        removed = bool(_remove_legacy_claude_skill(skill_name, base, claude_root)) or removed
     return removed
 
 
-def uninstall_skill(skill_name: str, home: Path | None = None) -> list[Path]:
+def uninstall_skill(
+    skill_name: str, home: Path | None = None, *, claude_config_dir: Path | None = None
+) -> list[Path]:
     """Remove one skill from current and legacy global skill directories."""
     _validate_skill_name(skill_name)
 
     base = Path.home() if home is None else home
-    claude_root = _claude_root(home, None)
+    claude_root = _claude_root(home, claude_config_dir)
     roots = (
         claude_root / "skills",
         *(base / root for root in (_SKILL_ROOTS[AGENT_CODEX], *_LEGACY_SKILL_ROOTS)),
@@ -229,4 +249,5 @@ def uninstall_skill(skill_name: str, home: Path | None = None) -> list[Path]:
         alias = _remove_alias(skill_name, agent, base, claude_root)
         if alias is not None:
             removed.append(alias)
+    removed.extend(_remove_legacy_claude_skill(skill_name, base, claude_root))
     return removed

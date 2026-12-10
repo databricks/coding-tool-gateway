@@ -249,13 +249,13 @@ const UNSUPPORTED_VERDICT = JSON.stringify({ ...FAILED, validation_failed: undef
 const toggleCases = [
   { name: 'an unsupported list on toggle on keeps routing off and warns', options: TOGGLE_VALIDATED, stdout: UNSUPPORTED_VERDICT, routed: false, warning: UNSUPPORTED_MODEL_LIST_WARNING, recorded: true },
   { name: 'a failed check on toggle on keeps routing off and warns', options: TOGGLE_VALIDATED, stdout: JSON.stringify(FAILED), routed: false, warning: VALIDATION_FAILED_WARNING, recorded: true },
-  { name: 'unreadable validation output on toggle on keeps routing off without a logs row', options: TOGGLE_VALIDATED, stdout: '', routed: false, warning: VALIDATION_FAILED_WARNING, recorded: false },
+  { name: 'unreadable validation output on toggle on keeps routing off without a logs row', commands: ['smart-router', 'ug:smart-router'], options: TOGGLE_VALIDATED, stdout: '', routed: false, warning: VALIDATION_FAILED_WARNING, recorded: false },
   { name: 'a supported list on toggle on turns routing on without a warning', options: TOGGLE_VALIDATED, stdout: '{"routing_disabled":false}', routed: true, warning: undefined, recorded: false },
   { name: 'without the validate option toggle on runs no validation', options: ROUTED, stdout: '', routed: true, warning: undefined, recorded: false },
 ];
 
-for (const { name, options, stdout, routed, warning, recorded } of toggleCases) {
-  for (const command of name.startsWith('unreadable validation') ? ['smart-router', 'ug:smart-router'] : ['smart-router']) test(`${name} (${command})`, { options }, async ($, on) => {
+for (const { name, commands, options, stdout, routed, warning, recorded } of toggleCases) {
+  for (const command of commands ?? ['smart-router']) test(`${name} (${command})`, { options }, async ($, on) => {
     const { env } = engine(on);
     env.UCODE_SMART_ROUTER_PYTHON = '/bin/python';
     env.ISAAC_LAUNCH_MODE = 'omni';

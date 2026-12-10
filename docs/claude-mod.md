@@ -259,7 +259,8 @@ registration. The installed `commands/ug/smart-router.md` under `CLAUDE_CONFIG_D
 (or `~/.claude` by default) also exposes
 `/ug:smart-router on|off|logs|usage` through the same hooks, validation and feedback
 gate. UG marks owned aliases so they can be refreshed and removed with their
-skills. A conflicting user alias, including an undecodable file, is left unchanged
+skills. When switching to a custom config root, UG also removes its legacy home-root
+skill copies and owned aliases. A conflicting user alias, including an undecodable file, is left unchanged
 and skipped; the canonical skill and other eligible skills still install. UG only
 intercepts its own namespaced commands. Ownership is resolved once per name per
 session and refreshed when a session starts or ends, keeping all dispatch handlers
