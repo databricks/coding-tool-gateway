@@ -1420,7 +1420,10 @@ def launch_claude(
                     file_writes=file_writes,
                 )
             try:
+                from ucode.agents.desktop.cowork import copy_code_connector_skill
+
                 write_plugin_content(plugin_dir, AGENT_CLAUDE, bundled_skills)
+                copy_code_connector_skill(plugin_dir, settings)
                 write_json_file(settings_path, settings)
                 _write_routed_claude_plugin(plugin_dir)
             except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch

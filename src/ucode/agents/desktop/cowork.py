@@ -11,7 +11,7 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import unquote
 
-from ucode import config_io, managed_files
+from ucode import config_io, managed_files, skills
 from ucode.agents.desktop import cowork_routing
 from ucode.agents.desktop.claude import claude_desktop_root_directory, desktop_mcp_configuration
 from ucode.databricks import build_mcp_proxy_argv
@@ -89,6 +89,47 @@ def configure_code(mcp_servers: list[dict]) -> bool:
         )
     config_io.atomic_write_json(state_path, {"version": 1, "config_root": str(config_root)})
     return True
+
+
+def copy_code_connector_skill(plugin_root: Path, settings: dict) -> None:
+    """Keep Code's configured guidance when a launch plugin shadows the ug namespace."""
+    from ucode.agents.claude import _merge_claude_settings
+
+    config_root = _code_config_root()
+    settings = _merge_claude_settings(
+        config_io.read_json_safe(config_root / "settings.json"), settings
+    )
+    marketplace = config_io.APP_DIR / CODE_MARKETPLACE_DIRECTORY_NAME
+    state = config_io.read_json_safe(config_io.APP_DIR / CODE_STATE_FILENAME)
+    plugins = settings.get("enabledPlugins")
+    marketplaces = settings.get("extraKnownMarketplaces")
+    if not isinstance(plugins, dict) or not isinstance(marketplaces, dict):
+        return
+    registered = marketplaces.get(CODE_MARKETPLACE_NAME)
+    if (
+        plugins.get(CODE_PLUGIN_ID) is not True
+        or state.get("config_root") != str(config_root)
+        or not isinstance(registered, dict)
+        or registered.get("source") != {"source": "directory", "path": str(marketplace)}
+    ):
+        return
+    source = marketplace / "plugins" / PLUGIN_NAME / "skills" / CONNECTOR_SKILL_NAME
+    if not source.exists():
+        return
+    if (
+        any(
+            path.is_symlink()
+            for path in (
+                marketplace,
+                source.parent.parent.parent,
+                source.parent.parent,
+                source.parent,
+            )
+        )
+        or skills._bundle_digest(source) is None
+    ):
+        raise RuntimeError("Invalid Unity Gateway Code connector skill")
+    shutil.copytree(source, plugin_root / "skills" / CONNECTOR_SKILL_NAME)
 
 
 def revert_code() -> bool:

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ucode import skills
 from ucode.agents.claude import _enable_header_mod, managed_mod_files
+from ucode.agents.desktop.cowork import copy_code_connector_skill
 from ucode.constants import AGENT_CLAUDE
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.v2 import (
@@ -106,6 +107,7 @@ class Session:
         }
         if hooks is not None:
             settings["hooks"] = hooks
+        copy_code_connector_skill(self.plugin, settings)
         header_root = install_header_mod(root / "managed-mod")
         _enable_header_mod(settings, header_root)
         command_prefix = []
@@ -202,6 +204,8 @@ class Session:
         deadline = time.monotonic() + timeout
         while True:
             event = json.loads(self.lines.get(timeout=max(0, deadline - time.monotonic())))
+            if event.get("type") == "system" and event.get("subtype") == "init":
+                self.initialization = event
             if event.get("type") == "result":
                 assert bool(event.get("is_error")) == expect_error, event.get("result")
                 return event

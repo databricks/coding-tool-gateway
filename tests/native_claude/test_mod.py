@@ -25,6 +25,7 @@ from tests.native_claude.messages_api import messages_api
 from ucode import skills
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
+from ucode.agents.desktop import cowork
 from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
 from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import claude_statusline, config, orchestrator, savings, session_env
@@ -645,11 +646,27 @@ def test_disabled_savings_does_not_create_usage_file(native_binary, tmp_path, fl
     assert not Path(options["savings_usage_dir"]).exists()
 
 
+@pytest.mark.parametrize("code_connector", [False, True])
 def test_smart_router_namespaced_command_toggles_without_inference(
-    native_binary, tmp_path, monkeypatch
+    native_binary, tmp_path, monkeypatch, code_connector
 ):
     """The installed alias switches routing and orchestration without any model turn."""
     root = tmp_path / "session"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root / "config"))
+    if code_connector:
+        # Configure the real companion through the selected native host.
+        monkeypatch.setenv(
+            "PATH", str(Path(native_binary).parent) + os.pathsep + os.environ["PATH"]
+        )
+        assert cowork.configure_code(
+            [
+                {
+                    "name": "system-ai-test",
+                    "url": "https://workspace.example/mcp",
+                    "clients": ["claude"],
+                }
+            ]
+        )
     with monkeypatch.context() as installer:
         installer.setenv("CLAUDE_CONFIG_DIR", str(root / "config"))
         installer.setattr(Path, "home", lambda: root)
@@ -670,6 +687,10 @@ def test_smart_router_namespaced_command_toggles_without_inference(
             environment = session.observe()["environment"]
             assert environment["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == enabled
             assert environment["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == enabled
+        if code_connector:
+            commands = session.initialization["slash_commands"]
+            assert "ug:unity-gateway-connectors" in commands
+            assert "ug:smart-router" in commands
         transcripts = list((root / "config/projects").glob("*/*.jsonl"))
         assert transcripts
         assert all("hooks module did not load" not in path.read_text() for path in transcripts)

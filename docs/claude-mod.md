@@ -259,7 +259,9 @@ registration. The same launch-scoped `ug` plugin bundles its agents and skills a
 exposes `/ug:smart-router on|off|logs|usage` and, in eligible sessions,
 `/ug:smart-router-orchestrator`. Each bundled skill retains its original name;
 Claude supplies the `ug:` namespace for both skills and agent roles from the
-shared plugin manifest.
+shared plugin manifest. An enabled UG Code connector skill is carried into that
+bundle because Claude shadows an installed plugin with the same name. Disabled
+registrations and other config roots are excluded.
 Off sets every routing flag to `0` and the recipe to `DISABLED`; on
 restores the original flags and recipe, including originally absent variables.
 Other request-body fields are preserved. The mod leaves `ANTHROPIC_CUSTOM_HEADERS`
