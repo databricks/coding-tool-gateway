@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -17,6 +18,7 @@ from ucode.databricks import (
     get_model_service,
     model_service_destination_models,
 )
+from ucode.env import internal_agent_env
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing.codex_routing import codex_model_id
 from ucode.string_utils import model_picker_label
@@ -251,7 +253,7 @@ def _run_catalog_command(
 ) -> subprocess.CompletedProcess[str]:
     return subprocess_cross_os.run(
         [binary, *args],
-        env={**os.environ, "CODEX_HOME": home},
+        env=internal_agent_env({**os.environ, "CODEX_HOME": home}),
         cwd=home,
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -259,6 +261,34 @@ def _run_catalog_command(
         timeout=_TIMEOUT_SECONDS,
         check=True,
     )
+
+
+_OUTPUT_SAMPLE_CHARS = 300
+
+
+def _catalog_failure_detail(
+    binary: str,
+    exc: BaseException,
+    result: subprocess.CompletedProcess[str] | None = None,
+    *,
+    include_output: bool,
+) -> str:
+    """Name the binary that ran and how it failed, so a failure doesn't read as an old Codex.
+
+    Only the bundled-models command's output is sampled: validation output can echo the
+    candidate catalog's model names.
+    """
+    detail = f"Codex binary: {shutil.which(binary) or binary}. Error: {type(exc).__name__}: {exc}."
+    if not include_output:
+        return detail
+    streams = (getattr(exc, "stdout", None), getattr(exc, "stderr", None))
+    if result is not None and isinstance(exc, (TypeError, ValueError)) and not any(streams):
+        # A parse error: the output that failed to parse is the bundled-models command's.
+        streams = (result.stdout, result.stderr)
+    sample = " | ".join(text.strip() for text in streams if isinstance(text, str) and text.strip())
+    if len(sample) > _OUTPUT_SAMPLE_CHARS:
+        sample = sample[:_OUTPUT_SAMPLE_CHARS] + "..."
+    return f"{detail} Output: {sample or '(none)'}."
 
 
 def _validate_codex_catalog_in_home(binary: str, catalog: dict, home: str) -> None:
@@ -281,11 +311,12 @@ def validate_codex_catalog(binary: str, catalog: dict) -> None:
     try:
         with tempfile.TemporaryDirectory(prefix="ug-codex-catalog-") as home:
             _validate_codex_catalog_in_home(binary, catalog, home)
-    except (OSError, TypeError, ValueError, subprocess.SubprocessError):
+    except (OSError, TypeError, ValueError, subprocess.SubprocessError) as exc:
         raise RuntimeError(
             "Could not load the Codex model catalog with the selected Codex binary. "
+            f"{_catalog_failure_detail(binary, exc, include_output=False)} "
             "Update Codex and retry `ug codex`."
-        ) from None
+        ) from exc
 
 
 def _model_service_model_ids(
@@ -341,6 +372,8 @@ def prepare_codex_catalog(
     Routing without a scoped catalog retains the native menu and adds missing router models.
     """
     model_ids = _model_service_model_ids(names, workspace, get_token)
+    result = None
+    validating = False
     try:
         with tempfile.TemporaryDirectory(prefix="ug-codex-catalog-") as home:
             result = _run_catalog_command(binary, ["debug", "models", "--bundled"], home)
@@ -367,14 +400,15 @@ def prepare_codex_catalog(
                 for offset, model in enumerate(catalog["models"]):
                     model["priority"] = priority + offset
                 catalog["models"] = [*bundled, *catalog["models"]]
+            validating = True
             _validate_codex_catalog_in_home(binary, catalog, home)
-    except (OSError, TypeError, ValueError, subprocess.SubprocessError):
+    except (OSError, TypeError, ValueError, subprocess.SubprocessError) as exc:
         raise RuntimeError(
             "Could not build the Codex model catalog locally. "
-            "Upgrade the active Codex installation and verify "
-            "`codex debug models --bundled` works, then retry. "
-            "Gateway discovery was not used."
-        ) from None
+            f"{_catalog_failure_detail(binary, exc, result, include_output=not validating)} "
+            "Check that `codex debug models --bundled` prints the bundled models with that binary "
+            "(upgrade Codex if it doesn't), then retry. Gateway discovery was not used."
+        ) from exc
     for message in fallback_warnings:
         print_warning(message)
     return catalog

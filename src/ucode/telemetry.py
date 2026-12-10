@@ -28,6 +28,7 @@ from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 
 from ucode.constants import MDM_OS_ENV, MDM_OS_NONE
+from ucode.env import internal_agent_env
 from ucode.os_compatibility import subprocess_cross_os
 
 _SEMVER_RE = re.compile(r"\d+\.\d+\.\d+[-+0-9A-Za-z.]*")
@@ -66,6 +67,7 @@ def agent_version(binary: str, *, timeout: float = 2) -> str:
     try:
         result = subprocess_cross_os.run(
             [binary, "--version"],
+            env=internal_agent_env(),
             capture_output=True,
             text=True,
             timeout=timeout,

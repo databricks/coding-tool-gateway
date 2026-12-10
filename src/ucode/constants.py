@@ -17,6 +17,10 @@ ROUTER_HARNESS_CLAUDE_CODE = "claude_code"
 MDM_OS_ENV = "MDM_OS"
 MDM_OS_NONE = "None"
 
+# Set in ucode's own calls to an agent CLI. An agent wrapper on PATH that re-dispatches through
+# ucode (as some managed hosts install) then runs the real binary instead of a second launch.
+UCODE_DISPATCH_ACTIVE_ENV = "_UCODE_DISPATCH_ACTIVE"
+
 ENABLE_SMART_ROUTING_ENV_VAR = "ENABLE_SMART_ROUTING_V2"
 ENABLE_SUBAGENT_ROUTING_ENV_VAR = "ENABLE_SMART_ROUTING_SUBAGENT_ONLY"
 ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR = "ENABLE_SMART_ROUTING_SAVINGS"

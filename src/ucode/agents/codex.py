@@ -78,6 +78,7 @@ from ucode.databricks import (
     get_model_provider_service,
     ug_binary,
 )
+from ucode.env import internal_agent_env
 from ucode.launcher import exec_or_spawn
 from ucode.managed_files import (
     CODEX_REQUIREMENTS_FILE,
@@ -2372,6 +2373,7 @@ def _has_chatgpt_login(binary: str) -> bool:
     try:
         result = subprocess_cross_os.run(
             [shutil.which(binary) or binary, "login", "status"],
+            env=internal_agent_env(),
             check=False,
             capture_output=True,
             text=True,
@@ -2560,7 +2562,12 @@ def _ensure_chatgpt_login(binary: str) -> None:
         return
     print_note("Opening browser to sign in with your ChatGPT subscription...")
     try:
-        subprocess_cross_os.run([shutil.which(binary) or binary, "login"], check=True, timeout=300)
+        subprocess_cross_os.run(
+            [shutil.which(binary) or binary, "login"],
+            env=internal_agent_env(),
+            check=True,
+            timeout=300,
+        )
     except CalledProcessError as exc:
         raise RuntimeError("`codex login` failed.") from exc
     except TimeoutExpired as exc:

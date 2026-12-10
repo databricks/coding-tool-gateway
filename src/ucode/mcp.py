@@ -42,6 +42,7 @@ from ucode.databricks import (
     raise_for_invalid_access_token,
     workspace_hostname,
 )
+from ucode.env import internal_agent_env
 from ucode.managed_config import MCP_SOURCE_NAME, MCP_SOURCE_SCHEMA, mcp_source_kind
 from ucode.managed_files import (
     ManagedFileWriteUnavailable,
@@ -189,6 +190,7 @@ def add_codex_mcp_server(name: str, argv: list[str]) -> None:
     try:
         subprocess_cross_os.run(
             ["codex", "mcp", "add", name, "--", *argv],
+            env=internal_agent_env(),
             check=True,
             capture_output=True,
             text=True,
@@ -205,6 +207,7 @@ def remove_codex_mcp_server(name: str) -> bool:
     try:
         result = subprocess_cross_os.run(
             ["codex", "mcp", "remove", name],
+            env=internal_agent_env(),
             check=False,
             capture_output=True,
             text=True,

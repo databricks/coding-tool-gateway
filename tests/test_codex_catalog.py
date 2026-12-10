@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -801,7 +802,7 @@ def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validati
         raise error
 
     monkeypatch.setattr(catalog.subprocess, "run", run)
-    with pytest.raises(RuntimeError, match="Upgrade the active Codex"):
+    with pytest.raises(RuntimeError, match="Could not build the Codex model catalog locally"):
         catalog.prepare_codex_catalog("codex", ["kimi-k3"])
     assert len(calls) == (2 if fail_validation else 1)
 
@@ -840,3 +841,84 @@ class TestConfiguredPaths:
             }
         )
         assert str(CODEX_MODEL_CATALOG_PATH) not in under_provider
+
+
+def _write_script(path: Path, body: str) -> Path:
+    path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture
+def redispatching_codex(tmp_path, monkeypatch, bundled):
+    """`codex` on PATH is a wrapper that re-dispatches through `ucode` unless the marker is set.
+
+    The `ucode` stub exits 0 without output, as a re-dispatched launch does on such a host.
+    Returns the log of what the stub and the real binary received.
+    """
+    log = tmp_path / "calls.log"
+    (tmp_path / "bundled.json").write_text(json.dumps({"models": bundled}), encoding="utf-8")
+    real = _write_script(
+        tmp_path / "real-codex",
+        f'echo "real $*" >> "{log}"\n'
+        'case "$*" in\n'
+        f'  *"debug models --bundled"*) cat "{tmp_path / "bundled.json"}";;\n'
+        '  *"debug models"*) echo \'{"models": []}\';;\n'
+        "  --version) echo 'codex-cli 0.140.0';;\n"
+        "esac\n",
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_script(bin_dir / "ucode", f'echo "ucode $*" >> "{log}"\n')
+    _write_script(
+        bin_dir / "codex",
+        f'if [ "${{_UCODE_DISPATCH_ACTIVE:-}}" = "1" ]; then exec "{real}" "$@"; fi\n'
+        f'exec "{bin_dir / "ucode"}" codex "$@"\n',
+    )
+    monkeypatch.delenv("_UCODE_DISPATCH_ACTIVE", raising=False)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return log
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the wrapper is a POSIX shell script")
+def test_catalog_build_reaches_real_codex_through_a_redispatching_wrapper(redispatching_codex):
+    result = catalog.prepare_codex_catalog("codex", ["gpt-5-6-sol"])
+
+    assert "gpt-5-6-sol" in [model["slug"] for model in result["models"]]
+    calls = redispatching_codex.read_text(encoding="utf-8").splitlines()
+    assert calls == [
+        "real debug models --bundled",
+        next(call for call in calls if call.endswith(" debug models")),
+    ]
+    assert all(call.startswith("real ") for call in calls)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the wrapper is a POSIX shell script")
+def test_catalog_failure_names_the_binary_and_its_output(tmp_path, monkeypatch):
+    stub = _write_script(tmp_path / "codex", "echo 'not a catalog'\n")
+
+    with pytest.raises(RuntimeError) as raised:
+        catalog.prepare_codex_catalog(str(stub), ["gpt-5-6-sol"])
+
+    message = str(raised.value)
+    assert f"Codex binary: {stub}." in message
+    assert "JSONDecodeError" in message
+    assert "Output: not a catalog." in message
+    assert isinstance(raised.value.__cause__, json.JSONDecodeError)
+
+
+def test_catalog_build_validation_failure_omits_codex_output(monkeypatch, bundled):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"models": bundled}))
+        raise subprocess.CalledProcessError(1, argv, stderr="system.ai.secret-model rejected")
+
+    monkeypatch.setattr(catalog.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="CalledProcessError") as raised:
+        catalog.prepare_codex_catalog("codex", ["gpt-5-6-sol"])
+
+    assert "secret-model" not in str(raised.value)
+    assert isinstance(raised.value.__cause__, subprocess.CalledProcessError)

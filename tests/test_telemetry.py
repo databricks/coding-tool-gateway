@@ -52,6 +52,21 @@ class TestAgentVersion:
         with patch.object(subprocess, "run", return_value=result):
             assert telemetry.agent_version("codex") == "0.123.0-alpha.8"
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="the wrapper is a POSIX shell script")
+    def test_reaches_real_binary_through_a_redispatching_wrapper(self, tmp_path, monkeypatch):
+        # A managed host's `codex` re-dispatches through `ucode` unless ucode marks the call as its own.
+        wrapper = tmp_path / "codex"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            'if [ "${_UCODE_DISPATCH_ACTIVE:-}" = "1" ]; then echo "codex-cli 0.140.0"; exit; fi\n'
+            'echo "ucode 9.9.9"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        monkeypatch.delenv("_UCODE_DISPATCH_ACTIVE", raising=False)
+
+        assert telemetry.agent_version(str(wrapper)) == "0.140.0"
+
     def test_parses_gemini_format(self):
         result = subprocess.CompletedProcess(args=[], returncode=0, stdout="0.40.0\n", stderr="")
         with patch.object(subprocess, "run", return_value=result):
