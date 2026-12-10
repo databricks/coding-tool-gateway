@@ -301,17 +301,18 @@ export function registerIsaacFeedback(
           run_id: state.lastPromptId ?? null,
         };
         // Preserve pre-switch context; a failed control never commits a report.
-        const send = (stage: 'prepare' | 'commit') => {
+        const send = async (stage: 'prepare' | 'commit') => {
           try {
-            void $.process.run([isaacExecutable, 'feedback', '--automatic-observation'], {
+            await $.process.run([isaacExecutable, 'feedback', '--automatic-observation'], {
               env, timeoutMs: 30000, stdin: JSON.stringify({ ...payload, stage }),
-            }).catch(() => {});
+            });
           } catch {
             // A closing native engine can also refuse process dispatch synchronously.
           }
         };
-        send('prepare');
-        confirm = () => send('commit');
+        const prepared = send('prepare');
+        // Keep the handoffs ordered without delaying the routing control or its reply.
+        confirm = () => { void prepared.then(() => send('commit')); };
       }
     } catch {
       // Optional collection cannot block the routing control.

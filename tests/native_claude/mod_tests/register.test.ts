@@ -350,7 +350,10 @@ test('subagent routing guidance preserves the host description and is absent whe
 const CLI_OFF = ['/ug/python', '-m', 'ucode.cli', 'claude', '--disable-smart-routing'];
 const WITH_ISAAC = { ...ROUTED, isaacExecutable: '/isaac/bin/isaac', isaacFeedbackDirectory: '/isaac/feedback' };
 // Only the native engine's process, environment and UI boundaries are replaced.
-function feedbackSession(on: On, extra: Record<string, string> = {}, offExitCode = 0, collector = 'ready') {
+function feedbackSession(
+  on: On, extra: Record<string, string> = {}, offExitCode = 0,
+  collector: string | Promise<void> = 'ready', onCommit?: () => void,
+) {
   const { env, writes } = setup(on);
   Object.assign(env, {
     ISAAC_SMART_ROUTER_FEEDBACK: '1',
@@ -370,7 +373,13 @@ function feedbackSession(on: On, extra: Record<string, string> = {}, offExitCode
     if (e.argv.includes('--automatic-observation')) {
       const payload = JSON.parse(e.init?.stdin ?? '{}');
       handoffs.push({payload, routing: env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY});
-      if (payload.stage === 'commit') observations.push({payload, env: e.init?.env ?? {}});
+      if (payload.stage === 'commit') {
+        observations.push({payload, env: e.init?.env ?? {}});
+        onCommit?.();
+      }
+      if (typeof collector !== 'string' && payload.stage === 'prepare') {
+        return collector.then(() => ({ value: { exitCode: 0, stdout: '', stderr: '' } }));
+      }
       if (collector === 'failed') throw new Error('collector unavailable');
       if (collector === 'pending') return new Promise(() => {});
     }
@@ -453,6 +462,33 @@ for (const outcome of ['pending', 'failed']) {
     expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
     expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
     expect(panes).toEqual([]);
+  });
+}
+
+for (const failed of [false, true]) {
+  test(`off commits only after preparation ${failed ? 'rejects' : 'completes'}`, { options: WITH_ISAAC }, async ($, on) => {
+    let finishPreparation = () => {};
+    const preparation = new Promise<void>((resolve, reject) => {
+      finishPreparation = () => failed ? reject(new Error('collector timed out')) : resolve();
+    });
+    let onCommit = () => {};
+    const committed = new Promise<void>((resolve) => { onCommit = resolve; });
+    const { env, panes, observations, handoffs } = feedbackSession(on, {}, 0, preparation, onCommit);
+
+    try {
+      await $.command.run({ command: 'smart-router', args: 'off' });
+      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+      expect(panes).toEqual([]);
+      expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare']);
+      expect(observations).toEqual([]);
+    } finally {
+      finishPreparation();
+    }
+    await committed;
+    expect(observations).toHaveLength(1);
+    expect(observations[0].payload.feedback_id).toBe(handoffs[0].payload.feedback_id);
+    expect(observations[0].env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
   });
 }
 

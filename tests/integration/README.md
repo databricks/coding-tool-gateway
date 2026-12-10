@@ -896,6 +896,9 @@ Claude module tests. These check root identity, correlated command authorization
 pre-switch context, one feedback ID across prepare/commit, failed switches,
 permissions and collection failures without a form or upload wait. Manual
 model-selection feedback retains its existing form and delivery handling.
+Native Claude component cases hold preparation pending while off completes, then
+require the background commit to retain the same feedback ID and routing snapshot
+after preparation completes or rejects. They do not establish live Isaac delivery.
 
 Live acceptance of the automatic observation still requires an approved session
 running the matching UG and Isaac changes. Trigger off, open its feedback ID on
