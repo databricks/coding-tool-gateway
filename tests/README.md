@@ -360,7 +360,7 @@ Custom Codex model-service metadata has component coverage in `test_codex_catalo
 Fallback metadata without a known model profile uses a 200,000-token window while
 retaining baseline tool capabilities and any explicit compaction limit. Native metadata
 and known hosted-model profiles retain their model-specific windows. Explicit Gemini 4
-Argon, Carbon, and Neon profiles use 1,048,576 tokens, text and image inputs, and
+Argon, Carbon, Hydrogen, and Neon profiles use 1,048,576 tokens, text and image inputs, and
 low, medium, high, and xhigh reasoning with medium as the default. Component checks
 cover these profiles and native metadata precedence; provider acceptance is not established
 by those checks. Codex

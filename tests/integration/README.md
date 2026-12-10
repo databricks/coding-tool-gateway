@@ -3191,7 +3191,7 @@ and repeated loss still fail. Native macOS verification is outstanding.
 The 200,000-token Codex fallback window has component coverage in
 `../test_codex_catalog.py` for unknown Gemini, unknown OSS, and custom model names. The managed
 Codex fallback journey checks the generated 200K catalog entry and native model picker.
-Component checks cover explicit Gemini 4 Argon, Carbon, and Neon profiles with a
+Component checks cover explicit Gemini 4 Argon, Carbon, Hydrogen, and Neon profiles with a
 1,048,576-token window, text and image input, and low through xhigh reasoning (default
 medium), as well as native metadata precedence. These checks do not establish provider
 acceptance. Native and other known hosted-model windows retain their coverage. Unknown services
