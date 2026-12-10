@@ -305,6 +305,10 @@ def _check_route_options(
             metrics.HTTP_RETRY_COUNT, 1, api_operation="routes_validate", http_method="POST"
         )
         payload, diagnostics, reason = _run_check_once(workspace, token, body, provider, attempt=2)
+        if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
+            # Attempt 1's abandoned probe shares this scope and can annotate its late status
+            # while attempt 2 runs; a final timeout produced no response, so clear it.
+            metrics.annotate(http_status_code=None)
     return payload, diagnostics, reason
 
 

@@ -460,14 +460,15 @@ def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch)
 
 @pytest.fixture
 def stallable_router():
-    """A loopback Smart Router whose first validation responses can stall past the deadline.
+    """A loopback Smart Router whose validation responses can stall past the deadline.
 
-    ``stalls["validations"]`` counts how many ``routes:validate`` responses trickle their body
-    slower than the client's shrunk deadline (the socket stays fed, so only the deadline ends
-    the wait, like ``test_route_validation``'s deadline case); ``routes:select`` always answers
-    with a selection. A stalled response still finishes later, so its attempt is observable.
+    ``stalls["validations"]`` lists per-request body-trickle paces (seconds per byte) for the
+    next ``routes:validate`` responses; the socket stays fed, so only the client's shrunk
+    deadline ends the wait, like ``test_route_validation``'s deadline case. A stalled response
+    still finishes later, so its attempt and any late status annotation are observable.
+    ``routes:select`` always answers with a selection.
     """
-    stalls = {"validations": 0}
+    stalls = {"validations": []}
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -476,9 +477,8 @@ def stallable_router():
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
             requests.append(self.path)
-            stalled = self.path.endswith("routes:validate") and stalls["validations"] > 0
-            if stalled:
-                stalls["validations"] -= 1
+            stalled = self.path.endswith("routes:validate") and bool(stalls["validations"])
+            pace = stalls["validations"].pop(0) if stalled else 0
             body = json.dumps(
                 {"route_selection": [{"route_option": {"model": SONNET, "harness": "claude"}}]}
                 if self.path.endswith("routes:select")
@@ -489,8 +489,8 @@ def stallable_router():
             self.end_headers()
             for byte in body:
                 self.wfile.write(bytes([byte]))
-                if stalled:
-                    time.sleep(0.03)
+                if pace:
+                    time.sleep(pace)
 
         def log_message(self, *args):
             pass
@@ -527,7 +527,7 @@ def test_session_start_retries_a_transient_validation_timeout(
     configured, monkeypatch, stallable_router, metrics_recorder
 ):
     requests, url, stalls = stallable_router
-    stalls["validations"] = 1
+    stalls["validations"] = [0.03]
     config = _real_transport_config(configured, monkeypatch, url)
     session = {"hook_event_name": "SessionStart", "session_id": "session"}
     start = cowork_routing.hook_output(session, config)
@@ -572,7 +572,10 @@ def test_two_validation_timeouts_still_disable_the_session(
     configured, monkeypatch, stallable_router, metrics_recorder
 ):
     requests, url, stalls = stallable_router
-    stalls["validations"] = 5
+    # Attempt 1's response trickles past the deadline but finishes while attempt 2 runs,
+    # annotating its late HTTP 200 into the still-open measurement; attempt 2 also misses
+    # the deadline, so the final timeout must not carry that stale status.
+    stalls["validations"] = [0.015, 0.03]
     config = _real_transport_config(configured, monkeypatch, url)
     session = {"hook_event_name": "SessionStart", "session_id": "session"}
     assert cowork_routing.hook_output(session, config) == {
@@ -583,7 +586,9 @@ def test_two_validation_timeouts_still_disable_the_session(
     controls = json.loads(cowork_routing._controls_path(config, session).read_text())
     assert controls["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
     assert len([path for path in requests if path.endswith("routes:validate")]) == 2
-    assert len(metric_observations(metrics_recorder, "route_validation_duration_ms")) == 1
+    [(duration, labels)] = metric_observations(metrics_recorder, "route_validation_duration_ms")
+    assert duration > 350  # ms: both attempts' deadlines
+    assert "http_status_code" not in labels
     errors = metric_observations(metrics_recorder, "ug_cli_error")
     assert [labels["error_code"] for _, labels in errors] == ["timeout"]
 
