@@ -7,11 +7,16 @@ export const DEFAULT_RECIPE = 'stable';
 export const CLI_MODULE = 'ucode.cli';
 export const CLI_AGENT = 'claude';
 export const UG_SKILL_PREFIX = 'ug:';
-// Omnigent matches the bare smart-router command name exactly.
+// Omnigent matches SMART_ROUTER_CMDS[0] exactly; keep the bare name first.
 export const SMART_ROUTER_CMDS = ['smart-router', `${UG_SKILL_PREFIX}smart-router`];
 export const SMART_ROUTER_ORCHESTRATOR_CMDS = ['smart-router-orchestrator', `${UG_SKILL_PREFIX}smart-router-orchestrator`];
 
-export async function ownedCommand($: EngineInterface, name: string, directory: string): Promise<boolean> {
+export function ownedCommand($: EngineInterface, name: string, directory: string, cache: Map<string, Promise<boolean>>): Promise<boolean> {
+  if (!cache.has(name)) cache.set(name, readOwnedCommand($, name, directory));
+  return cache.get(name)!;
+}
+
+async function readOwnedCommand($: EngineInterface, name: string, directory: string): Promise<boolean> {
   if (!name.startsWith(UG_SKILL_PREFIX)) return true;
   const skill = name.slice(UG_SKILL_PREFIX.length);
   if (!directory || ![SMART_ROUTER_CMDS[0], SMART_ROUTER_ORCHESTRATOR_CMDS[0]].includes(skill)) return false;
@@ -21,9 +26,7 @@ export async function ownedCommand($: EngineInterface, name: string, directory: 
     if (stat.kind !== 'file' || stat.isLink) return false;
     const text = (await $.fs.read(path)).replace(/\r\n/g, '\n');
     if (text.includes('\ufffd')) return false;
-    const description = skill === SMART_ROUTER_CMDS[0] ? 'Control Unity Gateway Smart Router' : 'Use Unity Gateway Smart Router Orchestrator';
-    const legacy = `---\ndescription: ${description}\n---\nUse the ${skill} skill with these arguments: $ARGUMENTS.\n`;
-    return text.startsWith(`---\nug-owner: ${skill}\n`) || text === legacy;
+    return text.startsWith(`---\nug-owner: ${skill}\n`);
   } catch { return false; }
 }
 export const ENABLE_ROUTING_FLAG = '--enable-smart-routing';

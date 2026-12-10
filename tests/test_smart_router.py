@@ -25,6 +25,22 @@ def test_claude_alias_ownership_uses_effective_config_directory(tmp_path):
     assert options["aliasDirectory"] == str(tmp_path / "commands/ug")
 
 
+def test_claude_session_installs_and_removes_in_custom_config(tmp_path, monkeypatch):
+    custom = tmp_path / "custom"
+    monkeypatch.delenv(session_env.SESSION_ENV_VAR, raising=False)
+    monkeypatch.delenv(session_env.SESSION_PYTHON_ENV_VAR, raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(custom))
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+    v2._prepare_smart_router_session(AGENT_CLAUDE, directory=tmp_path)
+    for skill in (skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL):
+        assert (custom / "skills" / skill / "SKILL.md").is_file()
+        assert (custom / "commands/ug" / f"{skill}.md").is_file()
+    v2.remove_smart_router_session_skills(AGENT_CLAUDE)
+    for skill in (skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL):
+        assert not (custom / "skills" / skill).exists()
+        assert not (custom / "commands/ug" / f"{skill}.md").exists()
+
+
 @pytest.mark.parametrize(
     ("frontmatter", "expected"),
     [

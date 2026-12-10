@@ -1,4 +1,5 @@
 import type { On } from 'claude-code';
+// The Cowork plugin generator copies the shared constants beside this module.
 import { SMART_ROUTER_CMDS } from './constants.ts';
 
 type Decision = { model: string; display_model?: string; rationale: string; title: string };

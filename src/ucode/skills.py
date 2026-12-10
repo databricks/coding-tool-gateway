@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 from contextlib import suppress
@@ -28,6 +29,19 @@ def _alias_path(skill_name: str, agent: str) -> Path:
     if agent == AGENT_CLAUDE:
         return Path(f".claude/commands/{namespace}/{skill_name}.md")
     return Path(f".codex/skills/{namespace}-{skill_name}/SKILL.md")
+
+
+def _claude_root(home: Path | None, claude_config_dir: Path | None) -> Path:
+    if claude_config_dir is not None:
+        return claude_config_dir
+    if home is None and os.environ.get("CLAUDE_CONFIG_DIR"):
+        return Path(os.environ["CLAUDE_CONFIG_DIR"])
+    return (Path.home() if home is None else home) / ".claude"
+
+
+def _alias_location(skill_name: str, agent: str, base: Path, claude_root: Path) -> Path:
+    path = _alias_path(skill_name, agent)
+    return claude_root / path.relative_to(".claude") if agent == AGENT_CLAUDE else base / path
 
 
 def _alias_marker(skill_name: str) -> str:
@@ -104,7 +118,9 @@ def _bundle_digest(skill_dir: Path, *, entrypoint: Path | None = None) -> str | 
     return digest.hexdigest()
 
 
-def install_skill(skill_name: str, agent: str, home: Path | None = None) -> Path:
+def install_skill(
+    skill_name: str, agent: str, home: Path | None = None, *, claude_config_dir: Path | None = None
+) -> Path:
     """Install one skill for an agent, replacing only a changed bundle."""
     _validate_skill_name(skill_name)
     try:
@@ -120,13 +136,14 @@ def install_skill(skill_name: str, agent: str, home: Path | None = None) -> Path
         raise RuntimeError(f"Unity Gateway's `{skill_name}` skill resource is invalid.")
 
     base = Path.home() if home is None else home
-    destination = base / root / skill_name
+    claude_root = _claude_root(home, claude_config_dir)
+    destination = (claude_root / "skills" if agent == AGENT_CLAUDE else base / root) / skill_name
     if _bundle_digest(destination) != source_digest:
         _remove_skill_path(destination)
         shutil.copytree(source, destination)
         shutil.copy2(entrypoint, destination / "SKILL.md")
     if skill_name in _ALIASED_SKILLS:
-        alias = base / _alias_path(skill_name, agent)
+        alias = _alias_location(skill_name, agent, base, claude_root)
         if (alias.exists() or alias.is_symlink()) and not _owned_alias(alias, agent, skill_name):
             return destination
         text = _claude_alias_text(skill_name)
@@ -161,10 +178,10 @@ def _owned_alias(alias: Path, agent: str, skill_name: str) -> bool:
     )
 
 
-def _remove_alias(skill_name: str, agent: str, base: Path) -> Path | None:
+def _remove_alias(skill_name: str, agent: str, base: Path, claude_root: Path) -> Path | None:
     if skill_name not in _ALIASED_SKILLS:
         return None
-    alias = base / _alias_path(skill_name, agent)
+    alias = _alias_location(skill_name, agent, base, claude_root)
     if _owned_alias(alias, agent, skill_name):
         alias.unlink()
         if agent == AGENT_CODEX:
@@ -174,7 +191,9 @@ def _remove_alias(skill_name: str, agent: str, base: Path) -> Path | None:
     return None
 
 
-def uninstall_agent_skill(skill_name: str, agent: str, home: Path | None = None) -> bool:
+def uninstall_agent_skill(
+    skill_name: str, agent: str, home: Path | None = None, *, claude_config_dir: Path | None = None
+) -> bool:
     """Remove one skill from a single agent's directory, leaving other agents alone."""
     _validate_skill_name(skill_name)
     try:
@@ -183,8 +202,10 @@ def uninstall_agent_skill(skill_name: str, agent: str, home: Path | None = None)
         raise ValueError(f"Unsupported skill agent: {agent!r}") from None
 
     base = Path.home() if home is None else home
-    removed = _remove_skill_path(base / root / skill_name)
-    removed = _remove_alias(skill_name, agent, base) is not None or removed
+    claude_root = _claude_root(home, claude_config_dir)
+    destination = (claude_root / "skills" if agent == AGENT_CLAUDE else base / root) / skill_name
+    removed = _remove_skill_path(destination)
+    removed = _remove_alias(skill_name, agent, base, claude_root) is not None or removed
     return removed
 
 
@@ -193,15 +214,19 @@ def uninstall_skill(skill_name: str, home: Path | None = None) -> list[Path]:
     _validate_skill_name(skill_name)
 
     base = Path.home() if home is None else home
-    roots = (*_SKILL_ROOTS.values(), *_LEGACY_SKILL_ROOTS)
+    claude_root = _claude_root(home, None)
+    roots = (
+        claude_root / "skills",
+        *(base / root for root in (_SKILL_ROOTS[AGENT_CODEX], *_LEGACY_SKILL_ROOTS)),
+    )
 
     removed: list[Path] = []
     for root in roots:
-        destination = base / root / skill_name
+        destination = root / skill_name
         if _remove_skill_path(destination):
             removed.append(destination)
     for agent in _SKILL_ROOTS:
-        alias = _remove_alias(skill_name, agent, base)
+        alias = _remove_alias(skill_name, agent, base, claude_root)
         if alias is not None:
             removed.append(alias)
     return removed

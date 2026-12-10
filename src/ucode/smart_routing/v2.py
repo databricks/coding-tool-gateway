@@ -163,7 +163,13 @@ def _prepare_smart_router_session(agent: str, *, directory: Path | None = None) 
         skills.append(SMART_ROUTER_ORCHESTRATOR_SKILL)
     for skill in skills:
         try:
-            install_skill(skill, agent, config_io.APP_DIR.parent)
+            config_dir = os.environ.get("CLAUDE_CONFIG_DIR") if agent == AGENT_CLAUDE else None
+            install_skill(
+                skill,
+                agent,
+                config_io.APP_DIR.parent,
+                claude_config_dir=Path(config_dir) if config_dir else None,
+            )
         except (OSError, RuntimeError) as exc:
             print_warning(f"Could not install the {skill} skill: {exc}")
     return start_session(directory=directory)
@@ -173,7 +179,13 @@ def remove_smart_router_session_skills(agent: str) -> None:
     """Stop offering the session controls for a launch that has no smart routing."""
     for skill in (SMART_ROUTER_SKILL, SMART_ROUTER_ORCHESTRATOR_SKILL):
         try:
-            uninstall_agent_skill(skill, agent, config_io.APP_DIR.parent)
+            config_dir = os.environ.get("CLAUDE_CONFIG_DIR") if agent == AGENT_CLAUDE else None
+            uninstall_agent_skill(
+                skill,
+                agent,
+                config_io.APP_DIR.parent,
+                claude_config_dir=Path(config_dir) if config_dir else None,
+            )
         except (OSError, RuntimeError, ValueError) as exc:
             print_warning(f"Could not remove the {skill} skill: {exc}")
 

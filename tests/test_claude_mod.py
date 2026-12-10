@@ -215,6 +215,11 @@ def test_launch_options_preserve_empty_and_absent_values():
     }
 
 
+def test_launch_options_use_custom_claude_config_directory(tmp_path):
+    options = v2._claude_mod_launch_options({"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    assert options["aliasDirectory"] == str(tmp_path / "commands/ug")
+
+
 @pytest.mark.parametrize("version", [None, "", "unknown_v99", *config._VERSIONS])
 def test_mod_auto_flag_is_derived_only_from_version(version):
     env = {"ENABLE_SMART_ROUTER_AUTO_MODE": "1"}

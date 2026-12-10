@@ -32,6 +32,25 @@ const OPTIONS = {
 };
 const START = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 
+for (const skill of ['smart-router', 'smart-router-orchestrator']) for (const owned of [false, true]) {
+  test(`Auto ${owned ? 'hides and blocks owned' : 'preserves foreign'} ug:${skill}`, { options: { ...OPTIONS, aliasDirectory: '/aliases' } }, async ($, on) => {
+    let reads = 0;
+    let text = owned ? `---\nug-owner: ${skill}\n---\n` : 'foreign command';
+    on('fs.stat', () => ({ value: { kind: 'file', isLink: false, size: 1, mtimeMs: 0 } }));
+    on('fs.read', () => { reads++; return { value: text }; });
+    on('command.describe', (_, e) => ({ description: e.description, isHidden: e.isHidden }));
+    on('skill.prompt', () => ({ text: 'native skill' }));
+    const command = `ug:${skill}`;
+    const described = await $.command.describe({ command, description: 'native', isHidden: false });
+    expect(described.isHidden).toBe(owned);
+    text = owned ? 'foreign command' : `---\nug-owner: ${skill}\n---\n`;
+    const prompt = await $.skill.prompt({ skill: command });
+    expect(prompt.text).toBe(owned ? 'Routing is controlled only by the user selecting Auto in /model. Do not change routing controls through a skill.' : 'native skill');
+    await $.command.describe({ command, description: 'native', isHidden: false });
+    expect(reads).toBe(1);
+  });
+}
+
 // The engine answers everything the Auto flow reads; the native session model is
 // the static Auto row's alias, as a replacement picker's selected row resolves to.
 function staticCatalogSession($: any, on: On, initial: string, saved?: string, contextTokens = 0) {

@@ -67,10 +67,11 @@ class Session:
             (self.plugin / "hooks/hooks.json").write_text('{"modules":["./observe.ts"]}')
         if plugin_root is None:
             skill = root / "config/skills/smart-router"
-            skill.mkdir(parents=True)
-            shutil.copyfile(
-                Path(__file__).parents[2] / "skills/smart-router/SKILL.md", skill / "SKILL.md"
-            )
+            if not (skill / "SKILL.md").exists():
+                skill.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(
+                    Path(__file__).parents[2] / "skills/smart-router/SKILL.md", skill / "SKILL.md"
+                )
         if user_settings is not None:
             (root / "config").mkdir(exist_ok=True)
             (root / "config/settings.json").write_text(json.dumps(user_settings))

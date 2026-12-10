@@ -53,6 +53,28 @@ test('foreign namespaced commands pass through every routing handler', { options
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
 });
 
+test('alias ownership stays consistent within a session and resets on clear', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  let content = '---\nug-owner: smart-router\n---\n';
+  let reads = 0;
+  on('fs.stat', () => ({ value: { kind: 'file', isLink: false, size: 1, mtimeMs: 0 } }));
+  on('fs.read', () => { reads++; return { value: content }; });
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }));
+  on('command.run', () => ({ text: 'native command' }));
+  on('session.start', ($, e) => ({ cwd: e.cwd }));
+  on('session.end', () => ({ sessionId: 'session-1' }));
+  await $.session.start(start);
+  expect((await $.command.run({ command: 'ug:smart-router', args: 'off' })).text).toBe('Smart Router is off');
+  content = 'foreign command';
+  expect((await $.command.run({ command: 'ug:smart-router', args: 'on' })).text).toBe('Smart Router is on');
+  expect(reads).toBe(1);
+  await $.session.end({ reason: 'clear', sessionId: 'session-1' });
+  expect((await $.command.run({ command: 'ug:smart-router', args: 'off' })).text).toBe('native command');
+  expect(reads).toBe(2);
+});
+
 for (const [text, isLink] of [['---\nug-owner: smart-router\n---\n', true], ['---\nug-owner: smart-router\n---\n\ufffd', false]] as const) {
   test(`an ${isLink ? 'aliased link' : 'undecodable alias'} remains native`, { options: ROUTED }, async ($, on) => {
     setup(on);

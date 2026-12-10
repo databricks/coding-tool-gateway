@@ -337,3 +337,34 @@ def test_orchestrator_alias_cleanup_preserves_other_files(tmp_path, monkeypatch)
     other.write_text("keep")
     skills.uninstall_agent_skill(skill_name, AGENT_CODEX, tmp_path)
     assert other.read_text() == "keep"
+
+
+@pytest.mark.parametrize(
+    "skill_name", [skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL]
+)
+@pytest.mark.parametrize("global_cleanup", [False, True])
+def test_claude_custom_config_installs_and_removes_both_files(
+    tmp_path, monkeypatch, skill_name, global_cleanup
+):
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    custom = tmp_path / "custom"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(custom))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    installed = skills.install_skill(skill_name, AGENT_CLAUDE)
+    alias = custom / "commands/ug" / f"{skill_name}.md"
+    assert installed == custom / "skills" / skill_name
+    assert (installed / "SKILL.md").is_file() and alias.is_file()
+    assert not (tmp_path / ".claude" / "skills" / skill_name).exists()
+    if global_cleanup:
+        assert alias in skills.uninstall_skill(skill_name)
+    else:
+        assert skills.uninstall_agent_skill(skill_name, AGENT_CLAUDE)
+    assert not installed.exists() and not alias.exists()
+
+
+def test_explicit_home_is_not_redirected_by_config_environment(tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "elsewhere"))
+    installed = skills.install_skill(skills.SMART_ROUTER_SKILL, AGENT_CLAUDE, tmp_path / "home")
+    assert installed == tmp_path / "home/.claude/skills/smart-router"
+    assert not (tmp_path / "elsewhere").exists()

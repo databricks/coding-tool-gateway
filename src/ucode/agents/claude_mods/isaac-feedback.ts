@@ -211,7 +211,7 @@ async function openRoutingOff(
 }
 
 export function registerIsaacFeedback(
-  on: On, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string, aliasDirectory: string,
+  on: On, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string, aliasDirectory: string, ownership: Map<string, Promise<boolean>>,
 ): void {
   on('session.append', {door:'command'}, ($, e, next) => {
     // Keep the engine-bound callback in this module for the native mod compiler.
@@ -284,7 +284,7 @@ export function registerIsaacFeedback(
   });
 
   on('command.run', {command: SMART_ROUTER_CMDS}, async ($, e, next) => {
-    if (!await ownedCommand($, e.command, aliasDirectory)) return next(e);
+    if (!await ownedCommand($, e.command, aliasDirectory, ownership)) return next(e);
     const command = parseSmartRouterCommand(e.args);
     if (command?.action !== 'off') return next(e);
     if (!offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING')) || (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni')) {

@@ -15,6 +15,8 @@ Claude installed-skill checks exempt the alias from competing-workflow detection
 explicit-command gate, including quoted commands, extra reasons, and natural-language refusals.
 Alias regressions also cover foreign-command passthrough (including Claude Auto),
 undecodable user files, marker-based refresh, and namespaced validation/logs/usage dispatch.
+The native installer journey uses a custom `CLAUDE_CONFIG_DIR` directly; Auto hook
+cases cover owned and foreign names, shared ownership caching, and session reset.
 
 Host test workflows use `.github/actions/setup-test-tools` to select Node, uv, and the
 Databricks CLI with explicit inputs. Integration jobs load it from the workflow revision;

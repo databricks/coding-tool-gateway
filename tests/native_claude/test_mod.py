@@ -25,7 +25,7 @@ from tests.native_claude.messages_api import messages_api
 from ucode import skills
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
-from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
 from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import claude_statusline, config, orchestrator, savings, session_env
 from ucode.smart_routing.v2 import (
@@ -643,23 +643,23 @@ def test_disabled_savings_does_not_create_usage_file(native_binary, tmp_path, fl
     assert not Path(options["savings_usage_dir"]).exists()
 
 
-def test_smart_router_namespaced_command_toggles_without_inference(native_binary, tmp_path):
+def test_smart_router_namespaced_command_toggles_without_inference(
+    native_binary, tmp_path, monkeypatch
+):
     """The installed alias switches routing and orchestration without any model turn."""
     root = tmp_path / "session"
-    skills.install_skill(skills.SMART_ROUTER_SKILL, "claude", root)
-    # Session uses an isolated CLAUDE_CONFIG_DIR instead of the default ~/.claude.
-    command = root / "config/commands/ug/smart-router.md"
-    command.parent.mkdir(parents=True)
-    shutil.copyfile(root / ".claude/commands/ug/smart-router.md", command)
+    with monkeypatch.context() as installer:
+        installer.setenv("CLAUDE_CONFIG_DIR", str(root / "config"))
+        installer.setattr(Path, "home", lambda: root)
+        skills.install_skill(skills.SMART_ROUTER_SKILL, AGENT_CLAUDE)
     env = {
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR": "1",
+        "CLAUDE_CONFIG_DIR": str(root / "config"),
         "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
     }
     session_env.start_session(env, directory=tmp_path)
-    with Session(
-        native_binary, root, env, options={"aliasDirectory": str(command.parent)}
-    ) as session:
+    with Session(native_binary, root, env) as session:
         for action, enabled in [("off", "0"), ("on", "1")]:
             result = session.send(f"/ug:smart-router {action}")
             assert f"Smart Router is {action}" in result["result"]

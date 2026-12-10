@@ -381,7 +381,7 @@ function explanationSection(
   return children;
 }
 
-export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnabled: boolean, canRetryInAuto: boolean): void {
+export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnabled: boolean, canRetryInAuto: boolean, ownership: Map<string, Promise<boolean>>): void {
   // The open decision and its request token: a newer open or a logs rerun retires a load.
   let detail: Detail | null = null;
   let validationDetail: RouteValidation | null = null;
@@ -398,7 +398,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
   });
 
   on('command.run', { command: SMART_ROUTER_CMDS }, async ($, e, next) => {
-    if (!await ownedCommand($, e.command, options.aliasDirectory as string)) return next(e);
+    if (!await ownedCommand($, e.command, options.aliasDirectory as string, ownership)) return next(e);
     if (e.args.trim() !== 'logs') return next(e);
     if (!launchedEnabled) return { text: 'Smart Router was not enabled for this session.' };
     detailRequest++;
