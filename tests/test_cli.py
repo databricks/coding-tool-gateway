@@ -10922,6 +10922,11 @@ class TestLaunchGatewayProbeOptOut:
 
     def test_workspace_switch_discovers_a_search_model_for_the_destination(self, gateways):
         previous, destination = gateways(), gateways()
+        self._seed(destination.url)
+        cli_mod.configure_shared_state(destination.url, profile="DEFAULT", tools=["claude"])
+        destination.requests.clear()
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
         self._seed(previous.url, web_search_model="other_catalog.schema.model")
 
         state = cli_mod.configure_shared_state(

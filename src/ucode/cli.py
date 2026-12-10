@@ -887,8 +887,8 @@ def configure_shared_state(
             prior_state.pop(GATEWAY_VERIFICATION_STATE_KEY)
             save_state(prior_state)
 
-    skip_gateway_probe = skip_model_discovery and skip_gateway_probe
-    probe_needed = not gateway_verified and not skip_gateway_probe
+    probe_skipped = skip_model_discovery and skip_gateway_probe
+    probe_needed = not gateway_verified and not probe_skipped
     with (
         nullcontext()
         if not probe_needed and cli_custom_oauth
@@ -900,7 +900,7 @@ def configure_shared_state(
         needs_web_search_model = (
             want_claude
             and not gateway_verified
-            and not (skip_gateway_probe and previous_key == key and state.get("web_search_model"))
+            and not (probe_skipped and previous_key == key and state.get("web_search_model"))
         )
         needs_model_listing = not skip_model_discovery or needs_web_search_model
         model_services_discovery = (
