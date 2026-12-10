@@ -396,7 +396,9 @@ def test_label_edit_reuses_validation(enabled_live_profile, monkeypatch):
 
 
 @pytest.mark.parametrize("event", ["UserPromptSubmit", "SessionStart"])
-def test_cached_profile_recovery_restores_controls_before_active_context(empty_live_profile, event):
+def test_empty_profile_recovery_preserves_session_off_and_context(
+    empty_live_profile, monkeypatch, event
+):
     session = empty_live_profile
     payload = {"hook_event_name": event, "session_id": "session", "source": "compact"}
     suspended = cowork_routing.run_hook(payload, session.config_path, WORKSPACE)
@@ -413,8 +415,33 @@ def test_cached_profile_recovery_restores_controls_before_active_context(empty_l
         json.loads(session.controls.read_text())[cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR]
         == "1"
     )
+    restored = cowork_routing.run_hook(session.control, session.config_path, WORKSPACE)
+    assert restored["enabled"] is True
+    assert Path(restored["controls_path"]) == session.controls
+
+    current = copy.deepcopy(session.profile)
+    current["inferenceModels"] = []
+    session.profile_path.write_text(json.dumps(current))
+    unavailable = cowork_routing.run_hook(session.control, session.config_path, WORKSPACE)
+    assert unavailable["enabled"] is False
+
+    with monkeypatch.context() as no_writes:
+        no_writes.setattr(
+            config_io,
+            "atomic_write_json",
+            lambda *a: pytest.fail("repeated empty hook wrote controls"),
+        )
+        assert (
+            cowork_routing.run_hook(session.control, session.config_path, WORKSPACE)["enabled"]
+            is False
+        )
 
     cowork_routing.run_hook({**session.control, "action": "off"}, session.config_path, WORKSPACE)
+    session.profile_path.write_text(json.dumps(session.profile))
+    recovered_off = cowork_routing.run_hook(session.control, session.config_path, WORKSPACE)
+    assert recovered_off["enabled"] is False
+    assert Path(recovered_off["controls_path"]) == session.controls
+
     disabled = cowork_routing.run_hook(payload, session.config_path, WORKSPACE)
     assert disabled["hookSpecificOutput"]["additionalContext"] == orchestrator.DISABLED_CONTEXT
     assert (
@@ -502,44 +529,6 @@ def test_profile_refresh_auth_failure_remains_disabled_until_retry(
     assert (
         json.loads(session.controls.read_text())[cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR]
         == "1"
-    )
-
-
-def test_empty_profile_recovers_without_losing_session_off(empty_live_profile, monkeypatch):
-    session = empty_live_profile
-    unavailable = cowork_routing.run_hook(session.control, session.config_path, WORKSPACE)
-    assert unavailable["enabled"] is False
-    assert (
-        json.loads(session.controls.read_text())[cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR]
-        == "0"
-    )
-    with monkeypatch.context() as no_writes:
-        no_writes.setattr(
-            config_io,
-            "atomic_write_json",
-            lambda *a: pytest.fail("repeated empty hook wrote controls"),
-        )
-        assert (
-            cowork_routing.run_hook(session.control, session.config_path, WORKSPACE)["enabled"]
-            is False
-        )
-    session.profile_path.write_text(json.dumps(session.profile))
-    restored = cowork_routing.run_hook(session.control, session.config_path, WORKSPACE)
-    assert restored["enabled"] is True
-    assert Path(restored["controls_path"]) == session.controls
-    assert (
-        json.loads(session.controls.read_text())[cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR]
-        == "1"
-    )
-
-    current = copy.deepcopy(session.profile)
-    current["inferenceModels"] = []
-    session.profile_path.write_text(json.dumps(current))
-    cowork_routing.run_hook(session.control, session.config_path, WORKSPACE)
-    cowork_routing.run_hook({**session.control, "action": "off"}, session.config_path, WORKSPACE)
-    session.profile_path.write_text(json.dumps(session.profile))
-    assert (
-        cowork_routing.run_hook(session.control, session.config_path, WORKSPACE)["enabled"] is False
     )
 
 

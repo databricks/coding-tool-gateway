@@ -1,5 +1,5 @@
 - date: 2026-12-08
-- test: `tests/test_cowork_routing.py::test_empty_profile_recovers_without_losing_session_off`, `tests/test_cowork_routing.py::test_disabled_empty_profile_creates_no_controls`
+- test: `tests/test_cowork_routing.py::test_empty_profile_recovery_preserves_session_off_and_context`, `tests/test_cowork_routing.py::test_disabled_empty_profile_creates_no_controls`
 - kind: caught regression
 - PR: #2235
 

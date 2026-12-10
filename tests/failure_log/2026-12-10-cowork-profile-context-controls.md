@@ -1,5 +1,5 @@
 - date: 2026-12-10
-- test: `tests/test_cowork_routing.py::test_profile_edit_revalidates_before_next_orchestration`, `tests/test_cowork_routing.py::test_cached_profile_recovery_restores_controls_before_active_context`
+- test: `tests/test_cowork_routing.py::test_profile_edit_revalidates_before_next_orchestration`, `tests/test_cowork_routing.py::test_empty_profile_recovery_preserves_session_off_and_context`
 - kind: caught regression
 - PR: #2235
 
