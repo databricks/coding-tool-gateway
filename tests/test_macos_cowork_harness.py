@@ -1818,7 +1818,7 @@ def test_terminal_cleanup_applies_phase_offset_to_active_retry_log(harness, monk
     assert len(prefix) > first_log_size
     assert len(prefix) <= retry_log_size
     assert errors == []
-    assert evidence.read_bytes() == suffix
+    assert evidence.read_text() == suffix.decode("utf-8")
 
 
 @pytest.mark.parametrize("offset", [-1, 100])
@@ -2399,8 +2399,11 @@ def test_startup_retry_submits_fresh_neutral_task_per_launch_without_replaying_m
         "startup-before-task", timeout_timeline, {}, {"status": "checkpointed"}
     )
 
-    def wait_for_vm_startup(_log, _checkpoint, app, _report, _phase, **_kwargs):
+    def wait_for_vm_startup(_log, _checkpoint, app, report, phase, **_kwargs):
         events.append(("vm-ready", app.number))
+        report.setdefault("vmStartupPhases", {})[phase] = {
+            "timeline": vm_event_summary(_log, _checkpoint)
+        }
         if app.number == 1:
             raise timeout
 
@@ -2533,6 +2536,11 @@ def test_startup_retry_submits_fresh_neutral_task_per_launch_without_replaying_m
         assert recovery["recovered"] is False
     else:
         assert second["result"] == "passed"
+        assert second["timelineStatus"] == "available"
+        assert second["launchLogProven"] is True
+        assert second["nativeTimelineComplete"] is True
+        assert second["eventTypes"] == ["startup_complete", "vm_start_beginning"]
+        assert "launchLogProof" not in second
         assert (
             json.loads(
                 (
@@ -3227,6 +3235,83 @@ def test_native_startup_recovery_controller_does_not_retry_generic_attempt_error
     assert calls == [1]
     assert summary["attemptCount"] == 1
     assert summary["lastResult"] == "attempt_error"
+
+
+@pytest.mark.parametrize(
+    ("attempt_fields", "expected"),
+    [
+        (
+            {},
+            {
+                "timelineStatus": None,
+                "launchLogProven": False,
+                "nativeTimelineComplete": False,
+                "nativeEvents": [],
+            },
+        ),
+        (
+            {
+                "timelineStatus": "unknown",
+                "launchLogProven": False,
+                "timeline": {
+                    "status": "unknown",
+                    "launchLogProven": False,
+                    "truncated": True,
+                    "eventTypes": [],
+                    "events": [],
+                },
+            },
+            {
+                "timelineStatus": "unknown",
+                "launchLogProven": False,
+                "nativeTimelineComplete": False,
+                "nativeEvents": [],
+            },
+        ),
+        (
+            {
+                "timelineStatus": "available",
+                "launchLogProven": False,
+                "eventTypes": ["startup_complete"],
+                "timeline": {
+                    "status": "available",
+                    "launchLogProven": False,
+                    "truncated": False,
+                    "eventTypes": ["startup_complete"],
+                    "events": [{"at": "2026-12-10 01:02:03", "event": "startup_complete"}],
+                },
+            },
+            {
+                "timelineStatus": "available",
+                "launchLogProven": False,
+                "nativeTimelineComplete": True,
+                "nativeEvents": [{"at": "2026-12-10 01:02:03", "event": "startup_complete"}],
+            },
+        ),
+    ],
+    ids=["missing-timeline", "unknown-timeline", "available-but-unproven"],
+)
+def test_startup_recovery_controller_preserves_unknown_and_unproven_success_evidence(
+    harness, tmp_path, attempt_fields, expected
+):
+    """A successful attempt verdict must not fill in absent or unproven VM evidence."""
+    summary = harness.probe.run_startup_recovery(
+        lambda *_args: {
+            "result": "passed",
+            "passed": True,
+            "taskPassed": True,
+            **attempt_fields,
+        },
+        lambda *_args: pytest.fail("successful startup must not run retry cleanup"),
+        tmp_path,
+    )
+
+    result = json.loads((tmp_path / "attempt-1/result.json").read_text())
+    assert summary["lastResult"] == "passed"
+    assert result["passed"] is True
+    for field, value in expected.items():
+        assert result[field] == value
+    assert "launchLogProof" not in result
 
 
 def test_vm_retry_cleanup_requires_proven_cascade_and_ordered_shutdown(harness):

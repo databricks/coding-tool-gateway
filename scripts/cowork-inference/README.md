@@ -219,6 +219,9 @@ keeps the job red. Cold rootfs preparation can consume four minutes before guest
 900-second probe deadline bounds each phase. Component coverage includes recovered and final
 failure paths as well as shared-session handoff and startup/cleanup failures. Native validation
 must cover the consolidated workflow; earlier separate routing runs do not validate this order.
+Each compact attempt result carries the matching readiness-gate timeline status, proof flag,
+completeness, bounded events, and optional sanitized launch-log proof. It preserves unavailable or
+unproven state and does not invent a birth-time proof for successful startup.
 
 macOS results retain `taskPassed` when a later VM startup, session-control, or cleanup phase
 fails. `failurePhase` identifies the failed phase; each `vmStartupPhases` entry has its own

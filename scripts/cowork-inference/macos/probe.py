@@ -1647,15 +1647,25 @@ def main(
             startup_gate_passed = True
             if vm_state is not None:
                 vm_state["ready"] = True
+            vm_phases = report.get("vmStartupPhases")
+            gate_observation = vm_phases.get(gate_phase) if isinstance(vm_phases, dict) else None
+            current_timeline = (
+                gate_observation.get("timeline", {}) if isinstance(gate_observation, dict) else {}
+            )
+            if not isinstance(current_timeline, dict):
+                current_timeline = {}
             return {
                 "result": "passed",
                 "passed": True,
                 "taskPassed": task_passed,
                 "failurePhase": None,
                 "checkpointStatus": (vm_checkpoint or {}).get("status"),
-                "timelineStatus": "available",
-                "eventTypes": vm_event_summary(vm_log, vm_checkpoint).get("eventTypes", []),
+                "timelineStatus": current_timeline.get("status"),
+                "launchLogProven": current_timeline.get("launchLogProven") is True,
+                "launchLogProof": current_timeline.get("launchLogProof"),
+                "eventTypes": current_timeline.get("eventTypes", []),
                 "appAlive": app is not None and app.poll() is None,
+                "timeline": current_timeline,
             }
 
         def cleanup_failed_startup(result, directory):

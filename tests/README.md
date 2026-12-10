@@ -579,7 +579,8 @@ each launch before accepting that launch's VM readiness; it preserves the first 
 evidence and does not replay a completed measured task. Terminal cleanup tests verify that a shared
 phase offset selects the active retry log, that a completed redacted capture remains consumable
 after private-log removal, and that missing or ambiguous identity, corrupt capture metadata,
-invalid offsets, and unsafe log names still fail.
+invalid offsets, and unsafe log names still fail. Startup attempt artifact checks preserve available,
+unproven, and absent current-launch timeline states in the compact controller result.
 
 `test_macos_cowork_harness.py` checks sanitized evidence, private raw logs, multiline prompt
 fields, exact enabled controls, bounded Accessibility retries, unambiguous model labels,
