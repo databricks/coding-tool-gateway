@@ -247,15 +247,15 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
 
 
 @pytest.mark.parametrize(
-    "launch_mode,reason,turned_off",
+    "launch_mode,reason",
     [
-        ("omni", None, True),
-        (None, None, False),
-        ("direct", "too short", False),
-        (None, "the router picked a weak model", True),
+        ("omni", None),
+        (None, None),
+        ("direct", "too short"),
+        (None, "the router picked a weak model"),
     ],
 )
-def test_omni_launches_turn_routing_off_without_a_reason(tmp_path, launch_mode, reason, turned_off):
+def test_launches_turn_routing_off_without_requiring_a_reason(tmp_path, launch_mode, reason):
     session_file = tmp_path / "env.json"
     session_file.write_text("{}")
     env = {
@@ -269,9 +269,9 @@ def test_omni_launches_turn_routing_off_without_a_reason(tmp_path, launch_mode, 
 
     result = runner.invoke(cli.app, args, env=env)
 
-    assert result.exit_code == (0 if turned_off else 2), result.output
+    assert result.exit_code == 0, result.output
     saved = json.loads(session_file.read_text())
-    assert saved == (dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0") if turned_off else {})
+    assert saved == dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])

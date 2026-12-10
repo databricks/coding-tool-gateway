@@ -287,12 +287,40 @@ export function registerIsaacFeedback(
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
     if (command?.action !== 'off') return next(e);
-    if (!offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING')) || (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni')) {
-      return next(e);
+    if (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni') return next(e);
+    let confirm: (() => void) | undefined;
+    try {
+      if (isaacExecutable && offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'),
+            await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING'))
+          && await state.readRoutingEnabled?.()) {
+        const env = await feedbackEnvironment($);
+        const payload = {
+          schema_version: 1, feedback_id: crypto.randomUUID(),
+          harness: 'claude', session_id: env.CLAUDE_CODE_SESSION_ID,
+          trigger: 'smart_router_off', occurred_at: new Date().toISOString(),
+          run_id: state.lastPromptId ?? null,
+        };
+        // Preserve pre-switch context; a failed control never commits a report.
+        const send = (stage: 'prepare' | 'commit') => {
+          try {
+            void $.process.run([isaacExecutable, 'feedback', '--automatic-observation'], {
+              env, timeoutMs: 30000, stdin: JSON.stringify({ ...payload, stage }),
+            }).catch(() => {});
+          } catch {
+            // A closing native engine can also refuse process dispatch synchronously.
+          }
+        };
+        send('prepare');
+        confirm = () => send('commit');
+      }
+    } catch {
+      // Optional collection cannot block the routing control.
     }
-    state.paneId = undefined;
-    const error = await openRoutingOff($, state, isaacExecutable, isaacFeedbackDirectory);
-    return error ? {text:error} : {};
+    const result = await next(e);
+    if (result?.text === SMART_ROUTER_OFF_REPLY) {
+      confirm?.();
+    }
+    return result;
   });
 
   on('ui.render', { component: 'Pane' }, ($, e, next) => {

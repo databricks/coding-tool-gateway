@@ -10,15 +10,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from typing import Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from ucode.constants import (
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
     ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR,
     SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING_ENV_VAR,
+    TRUE_ENV_VALUES,
 )
 from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os
@@ -117,6 +119,81 @@ def submit_codex_feedback(
             env=environment,
             **options,
         )
+
+
+def queue_routing_off_observation(
+    harness: str,
+    env: Mapping[str, str],
+    *,
+    run_id: str | None = None,
+) -> Callable[[], None] | None:
+    """Queue the pre-switch boundary and return a nonblocking success confirmation."""
+    if (
+        env.get(ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR, "").strip().lower() not in TRUE_ENV_VALUES
+        or env.get(SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING_ENV_VAR) == "1"
+        or env.get("UCODE_FEEDBACK_HANDOFF") == "1"
+    ):
+        return None
+    try:
+        identity_key = "CODEX_THREAD_ID" if harness == "codex" else "CLAUDE_CODE_SESSION_ID"
+        session = env.get(identity_key)
+        if not session:
+            return None
+        environment = effective_environment(env, agent=harness, strict=True)
+        # Allocate once per transition; both handoffs and their retries keep this ID.
+        # File timestamps and inode numbers can both repeat during a quick off/on/off.
+        report_id = str(uuid4())
+        environment[SESSION_ENV_VAR] = ""
+        for key in (
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDECODE",
+            "CODEX_THREAD_ID",
+            "CODEX_CI",
+            "CODEX_SANDBOX",
+            "OPENCODE",
+            "CURSOR_AGENT",
+        ):
+            environment.pop(key, None)
+        environment[identity_key] = session
+        if harness == "claude":
+            environment.pop("CODEX_HOME", None)
+        payload = {
+            "schema_version": 1,
+            "feedback_id": report_id,
+            "harness": harness,
+            "session_id": session,
+            "trigger": "smart_router_off",
+            "occurred_at": datetime.now(UTC).isoformat(),
+            "run_id": run_id,
+        }
+        executable = _isaac()
+        options = (
+            {"creationflags": subprocess.CREATE_NO_WINDOW}
+            if sys.platform == "win32"
+            else {"start_new_session": True}
+        )
+
+        def send(stage: str) -> None:
+            try:
+                with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdin:
+                    json.dump({**payload, "stage": stage}, stdin)
+                    stdin.seek(0)
+                    subprocess_cross_os.popen(
+                        [executable, "feedback", "--automatic-observation"],
+                        stdin=stdin,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        env=environment,
+                        **options,
+                    )
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                pass
+
+        send("prepare")
+        return lambda: send("commit")
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        # Collection must not prevent a user from disabling routing.
+        return None
 
 
 async def wait_for_feedback(process: FeedbackUpload, timeout: float = 120) -> bool:

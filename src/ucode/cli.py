@@ -4389,7 +4389,6 @@ def _toggle_current_smart_routing_session(
         controls = session_env_path()
     except RuntimeError:
         return False
-    from ucode.smart_routing.feedback import smart_router_feedback_required
     from ucode.smart_routing.session_env import session_routing_enabled
 
     state = "on" if enabled else "off"
@@ -4400,33 +4399,23 @@ def _toggle_current_smart_routing_session(
     if unchanged:
         print_success(_SMART_ROUTER_UNCHANGED_REPLY.format(state=state))
         return True
-    # Claude's mod checks this marker itself before it runs a plain off.
-    if (
-        agent == AGENT_CODEX
-        and not enabled
-        and not feedback_collected
-        and os.environ.get(ISAAC_LAUNCH_MODE_ENV_VAR) == ISAAC_OMNI_LAUNCH_MODE
+    confirm = None
+    if not enabled and not (
+        feedback_collected and os.environ.get(ISAAC_LAUNCH_MODE_ENV_VAR) == ISAAC_OMNI_LAUNCH_MODE
     ):
-        print_err(
-            "Smart Router is still on. To turn it off, open Omnigent's model menu in this "
-            "session's message composer and switch off Smart Routing."
-        )
-        raise typer.Exit(2)
-    feedback_required = not enabled and smart_router_feedback_required()
-    if feedback_required and len((reason or "").strip()) < 16:
-        print_err(
-            "Turning Smart Router off requires a reason of at least 16 characters, excluding "
-            "surrounding whitespace. Use the Smart Router skill to collect and submit feedback, "
-            "or pass a reason with --smart-router-feedback to toggle routing directly. "
-            "The direct CLI command does not submit feedback."
-        )
-        raise typer.Exit(2)
+        from ucode.smart_routing.feedback import queue_routing_off_observation
+
+        confirm = queue_routing_off_observation(agent, os.environ)
     try:
-        set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if not enabled else {})
+        changed = set_session_environment(
+            dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if not enabled else {}
+        )
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
         raise typer.Exit(1) from None
+    if changed and confirm is not None:
+        confirm()
     print_success(_SMART_ROUTER_STATE_REPLY.format(state=state))
     return True
 

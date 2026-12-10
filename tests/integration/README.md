@@ -890,28 +890,19 @@ TypeScript event-forwarding and launch-option tests in a dedicated CI job. The
 existing Claude skill-toggle journeys check the live recipe payload field (launch recipe at launch and after off/on, DISABLED after off).
 See the [Smart Router feedback coverage](../README.md) for bypass behavior and component-test limits.
 
-Codex's native off-feedback selector has component coverage in
-`../test_smart_router_feedback.py` and `../test_codex_metadata.py`: native tool binding,
-explicit-command authorization, original-task selection, 16-character validation,
-exact reason text, pre-toggle routing context, cancellation, and the Omni exemption.
-Transport component cases also verify caller-owned same-name tool calls and replies
-pass through on thread start/resume while UG-owned controls continue working.
-The menu offers Provide a reason or Cancel. A short submission ends the attempt with
-an error; the user must explicitly retry. Interrupted open prompts send nothing.
+Explicit `/smart-router off` has component coverage in
+`../test_smart_router_feedback.py`, `../test_codex_metadata.py` and the native
+Claude module tests. These check root identity, correlated command authorization,
+pre-switch context, one feedback ID across prepare/commit, failed switches,
+permissions and collection failures without a form or upload wait. Manual
+model-selection feedback retains its existing form and delivery handling.
 
-Submission follows Claude's existing `isaac feedback --with-evidence` command in the
-background, then routing turns off. Worker success/failure follows Isaac's exit code;
-delivery failures leave routing off. Retry uses `isaac feedback --retry` without
-recapturing. UG no longer persists target files, validates captured-receipt schemas,
-or offers its own status reader. Those tests were replaced with command/exit-result,
-worker timeout/cancellation, and re-enable/new-task checks. Isaac subprocesses and
-transport are controlled in these component tests; backend delivery remains unverified.
-Additional component checks cover an upload surviving Codex shutdown and completion
-tracking for overlapping retries while the transport stalls. Live journeys do not
-exercise those process-lifecycle and backpressure cases.
-Shared CLI toggles only validate reasons and change controls, as Claude's CLI does.
-Malformed protocol frames still pass through without ending the relay. Background
-completion notices wait for the originating turn to finish, without another model turn.
+Live acceptance of the automatic observation still requires an approved session
+running the matching UG and Isaac changes. Trigger off, open its feedback ID on
+the receiving side and verify the native trace, expected context, empty manual
+text and analysis eligibility. Component tests and synthetic signed-upload
+fixtures do not establish this live result. No rollout change is part of these
+checks.
 
 The live skill-toggle and metadata journeys require completed native results,
 actual controls, and completed root answers; shell approval dialogs fail the journey.

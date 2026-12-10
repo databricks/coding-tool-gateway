@@ -50,15 +50,9 @@ TOOL_SPEC = {
         "Use this native tool instead of shell commands. Only call off for the user's explicit "
         "$smart-router off skill command, never for a natural-language request. "
         "Tell users to invoke that command if they request off in ordinary chat. "
-        "Call off without a reason; "
-        "if feedback is required, the launcher opens a native choice menu and collects the reason. "
-        "The user can provide a reason (minimum 16 trimmed characters) or cancel. "
-        "Do not ask another question or switch to Plan mode. "
-        "Collect feedback only through the native prompt after its disclosure; never pass a reason yourself. "
-        "If validation_error is returned, relay its message and stop. Wait for the user to retry; "
-        "do not reopen the prompt or automatically retry with another reason. "
-        "Do not cite skills, file paths, or instructions. "
-        "Never invent feedback. Cancel sends nothing and keeps routing on."
+        "Call off without a reason. The launcher queues permitted automatic evidence in the background. "
+        "Do not ask for a comment or wait for an upload. Never invent feedback. "
+        "Do not cite skills, file paths, or instructions."
     ),
     "inputSchema": {
         "type": "object",
@@ -329,7 +323,7 @@ class CodexSmartRouter:
                     )
                 if arguments.get("reason") is not None:
                     raise ValueError(
-                        "Enter your reason in the Smart Router feedback prompt. Routing is unchanged."
+                        "Automatic observations accept no reason. Use /isaac-feedback to send a comment. Routing is unchanged."
                     )
             # Reporting can wait on the savings worker without changing router state.
             guard = (
@@ -384,7 +378,13 @@ class CodexSmartRouter:
             "message": f"{message} Feedback ID: {report_id}",
         }
 
-    def execute(self, params: dict, verdict: dict[str, Any] | None = None) -> dict:
+    def execute(
+        self,
+        params: dict,
+        verdict: dict[str, Any] | None = None,
+        *,
+        manual_model_selection: bool = False,
+    ) -> dict:
         thread_id = params.get("threadId")
         if (
             not isinstance(thread_id, str)
@@ -425,7 +425,9 @@ class CodexSmartRouter:
                 "message": f"Smart Router is already {'on' if enabled else 'off'} for this session."
             }
         result = {}
-        if not requested and self.feedback_required:
+        # Manual model selection retains its existing feedback form. The explicit
+        # routing-off command uses the neutral observation path below.
+        if not requested and manual_model_selection and self.feedback_required:
             reason = arguments.get("reason")
             if reason is None:
                 self.pending_feedback[thread_id] = feedback.prepare_codex_feedback(env)
@@ -436,7 +438,7 @@ class CodexSmartRouter:
                     "validation_error": "reason_too_short",
                     "message": (
                         f"Reason too short ({len(reason.strip())}/16 characters). "
-                        "Smart Router is still on; nothing was sent. Run $smart-router off again to retry."
+                        "Smart Router is still on; nothing was sent. Select the model again to retry."
                     ),
                 }
             if thread_id not in self.pending_feedback:
@@ -459,8 +461,13 @@ class CodexSmartRouter:
                     "delivery": "unconfirmed",
                     "message": "Feedback delivery could not start.",
                 }
+        confirm = (
+            feedback.queue_routing_off_observation("codex", env, run_id=params.get("turnId"))
+            if not requested and not manual_model_selection
+            else None
+        )
         try:
-            set_session_environment(
+            changed = set_session_environment(
                 {} if requested else dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env
             )
         except RuntimeError:
@@ -470,6 +477,8 @@ class CodexSmartRouter:
                 f"Could not turn Smart Router off. {result['message']} Routing is unchanged."
             )
             return result
+        if changed and confirm is not None:
+            confirm()
         self.pending_feedback.pop(thread_id, None)
         self._clear_validation()
         message = f"Smart Router is {'on' if requested else 'off'} for this session."

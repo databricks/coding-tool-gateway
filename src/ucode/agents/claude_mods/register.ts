@@ -336,8 +336,10 @@ async function writeSessionControls(
   }
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
   const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
-  const result = await $.process.run(args, syncSessionControls === 'automatic'
-    ? {env:{ISAAC_SMART_ROUTER_FEEDBACK:'0'}} : undefined);
+  const result = await $.process.run(args, {env: {
+    UCODE_FEEDBACK_HANDOFF: '1',
+    ...(syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK:'0'} : {}),
+  }});
   if (result.exitCode !== 0) {
     throw new Error(`Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`);
   }
