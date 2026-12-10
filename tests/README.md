@@ -14,6 +14,8 @@ Orchestrator alias lifecycle checks cover both agents, including user-file prese
 Claude installed-skill checks exempt the alias from competing-workflow detection.
 `test_smart_router_feedback.py` checks both names against the same
 explicit-command gate, including quoted commands, extra reasons, and natural-language refusals.
+Codex 0.171 text-only alias coverage also requires a matching owned installed resource,
+checks the active config root, and preserves feedback, same-turn and single-use guards.
 Alias regressions also cover foreign-command passthrough (including Claude Auto),
 undecodable user files, marker-based refresh, and namespaced validation/logs/usage dispatch.
 The native installer journey uses a custom `CLAUDE_CONFIG_DIR` directly; Auto hook

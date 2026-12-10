@@ -10,8 +10,8 @@ from uuid import uuid4
 import pytest
 from typer.testing import CliRunner
 
-from ucode import cli
-from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode import cli, skills
+from ucode.constants import AGENT_CODEX, SMART_ROUTER_SKILL, SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
 from ucode.smart_routing.codex_feedback import (
     TOOL_NAME,
@@ -30,6 +30,7 @@ REASON = "  The routed model didn't finish my task.\nPlease check its tool use. 
 @pytest.fixture
 def inline_feedback(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setenv("CODEX_THREAD_ID", SESSION_ID)
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
     monkeypatch.setenv("ISAAC_LAUNCH_MODE", "direct")
@@ -1005,6 +1006,193 @@ def test_native_off_requires_explicit_skill_command_in_current_turn(
     upload.assert_not_called()
     if not allowed:
         assert "Use $smart-router off" in response["contentItems"][0]["text"]
+
+
+@pytest.mark.parametrize(
+    "alias_state",
+    [
+        "owned",
+        "foreign",
+        "missing",
+        "file_link",
+        "directory_link",
+        "undecodable",
+        "bad_frontmatter",
+    ],
+)
+@pytest.mark.parametrize("custom_root", [False, True])
+def test_native_text_only_alias_requires_owned_installed_resource(
+    inline_feedback, tmp_path, monkeypatch, alias_state, custom_root
+):
+    import asyncio
+
+    controls, run, upload, _ = inline_feedback
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "0")
+    native_router = CodexSmartRouter(controls)
+    native_router.threads[SESSION_ID] = ThreadOwnership.ROOT
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    home = tmp_path / "custom" if custom_root else tmp_path
+    if custom_root:
+        skills.install_skill(SMART_ROUTER_SKILL, AGENT_CODEX, tmp_path)
+    skills.install_skill(SMART_ROUTER_SKILL, AGENT_CODEX, home)
+    if custom_root:
+        monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    alias = home / ".codex/skills/ug-smart-router/SKILL.md"
+    if alias_state == "foreign":
+        alias.write_text("---\nname: ug:smart-router\n---\nuser command\n")
+    elif alias_state == "missing":
+        alias.unlink()
+    elif alias_state == "file_link":
+        target = tmp_path / "target.md"
+        target.write_bytes(alias.read_bytes())
+        alias.unlink()
+        alias.symlink_to(target)
+    elif alias_state == "directory_link":
+        target = tmp_path / "alias-directory"
+        alias.parent.rename(target)
+        alias.parent.symlink_to(target, target_is_directory=True)
+    elif alias_state == "undecodable":
+        alias.write_bytes(b"\xff")
+    elif alias_state == "bad_frontmatter":
+        alias.write_text(alias.read_text().replace("name: ug:smart-router", "name: wrong"))
+
+    native_router.off_turns.clear()
+    native_router.before_tui(
+        {
+            "id": 6,
+            "method": "turn/start",
+            "params": {
+                "threadId": SESSION_ID,
+                "input": [{"type": "text", "text": "$ug:smart-router off", "text_elements": []}],
+            },
+        }
+    )
+    turn_id = str(uuid4())
+    native_router.observe(
+        {"id": 6, "result": {"turn": {"id": turn_id, "items": [], "status": "inProgress"}}}
+    )
+
+    async def call(thread, turn):
+        return await native_router.call(
+            {"threadId": thread, "turnId": turn, "arguments": {"action": "off"}}
+        )
+
+    assert not asyncio.run(call(SESSION_ID, str(uuid4())))["success"]
+    assert not asyncio.run(call(str(uuid4()), turn_id))["success"]
+    response = asyncio.run(call(SESSION_ID, turn_id))
+    assert response["success"] == (alias_state == "owned")
+    assert session_env.session_routing_enabled(controls) == (alias_state != "owned")
+    assert not asyncio.run(call(SESSION_ID, turn_id))["success"]
+    run.assert_not_called()
+    upload.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "$smart-router off",
+        "/ug:smart-router off",
+        "`$ug:smart-router off`",
+        "Explain $ug:smart-router off",
+        "$ug:smart-router off because slow",
+        " $ug:smart-router off",
+        "Turn off Smart Router.",
+    ],
+)
+@pytest.mark.parametrize("other_skill", [False, True])
+def test_native_unselected_alias_fallback_rejects_other_inputs(
+    native_router, inline_feedback, tmp_path, monkeypatch, text, other_skill
+):
+    import asyncio
+
+    controls, run, upload, _ = inline_feedback
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    skills.install_skill(SMART_ROUTER_SKILL, AGENT_CODEX, tmp_path)
+    native_router.off_turns.clear()
+    inputs = [{"type": "text", "text": text, "text_elements": []}]
+    if other_skill:
+        inputs.append({"type": "skill", "name": "foreign", "path": "/foreign"})
+    native_router.before_tui(
+        {"id": 6, "method": "turn/start", "params": {"threadId": SESSION_ID, "input": inputs}}
+    )
+    native_router.observe({"id": 6, "result": {"turn": {"id": "turn"}}})
+    response = asyncio.run(
+        native_router.call(
+            {"threadId": SESSION_ID, "turnId": "turn", "arguments": {"action": "off"}}
+        )
+    )
+    assert not response["success"]
+    assert session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+    upload.assert_not_called()
+
+
+def test_native_text_only_fallback_rejects_different_explicit_skill(
+    native_router, inline_feedback, tmp_path, monkeypatch
+):
+    import asyncio
+
+    controls, run, upload, _ = inline_feedback
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    skills.install_skill(SMART_ROUTER_SKILL, AGENT_CODEX, tmp_path)
+    native_router.off_turns.clear()
+    native_router.before_tui(
+        {
+            "id": 6,
+            "method": "turn/start",
+            "params": {
+                "threadId": SESSION_ID,
+                "input": [
+                    {"type": "text", "text": "$ug:smart-router off", "text_elements": []},
+                    {"type": "skill", "name": "foreign", "path": "/foreign"},
+                ],
+            },
+        }
+    )
+    native_router.observe({"id": 6, "result": {"turn": {"id": "turn"}}})
+    result = asyncio.run(
+        native_router.call(
+            {"threadId": SESSION_ID, "turnId": "turn", "arguments": {"action": "off"}}
+        )
+    )
+    assert not result["success"]
+    assert session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+    upload.assert_not_called()
+
+
+def test_native_text_only_alias_keeps_feedback_gate(
+    native_router, inline_feedback, tmp_path, monkeypatch
+):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    controls, run, upload, _ = inline_feedback
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    skills.install_skill(SMART_ROUTER_SKILL, AGENT_CODEX, tmp_path)
+    native_router.off_turns.clear()
+    native_router.before_tui(
+        {
+            "id": 6,
+            "method": "turn/start",
+            "params": {
+                "threadId": SESSION_ID,
+                "input": [{"type": "text", "text": "$ug:smart-router off", "text_elements": []}],
+            },
+        }
+    )
+    native_router.observe({"id": 6, "result": {"turn": {"id": "turn"}}})
+    ask = AsyncMock(return_value=["Cancel"])
+    response = asyncio.run(
+        native_router.call(
+            {"threadId": SESSION_ID, "turnId": "turn", "arguments": {"action": "off"}}, ask
+        )
+    )
+    assert response["success"]
+    ask.assert_awaited_once()
+    assert session_env.session_routing_enabled(controls)
+    run.assert_called_once()
+    upload.assert_not_called()
 
 
 @pytest.mark.parametrize("ending", ["used", "completed", "foreign_turn", "foreign_thread"])
