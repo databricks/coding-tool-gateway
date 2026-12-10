@@ -10663,53 +10663,23 @@ class TestWarmClaudeLaunchGatewayVerification:
     """Warm Claude launches reuse saved gateway verification when search discovery is skipped."""
 
     @staticmethod
-    def _server_search_launch(
-        gateway,
-        monkeypatch,
-        tmp_path,
-        *,
-        relayed=False,
-        managed_defaults=False,
-        run_second_launch=False,
-    ):
+    def _setup_launch(gateway, monkeypatch, **state):
         real_save_state(
             {
                 "workspace": gateway.url,
                 "profile": "DEFAULT",
                 "available_tools": ["claude"],
                 "claude_models": {"opus": "system.ai.claude-opus-4-8"},
-                "claude_server_side_web_search": True,
+                **state,
             }
         )
-        policy = tmp_path / "settings.json"
-        policy.write_text("{}", encoding="utf-8")
-        launched = {}
         monkeypatch.setattr(cli_mod, "save_state", real_save_state)
         monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda *_a, **_k: None)
         monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_a, **_k: "token")
         monkeypatch.setattr(cli_mod, "ensure_bootstrap_dependencies", lambda *_a, **_k: None)
-        managed = (
-            {
-                "enabled_agents": {
-                    "claude": {"model_config": {"default_model": "system.ai.claude-opus-4-8"}}
-                }
-            }
-            if managed_defaults
-            else None
-        )
-        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: (managed, False))
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: (None, False))
         monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *_a, **_k: None)
         monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda _tool: cli_mod.load_state())
-        monkeypatch.setattr(
-            cli_mod,
-            "get_provider_service",
-            lambda *_a, **_k: None if managed_defaults else "main.default.provider",
-        )
-        monkeypatch.setattr(
-            cli_mod,
-            "resolve_provider_models",
-            lambda *_a, **_k: ({"sonnet": "system.ai.claude-opus-4-8"}, None, relayed),
-        )
         monkeypatch.setattr(
             cli_mod,
             "resolve_launch_model",
@@ -10718,59 +10688,68 @@ class TestWarmClaudeLaunchGatewayVerification:
         monkeypatch.setattr(cli_mod, "configure_tool", lambda _tool, state, *_a, **_k: state)
         monkeypatch.setattr(cli_mod, "launch_agent", MagicMock())
 
-        monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", lambda *_a, **_k: None)
-        monkeypatch.setattr(cli_mod, "refresh_downloaded_skills_on_launch", lambda *_a, **_k: None)
-        monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
-
-        db_mod.clear_gateway_probe_cache()
-        db_mod.clear_model_services_cache()
-        result = runner.invoke(app, ["claude"])
-        if run_second_launch:
-            launched["first_result"] = result
-            launched["first_state"] = state_mod.load_state()
-            launched["first_requests"] = list(gateway.requests)
-            db_mod.clear_gateway_probe_cache()
-            db_mod.clear_model_services_cache()
-            gateway.requests.clear()
-            launched["second_result"] = runner.invoke(app, ["claude"])
-            launched["second_requests"] = list(gateway.requests)
-            launched["second_state"] = state_mod.load_state()
-            result = launched["second_result"]
-        return result, launched
-
     def test_server_side_search_caches_verification_without_saved_model(
         self, gateways, monkeypatch, tmp_path
     ):
         gateway = gateways()
+        self._setup_launch(gateway, monkeypatch, claude_server_side_web_search=True)
+        policy = tmp_path / "settings.json"
+        policy.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
+        managed = {
+            "enabled_agents": {
+                "claude": {"model_config": {"default_model": "system.ai.claude-opus-4-8"}}
+            }
+        }
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: (managed, False))
+        monkeypatch.setattr(cli_mod, "get_provider_service", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "refresh_downloaded_skills_on_launch", lambda *_a, **_k: None)
 
-        result, launched = self._server_search_launch(
-            gateway,
-            monkeypatch,
-            tmp_path,
-            managed_defaults=True,
-            run_second_launch=True,
-        )
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        first = runner.invoke(app, ["claude"])
+        first_state = state_mod.load_state()
 
-        assert result.exit_code == 0, result.output
-        assert launched["first_result"].exit_code == 0, launched["first_result"].output
-        assert launched["second_result"].exit_code == 0
-        assert len(launched["first_requests"]) == 1
-        probe = launched["first_requests"][0]
+        assert first.exit_code == 0, first.output
+        assert len(gateway.requests) == 1
+        probe = gateway.requests[0]
         assert probe["path"] == _ModelServicesGateway.PATH
         assert "parent" not in probe["query"]
-        assert launched["second_requests"] == []
-        assert "gateway_verified" in launched["first_state"]
-        assert "web_search_model" not in launched["first_state"]
-        assert (
-            launched["second_state"]["gateway_verified"]
-            == launched["first_state"]["gateway_verified"]
-        )
-        assert "web_search_model" not in launched["second_state"]
+        assert "gateway_verified" in first_state
+        assert "web_search_model" not in first_state
+
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        gateway.requests.clear()
+        second = runner.invoke(app, ["claude"])
+        second_state = state_mod.load_state()
+
+        assert second.exit_code == 0, second.output
+        assert gateway.requests == []
+        assert second_state["gateway_verified"] == first_state["gateway_verified"]
+        assert "web_search_model" not in second_state
 
     def test_relayed_launch_keeps_search_model_discovery(self, gateways, monkeypatch, tmp_path):
         gateway = gateways()
+        self._setup_launch(gateway, monkeypatch, claude_server_side_web_search=True)
+        policy = tmp_path / "settings.json"
+        policy.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
+        monkeypatch.setattr(
+            cli_mod, "get_provider_service", lambda *_a, **_k: "main.default.provider"
+        )
+        monkeypatch.setattr(
+            cli_mod,
+            "resolve_provider_models",
+            lambda *_a, **_k: ({"sonnet": "system.ai.claude-opus-4-8"}, None, True),
+        )
+        monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "refresh_downloaded_skills_on_launch", lambda *_a, **_k: None)
 
-        result, _ = self._server_search_launch(gateway, monkeypatch, tmp_path, relayed=True)
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        result = runner.invoke(app, ["claude"])
 
         assert result.exit_code == 0, result.output
         assert len(gateway.probes()) == 1
@@ -10779,29 +10758,7 @@ class TestWarmClaudeLaunchGatewayVerification:
 
     def test_second_claude_launch_makes_no_gateway_request(self, gateways, monkeypatch):
         gateway = gateways()
-        real_save_state(
-            {
-                "workspace": gateway.url,
-                "profile": "DEFAULT",
-                "available_tools": ["claude"],
-                "claude_models": {"opus": "system.ai.claude-opus-4-8"},
-                "web_search_model": "system.ai.gpt-5",
-            }
-        )
-        monkeypatch.setattr(cli_mod, "save_state", real_save_state)
-        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda w, p=None, **kw: None)
-        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: "token")
-        monkeypatch.setattr(cli_mod, "ensure_bootstrap_dependencies", lambda *a, **k: None)
-        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *a, **k: (None, False))
-        monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *a, **k: None)
-        monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda tool: cli_mod.load_state())
-        monkeypatch.setattr(cli_mod, "configure_tool", lambda tool, state, *a, **k: state)
-        monkeypatch.setattr(
-            cli_mod,
-            "resolve_launch_model",
-            lambda tool, state, *a, **k: (state, "system.ai.claude-opus-4-8"),
-        )
-        monkeypatch.setattr(cli_mod, "launch_agent", MagicMock())
+        self._setup_launch(gateway, monkeypatch, web_search_model="system.ai.gpt-5")
 
         first = runner.invoke(app, ["claude"])
         assert first.exit_code == 0, first.output

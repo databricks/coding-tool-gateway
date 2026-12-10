@@ -3048,7 +3048,7 @@ def native_settings_paths() -> tuple[Path, ...]:
     )
 
 
-def _use_server_side_web_search(state: dict, *, warn: bool = True) -> bool:
+def use_server_side_web_search(state: dict, *, warn: bool = True) -> bool:
     """Whether this launch swaps ug's search MCP for Claude's native WebSearch.
 
     A deny in a scope the launch can't override (managed, user, or project settings) would leave
@@ -3573,7 +3573,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
             state, binary, [*_launch_model_args(tool_args, relayed_start_model), *tool_args]
         )
         return
-    server_side_search = _use_server_side_web_search(state)
+    server_side_search = use_server_side_web_search(state)
     launch_default_model = state.get("_claude_launch_default_model")
     if isinstance(launch_default_model, str) and launch_default_model:
         os.environ["ANTHROPIC_DEFAULT_MODEL"] = launch_default_model

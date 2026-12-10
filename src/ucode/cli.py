@@ -5196,7 +5196,7 @@ def _launch_tool(
             tool == AGENT_CLAUDE
             and skip_model_discovery
             and not skip_preflight
-            and claude_agent._use_server_side_web_search(state, warn=False)
+            and claude_agent.use_server_side_web_search(state, warn=False)
         )
         state = configure_shared_state(
             state["workspace"],
