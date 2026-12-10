@@ -215,6 +215,10 @@ def _failure_reason(payload: object, reason: str | None) -> str | None:
     return UNEXPECTED_RESPONSE_FAILURE_REASON
 
 
+def _validation_url(workspace: str) -> str:
+    return workspace_origin(workspace) + routing.VALIDATION_PATH
+
+
 def _validate_route_options(
     workspace: str,
     token: str,
@@ -223,7 +227,7 @@ def _validate_route_options(
 ) -> tuple[object, str | None]:
     started = time.monotonic()
     payload, reason = _http_post_json(
-        workspace_origin(workspace) + routing.VALIDATION_PATH,
+        _validation_url(workspace),
         token,
         body,
         timeout=VALIDATION_TIMEOUT_SECONDS,
@@ -323,7 +327,7 @@ def _check_route_options(
     if not retry_on_timeout:
         return _check_route_options_once(workspace, token, body, provider)
     return _check_route_options_with_retry(
-        workspace, token, workspace_origin(workspace) + routing.VALIDATION_PATH, body, provider
+        workspace, token, _validation_url(workspace), body, provider
     )
 
 
@@ -360,11 +364,9 @@ def _run_check_once(
     body: dict[str, Any],
     provider: str | None,
     *,
-    attempt: int | None,
+    attempt: int,
 ) -> tuple[object, str | None, str | None]:
-    # `attempt=None` marks an unmanaged single attempt whose failures the HTTP helper reports.
-    if attempt is None:
-        return _check_route_options_once(workspace, token, body, provider)
+    # A managed attempt: labeled, and its probe is isolated from the enclosing measurement.
     with metrics.http_attempt(attempt):
         return _check_route_options_once(workspace, token, body, provider, isolated=True)
 
