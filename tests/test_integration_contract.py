@@ -4617,8 +4617,7 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     # The off check starts from routing enabled, as its standalone leg did.
     off = job.split("      - name: Assert Cowork global Smart Routing off\n", 1)[1]
     assert "cowork-smart-routing on\n" in off.split("      - name: ", 1)[0]
-    # The MCP check runs last so the desktop policy it applies cannot color
-    # another check's evidence; the restore step cleans it after Desktop exits.
+    # The MCP policy lasts for the shared process and is restored after Desktop exits.
     routing_off_end = job.index("      - name: Assert Cowork global Smart Routing off\n")
     mcp_start = job.index("      - name: Assert Cowork MCP web search\n")
     assert routing_off_end < mcp_start
@@ -4633,7 +4632,14 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
     restore = job.split("      - name: Restore Cowork MCP policy\n", 1)[1].split(
         "      - name: ", 1
     )[0]
-    assert "contains(matrix.source.checks, 'mcp')" in restore
+    assert "if: always()" in restore
+    assert "UG_COWORK_REUSE_DESKTOP: true" in job
+    finish = job.split("      - name: Verify and finish the shared Desktop session\n", 1)[1].split(
+        "      - name: ", 1
+    )[0]
+    assert "if: always()" in finish
+    assert "--finish-session" in finish
+    assert job.index("--finish-session") < job.index("      - name: Stop desktop processes")
     assert "steps.cowork-stop.outcome" in restore
     assert restore.index("steps.cowork-stop.outcome") < restore.index("desktop-policy.py restore")
     assert "BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.name }}\n" in job

@@ -254,12 +254,13 @@ def test_mcp_search_policy_rejects_malformed_existing_rules(tmp_path, invalid):
     assert not backup.exists()
 
 
-def test_mcp_search_policy_refuses_to_overwrite_existing_backup(tmp_path):
+def test_mcp_search_policy_reapplies_without_overwriting_existing_backup(tmp_path):
     profile = tmp_path / "profile.json"
     backup = tmp_path / "profile.backup"
     original = b'{"inferenceProvider":"gateway"}'
+    original_backup = b'{"inferenceProvider":"original"}'
     profile.write_bytes(original)
-    backup.write_bytes(b"earlier backup")
+    backup.write_bytes(original_backup)
     result = subprocess.run(
         [
             sys.executable,
@@ -272,9 +273,9 @@ def test_mcp_search_policy_refuses_to_overwrite_existing_backup(tmp_path):
         text=True,
         check=False,
     )
-    assert result.returncode != 0
-    assert profile.read_bytes() == original
-    assert backup.read_bytes() == b"earlier backup"
+    assert result.returncode == 0, result.stderr
+    assert json.loads(profile.read_text())["disabledBuiltinTools"] == ["WebSearch"]
+    assert backup.read_bytes() == original_backup
 
 
 @pytest.mark.parametrize(
@@ -529,8 +530,9 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     "failure",
     [None, "inference", "mcp", "restore", "replacement", "needs-kill", "desktop-still-live"],
 )
+@pytest.mark.parametrize("existing_backup", [False, True])
 def test_inference_and_mcp_apply_policy_before_launch_and_restore_after_exit(
-    harness, tasks, monkeypatch, failure
+    harness, tasks, monkeypatch, failure, existing_backup
 ):
     private = harness.root / "private"
     private.mkdir(mode=0o700)
@@ -553,6 +555,9 @@ def test_inference_and_mcp_apply_policy_before_launch_and_restore_after_exit(
             ]
         }
     ).encode()
+    policy_backup = harness.root / "cowork-desktop-policy.backup"
+    if existing_backup:
+        policy_backup.write_bytes(original)
     events = []
     clock = [0.0]
     inspections = [0]
@@ -601,6 +606,8 @@ def test_inference_and_mcp_apply_policy_before_launch_and_restore_after_exit(
     def launch(*args, **kwargs):
         assert events == ["apply", "checkpoint"]
         assert "WebSearch" in json.loads(profile.read_text())["disabledBuiltinTools"]
+        if existing_backup:
+            assert policy_backup.read_bytes() == original
         events.append("launch")
         vm_log.write_text("2026-12-07 01:00:00 [info] [VM:start] Startup complete\n")
         return App()
@@ -675,7 +682,7 @@ def test_inference_and_mcp_apply_policy_before_launch_and_restore_after_exit(
         assert profile.read_bytes() == original
         assert not (harness.root / "cowork-desktop-policy.backup").exists()
     else:
-        assert (harness.root / "cowork-desktop-policy.backup").exists()
+        assert policy_backup.read_bytes() == original
     if failure == "inference":
         assert not (evidence / "mcp/result.json").exists()
     else:
@@ -2324,6 +2331,47 @@ def test_failed_routing_task_retains_original_error_when_activity_capture_fails(
     )
 
 
+@pytest.mark.parametrize("work_complete", [True, False])
+def test_run_task_tracks_native_completion_when_assertion_fails(
+    harness, tasks, monkeypatch, work_complete
+):
+    transcript = harness.root / "session.jsonl"
+    transcript.write_text("native transcript\n")
+    task = {
+        "capability": "routing",
+        "followup": True,
+        "taskPage": "Greeting - Claude",
+        "prompt": "Continue task 824c1d3a",
+        "routingEnabled": False,
+    }
+    desktop = SimpleNamespace(
+        EVIDENCE=harness.probe.EVIDENCE,
+        ui=lambda *_args, **_kwargs: "[]",
+        save=harness.probe.save,
+        record_wait=harness.probe.record_wait,
+    )
+    monkeypatch.setattr(tasks, "type_followup", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(tasks, "submit_followup", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        tasks,
+        "inspect_sessions",
+        lambda *_args: {
+            "status": "failed",
+            "error": "Completed answer did not match",
+            "workComplete": work_complete,
+            "transcript": str(transcript),
+        },
+    )
+
+    report = {}
+    with pytest.raises(RuntimeError, match="Completed answer did not match"):
+        tasks.run_task(desktop, task, report)
+
+    assert report["taskFinished"] is work_complete
+    assert report["session"]["status"] == "failed"
+    assert (desktop.EVIDENCE / "session.jsonl").read_text() == "native transcript\n"
+
+
 @pytest.mark.parametrize(
     ("restart", "failures", "error", "status", "task_page", "recovers"),
     [
@@ -2442,13 +2490,13 @@ def test_completed_followup_recovers_a_snapshot_only_after_vm_restart(
         if restart == "prior":
             restart_count[0] = 1
 
-    def pointer_click(*args, **kwargs):
-        submitted.append(args[2])
+    def submit(*args, **kwargs):
+        submitted.append(True)
         if restart == "submit":
             restart_count[0] = 1
 
     monkeypatch.setattr(tasks, "type_followup", type_followup)
-    monkeypatch.setattr(tasks, "pointer_click", pointer_click)
+    monkeypatch.setattr(tasks, "submit_followup", submit)
     monkeypatch.setattr(tasks, "runtime_task", lambda *args: object())
     monkeypatch.setattr(
         tasks, "inspect_sessions", lambda *args: {"status": status, "transcript": str(transcript)}
@@ -2467,7 +2515,7 @@ def test_completed_followup_recovers_a_snapshot_only_after_vm_restart(
             tasks.run_task(desktop, task, report)
         assert str(failure.value) == error
         assert not report.get("passed", False)
-    assert submitted == ["Send message"]
+    assert submitted == [True]
 
 
 def test_task_timing_artifact_retains_correlated_failure_without_private_content(
@@ -2541,7 +2589,7 @@ def test_task_timing_does_not_change_success(
         save=harness.probe.save,
     )
     monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
-    monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "submit_followup", lambda *args, **kwargs: None)
     monkeypatch.setattr(tasks, "runtime_task", lambda *args: object())
     monkeypatch.setattr(
         tasks, "inspect_sessions", lambda *args: {"status": "passed", "transcript": str(transcript)}
@@ -2691,7 +2739,7 @@ def test_session_command_timing_is_correlated_without_recording_arguments(
         now[0] += 3
         return json.dumps([["AXStaticText", "complete", "", "", ""]])
 
-    monkeypatch.setattr(tasks, "pointer_click", send)
+    monkeypatch.setattr(tasks, "submit_followup", send)
     desktop = SimpleNamespace(
         EVIDENCE=harness.probe.EVIDENCE,
         ui=snapshot,
@@ -2760,7 +2808,7 @@ def test_session_command_checks_rendered_markdown_without_accepting_wrong_output
     monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         tasks,
-        "pointer_click",
+        "submit_followup",
         lambda *args: transcript.write_text("\n".join(map(json.dumps, records)) + "\n"),
     )
     desktop = SimpleNamespace(
@@ -2802,7 +2850,7 @@ def test_timing_write_does_not_extend_default_deadlines(harness, tasks, monkeypa
     monkeypatch.setattr(tasks, "phase_timing", slow_timing)
     monkeypatch.setattr(tasks, "select_folder", lambda *args: None)
     monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
-    monkeypatch.setattr(tasks, "pointer_click", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "submit_followup", lambda *args, **kwargs: None)
     monkeypatch.setitem(tasks.session_evidence, "read_records", lambda path: [])
     desktop = SimpleNamespace(
         EVIDENCE=harness.probe.EVIDENCE,
@@ -3104,7 +3152,7 @@ def test_toggle_logs_validate_readable_model_labels(
 
     # Native UI and follow-up inference are unavailable; keep command parsing and validation real.
     monkeypatch.setattr(tasks, "type_followup", type_followup)
-    monkeypatch.setattr(tasks, "pointer_click", submit)
+    monkeypatch.setattr(tasks, "submit_followup", submit)
     monkeypatch.setattr(tasks, "run_task", lambda desktop, task, report: report.update(passed=True))
     monkeypatch.setattr(tasks, "capture_sessions", lambda *args: None)
     desktop = SimpleNamespace(
@@ -4873,7 +4921,7 @@ def _exercise_command_window_restart(harness, tasks, monkeypatch, action, lost_w
 
     # Native input/AX transport is external; receipt validation and recovery stay real.
     monkeypatch.setattr(tasks, "type_followup", lambda *args, **kwargs: None)
-    monkeypatch.setattr(tasks, "pointer_click", send)
+    monkeypatch.setattr(tasks, "submit_followup", send)
     monkeypatch.setitem(
         tasks.session_evidence, "read_records", lambda _: completed if state["submitted"] else []
     )
@@ -5029,7 +5077,7 @@ def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
     (evidence / "configuration.json").write_text('{"label":"model"}')
     vm_log = harness.root / harness.probe.VM_LOG
     desktop_log = harness.root / "Library/Logs/Claude-3p/main.log"
-    desktop_log.parent.mkdir(parents=True)
+    desktop_log.parent.mkdir(parents=True, exist_ok=True)
     vm_log.parent.mkdir(parents=True, exist_ok=True)
     launches = []
     connector_checkpoints = []
@@ -5292,3 +5340,613 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
         assert report["error"] == "functional task failed"
     for path in harness.probe.EVIDENCE.glob("*.log"):
         assert "test-bearer" not in path.read_text()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
+@pytest.mark.parametrize(
+    "failure",
+    [
+        None,
+        "assertion",
+        "skill",
+        "exited",
+        "vm-failed",
+        "lost-state",
+        "corrupt-state",
+        "invalid-checkpoint",
+        "exit-after-last",
+        "unfinished",
+        "handoff-save",
+        "handoff-readiness",
+        "handoff-bootstrap-save",
+        "handoff-bootstrap-readiness",
+        "handoff-routing-bootstrap-save",
+        "handoff-routing-bootstrap-readiness",
+        "handoff-stop",
+        "handoff-clear",
+    ],
+)
+def test_job_reuses_one_desktop_across_independently_reported_checks(
+    harness, tasks, monkeypatch, failure
+):
+    import desktop_session
+
+    monkeypatch.setenv("UG_COWORK_REUSE_DESKTOP", "true")
+    monkeypatch.setenv(harness.probe.ROUTING_BOOTSTRAP_ENV, "true")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
+    monkeypatch.setattr(harness.probe, "MCP_SERVICE", tasks.FIXTURE["mcpService"])
+    vm_log = harness.root / harness.probe.VM_LOG
+    vm_log.parent.mkdir(parents=True)
+    desktop_log = harness.root / "Library/Logs/Claude-3p/main.log"
+    desktop_log.parent.mkdir(parents=True, exist_ok=True)
+    profile = harness.root / harness.probe.DESKTOP_PROFILE
+    profile.parent.mkdir(parents=True)
+    original = '{"managedMcpServers":[],"inferenceModels":[]}'
+    launches, performed, new_tasks = [], [], []
+    routing_prepared = False
+    handoff_seen = False
+    handoff_saves = 0
+    handoff_readiness_checks = 0
+
+    class App:
+        pid = 12345
+        stopped = False
+
+        def poll(self):
+            return 0 if self.stopped else None
+
+        def terminate(self):
+            self.stopped = True
+            if vm_log.exists():
+                with vm_log.open("a") as output:
+                    output.write("2026-12-10 01:02:00 [info] [VM:shutdown] App quit, stopping VM\n")
+
+        def wait(self, **_kwargs):
+            return 0
+
+    bootstrap_app = App()
+    current_app = [bootstrap_app]
+    monkeypatch.setattr(os, "kill", lambda *_: current_app[0].terminate())
+
+    def configure():
+        profile.write_text(original)
+        (harness.probe.EVIDENCE / "configuration.json").write_text('{"label":"model"}')
+        return "model"
+
+    def native_run(args, **kwargs):
+        nonlocal routing_prepared
+        if args[1:] == ["cowork-smart-routing", "on"]:
+            assert not vm_log.exists()
+            assert not current_app[0].stopped
+            routing_prepared = True
+            return subprocess.CompletedProcess(args, 0, stdout="configured", stderr="")
+        if len(args) > 1 and str(args[1]).endswith("desktop-policy.py"):
+            return subprocess.run(args, **kwargs)
+        if args[0] == "/bin/ps":
+            return subprocess.CompletedProcess(
+                args, int(current_app[0].stopped), stdout=desktop_session.DESKTOP_EXECUTABLE
+            )
+        if args[0] == "/usr/bin/pkill":
+            if failure == "handoff-stop" and handoff_seen:
+                raise OSError("Desktop process stop failed")
+            launches[-1].stopped = True
+        return subprocess.CompletedProcess(args, 1 if args[0] == "/usr/bin/pgrep" else 0)
+
+    def launch(*_args, **kwargs):
+        if not launches:
+            launches.append(bootstrap_app)
+            current_app[0] = bootstrap_app
+            return bootstrap_app
+        assert launches[-1].stopped and routing_prepared
+        if handoff_seen and failure not in {"handoff-stop", "handoff-clear"}:
+            assert not (harness.root / "cowork-desktop-session/state.json").exists()
+        assert kwargs["start_new_session"] is True
+        assert (harness.root / "cowork-desktop-policy.backup").exists()
+        assert "WebSearch" in json.loads(profile.read_text())["disabledBuiltinTools"]
+        app = App()
+        launches.append(app)
+        current_app[0] = app
+        with vm_log.open("a") as output:
+            output.write("2026-12-10 01:00:00 [info] [VM:start] Startup complete\n")
+        with desktop_log.open("a") as output:
+            output.write(
+                "2026-12-10 01:00:01 [info] [custom3p-mcp] name: 'web_search' connected {\n"
+            )
+        kwargs["stdout"].write("inference native log\n")
+        return app
+
+    def prepare(capability, desktop):
+        return {"capability": capability, "prompt": capability}
+
+    def run_task(desktop, task, report, deadline):
+        assert not current_app[0].stopped
+        performed.append(task["capability"])
+        with (harness.root / "cowork-desktop-session/native.log").open("a") as output:
+            output.write(task["capability"] + " native log\n")
+        if failure == "unfinished" and task["capability"] == "skill":
+            report.update(
+                taskFinished=False,
+                session={"status": "passed", "workComplete": False},
+                responseAsserted=True,
+            )
+            return
+        if failure in {task["capability"], "assertion"} and task["capability"] == "skill":
+            if failure == "assertion":
+                report["taskFinished"] = True
+                report["session"] = {"status": "failed", "workComplete": True}
+            raise RuntimeError("skill assertion failed")
+        report.update(
+            taskFinished=True,
+            session={"status": "passed", "workComplete": True},
+            responseAsserted=True,
+        )
+
+    # Replace native app, AX and live task boundaries; persistence/readiness/lifecycle remain real.
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native_run, popen=launch))
+    monkeypatch.setattr(desktop_session, "process", SimpleNamespace(run=native_run))
+    monkeypatch.setattr(
+        harness.probe,
+        "sys",
+        SimpleNamespace(
+            platform="darwin",
+            modules=sys.modules,
+            executable=sys.executable,
+            exception=sys.exception,
+            stderr=sys.stderr,
+        ),
+    )
+    monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    monkeypatch.setattr(harness.probe, "configure", configure)
+    monkeypatch.setattr(harness.probe, "configured_model_label", lambda *_: "model")
+    monkeypatch.setattr(harness.probe, "select_model", lambda *_: "model")
+    monkeypatch.setattr(harness.probe, "open_cowork", lambda: "[]")
+    monkeypatch.setattr(harness.probe, "wait_for", lambda *_a, **_k: "[]")
+    submitted_prompts = []
+
+    def ui(action, label=None, value=None):
+        if action == "type" and label == "Write your prompt to Claude":
+            submitted_prompts.append(value)
+        return "[]"
+
+    monkeypatch.setattr(harness.probe, "ui", ui)
+    monkeypatch.setattr(
+        tasks, "new_task", lambda desktop: new_tasks.append(desktop.EVIDENCE.name) or "[]"
+    )
+    monkeypatch.setattr(tasks, "prepare_task", prepare)
+    monkeypatch.setattr(tasks, "run_task", run_task)
+    monkeypatch.setattr(tasks, "capture_sessions", lambda *_: None)
+    monkeypatch.setattr(
+        tasks, "run_session_toggles", lambda *_: performed.append("session-toggles")
+    )
+    monkeypatch.setattr(harness.probe, "CONNECTOR_READY_TIMEOUT_SECONDS", 0.01, raising=False)
+
+    actual_wait_for_vm_startup = harness.probe.wait_for_vm_startup
+
+    def wait_for_vm_startup(*args, **kwargs):
+        nonlocal handoff_readiness_checks, handoff_seen
+        phase = args[4]
+        if phase == "startup-before-handoff":
+            handoff_readiness_checks += 1
+            readiness_failure_at = (
+                1
+                if failure
+                in {
+                    "handoff-bootstrap-readiness",
+                    "handoff-routing-bootstrap-readiness",
+                }
+                else 2
+            )
+            if (
+                failure
+                in {
+                    "handoff-readiness",
+                    "handoff-bootstrap-readiness",
+                    "handoff-routing-bootstrap-readiness",
+                }
+                and handoff_readiness_checks == readiness_failure_at
+            ):
+                handoff_seen = True
+                raise RuntimeError("VM readiness failed before handoff")
+        return actual_wait_for_vm_startup(*args, **kwargs)
+
+    monkeypatch.setattr(harness.probe, "wait_for_vm_startup", wait_for_vm_startup)
+
+    actual_save = desktop_session.DesktopSession.save
+
+    def save_session(session, app, checkpoint, mcp_state):
+        nonlocal handoff_saves, handoff_seen
+        handoff_saves += 1
+        save_failure_at = (
+            1 if failure in {"handoff-bootstrap-save", "handoff-routing-bootstrap-save"} else 2
+        )
+        if (
+            failure
+            in {
+                "handoff-save",
+                "handoff-stop",
+                "handoff-clear",
+                "handoff-bootstrap-save",
+                "handoff-routing-bootstrap-save",
+            }
+            and handoff_saves == save_failure_at
+        ):
+            handoff_seen = True
+            raise OSError("session handoff write failed")
+        actual_save(session, app, checkpoint, mcp_state)
+
+    monkeypatch.setattr(desktop_session.DesktopSession, "save", save_session)
+
+    actual_clear = desktop_session.DesktopSession.clear
+
+    def clear_session(session):
+        if failure == "handoff-clear" and handoff_seen:
+            raise OSError("session state could not be cleared")
+        actual_clear(session)
+
+    monkeypatch.setattr(desktop_session.DesktopSession, "clear", clear_session)
+
+    actual_wait_for_connector = tasks.wait_for_connector
+    connector_observations = []
+
+    def wait_connector(path, offset, prefix, deadline):
+        connector_observations.append(path.read_bytes()[offset:])
+        return actual_wait_for_connector(path, offset, prefix, deadline)
+
+    monkeypatch.setattr(tasks, "wait_for_connector", wait_connector)
+
+    private = harness.root / "bootstrap"
+    private.mkdir()
+    if failure in {
+        "handoff-routing-bootstrap-save",
+        "handoff-routing-bootstrap-readiness",
+    }:
+        result = harness.probe.main(private)
+        inference_report = json.loads((harness.probe.EVIDENCE / "result.json").read_text())
+        assert result == 0
+        assert inference_report["responseAsserted"] is True
+        assert inference_report["responseFinished"] is True
+        assert "taskFinished" not in inference_report
+        assert inference_report["handoffCleanupComplete"] is True
+        assert inference_report["vmHandoffError"] == (
+            "session handoff write failed"
+            if failure == "handoff-routing-bootstrap-save"
+            else "VM readiness failed before handoff"
+        )
+        assert launches[0].stopped
+        assert not (harness.root / "cowork-desktop-session/state.json").exists()
+        file_private = harness.root / "file"
+        file_private.mkdir()
+        result = harness.probe.main(file_private, "file", [], None, {})
+    else:
+        result = harness.probe.run_inference_task(private, "file")
+    if failure in {"handoff-stop", "handoff-clear"}:
+        file_report = json.loads((harness.probe.EVIDENCE / "file/result.json").read_text())
+        assert result == 1
+        assert file_report["responseAsserted"] is False
+        assert file_report["vmHandoffError"] == "session handoff write failed"
+        assert file_report["handoffCleanupComplete"] is False
+        assert file_report["taskFinished"] is True
+        assert performed == ["file"]
+        assert launches[0].stopped
+        if failure == "handoff-stop":
+            assert file_report["cleanupError"] == "Desktop process stop failed"
+            assert not (harness.root / "cowork-desktop-session/state.json").exists()
+        else:
+            assert file_report["sessionClearError"] == "session state could not be cleared"
+            assert not (harness.root / "cowork-desktop-session/state.json").exists()
+        return
+
+    assert result == 0
+    if failure in {"handoff-save", "handoff-readiness"}:
+        file_report = json.loads((harness.probe.EVIDENCE / "file/result.json").read_text())
+        assert file_report["responseAsserted"] is True
+        assert file_report["passed"] is True
+        assert file_report["taskFinished"] is True
+        assert file_report["vmHandoffError"] == (
+            "session handoff write failed"
+            if failure == "handoff-save"
+            else "VM readiness failed before handoff"
+        )
+        assert file_report["handoffCleanupComplete"] is True
+        assert launches[0].stopped
+        assert not (harness.root / "cowork-desktop-session/state.json").exists()
+    if failure in {
+        "handoff-bootstrap-save",
+        "handoff-bootstrap-readiness",
+        "handoff-routing-bootstrap-save",
+        "handoff-routing-bootstrap-readiness",
+    }:
+        inference_report = json.loads((harness.probe.EVIDENCE / "result.json").read_text())
+        assert inference_report["responseAsserted"] is True
+        assert "taskFinished" not in inference_report
+        assert inference_report["vmHandoffError"] == (
+            "session handoff write failed"
+            if failure in {"handoff-bootstrap-save", "handoff-routing-bootstrap-save"}
+            else "VM readiness failed before handoff"
+        )
+        assert inference_report["handoffCleanupComplete"] is True
+        assert launches[0].stopped
+        assert submitted_prompts.count(harness.probe.PROMPT) == 1
+    if failure not in {
+        "handoff-save",
+        "handoff-readiness",
+        "handoff-bootstrap-save",
+        "handoff-bootstrap-readiness",
+        "handoff-routing-bootstrap-save",
+        "handoff-routing-bootstrap-readiness",
+    }:
+        assert not current_app[0].stopped
+    if failure == "exited":
+        current_app[0].stopped = True
+    elif failure == "lost-state":
+        (harness.root / "cowork-desktop-session/state.json").unlink()
+    elif failure == "corrupt-state":
+        (harness.root / "cowork-desktop-session/state.json").write_text("{")
+    elif failure == "invalid-checkpoint":
+        state_path = harness.root / "cowork-desktop-session/state.json"
+        state = json.loads(state_path.read_text())
+        state["vmCheckpoint"] = {"status": "checkpointed"}
+        state_path.write_text(json.dumps(state))
+    elif failure == "vm-failed":
+        with vm_log.open("a") as output:
+            output.write("2026-12-10 01:01:00 [info] [VM:start] Startup failed\n")
+    for capability in ("skill", "routing-on", "routing-off", "mcp"):
+        private = harness.root / capability
+        private.mkdir()
+        result = harness.probe.main(private, capability)
+        failed_check = failure == capability or (failure == "assertion" and capability == "skill")
+        assert result == int(failed_check)
+        report = json.loads((harness.probe.EVIDENCE / capability / "result.json").read_text())
+        assert report["responseAsserted"] is not failed_check
+        if failure == "assertion" and capability == "skill":
+            assert report["error"] == "skill assertion failed"
+            assert report["sessionRetainedAfterFailure"] is True
+        if failure == "unfinished" and capability == "skill":
+            assert result == 0
+            assert report["responseAsserted"] is True
+            assert report["taskFinished"] is False
+            assert current_app[0] is not None and current_app[0].stopped
+            assert not (harness.root / "cowork-desktop-session/state.json").exists()
+        if failure == "skill" and capability == "skill":
+            assert report["error"] == "skill assertion failed"
+            assert "sessionRetainedAfterFailure" not in report
+        if capability == "skill" and failure in {
+            "exited",
+            "vm-failed",
+            "corrupt-state",
+            "invalid-checkpoint",
+        }:
+            assert report["responseAsserted"] is True
+            assert report["savedSessionRecovery"]
+        if "vmStartupAttempts" in report:
+            if report["vmStartupAttempts"] == 0:
+                assert report["vmStartupPhases"]["startup-before-check"]["startupState"] == (
+                    "failed" if failure == "vm-failed" and capability == "skill" else "ready"
+                )
+            else:
+                assert report["vmStartupAttempts"] == 1
+                assert report["vmStartupPhases"]["startup-before-task-1"]["startupState"] == "ready"
+        if report["responseAsserted"]:
+            native_log = (harness.probe.EVIDENCE / capability / "native.log").read_text()
+            assert native_log.endswith(capability + " native log\n")
+            assert native_log in {
+                capability + " native log\n",
+                "inference native log\n" + capability + " native log\n",
+            }
+    expected_launches = (
+        3
+        if failure
+        in {
+            "skill",
+            "exited",
+            "vm-failed",
+            "lost-state",
+            "corrupt-state",
+            "invalid-checkpoint",
+            "unfinished",
+            "handoff-save",
+            "handoff-readiness",
+            "handoff-bootstrap-save",
+            "handoff-bootstrap-readiness",
+            "handoff-routing-bootstrap-save",
+            "handoff-routing-bootstrap-readiness",
+        }
+        else 2
+    )
+    assert len(launches) == expected_launches
+    if failure in {
+        "handoff-save",
+        "handoff-readiness",
+        "handoff-bootstrap-save",
+        "handoff-bootstrap-readiness",
+        "handoff-routing-bootstrap-save",
+        "handoff-routing-bootstrap-readiness",
+    }:
+        assert performed.count("file") == 1
+        assert performed.count("skill") == 1
+    assert all(app.stopped for app in launches[:-1])
+    skill_task_started = True
+    assert performed == ["file"] + (["skill"] if skill_task_started else []) + [
+        "routing-on",
+        "session-toggles",
+        "routing-off",
+        "mcp",
+    ]
+    replacement_check = (
+        "skill"
+        if failure
+        in {
+            "exited",
+            "vm-failed",
+            "lost-state",
+            "corrupt-state",
+            "invalid-checkpoint",
+            "handoff-save",
+            "handoff-readiness",
+        }
+        else "routing-on"
+        if failure in {"skill", "exited", "vm-failed", "corrupt-state", "unfinished"}
+        else None
+    )
+    expected_new_tasks = [harness.probe.EVIDENCE.name, "file"]
+    if failure in {
+        "handoff-bootstrap-save",
+        "handoff-bootstrap-readiness",
+        "handoff-routing-bootstrap-save",
+        "handoff-routing-bootstrap-readiness",
+    }:
+        expected_new_tasks.append("file")
+    for capability in ("skill", "routing-on", "routing-off", "mcp"):
+        if capability == "skill" and not skill_task_started:
+            continue
+        expected_new_tasks.append(capability)
+        if capability == replacement_check:
+            expected_new_tasks.append(capability)
+    assert new_tasks == expected_new_tasks
+    assert connector_observations
+    assert any(b"name: 'web_search' connected {" in suffix for suffix in connector_observations)
+    if failure == "skill":
+        assert connector_observations[-1].count(b"name: 'web_search' connected {") == 1
+    assert (harness.root / "cowork-desktop-policy.backup").exists()
+    if failure == "exit-after-last":
+        current_app[0].stopped = True
+        with pytest.raises(RuntimeError, match="Shared Desktop exited"):
+            harness.probe.finish_desktop_session()
+    else:
+        harness.probe.finish_desktop_session()
+    if failure != "exit-after-last":
+        cleanup = json.loads((harness.probe.EVIDENCE / "desktop-session-cleanup.json").read_text())
+        assert cleanup["vmStartupAfterCleanup"]["eventTypes"] == [
+            "startup_complete",
+            "shutdown_started",
+        ]
+    harness.probe.stop_desktop_processes()
+    assert current_app[0].stopped
+    subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS.parent / "desktop-policy.py"),
+            "restore",
+            str(profile),
+            str(harness.root / "cowork-desktop-policy.backup"),
+        ],
+        check=True,
+    )
+    assert profile.read_text() == original
+
+
+@pytest.mark.parametrize(
+    ("report", "expected"),
+    [
+        ({"taskFinished": True}, True),
+        ({"taskFinished": True, "togglePhases": [{"taskFinished": True}]}, False),
+        (
+            {
+                "taskFinished": True,
+                "togglePhases": [{"taskFinished": True, "pendingWork": "command"}],
+            },
+            False,
+        ),
+        (
+            {
+                "taskFinished": True,
+                "togglePhases": [{"taskFinished": True, "pendingWork": None}],
+            },
+            True,
+        ),
+    ],
+)
+def test_task_work_is_idle_requires_the_latest_followup_to_be_idle(harness, report, expected):
+    assert harness.probe.task_work_is_idle(report) is expected
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Desktop cleanup uses POSIX process inspection")
+def test_finish_desktop_session_cleans_up_when_saved_state_cannot_be_loaded(harness, monkeypatch):
+    import desktop_session
+
+    monkeypatch.setenv("UG_COWORK_REUSE_DESKTOP", "true")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
+    runtime = desktop_session.DesktopSession(harness.probe.TEMP)
+    runtime.state_path.write_text("{")
+    events = []
+
+    def native_run(args, **_kwargs):
+        events.append(args[0])
+        return subprocess.CompletedProcess(args, 1)
+
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native_run))
+    monkeypatch.setattr(desktop_session, "process", SimpleNamespace(run=native_run))
+    with pytest.raises(json.JSONDecodeError):
+        harness.probe.finish_desktop_session()
+
+    assert not runtime.state_path.exists()
+    assert events == ["/usr/bin/pkill", "/usr/bin/pgrep"]
+    cleanup = json.loads((harness.probe.EVIDENCE / "desktop-session-cleanup.json").read_text())
+    assert "Expecting property name" in cleanup["error"]
+
+
+@pytest.mark.parametrize("failure", ["onboarding", "configure"])
+def test_shared_routing_setup_closes_desktop_before_propagating_failure(
+    harness, monkeypatch, failure
+):
+    stopped = []
+    app = SimpleNamespace(
+        terminate=lambda: stopped.append("app"), wait=lambda **_: 0, poll=lambda: 0
+    )
+
+    def open_cowork():
+        if failure == "onboarding":
+            raise RuntimeError("onboarding unavailable")
+        return "[]"
+
+    # macOS is unavailable locally; keep setup error propagation and cleanup real.
+    monkeypatch.setattr(
+        harness.probe,
+        "process",
+        SimpleNamespace(
+            popen=lambda *_, **__: app,
+            run=lambda args, **_: subprocess.CompletedProcess(args, 1, stdout="", stderr="failed"),
+        ),
+    )
+    monkeypatch.setattr(harness.probe, "open_cowork", open_cowork)
+    monkeypatch.setattr(harness.probe, "stop_desktop_processes", lambda: stopped.append("helpers"))
+    with pytest.raises(RuntimeError, match="onboarding unavailable|Could not prepare"):
+        harness.probe.prepare_shared_routing(harness.root / "native.log")
+    assert stopped == ["app", "helpers"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Desktop cleanup uses POSIX signals")
+def test_saved_desktop_never_signals_a_reused_non_desktop_pid(harness, monkeypatch):
+    import desktop_session
+
+    def inspect(args, **_kwargs):
+        return subprocess.CompletedProcess(args, 0, stdout="/usr/bin/unrelated-process")
+
+    def signal_pid(*_args):
+        pytest.fail("Must not signal an unrelated process")
+
+    monkeypatch.setattr(desktop_session, "process", SimpleNamespace(run=inspect))
+    monkeypatch.setattr(os, "kill", signal_pid)
+    app = desktop_session.RunningDesktop(12345)
+    assert app.poll() is not None
+    app.terminate()
+    app.kill()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Desktop handoff uses POSIX process inspection")
+def test_saved_desktop_recognizes_live_process_with_launch_arguments(harness, monkeypatch):
+    import desktop_session
+
+    monkeypatch.setattr(desktop_session, "DESKTOP_EXECUTABLE", sys.executable)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        app = desktop_session.RunningDesktop(child.pid)
+        assert app.poll() is None
+        app.terminate()
+        child.wait(timeout=10)
+        assert app.poll() is not None
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=10)

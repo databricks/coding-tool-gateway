@@ -8,7 +8,16 @@ Recognized native startup failures permit five launch attempts within a 1,500-se
 functional failures are never retried. Component coverage checks recovery, exhaustion,
 cleanup failures, stale readiness, MCP gate ordering and onboarding appearing after a
 transient task screen.
-Native repeated-run validation is pending.
+Each macOS source keeps one Desktop/VM alive across its separately reported checks,
+with a readiness check before each task and at handoff. Component cases cover failed-probe
+shutdown, dead/unhealthy sessions, MCP checkpoint handoff and final shutdown/policy
+restoration. A successful task stays successful after a failed readiness/session handoff
+only when shutdown and saved-state clearing are confirmed; the next independent check starts
+a replacement without replaying the task. This includes setup-only routing bootstrap.
+Completed assertion failures retain a healthy session for later checks;
+incomplete, missing, corrupt or unknown saved state is replaced before the current independent check
+starts, and unfinished routing follow-ups cannot reuse stale task completion. A real subprocess
+check verifies process identity with launch arguments. Native repeated-run validation is pending.
 
 Host test workflows use `.github/actions/setup-test-tools` to select Node, uv, and the
 Databricks CLI with explicit inputs. Integration jobs load it from the workflow revision;
@@ -89,7 +98,11 @@ Native retesting is separate from these component checks.
 
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
-same-task recovery refuses duplicate Recents titles. Component checks cover returning through
+follow-ups focus the original task, type or paste the input, then submit once with Return.
+Shared routing jobs install the plugin after native onboarding, then reopen Desktop
+before warming the VM so its command catalog includes the plugin. Component checks
+cover setup before VM work, cleanup on setup failure, and reuse across later checks.
+Same-task recovery refuses duplicate Recents titles. Component checks cover returning through
 Recents and failure before input if the original task is unavailable or ambiguous. An exact
 window/process matcher distinguishes kinds, covers bare and AX-annotated errors, and rejects
 unrelated errors. This does not establish fresh macOS UI coverage. Follow-up timing component
@@ -572,12 +585,14 @@ Accessibility for the Claude Databricks Hosted and Anthropic relay MPS sources
 integration gate. Each macOS model source is one matrix leg that completes first-launch
 onboarding and the folded-in file read in one owned Desktop session, then runs that
 source's remaining capability checks sequentially: skill execution, the separate Smart
-Routing on and off checks for Databricks Hosted, and MCP web search last so the desktop
-policy it applies cannot color another check's evidence. The hosted GPT and OSS sources
+Routing on and off checks for Databricks Hosted, and MCP web search. The MCP policy is applied before the shared process starts
+and restored after it exits; native WebSearch is disabled throughout the job. The hosted GPT and OSS sources
 keep their file-read-only coverage, mirroring the Windows job's per-source legs, and
 each source keeps its own blocking time budget and job ceiling. The skill task's account
-directory stays on the same runner; every check is its own step, so one failure does not
-hide the others, and each check keeps its own evidence under the leg's single artifact.
+directory stays on the same runner. Every check keeps its own step, result and evidence
+under the leg's single artifact. An unfinished or unhealthy task stops and clears the shared
+session; a later independent check starts a replacement without replaying that task. A failed
+initial inference prerequisite skips dependent task submissions.
 Contract coverage in
 `test_integration_contract.py` checks the capability matrix and inference prerequisite;
 these local contracts do not establish a live macOS pass. Apple Silicon, Code-tab, MCP
@@ -597,9 +612,8 @@ removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capt
 and graceful timeout termination of a real isolated subprocess. Denied process-group signals
 are tolerated only after bounded inspection finds no live members; live groups, failed
 inspection and malformed output still fail cleanup without changing the probe result.
-The same harness verifies the shared baseline/file launch checkpoint, startup before
-intentional shutdown, immediate pre-stop recheck and ordered cleanup evidence for sources
-that include routing. It also checks startup after successful routing-on/off tasks and before
+The same harness verifies the shared launch checkpoint, readiness at each handoff,
+and startup before intentional shutdown with ordered cleanup evidence. It also checks startup after successful routing-on/off tasks and before
 routing-on toggles. Shared-session cases cover checkpoint handoff, startup failure, missing
 checkpoint and missing shutdown evidence; standalone cases cover a pre-stop race. Native
 validation must cover the current consolidated sequencing.
