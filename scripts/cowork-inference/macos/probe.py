@@ -18,7 +18,7 @@ from controls import (
     model_option_label,
 )
 from diagnostics import ProbeStopped, record_prompt_failure, redact
-from terminal import PROBE_TIMEOUT_SECONDS
+from terminal import PROBE_TIMEOUT_SECONDS, VM_STARTUP_TIMEOUT_SECONDS, VM_WARMUP_TIMEOUT_SECONDS
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
@@ -45,7 +45,8 @@ VM_RESTART_MARKER = "[VM:start] Auto-reinstalling workspace after startup failur
 VM_RESTART_GRACE_SECONDS = 120
 VM_LOG_MAX_BYTES = 4 * 1024 * 1024
 VM_LOG_EVENT_LIMIT = 64
-VM_STARTUP_TIMEOUT_SECONDS = 600
+VM_STARTUP_ATTEMPTS = 5
+VM_WARMUP_PROMPT = "Reply with only READY. Do not use tools or subagents."
 ROUTING_BOOTSTRAP_ENV = "UG_COWORK_ROUTING_BOOTSTRAP"
 PROMPT = (
     "Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools."
@@ -398,14 +399,24 @@ def wait_for(label, timeout=60, require_all=False, enabled=False, role=None):
 
 def open_cowork():
     navigation_labels = ("Cowork", "Scheduled")
-    navigation = wait_for((*navigation_labels, "Show sidebar"), enabled=True)
-    if not matches_labels(navigation, navigation_labels, enabled=True):
+    entry_labels = ("Get started", "Continue", "Show sidebar", *navigation_labels)
+    deadline = time.monotonic() + 60
+    navigation = wait_for(entry_labels, enabled=True)
+    save("initial-ui.json", navigation)
+    while not matches_labels(navigation, navigation_labels, enabled=True):
+        label = next(
+            value for value in entry_labels if matches_labels(navigation, value, enabled=True)
+        )
         try:
-            ui("click", "Show sidebar", wait_until_enabled=False)
+            ui("click", label, wait_until_enabled=False)
         except RuntimeError as exc:
-            if str(exc) != "Control unavailable: Show sidebar":
+            if label != "Show sidebar" or str(exc) != "Control unavailable: Show sidebar":
                 raise
-        navigation = wait_for(navigation_labels, enabled=True)
+        navigation = wait_for(
+            tuple(value for value in entry_labels if value != label),
+            timeout=max(0, deadline - time.monotonic()),
+            enabled=True,
+        )
     save("navigation-ui.json", navigation)
     if matches_labels(navigation, "Cowork", enabled=True):
         ui("click", "Cowork")
@@ -678,6 +689,16 @@ def stop_desktop_processes():
     raise RuntimeError("Claude Desktop processes did not exit")
 
 
+def open_task_screen(capability):
+    if capability != "inference":
+        if capability == "mcp":
+            return open_cowork()
+        import tasks
+
+        return tasks.new_task(sys.modules[__name__])
+    return open_cowork()
+
+
 def main(private, capability="inference", shared_app=None, mcp_state=None, vm_state=None):
     global EVIDENCE
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
@@ -746,8 +767,9 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                     ],
                     check=True,
                 )
-            task = tasks.prepare_task(capability, sys.modules[__name__])
-            save("task.json", json.dumps(task, indent=2))
+            if capability != "mcp":
+                task = tasks.prepare_task(capability, sys.modules[__name__])
+                save("task.json", json.dumps(task, indent=2))
             report.update(capability=capability, passed=False, submitted=False)
         if capability == "mcp":
             desktop_log = Path.home() / "Library/Logs/Claude-3p/main.log"
@@ -756,40 +778,101 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                 if mcp_state is not None
                 else tasks.log_checkpoint(desktop_log)
             )
-        if app is None:
-            if (
-                routing_bootstrap
-                or vm_state is not None
-                or capability in {"routing-on", "routing-off"}
-            ):
+        owns_launch = app is None
+        startup_deadline = time.monotonic() + VM_STARTUP_TIMEOUT_SECONDS
+        for attempt in range(1, VM_STARTUP_ATTEMPTS + 1):
+            if owns_launch and time.monotonic() >= startup_deadline:
+                raise RuntimeError("Cowork VM startup budget expired before launch")
+            if owns_launch:
                 vm_checkpoint = vm_log_checkpoint(vm_log)
                 if vm_state is not None:
                     vm_state["checkpoint"] = vm_checkpoint
-            with os.fdopen(
-                os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
-            ) as log:
-                app = process.popen(
-                    [
-                        "/Applications/Claude.app/Contents/MacOS/Claude",
-                        "--force-renderer-accessibility",
-                    ],
-                    stdin=subprocess.DEVNULL,
-                    stdout=log,
-                    stderr=log,
+                if capability == "mcp":
+                    log_offset, log_prefix = tasks.log_checkpoint(desktop_log)
+                flags = os.O_WRONLY | os.O_CREAT | (os.O_EXCL if attempt == 1 else os.O_APPEND)
+                with os.fdopen(os.open(raw_log, flags, 0o600), "a") as log:
+                    app = process.popen(
+                        [
+                            "/Applications/Claude.app/Contents/MacOS/Claude",
+                            "--force-renderer-accessibility",
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        stdout=log,
+                        stderr=log,
+                    )
+            try:
+                snapshot = (
+                    None
+                    if capability == "mcp" and not owns_launch
+                    else open_task_screen(capability)
                 )
-        if capability == "inference":
-            snapshot = wait_for(("Get started", "Continue"), timeout=60)
-            save("initial-ui.json", snapshot)
-            if matches_labels(snapshot, "Get started"):
-                ui("click", "Get started")
-            wait_for("Continue")
-            ui("click", "Continue")
-            print("Gateway onboarding accepted", flush=True)
-            snapshot = open_cowork()
-        else:
-            if capability == "mcp":
-                deadline = time.monotonic() + 300
-                tasks.wait_for_connector(desktop_log, log_offset, log_prefix, deadline)
+                if owns_launch:
+                    select_model(snapshot, model_label)
+                    wait_for(NEW_TASK_PAGE, role="AXWebArea")
+                    ui("type", "Write your prompt to Claude", VM_WARMUP_PROMPT)
+                    ui("click", "Start task")
+                    print("Cowork VM warm-up requested", flush=True)
+                wait_for_vm_startup(
+                    vm_log,
+                    vm_checkpoint,
+                    app,
+                    report,
+                    f"startup-before-task-{attempt}",
+                    timeout=max(0, startup_deadline - time.monotonic()) if owns_launch else 0,
+                )
+                if owns_launch:
+                    if time.monotonic() >= startup_deadline:
+                        raise RuntimeError("Cowork VM startup budget expired before readiness")
+                    import tasks
+
+                    save(
+                        "vm-warmup-ui.json",
+                        wait_for("Claude finished the response", timeout=VM_WARMUP_TIMEOUT_SECONDS),
+                    )
+                    if capability != "mcp":
+                        snapshot = tasks.new_task(sys.modules[__name__])
+                report["vmStartupAttempts"] = attempt if owns_launch else 0
+                break
+            except ProbeStopped:
+                raise
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                summary = vm_event_summary(vm_log, vm_checkpoint)
+                retryable = bool(
+                    set(summary.get("eventTypes", []))
+                    & {"guest_vsock_timeout", "startup_failed", "auto_reinstall"}
+                )
+                report.setdefault("vmStartupFailures", []).append(
+                    {
+                        "attempt": attempt,
+                        "error": str(exc),
+                        "timeline": summary,
+                        "retryable": retryable,
+                    }
+                )
+                save("vm-startup-failures.json", json.dumps(report["vmStartupFailures"], indent=2))
+                if (
+                    not owns_launch
+                    or not retryable
+                    or attempt == VM_STARTUP_ATTEMPTS
+                    or time.monotonic() >= startup_deadline
+                ):
+                    raise
+                save(f"startup-attempt-{attempt}.log", raw_log.read_text(errors="replace"))
+                try:
+                    app.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    stop_app(app)
+                stop_desktop_processes()
+                app = None
+                print(f"Cowork wait: retrying VM startup after attempt {attempt}", flush=True)
+        if capability == "mcp":
+            deadline = time.monotonic() + 300
+            tasks.wait_for_connector(desktop_log, log_offset, log_prefix, deadline)
+            wait_for_vm_startup(
+                vm_log, vm_checkpoint, app, report, "startup-after-connector", timeout=0
+            )
+            task = tasks.prepare_task(capability, sys.modules[__name__])
+            save("task.json", json.dumps(task, indent=2))
             snapshot = tasks.new_task(sys.modules[__name__])
         report["coworkActivated"] = True
         print("Cowork task screen ready", flush=True)
@@ -869,7 +952,9 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                 else:
                     try:
                         report["exitCode"] = stop_app(app)
-                        if policy_backup.exists():
+                        if policy_backup.exists() or any(
+                            failure["retryable"] for failure in report.get("vmStartupFailures", [])
+                        ):
                             stop_desktop_processes()
                     except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                         report["cleanupError"] = str(exc)
@@ -953,9 +1038,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
 def run_inference_task(private, capability):
     shared_app = []
     mcp_state = {} if capability == "mcp" else None
-    vm_state = (
-        {} if capability == "file" and os.environ.get(ROUTING_BOOTSTRAP_ENV) == "true" else None
-    )
+    vm_state = {}
     try:
         result = main(private, "inference", shared_app, mcp_state, vm_state)
         if result:
@@ -965,7 +1048,8 @@ def run_inference_task(private, capability):
         # The capability result is asserted separately; unsafe teardown must block later checks.
         return int(
             any(key in report for key in ("cleanupError", "logError", "policyRestoreError"))
-            or (vm_state is not None and not report["responseAsserted"])
+            or bool(report.get("vmStartupFailures"))
+            or (os.environ.get(ROUTING_BOOTSTRAP_ENV) == "true" and not report["responseAsserted"])
         )
     finally:
         if shared_app:

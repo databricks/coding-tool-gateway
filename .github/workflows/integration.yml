@@ -99,6 +99,7 @@ jobs:
           DATABRICKS_CLIENT_SECRET: ''
           CLAUDE_CODE_OAUTH_TOKEN: ''
           CODEX_ACCESS_TOKEN: ''
+          COPILOT_SEAT_GITHUB_TOKEN: ''
           UG_CUJ1_WORKSPACE: ''
           UG_CUJ_SP_CLIENT_ID: ''
           UG_CUJ_SP_CLIENT_SECRET: ''
@@ -179,6 +180,7 @@ jobs:
           DATABRICKS_CLIENT_SECRET: ''
           CLAUDE_CODE_OAUTH_TOKEN: ''
           CODEX_ACCESS_TOKEN: ''
+          COPILOT_SEAT_GITHUB_TOKEN: ''
           UG_CUJ1_WORKSPACE: ''
           UG_CUJ_SP_CLIENT_ID: ''
           UG_CUJ_SP_CLIENT_SECRET: ''
@@ -678,6 +680,42 @@ jobs:
           ref: ${{ inputs.ref }}
       - *budget-check
 
+  # Non-blocking. Needs the seat-relay Model Provider Service that
+  # scripts/run_integration.py names in the test workspace, and a GitHub token with a Copilot seat.
+  copilot-seat:
+    name: Full journeys · Copilot seat relay · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }} (non-blocking)
+    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    needs: workspace
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    timeout-minutes: 30
+    env:
+      BUDGET_WORKFLOW: integration
+      BUDGET_JOB_NAME: Full journeys · Copilot seat relay · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
+      UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+      DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+      COPILOT_SEAT_GITHUB_TOKEN: ${{ secrets.COPILOT_SEAT_GITHUB_TOKEN }}
+      DEPENDENCY: ${{ inputs.dependency }}
+      AGENT: copilot
+      TEST_MARKER: live and copilot_seat
+      ARTIFACT_NAME: integration-copilot-seat-${{ matrix.os }}
+    steps:
+      - *budget-start
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - *live-steps-checkout
+      - uses: ./.ug-ci-trusted/.github/actions/live-steps
+        with:
+          ref: ${{ inputs.ref }}
+      - *budget-check
+
   # Blocking: part of the cujs gate. Linux only: Antigravity CLI's gateway mode supports macOS
   # and Linux, and ug installs no Windows build.
   antigravity:
@@ -756,7 +794,7 @@ jobs:
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
       DEPENDENCY: ${{ inputs.dependency }}
       AGENT: copilot
-      TEST_MARKER: live and copilot and not anthropic_mps
+      TEST_MARKER: live and copilot and not anthropic_mps and not copilot_seat
       ARTIFACT_NAME: integration-full-copilot-${{ matrix.os }}
     steps:
       - *budget-start

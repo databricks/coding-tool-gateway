@@ -6271,10 +6271,24 @@ class TestGetFamilyDefaults:
         managed_file("not json{")
         assert claude.get_family_defaults({}, **self.NO_SOURCE) is None
 
-    def test_opting_out_of_os_settings_ignores_the_file(self, managed_file, monkeypatch):
-        managed_file(json.dumps({"modelPicker": self.PICKER, "env": self.WRITER_ENV}))
+    def test_non_utf8_file_counts_as_no_picker(self, tmp_path, monkeypatch):
+        bad_file = tmp_path / "managed-settings.json"
+        bad_file.write_bytes(b"\xff\xfe")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: bad_file)
         monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
         assert claude.get_family_defaults({}, **self.NO_SOURCE) is None
+
+    @pytest.mark.parametrize("mode", ["env", "user-scope"])
+    def test_skipping_os_writes_still_reads_picker_defaults(self, managed_file, monkeypatch, mode):
+        managed_file(json.dumps({"modelPicker": self.PICKER, "env": self.WRITER_ENV}))
+        if mode == "env":
+            monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+        else:
+            monkeypatch.setattr(managed_files, "_config_scope", "user")
+        assert claude.get_family_defaults({}, **self.NO_SOURCE) == {
+            "opus": self.WRITER_ENV["ANTHROPIC_DEFAULT_OPUS_MODEL"],
+            "haiku": self.WRITER_ENV["ANTHROPIC_DEFAULT_HAIKU_MODEL"],
+        }
 
     @pytest.mark.parametrize(
         "source",

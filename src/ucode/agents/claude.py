@@ -412,11 +412,11 @@ def get_family_defaults(
     if managed_config or state.get("claude_static_models") or provider or parent_schema:
         return None
     path = _managed_settings_path()
-    if path is None or managed_settings_skipped():
+    if path is None:
         return None
     try:
         settings = read_native_settings(path)
-    except RuntimeError:
+    except (RuntimeError, ValueError):
         return None
     env = settings.get("env")
     if "modelPicker" not in settings or not isinstance(env, dict):
@@ -1088,6 +1088,11 @@ def add_claude_mcp_server(
             text=True,
             timeout=30,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Timed out adding MCP server '{name}' via claude CLI. "
+            "Check that `claude` responds, then retry."
+        ) from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
             f"Failed to add MCP server '{name}' via claude CLI: "
@@ -1134,6 +1139,11 @@ def add_claude_http_mcp_server(
             text=True,
             timeout=30,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Timed out adding HTTP MCP server '{name}' via claude CLI. "
+            "Check that `claude` responds, then retry."
+        ) from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
             f"Failed to add HTTP MCP server '{name}' via claude CLI: "
@@ -1156,6 +1166,11 @@ def remove_claude_mcp_server(name: str, scope: str) -> bool:
             timeout=30,
         )
         return True
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Timed out removing MCP server '{name}' from {scope} scope via claude CLI. "
+            "Check that `claude` responds, then retry."
+        ) from exc
     except subprocess.CalledProcessError as exc:
         output = f"{exc.stderr or ''}\n{exc.stdout or ''}"
         if _is_missing_mcp_server_output(output):

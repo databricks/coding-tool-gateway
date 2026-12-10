@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -132,6 +133,8 @@ CLAUDE_PTY_LOG = APP_DIR / "claude-v2-pty.log"
 APP_SERVER_READY_TIMEOUT_SECONDS = 30
 PROCESS_SHUTDOWN_TIMEOUT_SECONDS = 5
 OAUTH_TOKEN_ENV_VAR = "OAUTH_TOKEN"
+# The TUI reads the interposer's session token from this variable, keeping it off argv.
+CODEX_INTERPOSER_TOKEN_ENV_VAR = "UG_CODEX_INTERPOSER_TOKEN"
 HEALTH_REQUEST_TIMEOUT_SECONDS = 1
 HEALTH_POLL_INTERVAL_SECONDS = 0.25
 CLAUDE_ROUTE_SELECTION_TIMEOUT_S = 20.0
@@ -1658,6 +1661,8 @@ def launch_codex(
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()
         app_server_url = _loopback_websocket_url(app_port)
+        # The app-server verifies only the digest; the interposer holds the token.
+        interposer_token = secrets.token_urlsafe(32)
 
         # Codex-only, and pulls in `websockets`; keep it off the Claude launch path.
         from ucode.smart_routing import codex_interposer
@@ -1666,7 +1671,17 @@ def launch_codex(
         # preferences) and layer only ucode's gateway settings at CLI precedence.
         metrics.agent_handoff()
         app_server = subprocess_cross_os.popen(
-            [binary, "app-server", *config_args, "--listen", app_server_url],
+            [
+                binary,
+                "app-server",
+                *config_args,
+                "--ws-auth",
+                "capability-token",
+                "--ws-token-sha256",
+                hashlib.sha256(interposer_token.encode()).hexdigest(),
+                "--listen",
+                app_server_url,
+            ],
             env=os.environ.copy(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -1706,6 +1721,7 @@ def launch_codex(
                     if state.get("_codex_launch_provider")
                     else {}
                 ),
+                ws_token=interposer_token,
             )
             tui_url = _loopback_websocket_url(tui_port)
             provider_args = []
@@ -1726,9 +1742,12 @@ def launch_codex(
                     *codex_config_args(codex_statusline.tui_config(overlay)),
                     "--remote",
                     tui_url,
+                    "--remote-auth-token-env",
+                    CODEX_INTERPOSER_TOKEN_ENV_VAR,
                     *model_args,
                     *tool_args,
-                ]
+                ],
+                env={**os.environ, CODEX_INTERPOSER_TOKEN_ENV_VAR: interposer_token},
             )
             try:
                 returncode = tui.wait()

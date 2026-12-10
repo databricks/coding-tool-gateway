@@ -3602,6 +3602,41 @@ class TestMcpSubcommands:
         mock_add.assert_called_once_with(location=None, services={"system.ai.github"}, agents=None)
         mock_sync.assert_called_once_with()
 
+    @pytest.mark.parametrize(
+        ("operation", "message"),
+        [
+            ("remove", "Timed out removing MCP server 'exa'"),
+            ("add", "Timed out adding MCP server 'exa'"),
+        ],
+    )
+    def test_mcp_add_reports_agent_cli_timeout_without_traceback(
+        self, monkeypatch, operation, message
+    ):
+        from ucode.agents import claude as claude_agent
+
+        secret = "timeout-secret-sentinel"
+
+        def hang(args, **kwargs):
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+        def register(**_):
+            if operation == "remove":
+                claude_agent.remove_claude_mcp_server("exa", "local")
+            else:
+                claude_agent.add_claude_mcp_server(
+                    "exa", {"command": "x", "env": {"API_KEY": secret}}
+                )
+
+        monkeypatch.setattr(claude_agent.subprocess, "run", hang)
+        monkeypatch.setattr(cli_mod, "add_mcp_command", register)
+        result = runner.invoke(app, ["mcp", "add", "--names", "system.ai.exa"])
+
+        assert result.exit_code == 1, result.output
+        assert message in " ".join(result.output.split())
+        assert not isinstance(result.exception, subprocess.TimeoutExpired)
+        assert "Traceback" not in result.output
+        assert secret not in result.output
+
     def test_mcp_remove_syncs_claude_cowork(self):
         with (
             patch("ucode.cli.remove_mcp_command") as mock_remove,
@@ -13033,10 +13068,15 @@ class TestLaunchWithManagedFilePicker:
         ):
             yield
 
-    def test_launch_uses_the_picker_owners_models(self, monkeypatch):
+    @pytest.mark.parametrize("os_mode", ["default", "skip-os-settings", "user-scope"])
+    def test_launch_uses_the_picker_owners_models(self, monkeypatch, os_mode):
         monkeypatch.delenv("ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY", raising=False)
         discovered = {"opus": "system.ai.claude-opus-5-5", "fable": "system.ai.claude-fable-5-1"}
         with self._managed_file_picker(monkeypatch), _launch_policy_patches(None) as calls:
+            if os_mode == "skip-os-settings":
+                monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+            elif os_mode == "user-scope":
+                cli_mod.save_config_scope("user")
             calls["state"]["claude_models"] = dict(discovered)
             result = runner.invoke(app, ["claude"])
 
@@ -13051,6 +13091,58 @@ class TestLaunchWithManagedFilePicker:
         from ucode import state as state_mod
 
         assert state_mod._without_managed_overlay(launch_state)["claude_models"] == discovered
+
+    def test_warm_launch_with_skip_os_settings_makes_no_discovery_or_probe_requests(
+        self, tmp_path, monkeypatch
+    ):
+        from ucode.agents import claude
+
+        managed_path = tmp_path / "managed-settings.json"
+        managed_text = json.dumps(
+            {
+                "modelPicker": {"options": [{"model": "system.ai.claude-opus-5-5"}]},
+                "env": {
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-5-5[1m]",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "system.ai.claude-haiku-4-5",
+                },
+            }
+        )
+        managed_path.write_text(managed_text)
+        monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed_path)
+        install_profile_token_cli(monkeypatch, tmp_path, "DEFAULT")
+
+        with loopback_json_server(monkeypatch, {}) as (workspace, requests):
+            real_save_state(
+                {
+                    "workspace": workspace,
+                    "profile": "DEFAULT",
+                    "available_tools": ["claude"],
+                    "web_search_model": "system.ai.gpt-5",
+                    "gateway_verified": {
+                        "at": time.time() - 60,
+                        "profile": "DEFAULT",
+                        "auth": "cli",
+                        "custom_oauth": None,
+                        "version": cli_mod.ug_version(),
+                    },
+                }
+            )
+            managed_config_mod._save_user_cache(workspace, {}, outcome="none")
+            with (
+                patch("ucode.cli.ensure_bootstrap_dependencies"),
+                patch("ucode.agents.claude.add_claude_mcp_server"),
+                patch("ucode.agents.claude.remove_claude_mcp_server", return_value=False),
+                patch("ucode.cli.launch_agent"),
+            ):
+                result = runner.invoke(app, ["claude"])
+
+        assert result.exit_code == 0, result.output
+        assert requests == []
+        assert managed_path.read_text() == managed_text
+        written_env = json.loads(claude.CLAUDE_SETTINGS_PATH.read_text())["env"]
+        assert written_env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "system.ai.claude-opus-5-5[1m]"
+        assert written_env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "system.ai.claude-haiku-4-5"
 
     @pytest.mark.parametrize(
         "args",

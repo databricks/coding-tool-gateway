@@ -231,6 +231,9 @@ def redact_text(text: str, env: dict[str, str], *, strip_ansi: bool = True) -> s
         "UG_ANTHROPIC_MPS_CLIENT_SECRET",
         "UG_CLI_REVIEW_BOT_SP_CLIENT_SECRET",
         "SLACK_WEBHOOK_UG_CODING_AGENTS_POD",
+        "GH_TOKEN",
+        "COPILOT_SEAT_GITHUB_TOKEN",
+        "UG_INTEGRATION_COPILOT_SEAT_GITHUB_TOKEN",
     )
     secrets = {
         variant
