@@ -3816,6 +3816,7 @@ def _orchestrator_prompt_route(
         decision.rationale if decision else "",
         agent=agent,
     )
+    orchestrator.release_prompt_route_claim(payload)
     if output is not None:
         sys.stdout.write(json.dumps(output))
 

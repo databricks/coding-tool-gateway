@@ -1043,10 +1043,13 @@ class TestFirstPromptHook:
             stop,
             log=lambda message: ready.set() if message.startswith("[READY]") else None,
         )
+        transcript = tmp_path / "t.jsonl"
+        transcript.write_text("{}\n", encoding="utf-8")
         payload = {
             "hook_event_name": "UserPromptSubmit",
             "session_id": "s1",
             "prompt": "fix the parser",
+            "transcript_path": str(transcript),
         }
 
         def prompt_route() -> str:

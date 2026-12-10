@@ -679,8 +679,17 @@ def _spawned_tool_uses_path() -> Path | None:
         return None
 
 
+# Completion-notice recognition only needs recent ids; the cap keeps a long
+# session's file bounded and its per-prompt read small.
+_SPAWNED_TOOL_USES_CAP = 256
+
+
 def note_spawn(payload: object) -> None:
-    """Remember a routed spawn's tool_use_id so its completion notice is recognised."""
+    """Remember a routed spawn's tool_use_id so its completion notice is recognised.
+
+    The file lives in this session's controls directory and keeps only the most
+    recent ids, so a long session's per-prompt read stays small.
+    """
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return
     tool_use_id = payload.get("tool_use_id")
@@ -688,9 +697,10 @@ def note_spawn(payload: object) -> None:
     if not isinstance(tool_use_id, str) or not tool_use_id or path is None:
         return
     try:
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(tool_use_id + "\n")
-    except OSError:
+        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+        lines = [*lines[-(_SPAWNED_TOOL_USES_CAP - 1) :], tool_use_id]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except (OSError, UnicodeError):
         return
 
 
@@ -893,6 +903,26 @@ def _prompt_event_identity(payload: dict) -> str | None:
         except OSError:
             return None
     return None
+
+
+def release_prompt_route_claim(payload: dict) -> None:
+    """Drop this prompt event's claim once its routing finished.
+
+    Claude discards a blocked prompt without writing it to the transcript, so a
+    replayed prompt carries the same turn identity; a finished claim must not make
+    the replay read as a duplicate. Concurrent duplicate hooks for the event are
+    still excluded while the routing runs.
+    """
+    digest = _prompt_claim_digest(payload)
+    if digest is None:
+        return
+    claim = _session_file(payload, f"prompt-routed-{digest[:16]}")
+    if claim is None:
+        return
+    try:
+        claim.unlink(missing_ok=True)
+    except OSError:
+        return
 
 
 def pinned_pick(payload: dict, *, agent: str) -> tuple[str, str] | None:
@@ -1162,14 +1192,11 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         if not synthetic_prompt(payload.get("prompt")):
             # A completion notice continues the turn; the user's request stays the task.
             _remember_user_task(payload, agent=agent)
-        if prompt_route_active(agent):
-            # The routing hook's prompt-time decision supplies any context for this session.
-            return None
-        # This session's prompts are never routed (subagent-only, or the orchestrator
-        # off), so the standing context rides the prompt as before the detached route.
     elif not (event == "SessionStart" and payload.get("source") == "compact"):
         return None
-    if native_turn(agent):
+    if prompt_route_active(agent) and native_turn(agent):
+        # A turn the routing hook sent to plain native work runs without orchestrator
+        # context; the routing hook adds any instruction the turn's path needs.
         return None
     context = DISABLED_CONTEXT
     if enabled(agent=agent):

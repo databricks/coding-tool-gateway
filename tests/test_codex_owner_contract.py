@@ -452,7 +452,23 @@ def test_roles_only_registry_registers_and_routes_the_model_at_spawn(monkeypatch
     assert agents == sorted(orchestrator.SINGLE_REGISTRY_ROLES)
 
 
-def test_duplicate_hooks_dedupe_for_one_prompt_event_only(monkeypatch, capsys, tmp_path):
+def test_duplicate_hooks_dedupe_for_one_prompt_event_only(monkeypatch, tmp_path):
+    _feature_on(monkeypatch)
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text("{}\n", encoding="utf-8")
+    event = {**_prompt_payload(), "transcript_path": str(transcript)}
+    # Concurrent duplicate hook registrations for one prompt event: the first
+    # process claims the routing call, the rest see the claim and exit.
+    assert orchestrator.prompt_route_claim(event, agent=AGENT_CLAUDE) is True
+    for _ in range(2):
+        assert orchestrator.prompt_route_claim(event, agent=AGENT_CLAUDE) is False
+    # The finished claim is released with the routing, so a replayed prompt routes again.
+    orchestrator.release_prompt_route_claim(event)
+    assert orchestrator.prompt_route_claim(event, agent=AGENT_CLAUDE) is True
+
+
+def test_duplicate_hooks_firing_mid_route_make_one_router_call(monkeypatch, capsys, tmp_path):
+    """Duplicates that arrive while the first routing runs are excluded by its claim."""
     from ucode import cli
     from ucode.smart_routing import routing, v2
 
@@ -463,6 +479,10 @@ def test_duplicate_hooks_dedupe_for_one_prompt_event_only(monkeypatch, capsys, t
 
     def decide(*args, **kwargs):
         calls.append(args)
+        if len(calls) == 1:
+            # Duplicate hook registrations fire while the first one is still routing.
+            route()
+            route()
         return routing.RoutingDecision(model="system.ai.gpt-6-luna"), None
 
     monkeypatch.setattr(v2, "_request_claude_routing_decision", decide)
@@ -481,14 +501,9 @@ def test_duplicate_hooks_dedupe_for_one_prompt_event_only(monkeypatch, capsys, t
             provider=None,
         )
 
-    for _ in range(3):  # duplicate hook registrations for one prompt event
-        route()
+    route()
     assert len(calls) == 1
     assert capsys.readouterr().out.count("additionalContext") == 1
-    # The same text submitted again is a new turn: it routes again.
-    transcript.write_text("{}\n{}\n", encoding="utf-8")
-    route()
-    assert len(calls) == 2
 
 
 def test_spawns_are_never_refused_in_either_routing_path(monkeypatch):
@@ -498,7 +513,7 @@ def test_spawns_are_never_refused_in_either_routing_path(monkeypatch):
     _feature_on(monkeypatch)
     assert not hasattr(orchestrator, "owner_spawn_limit")
     assert not hasattr(orchestrator, "OWNER_LIMIT_REASON")
-    monkeypatch.setattr(routing, "resolve_spawn_route", lambda *a, **k: (None, None), raising=False)
+    monkeypatch.setattr(routing, "resolve_spawn_route", lambda *a, **k: None, raising=False)
     monkeypatch.setattr(routing, "route_spawn_tool", lambda *a, **k: {}, raising=False)
     nested = {
         "session_id": "s1",
@@ -520,14 +535,11 @@ def test_spawns_are_never_refused_in_either_routing_path(monkeypatch):
             "tool_name": "Agent",
             "tool_input": {"subagent_type": "worker", "prompt": "x"},
         }
-        try:
-            res = v2.route_claude_subagent(
-                claude, workspace="https://w", token="t", available_models=[]
-            )
-        except (
-            Exception
-        ):  # routing internals may need a live router; the point is no refusal before routing
-            res = {}
+        # A stubbed router returns no route, so the spawn is passed through unrouted:
+        # the point is that no refusal precedes the router's own answer.
+        res = v2.route_claude_subagent(
+            claude, workspace="https://w", token="t", available_models=[]
+        )
         assert "deny" not in (res or {})
 
 
