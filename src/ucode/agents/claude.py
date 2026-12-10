@@ -416,7 +416,7 @@ def get_family_defaults(
         return None
     try:
         settings = read_native_settings(path)
-    except RuntimeError:
+    except (RuntimeError, ValueError):
         return None
     env = settings.get("env")
     if "modelPicker" not in settings or not isinstance(env, dict):
