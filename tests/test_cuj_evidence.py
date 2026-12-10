@@ -18,6 +18,7 @@ from tests.e2e_cuj.helpers.evidence import (
     assert_claude_headless_model,
     assert_inference_evidence,
     canonical_model,
+    completed_codex_usage_reports,
     completed_turn,
     get_cuj_helper,
     task_inference_request,
@@ -26,7 +27,6 @@ from tests.e2e_cuj.helpers.tui_request_recorder import RecordedRequest, Recorded
 from tests.e2e_cuj.test_cuj4_smart_routing import (
     _claude_usage_report_is_visible,
     _codex_savings_matches_selection,
-    _completed_codex_usage_reports,
     _smart_router_band_hidden,
     _smart_router_band_shown,
     _smart_router_hint_shown,
@@ -180,22 +180,22 @@ def test_cuj4_codex_usage_requires_a_fresh_root_result_and_its_completed_answer(
         },
     }
     write_rows(path, [result, answer])
-    assert _completed_codex_usage_reports(session, {}) == []
+    assert completed_codex_usage_reports(session, {}) == []
     answer["payload"]["turn_id"] = "usage"
     write_rows(path, [result, answer])
-    assert _completed_codex_usage_reports(session, {}) == [report]
-    assert _completed_codex_usage_reports(session, {"root.jsonl": 2}) == []
+    assert completed_codex_usage_reports(session, {}) == [report]
+    assert completed_codex_usage_reports(session, {"root.jsonl": 2}) == []
     write_rows(path, [answer])
-    assert _completed_codex_usage_reports(session, {}) == []
+    assert completed_codex_usage_reports(session, {}) == []
     answer["payload"]["last_agent_message"] = "An invented estimate"
     write_rows(path, [result, answer])
     with pytest.raises(AssertionError):
-        _completed_codex_usage_reports(session, {})
+        completed_codex_usage_reports(session, {})
     write_rows(
         path,
         [{"type": "session_meta", "payload": {"source": {"subagent": {}}}}, result, answer],
     )
-    assert _completed_codex_usage_reports(session, {}) == []
+    assert completed_codex_usage_reports(session, {}) == []
 
 
 def test_cuj4_claude_usage_requires_numeric_costs_and_request_pane():

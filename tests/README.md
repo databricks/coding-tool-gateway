@@ -3020,6 +3020,11 @@ saves until the next main turn. Existing `test_claude_statusline.py` tests retai
 compatibility coverage for older launchers. These component
 checks use controlled responses and do not establish a live UI pass.
 
+The custom-service native journey is isolated in `test_cuj3_savings.py` so its
+Codex 0.171.0 pin does not change ordinary catalog-test coverage. Startup routing
+rejection fails before inference and retains the gateway validation result.
+`test_cuj_evidence.py` retains its report negative controls through the shared reader.
+
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
 suppression, reasoning output,

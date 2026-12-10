@@ -23,10 +23,14 @@ Claude discovery aliases must be enabled;
 Kimi, GPT Luna and Gemini use `anthropic-aigw-<8-character SHA-256 prefix>-<service FQN>`.
 
 Twelve independently configured model cases cover picker discovery, default launches, and explicit models.
-The Codex Smart Routing usage case adds a delegated file task on the existing custom
+The separate `test_cuj3_savings.py` Smart Routing usage case adds a delegated file task on the existing custom
 services, followed by `$smart-router usage`. It requires completed native parent/child
 turns, paired gateway responses and a priced report, retaining the native color capture.
 It does not change workspace configuration or create model services.
+It requires the gateway to accept the custom-service model list for routing and saves
+the startup validation response before any inference. An unsupported list fails the
+journey without submitting the task. This prerequisite failed in run `48402670420`;
+that run does not establish live custom-service savings coverage.
 Picker cases dismiss the menu without changing selection, then complete a task on the default.
 Separate cases cover bare `ug`, `ug claude`, and `ug codex` TUI first tasks and Claude print/Codex
 exec defaults. Each additional compatible model gets its own headless task case.
@@ -52,7 +56,9 @@ workspace configuration remains read-only. Each case cleans up with public `ug r
 the next case configures, including after failures. Set `UG_CUJ_SP_CLIENT_ID` and
 `UG_CUJ_SP_CLIENT_SECRET` before a live run.
 
-CI discovers each test file and runs it on its own runner with both pinned agents. No catalog-specific workflow or workspace secret is needed. Locally,
+CI discovers each test file and runs it on its own runner. The savings file uses
+Codex 0.171.0; existing catalog tests retain the requested version (0.156.0 by default).
+No catalog-specific workspace secret is needed. Locally,
 install ug, both agents, and the Databricks CLI on a clean POSIX host, then run:
 
 ```bash
