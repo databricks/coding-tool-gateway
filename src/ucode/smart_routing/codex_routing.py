@@ -149,6 +149,9 @@ def route_pre_tool_use(
     audit_decision: bool = False,
     provider: str | None = None,
     show_notice: bool = True,
+    native_models: list[str] | None = None,
+    subagent_only: bool = False,
+    route_is_current: Callable[[], bool] | None = None,
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
     record = None
@@ -179,16 +182,16 @@ def route_pre_tool_use(
                 AGENT_CODEX, payload, task, decision, requested, routing_ms=routing_ms
             )
 
-    name_suffix = " [orchestrator on]" if orchestrator.enabled(agent=AGENT_CODEX) else ""
-    # The interposer records the human's latest turn beside the session controls;
-    # hook subprocesses read it there. The shared state is only read when the
-    # policy layer is opted into; missing state just leaves the field out.
-    policy_version = routing.configured_policy_version()
-    user_instruction = _latest_user_instruction() if policy_version else None
-    return routing.route_spawn_tool(
-        payload,
-        is_spawn_agent=is_spawn_agent_tool,
-        decision_fn=lambda task: request_routing_decision(
+    # Desktop v1 is independent of the parent policy/session controls.
+    if subagent_only:
+        policy_version = None
+        user_instruction = None
+    else:
+        policy_version = routing.configured_policy_version()
+        user_instruction = _latest_user_instruction() if policy_version else None
+
+    def choose_route(task: str) -> tuple[RoutingDecision | None, str | None]:
+        decision, reason = request_routing_decision(
             workspace,
             token,
             task,
@@ -198,7 +201,24 @@ def route_pre_tool_use(
             policy_version=policy_version,
             latest_user_instruction=user_instruction,
             **({"provider": provider} if provider else {}),
-        ),
+        )
+        if decision is not None and route_is_current is not None and not route_is_current():
+            return None, "routing configuration changed during selection"
+        if decision is not None and native_models is not None:
+            selected = codex_model_id(decision.model)
+            if selected not in native_models:
+                return None, "router selected a model unavailable to native Codex"
+        return decision, reason
+
+    name_suffix = (
+        ""
+        if subagent_only
+        else (" [orchestrator on]" if orchestrator.enabled(agent=AGENT_CODEX) else "")
+    )
+    return routing.route_spawn_tool(
+        payload,
+        is_spawn_agent=is_spawn_agent_tool,
+        decision_fn=choose_route,
         model_id_mapper=codex_model_id,
         notice_config=replace(
             SUBAGENT_NOTICE_CONFIG, name_suffix=name_suffix, show_message=show_notice

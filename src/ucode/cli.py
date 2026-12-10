@@ -2381,7 +2381,7 @@ def revert() -> int:
     _print_managed_revert_result(
         "Claude Code", claude_managed_result, claude_agent.managed_settings_path()
     )
-    print_kv("Claude Desktop profile", desktop_result)
+    print_kv("Desktop integrations", desktop_result)
     _print_managed_revert_result(
         "Codex", codex_managed_result, codex_agent.codex_managed_config_path()
     )
@@ -2397,7 +2397,9 @@ def revert() -> int:
             "restored" if mcp_results.removed.get(client) else "unchanged",
         )
     if desktop_result == "failed":
-        print_warning("ug state retained. Fix the Claude Desktop error and run ug revert again.")
+        print_warning(
+            "ug state retained. Fix the Desktop integration error and run ug revert again."
+        )
         return 1
     if mcp_results.cleanup_failed:
         print_warning("ug state retained. Fix the MCP config error and run `ug revert` again.")
@@ -3394,6 +3396,59 @@ def cowork_smart_routing_cmd(
     print_success(f"Cowork Smart Routing is {action}. Quit and reopen Claude Desktop.")
 
 
+@app.command("codex-desktop-smart-routing")
+def codex_desktop_smart_routing_cmd(
+    action: Annotated[str, typer.Argument(help="on, off, or status.")],
+    ctx: typer.Context,
+    user: Annotated[
+        bool,
+        typer.Option("--user", help="Optional compatibility flag; hooks are always user-only."),
+    ] = False,
+    global_: Annotated[bool, typer.Option("--global", hidden=True)] = False,
+) -> None:
+    """Control opt-in native v1 subagent routing in Codex Desktop."""
+    from ucode.agents.desktop import codex_routing
+
+    if action not in {"on", "off", "status"}:
+        print_err("Use on, off, or status.")
+        raise typer.Exit(2)
+    if global_:
+        print_err("Codex Desktop routing is user-only; --global is not supported.")
+        raise typer.Exit(2)
+    root_dry_run = ctx.find_root().params.get("dry_run", False)
+    if action != "status" and (root_dry_run or is_dry_run() or machine_wide_only()):
+        print_note("Codex Desktop routing unchanged: user hooks are not written in this scope.")
+        return
+    try:
+        if action == "status":
+            status = codex_routing.status()
+            print_note(
+                f"Codex Desktop routing preference: {'on' if status.enabled else 'off'}. "
+                f"Owned hook: {'installed' if status.hook_installed else 'absent or edited'}. "
+                "Native approval is not checked."
+            )
+            if status.enabled and not status.hook_installed:
+                print_note(
+                    "Run ug codex-desktop-smart-routing on to restore a missing hook. "
+                    "If you edited its handler, preserve or remove that handler before enabling."
+                )
+        elif action == "on":
+            codex_routing.configure(load_state())
+            print_success(
+                "Codex Desktop subagent routing enabled. Approve only the UG PreToolUse handler "
+                "in Desktop's hook settings, then quit and reopen Desktop. If hooks are missing "
+                "there, launch the bundled CLI and type /hooks interactively. Start a fresh conversation."
+            )
+        else:
+            if codex_routing.remove():
+                print_success("Codex Desktop routing disabled. Quit and reopen Desktop.")
+            else:
+                print_note("Codex Desktop routing is already off.")
+    except (OSError, RuntimeError, ValueError) as exc:
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+
+
 @app.command("cowork-router-hook", hidden=True)
 def cowork_router_hook_cmd(
     config: Annotated[Path, typer.Option("--config")],
@@ -3778,12 +3833,32 @@ def codex_router_hook_cmd(
     model: Annotated[list[str] | None, typer.Option("--model")] = None,
     provider: Annotated[str | None, typer.Option("--provider", hidden=True)] = None,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+    desktop_routing_v1: Annotated[bool, typer.Option("--desktop-routing-v1", hidden=True)] = False,
 ) -> None:
     """Run a Codex smart-routing lifecycle hook."""
     if host and workspace_id:
         pin(host, workspace_id)
     import json
     import sys
+
+    if desktop_routing_v1:
+        from ucode.agents.desktop import codex_routing as desktop
+
+        if event != "route-subagent":
+            return
+        output = desktop.route_hook(
+            sys.stdin.buffer,
+            host=host,
+            profile=profile,
+            workspace_id=workspace_id,
+            models=model or [],
+            use_pat=use_pat,
+            state_loader=load_state,
+            token_loader=_router_hook_token,
+        )
+        if output is not None:
+            sys.stdout.write(json.dumps(output))
+        return
 
     try:
         environment = effective_environment(agent=AGENT_CODEX, strict=True)

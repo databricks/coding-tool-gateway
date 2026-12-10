@@ -1,0 +1,1129 @@
+"""Desktop routing exercises native-shaped files; network calls are isolated."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import shlex
+import stat
+import subprocess
+import sys
+import threading
+import traceback
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import tomlkit
+from typer.testing import CliRunner
+
+from ucode import cli, config_io
+from ucode.agents.desktop import codex_routing as desktop
+from ucode.smart_routing import codex_routing as routing
+
+WS = "https://workspace.example"
+PARENT = "system.ai.glm-5-3-flash"
+CHILD = "system.ai.kimi-k3-1-pro"
+
+
+def write_config(home, workspace=WS, models=None):
+    home.mkdir(parents=True, exist_ok=True)
+    catalog = home / "models.json"
+    catalog.write_text(
+        json.dumps(
+            {
+                "models": [
+                    {"slug": model, "visibility": "list"} for model in (models or [PARENT, CHILD])
+                ]
+            }
+        )
+    )
+    (home / "config.toml").write_text(
+        tomlkit.dumps(
+            {
+                "model_provider": "Databricks",
+                "model_catalog_json": str(catalog),
+                "model_providers": {
+                    "Databricks": {
+                        "base_url": workspace + "/ai-gateway/codex/v1",
+                        "http_headers": {"X-Databricks-Workspace-Id": "123"},
+                    }
+                },
+            }
+        )
+    )
+
+
+@pytest.fixture
+def device(tmp_path, monkeypatch):
+    home = tmp_path / "codex"
+    write_config(home)
+    work = tmp_path / "project"
+    work.mkdir()
+    state = {
+        "workspace": WS,
+        "workspace_id": "123",
+        "profile": "eng",
+        "codex_models": [CHILD, "system.ai.gpt-6-1-sol"],
+    }
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr(desktop, "RECORD_PATH", tmp_path / "ug" / "desktop-routing.json")
+    monkeypatch.setattr(desktop, "codex_managed_config_path", lambda: tmp_path / "managed.toml")
+    monkeypatch.setattr(desktop, "codex_system_config_path", lambda: tmp_path / "system.toml")
+    monkeypatch.setattr(cli, "load_state", lambda: copy.deepcopy(state))
+    return SimpleNamespace(home=home, work=work, state=state, root=tmp_path)
+
+
+def command(action, *args):
+    return CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", action, *args])
+
+
+def root_dry_run_command(action):
+    return CliRunner().invoke(cli.app, ["--dry-run", "codex-desktop-smart-routing", action])
+
+
+def transcript(device, *, origin="Codex Desktop", version="v1", provider="Databricks", session="s"):
+    path = device.home / "sessions" / "rollout.jsonl"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(
+        "\n".join(
+            json.dumps(record)
+            for record in [
+                {
+                    "type": "session_meta",
+                    "payload": {
+                        "id": session,
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "originator": origin,
+                        "model_provider": provider,
+                    },
+                },
+                {
+                    "type": "turn_context",
+                    "payload": {
+                        "model": PARENT,
+                        "multi_agent_version": version,
+                    },
+                },
+            ]
+        )
+        + "\n"
+    )
+    return {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "spawn_agent",
+        "tool_input": {"message": "Read a file", "fork_context": False},
+        "tool_use_id": "call",
+        "session_id": "s",
+        "model": PARENT,
+        "transcript_path": str(path),
+        "cwd": str(device.work),
+    }
+
+
+def invoke_hook(payload, *, model=CHILD, profile="eng", workspace=WS, workspace_id="123"):
+    return CliRunner().invoke(
+        cli.app,
+        [
+            "codex-router-hook",
+            "route-subagent",
+            "--desktop-routing-v1",
+            "--host",
+            workspace,
+            "--workspace-id",
+            workspace_id,
+            "--profile",
+            profile,
+            "--model",
+            model,
+        ],
+        input=json.dumps(payload),
+    )
+
+
+@pytest.mark.parametrize("flags", [[], ["--user"]])
+def test_enable_idempotent_preserves_parent_and_other_hooks(device, flags):
+    path = desktop.hooks_path()
+    original = {
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": []}], "SessionStart": []},
+        "user": {"keep": True},
+    }
+    path.write_text(json.dumps(original))
+    path.chmod(0o640)
+    original_mode = stat.S_IMODE(path.stat().st_mode)
+    parent = (device.home / "config.toml").read_bytes()
+    assert command("on", *flags).exit_code == 0
+    first = path.read_bytes()
+    assert command("on", *flags).exit_code == 0
+    assert path.read_bytes() == first
+    assert (device.home / "config.toml").read_bytes() == parent
+    assert stat.S_IMODE(path.stat().st_mode) == original_mode
+    document = json.loads(first)
+    assert document["user"] == original["user"]
+    assert document["hooks"]["SessionStart"] == []
+    assert document["hooks"]["PreToolUse"][0] == original["hooks"]["PreToolUse"][0]
+    assert len(document["hooks"]["PreToolUse"]) == 2
+    assert desktop.status() == (True, True)
+
+
+@pytest.mark.parametrize("action", ["on", "off", "status"])
+def test_global_rejected_without_files(device, action):
+    result = command(action, "--global")
+    assert result.exit_code == 2
+    assert not desktop.RECORD_PATH.exists()
+    assert not desktop.hooks_path().exists()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("action", ["on", "off"])
+def test_root_dry_run_preserves_routing_files(device, enabled, action):
+    if enabled:
+        desktop.configure(device.state)
+    paths = [desktop.hooks_path(), desktop.RECORD_PATH]
+    before = [path.read_bytes() if path.exists() else None for path in paths]
+    result = root_dry_run_command(action)
+    assert result.exit_code == 0, result.output
+    assert [path.read_bytes() if path.exists() else None for path in paths] == before
+    status = desktop.status()
+    assert status.enabled is enabled
+    assert status.hook_installed is enabled
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("action", ["on", "off"])
+def test_control_reports_unchanged_when_global_writes_are_disabled(
+    device, monkeypatch, enabled, action
+):
+    from ucode import managed_files
+
+    if enabled:
+        desktop.configure(device.state)
+    paths = [desktop.hooks_path(), desktop.RECORD_PATH]
+    before = [path.read_bytes() if path.exists() else None for path in paths]
+    monkeypatch.setattr(managed_files, "_machine_wide_only", True)
+    result = command(action)
+    assert result.exit_code == 0, result.output
+    assert "unchanged" in result.stdout.lower()
+    assert [path.read_bytes() if path.exists() else None for path in paths] == before
+    assert desktop.status() == (enabled, enabled)
+
+
+def test_off_works_without_workspace_and_is_idempotent(device, monkeypatch):
+    assert command("on").exit_code == 0
+    monkeypatch.setattr(cli, "load_state", lambda: pytest.fail("off must not require workspace"))
+    assert command("off").exit_code == 0
+    already_off = command("off")
+    assert already_off.exit_code == 0
+    assert "already off" in already_off.stdout
+    assert desktop.status() == (False, False)
+    assert "off" in command("status").stdout
+    assert desktop.RECORD_PATH.exists()
+
+
+@pytest.mark.parametrize("field", ["command_windows", "timeout", "matcher"])
+def test_edited_hooks_survive_but_cannot_route_or_duplicate(device, monkeypatch, field):
+    desktop.configure(device.state)
+    path = desktop.hooks_path()
+    doc = json.loads(path.read_bytes())
+    group = doc["hooks"]["PreToolUse"][0]
+    if field == "matcher":
+        group[field] = "changed"
+    else:
+        group["hooks"][0][field] = "changed"
+    path.write_text(json.dumps(doc))
+    edited = path.read_bytes()
+    assert command("off").exit_code == 0
+    assert path.read_bytes() == edited
+    assert desktop.status() == (False, False)
+    assert command("on").exit_code == 1
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *a: pytest.fail("disabled hook authenticated")
+    )
+    result = invoke_hook(transcript(device))
+    assert result.exit_code == 0 and result.stdout == ""
+
+
+def test_unowned_marker_hook_is_never_deleted(device):
+    path = desktop.hooks_path()
+    original = {"hooks": {"PreToolUse": [{"hooks": [{"command": "foreign --desktop-routing-v1"}]}]}}
+    path.write_text(json.dumps(original))
+    before = path.read_bytes()
+    assert command("off").exit_code == 0
+    assert command("on").exit_code == 1
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "contents", ["no json", "[]", '{"hooks":[]}', '{"hooks":{"PreToolUse":{}}}']
+)
+def test_bad_hooks_are_not_overwritten(device, contents):
+    path = desktop.hooks_path()
+    path.write_text(contents)
+    assert command("on").exit_code == 1
+    assert path.read_text() == contents
+    assert not desktop.RECORD_PATH.exists()
+
+
+def test_state_write_failure_restores_exact_hooks(device, monkeypatch):
+    path = desktop.hooks_path()
+    before = b'{ "user" : true }\n'
+    path.write_bytes(before)
+    path.chmod(0o640)
+    original_mode = stat.S_IMODE(path.stat().st_mode)
+    real = desktop._atomic_bytes
+
+    def fail_record(target, *args):
+        if target == desktop.RECORD_PATH:
+            raise OSError("disk full")
+        real(target, *args)
+
+    monkeypatch.setattr(desktop, "_atomic_bytes", fail_record)
+    assert command("on").exit_code == 1
+    assert path.read_bytes() == before
+    assert stat.S_IMODE(path.stat().st_mode) == original_mode
+    assert not desktop.RECORD_PATH.exists()
+
+
+def test_rollback_preserves_concurrent_user_edit(device, monkeypatch):
+    real = desktop._atomic_bytes
+    external = b'{"user": "new edit"}'
+
+    def fail_record(target, *args):
+        if target == desktop.RECORD_PATH:
+            desktop.hooks_path().write_bytes(external)
+            raise OSError("write failed")
+        real(target, *args)
+
+    monkeypatch.setattr(desktop, "_atomic_bytes", fail_record)
+    assert command("on").exit_code == 1
+    assert desktop.hooks_path().read_bytes() == external
+
+
+def test_moving_home_removes_only_previous_owned_hook(device, monkeypatch):
+    desktop.configure(device.state)
+    old = desktop.hooks_path()
+    home = device.root / "second-home"
+    write_config(home)
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    desktop.configure(device.state)
+    assert json.loads(old.read_bytes())["hooks"]["PreToolUse"] == []
+    assert len(json.loads(desktop.hooks_path().read_bytes())["hooks"]["PreToolUse"]) == 1
+    assert command("off").exit_code == 0
+
+
+def test_workspace_change_disables_without_enabling_new_workspace(device, capsys):
+    desktop.configure(device.state)
+    other = {**device.state, "workspace": "https://other.example"}
+    desktop.refresh(other)
+    assert desktop.status() == (False, False)
+    assert "ug codex-desktop-smart-routing on" in " ".join(capsys.readouterr().out.split())
+    write_config(device.home, other["workspace"])
+    desktop.configure(other)
+    assert desktop.status() == (True, True)
+    assert "other.example" in desktop.hooks_path().read_text()
+
+
+def test_dry_run_refresh_preserves_hooks_and_preference(device, monkeypatch):
+    desktop.configure(device.state)
+    before = desktop.hooks_path().read_bytes()
+    preference = desktop.RECORD_PATH.read_bytes()
+    monkeypatch.setattr(config_io, "_dry_run", True)
+    desktop.refresh({**device.state, "workspace": "https://other.example"})
+    assert desktop.hooks_path().read_bytes() == before
+    assert desktop.RECORD_PATH.read_bytes() == preference
+
+
+def test_native_catalog_precedence_excludes_cli_profile(device):
+    for name, model in [("system", "system.ai.system"), ("managed", "system.ai.managed")]:
+        catalog = device.root / f"{name}.json"
+        catalog.write_text(json.dumps({"models": [{"slug": model, "visibility": "list"}]}))
+        (device.root / f"{name}.toml").write_text(
+            tomlkit.dumps({"model_catalog_json": str(catalog)})
+        )
+    (device.home / "ucode.config.toml").write_text('model_catalog_json = "wrong.json"')
+    assert desktop.configured_native_models() == ["system.ai.managed"]
+    (device.root / "managed.toml").unlink()
+    assert desktop.configured_native_models() == [PARENT, CHILD]
+    (device.home / "config.toml").unlink()
+    assert desktop.configured_native_models() == ["system.ai.system"]
+
+
+def test_native_ids_are_exact_after_mapping():
+    configured = ["system.ai.gpt-6-1-sol", CHILD]
+    assert desktop.native_compatible_models(configured, ["gpt-6.1-sol"]) == [configured[0]]
+    assert desktop.native_compatible_models(configured, [configured[0]]) == []
+    assert desktop.native_compatible_models(configured, [CHILD]) == [CHILD]
+
+
+@pytest.fixture
+def routed(device, monkeypatch):
+    desktop.configure(device.state)
+    calls = []
+
+    def select(*args, **kwargs):
+        calls.append((args, kwargs))
+        return routing.RoutingDecision(
+            model=CHILD,
+            rationale="selected",
+            raw_rationale="selected",
+            route_options=((CHILD, "codex"),),
+        ), None
+
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *args: "synthetic-token")
+    monkeypatch.setattr(routing, "request_routing_decision", select)
+    monkeypatch.setattr(routing, "DECISIONS_PATH", device.root / "decisions.jsonl")
+    # Session logging has its own separately tested writer; keep this component in its temp home.
+    from ucode.smart_routing import session_log
+
+    monkeypatch.setattr(session_log, "append_decision", lambda *args, **kwargs: None)
+    return calls
+
+
+def test_real_native_payload_routes_using_transcript_and_preserves_input(
+    device, routed, monkeypatch
+):
+    monkeypatch.setenv("ROUTER_POLICIES_VERSION", "parent_policy")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    payload = transcript(device)
+    payload["tool_input"]["model"] = PARENT
+    parent = (device.home / "config.toml").read_bytes()
+    result = invoke_hook(payload)
+    assert result.exit_code == 0, result.output
+    updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+    assert updated == {**payload["tool_input"], "model": CHILD}
+    assert routed[0][1]["policy_version"] is None
+    assert routed[0][1]["latest_user_instruction"] is None
+    assert (device.home / "config.toml").read_bytes() == parent
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "cli",
+        "v2",
+        "session",
+        "provider",
+        "model",
+        "missing",
+        "corrupt",
+        "project",
+        "workspace",
+        "profile",
+        "encoded",
+        "catalog",
+        "off",
+        "argv-host",
+        "argv-profile",
+        "argv-workspace-id",
+        "argv-model",
+    ],
+)
+def test_unsupported_contexts_never_authenticate(device, monkeypatch, change):
+    desktop.configure(device.state)
+    payload = transcript(device)
+    if change in {"cli", "v2", "session", "provider"}:
+        options = {
+            "cli": {"origin": "codex_cli_rs"},
+            "v2": {"version": "v2"},
+            "session": {"session": "other"},
+            "provider": {"provider": "OpenAI"},
+        }
+        payload = transcript(device, **options[change])
+    elif change == "model":
+        payload["model"] = "unknown"
+    elif change == "missing":
+        Path(payload["transcript_path"]).unlink()
+    elif change == "corrupt":
+        Path(payload["transcript_path"]).write_text("bad json")
+    elif change == "project":
+        (device.work / ".codex").mkdir()
+        (device.work / ".codex" / "config.toml").write_text('model_provider = "Other"')
+    elif change == "workspace":
+        device.state["workspace"] = "https://other.example"
+    elif change == "profile":
+        device.state["profile"] = "other"
+    elif change == "encoded":
+        payload["tool_input"] = {"message": {"ciphertext": "encrypted"}, "task_name": "unchanged"}
+    elif change == "catalog":
+        (device.home / "models.json").write_text("bad")
+    elif change == "off":
+        desktop.remove()
+    argv_overrides = {
+        "argv-host": {"workspace": "https://other.example"},
+        "argv-profile": {"profile": "other"},
+        "argv-workspace-id": {"workspace_id": "456"},
+        "argv-model": {"model": PARENT},
+    }
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *a: pytest.fail("unexpected auth"))
+    result = invoke_hook(payload, **argv_overrides.get(change, {}))
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+
+
+def test_router_failure_does_not_stamp_or_rewrite_input(device, routed, monkeypatch):
+    payload = transcript(device)
+    payload["tool_input"]["task_name"] = "original"
+    calls = []
+
+    def unavailable(*args, **kwargs):
+        calls.append((args, kwargs))
+        return None, "unavailable"
+
+    monkeypatch.setattr(routing, "request_routing_decision", unavailable)
+    result = invoke_hook(payload)
+    assert result.exit_code == 0 and result.stdout == ""
+    assert calls
+    assert payload["tool_input"]["task_name"] == "original"
+    original = copy.deepcopy(payload["tool_input"])
+    assert (
+        routing.route_pre_tool_use(
+            payload,
+            workspace=WS,
+            token="synthetic-token",
+            available_models=[CHILD],
+            native_models=[PARENT, CHILD],
+            subagent_only=True,
+        )
+        is None
+    )
+    assert payload["tool_input"] == original
+
+
+def test_router_cannot_emit_native_unknown_model(device, routed, monkeypatch):
+    calls = []
+
+    def choose(*args, **kwargs):
+        calls.append((args, kwargs))
+        return routing.RoutingDecision(
+            model="system.ai.gpt-6-1-sol",
+            rationale="selected",
+            raw_rationale="selected",
+            route_options=((CHILD, "codex"),),
+        ), None
+
+    monkeypatch.setattr(routing, "request_routing_decision", choose)
+    result = invoke_hook(transcript(device))
+    assert result.exit_code == 0 and result.stdout == ""
+    assert calls
+
+
+def test_selector_reaches_token_request(device, routed, monkeypatch):
+    from ucode.workspace import workspace_headers
+
+    calls = []
+
+    def token(host, *args):
+        calls.append(host)
+        assert workspace_headers(host)["X-Databricks-Workspace-Id"] == "123"
+        return "synthetic-token"
+
+    monkeypatch.setattr(cli, "_router_hook_token", token)
+    assert invoke_hook(transcript(device)).exit_code == 0
+    assert calls
+
+
+@pytest.mark.parametrize("flags", [[], ["--user"], ["--global"]])
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("switch_workspace", [False, True])
+def test_configure_scope_preserves_opt_in_boundary(
+    device, monkeypatch, flags, enabled, switch_workspace
+):
+    from ucode import managed_config, managed_files, published_agent_config
+    from ucode.agents import codex
+
+    managed_path = device.root / "managed-config.toml"
+    monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+    monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
+    monkeypatch.setattr(managed_files, "managed_files_supported", lambda: True)
+    monkeypatch.setattr(managed_files, "managed_writes_allowed", lambda **k: True)
+
+    def install(path, text):
+        assert path.is_relative_to(device.root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    monkeypatch.setattr(managed_files, "_privileged_replace", install)
+    if enabled:
+        desktop.configure(device.state)
+    new_state = copy.deepcopy(device.state)
+    if switch_workspace:
+        new_state["workspace"] = "https://other.example"
+    else:
+        new_state["codex_models"] = [PARENT]
+    policy_token_requests = []
+
+    def policy_token(host, profile):
+        policy_token_requests.append((host, profile))
+        return "synthetic-token"
+
+    def external_process(*args, **kwargs):
+        pytest.fail(f"configure attempted an external process: {args}")
+
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(subprocess, "Popen", external_process)
+    monkeypatch.setattr(managed_config, "get_databricks_token", policy_token)
+    monkeypatch.setattr(managed_config, "get_managed_config", lambda *a: (None, None))
+    monkeypatch.setattr(cli, "install_databricks_cli", lambda: None)
+    monkeypatch.setattr(cli, "ensure_bootstrap_dependencies", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "configure_shared_state", lambda *a, **k: copy.deepcopy(new_state))
+    monkeypatch.setattr(cli, "check_gateway_endpoint", lambda *a, **k: True)
+    monkeypatch.setattr(cli, "install_tool_binary", lambda *a, **k: True)
+    monkeypatch.setattr(published_agent_config, "sign_in", lambda *a, **k: "synthetic-token")
+    monkeypatch.setattr(published_agent_config, "fetch_published", lambda *a, **k: None)
+    monkeypatch.setattr(codex, "agent_version", lambda *a, **k: "0.171.0")
+    result = CliRunner().invoke(
+        cli.app, ["configure", "--agents", "codex", "--workspace", WS, *flags]
+    )
+    assert result.exit_code == 0, result.output + "".join(
+        traceback.format_exception(result.exception)
+    )
+    from ucode.state import load_state
+
+    assert "codex" in load_state().get("available_tools", [])
+    assert policy_token_requests
+    assert all(request == (new_state["workspace"], "eng") for request in policy_token_requests)
+    if not enabled:
+        assert not desktop.RECORD_PATH.exists()
+        assert not desktop.hooks_path().exists()
+    else:
+        stays_enabled = not switch_workspace or flags == ["--global"]
+        assert desktop.status() == ((True, True) if stays_enabled else (False, False))
+        if stays_enabled:
+            group = json.loads(desktop.hooks_path().read_bytes())["hooks"]["PreToolUse"][0]
+            argv = shlex.split(group["hooks"][0]["command"])
+            offered = [argv[index + 1] for index, arg in enumerate(argv) if arg == "--model"]
+            assert offered == ([CHILD] if flags == ["--global"] else [PARENT])
+
+
+def test_revert_desktop_disables_and_removes_hook(device, monkeypatch):
+    from ucode.agents.desktop import setup
+
+    desktop.configure(device.state)
+    for name in ("revert_claude_code_plugin", "revert_claude_cowork", "revert_claude_desktop_mdm"):
+        monkeypatch.setattr(setup, name, lambda: "unchanged")
+    monkeypatch.setattr(setup, "claude_desktop_directory", lambda: None)
+    assert setup.revert_desktop() == "removed"
+    assert desktop.status() == (False, False)
+    assert not desktop.RECORD_PATH.exists()
+
+
+def test_revert_desktop_retains_disabled_record_for_an_edited_hook(device, monkeypatch):
+    from ucode.agents.desktop import setup
+
+    desktop.configure(device.state)
+    for name in ("revert_claude_code_plugin", "revert_claude_cowork", "revert_claude_desktop_mdm"):
+        monkeypatch.setattr(setup, name, lambda: "unchanged")
+    monkeypatch.setattr(setup, "claude_desktop_directory", lambda: None)
+    hooks_path = desktop.hooks_path()
+    document = json.loads(hooks_path.read_bytes())
+    document["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 99
+    hooks_path.write_text(json.dumps(document))
+    edited_hooks = hooks_path.read_bytes()
+
+    assert setup.revert_desktop() == "removed"
+    assert desktop.status() == (False, False)
+    assert desktop.RECORD_PATH.exists()
+    assert json.loads(desktop.RECORD_PATH.read_bytes())["enabled"] is False
+    assert hooks_path.read_bytes() == edited_hooks
+
+
+def test_revert_desktop_cleanup_failure_keeps_disabled_record_for_retry(device, monkeypatch):
+    from ucode.agents.desktop import setup
+
+    desktop.configure(device.state)
+    for name in ("revert_claude_code_plugin", "revert_claude_cowork", "revert_claude_desktop_mdm"):
+        monkeypatch.setattr(setup, name, lambda: "unchanged")
+    monkeypatch.setattr(setup, "claude_desktop_directory", lambda: None)
+    hooks_path = desktop.hooks_path()
+    owned_hooks = hooks_path.read_bytes()
+    hooks_path.write_text("invalid JSON")
+
+    assert setup.revert_desktop() == "failed"
+    assert desktop.RECORD_PATH.exists()
+    assert json.loads(desktop.RECORD_PATH.read_bytes())["enabled"] is False
+    hooks_path.write_bytes(owned_hooks)
+    assert setup.revert_desktop() == "removed"
+    assert not desktop.RECORD_PATH.exists()
+
+
+def test_saved_native_profile_is_rejected_without_writes(device):
+    with (device.home / "config.toml").open("a") as output:
+        output.write('\n[profiles.special]\nmodel = "other"\n')
+    document = tomlkit.parse((device.home / "config.toml").read_text())
+    document["profile"] = "special"
+    (device.home / "config.toml").write_text(tomlkit.dumps(document))
+    assert command("on").exit_code == 1
+    assert not desktop.hooks_path().exists()
+
+
+def test_missing_recent_context_does_not_authenticate(device, monkeypatch):
+    desktop.configure(device.state)
+    payload = transcript(device)
+    with Path(payload["transcript_path"]).open("a") as output:
+        output.write(
+            json.dumps({"type": "event_msg", "payload": "x" * desktop.TRANSCRIPT_TAIL_LIMIT})
+        )
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *a: pytest.fail("missing context authenticated")
+    )
+    result = invoke_hook(payload)
+    assert result.exit_code == 0 and result.stdout == ""
+
+
+def test_old_thread_cannot_route_to_new_workspace_configuration(device, monkeypatch):
+    payload = transcript(device)
+    path = Path(payload["transcript_path"])
+    lines = path.read_text().splitlines()
+    document = json.loads(lines[0])
+    document["payload"]["timestamp"] = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+    path.write_text("\n".join([json.dumps(document), *lines[1:]]) + "\n")
+    desktop.configure(device.state)
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *a: pytest.fail("old thread authenticated")
+    )
+    result = invoke_hook(payload)
+    assert result.exit_code == 0 and result.stdout == ""
+
+
+def test_enabled_but_missing_hook_status_offers_recovery(device):
+    desktop.configure(device.state)
+    desktop.hooks_path().unlink()
+    result = command("status")
+    assert result.exit_code == 0
+    assert "preference: on" in result.stdout
+    assert "absent or edited" in result.stdout
+    output = " ".join(result.stdout.split())
+    assert "Run ug codex-desktop-smart-routing on" in output
+
+
+@pytest.mark.parametrize("dynamic_workspace", ["123", "456"])
+def test_dynamic_workspace_selector_refuses_configure_without_writes(
+    device, monkeypatch, dynamic_workspace
+):
+    document = tomlkit.parse((device.home / "config.toml").read_text())
+    provider = document["model_providers"]["Databricks"]
+    provider["env_http_headers"] = {"X-Databricks-Workspace-Id": "CODEX_WORKSPACE"}
+    (device.home / "config.toml").write_text(tomlkit.dumps(document))
+    monkeypatch.setenv("CODEX_WORKSPACE", dynamic_workspace)
+    paths = [desktop.hooks_path(), desktop.RECORD_PATH]
+    before = [path.read_bytes() if path.exists() else None for path in paths]
+    result = command("on")
+    assert result.exit_code == 1
+    assert [path.read_bytes() if path.exists() else None for path in paths] == before
+
+
+def test_ambiguous_workspace_selector_refuses_configure(device):
+    document = tomlkit.parse((device.home / "config.toml").read_text())
+    document["model_providers"]["Databricks"]["http_headers"] = {
+        "X-Databricks-Workspace-Id": "123",
+        "x-databricks-workspace-id": "123",
+    }
+    (device.home / "config.toml").write_text(tomlkit.dumps(document))
+    result = command("on")
+    assert result.exit_code == 1
+    assert not desktop.RECORD_PATH.exists()
+    assert not desktop.hooks_path().exists()
+
+
+def test_selector_refuses_configure_without_saved_workspace_id(device, monkeypatch):
+    document = tomlkit.parse((device.home / "config.toml").read_text())
+    document["model_providers"]["Databricks"]["http_headers"] = {"X-Databricks-Org-Id": "456"}
+    (device.home / "config.toml").write_text(tomlkit.dumps(document))
+    state = dict(device.state)
+    state.pop("workspace_id")
+    monkeypatch.setattr(cli, "load_state", lambda: state)
+    result = command("on")
+    assert result.exit_code == 1
+    assert not desktop.RECORD_PATH.exists()
+    assert not desktop.hooks_path().exists()
+
+
+def test_unrelated_dynamic_token_header_remains_supported(device):
+    document = tomlkit.parse((device.home / "config.toml").read_text())
+    document["model_providers"]["Databricks"]["env_http_headers"] = {"Authorization": "CODEX_TOKEN"}
+    (device.home / "config.toml").write_text(tomlkit.dumps(document))
+    assert command("on").exit_code == 0
+
+
+def test_runtime_rejects_dynamic_workspace_selector_without_auth(device, monkeypatch):
+    desktop.configure(device.state)
+    payload = transcript(device)
+    document = tomlkit.parse((device.home / "config.toml").read_text())
+    document["model_providers"]["Databricks"]["env_http_headers"] = {
+        "X-Databricks-Workspace-Id": "CODEX_WORKSPACE"
+    }
+    (device.home / "config.toml").write_text(tomlkit.dumps(document))
+    monkeypatch.setenv("CODEX_WORKSPACE", "456")
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *a: pytest.fail("dynamic selector authenticated")
+    )
+    result = invoke_hook(payload)
+    assert result.exit_code == 0 and result.stdout == ""
+
+
+def test_cli_origin_with_malformed_native_config_does_not_route(device, monkeypatch):
+    desktop.configure(device.state)
+    payload = transcript(device, origin="codex")
+    (device.home / "config.toml").write_text("invalid = [")
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *a: pytest.fail("CLI origin authenticated")
+    )
+    result = invoke_hook(payload)
+    assert result.exit_code == 0 and result.stdout == ""
+
+
+def test_catalog_change_requires_explicit_reconfigure(device, monkeypatch):
+    desktop.configure(device.state)
+    payload = transcript(device)
+    write_config(device.home, models=[PARENT, CHILD, "system.ai.glm-5-3"])
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *a: pytest.fail("changed catalog authenticated")
+    )
+    result = invoke_hook(payload)
+    assert result.exit_code == 0 and result.stdout == ""
+
+
+@pytest.mark.parametrize(
+    "failure", [None, RuntimeError("auth unavailable"), OSError("auth failed")]
+)
+def test_auth_failure_preserves_native_request(device, routed, monkeypatch, failure):
+    calls = []
+
+    def token(*args):
+        calls.append(args)
+        if failure is not None:
+            raise failure
+        return None
+
+    monkeypatch.setattr(cli, "_router_hook_token", token)
+    result = invoke_hook(transcript(device))
+    assert result.exit_code == 0 and result.stdout == ""
+    assert calls
+    assert not routed
+
+
+@pytest.mark.parametrize("change", ["provider", "no-candidates", "profile", "toml", "catalog"])
+def test_refresh_disables_incompatible_native_configuration(device, capsys, change):
+    desktop.configure(device.state)
+    if change == "provider":
+        write_config(device.home, workspace="https://other.example")
+    elif change == "no-candidates":
+        write_config(device.home, models=[PARENT])
+    elif change == "catalog":
+        (device.home / "models.json").write_text("bad json")
+    elif change == "toml":
+        (device.home / "config.toml").write_text("invalid = [")
+    else:
+        doc = tomlkit.parse((device.home / "config.toml").read_text())
+        doc["profile"] = "special"
+        (device.home / "config.toml").write_text(tomlkit.dumps(doc))
+    desktop.refresh(device.state)
+    assert desktop.status() == (False, False)
+    assert "ug codex-desktop-smart-routing on" in " ".join(capsys.readouterr().out.split())
+    assert command("on").exit_code == 1
+
+
+@pytest.mark.parametrize("failure", ["record", "hooks", "lock", "profile", "no-candidates"])
+def test_real_codex_configure_survives_routing_refresh_failure(
+    device, monkeypatch, capsys, failure
+):
+    from ucode.agents import codex
+    from ucode.state import load_state
+
+    desktop.configure(device.state)
+    if failure == "record":
+        desktop.RECORD_PATH.write_text("invalid json")
+    elif failure == "hooks":
+        desktop.hooks_path().write_text("invalid json")
+    elif failure == "lock":
+
+        def locked(*args, **kwargs):
+            raise TimeoutError("routing lock busy")
+
+        monkeypatch.setattr(desktop, "acquire_exclusive_file_lock", locked)
+    elif failure == "profile":
+        doc = tomlkit.parse((device.home / "config.toml").read_text())
+        doc["profile"] = "special"
+        (device.home / "config.toml").write_text(tomlkit.dumps(doc))
+    else:
+        device.state["codex_models"] = ["system.ai.unknown"]
+    before = desktop.hooks_path().read_bytes()
+    assert command("on").exit_code == 1
+    monkeypatch.setattr(codex, "agent_version", lambda *a, **k: "0.171.0")
+    monkeypatch.setattr(codex, "_explicit_configure", True)
+    result = codex.write_tool_config(copy.deepcopy(device.state))
+    assert result["workspace"] == WS
+    assert load_state()["workspace"] == WS
+    captured = capsys.readouterr()
+    warning = " ".join((captured.out + captured.err).split())
+    assert "ug codex-desktop-smart-routing on" in warning
+    if failure in {"record", "hooks", "lock"}:
+        assert desktop.hooks_path().read_bytes() == before
+    else:
+        assert desktop.status() == (False, False)
+
+
+def test_refresh_does_not_hide_unexpected_native_failure(device, monkeypatch):
+    desktop.configure(device.state)
+
+    def broken(*args):
+        raise TypeError("unexpected implementation failure")
+
+    monkeypatch.setattr(desktop, "_native_config", broken)
+    with pytest.raises(TypeError, match="unexpected implementation failure"):
+        desktop.refresh(device.state)
+
+
+def test_refresh_without_candidates_preserves_edited_hook_and_disables_record(device, capsys):
+    desktop.configure(device.state)
+    document = json.loads(desktop.hooks_path().read_bytes())
+    document["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 99
+    desktop.hooks_path().write_text(json.dumps(document))
+    before = desktop.hooks_path().read_bytes()
+    write_config(device.home, models=[PARENT])
+    desktop.refresh(device.state)
+    assert desktop.status() == (False, False)
+    assert desktop.hooks_path().read_bytes() == before
+    assert "ug codex-desktop-smart-routing on" in " ".join(capsys.readouterr().out.split())
+    assert desktop.RECORD_PATH.exists()
+
+
+@pytest.mark.parametrize("hook_state", ["edited", "missing"])
+def test_refresh_disables_routing_when_owned_hook_is_edited_or_missing(
+    device, monkeypatch, hook_state
+):
+    desktop.configure(device.state)
+    path = desktop.hooks_path()
+    document = json.loads(path.read_bytes())
+    if hook_state == "edited":
+        document["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 99
+    else:
+        document["hooks"]["PreToolUse"].clear()
+    path.write_text(json.dumps(document))
+    user_hooks = path.read_bytes()
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *a: pytest.fail("unowned hook authenticated")
+    )
+    monkeypatch.setattr(
+        routing,
+        "request_routing_decision",
+        lambda *a, **k: pytest.fail("unowned hook requested routing"),
+    )
+
+    result = invoke_hook(transcript(device))
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert path.read_bytes() == user_hooks
+    assert desktop.RECORD_PATH.exists()
+    desktop.refresh(device.state)
+    assert desktop.status() == (False, False)
+    assert path.read_bytes() == user_hooks
+
+
+def test_refresh_and_off_are_serialized_by_the_ownership_lock(device, monkeypatch):
+    desktop.configure(device.state)
+    eligibility_started = threading.Event()
+    continue_refresh = threading.Event()
+    off_lock_attempted = threading.Event()
+    off_finished = threading.Event()
+    refresh_finished = threading.Event()
+    failures = []
+    actual_provider_match = desktop._provider_matches
+    actual_acquire = desktop.acquire_exclusive_file_lock
+
+    def pause_refresh_eligibility(*args, **kwargs):
+        if (
+            threading.current_thread().name == "desktop-refresh"
+            and not eligibility_started.is_set()
+        ):
+            eligibility_started.set()
+            if not continue_refresh.wait(timeout=5):
+                raise TimeoutError("refresh coordination timed out")
+        return actual_provider_match(*args, **kwargs)
+
+    def coordinate_lock_acquisition(handle, timeout=5):
+        thread_name = threading.current_thread().name
+        if thread_name == "desktop-off":
+            off_lock_attempted.set()
+        elif thread_name == "desktop-refresh" and eligibility_started.is_set():
+            # The pre-serialization implementation reaches configure's lock here.
+            if not off_finished.wait(timeout=5):
+                raise TimeoutError("off did not complete before refresh reacquired its lock")
+        return actual_acquire(handle, timeout=timeout)
+
+    def run_refresh():
+        try:
+            desktop.refresh(device.state)
+        except BaseException as exc:
+            failures.append(exc)
+        finally:
+            refresh_finished.set()
+
+    def run_off():
+        try:
+            desktop.remove()
+        except BaseException as exc:
+            failures.append(exc)
+        finally:
+            off_finished.set()
+
+    monkeypatch.setattr(desktop, "_provider_matches", pause_refresh_eligibility)
+    monkeypatch.setattr(desktop, "acquire_exclusive_file_lock", coordinate_lock_acquisition)
+    refresh_thread = threading.Thread(target=run_refresh, name="desktop-refresh")
+    off_thread = threading.Thread(target=run_off, name="desktop-off")
+    refresh_thread.start()
+    assert eligibility_started.wait(timeout=5)
+    off_thread.start()
+    assert off_lock_attempted.wait(timeout=5)
+    continue_refresh.set()
+    refresh_thread.join(timeout=5)
+    off_thread.join(timeout=5)
+
+    assert refresh_finished.is_set()
+    assert off_finished.is_set()
+    assert not refresh_thread.is_alive()
+    assert not off_thread.is_alive()
+    assert not failures
+    assert desktop.status() == (False, False)
+
+
+@pytest.mark.parametrize("layer", ["system", "user", "managed"])
+def test_bom_native_toml_is_accepted_by_configure_runtime_and_refresh(device, monkeypatch, layer):
+    native_config = (device.home / "config.toml").read_bytes()
+    if layer == "system":
+        path = desktop.codex_system_config_path()
+    elif layer == "managed":
+        path = desktop.codex_managed_config_path()
+    else:
+        path = device.home / "config.toml"
+    path.write_bytes(b"\xef\xbb\xbf" + native_config)
+    decisions = device.root / "decisions.jsonl"
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *a: "synthetic-token")
+    monkeypatch.setattr(
+        routing,
+        "request_routing_decision",
+        lambda *a, **k: (
+            routing.RoutingDecision(
+                model=CHILD,
+                rationale="selected",
+                raw_rationale="selected",
+                route_options=((CHILD, "codex"),),
+            ),
+            None,
+        ),
+    )
+    monkeypatch.setattr(routing, "DECISIONS_PATH", decisions)
+    from ucode.smart_routing import session_log
+
+    monkeypatch.setattr(session_log, "append_decision", lambda *a, **k: None)
+
+    desktop.configure(device.state)
+    assert desktop.status() == (True, True)
+    result = invoke_hook(transcript(device))
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["model"] == CHILD
+    desktop.refresh(device.state)
+    assert desktop.status() == (True, True)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["off", "off-on", "catalog", "workspace", "corrupt-record", "edited-hook", "missing-hook"],
+)
+def test_pending_route_cannot_audit_or_rewrite_after_invalidation(
+    device, routed, monkeypatch, change
+):
+    from ucode.smart_routing import session_log
+
+    payload = transcript(device)
+    payload["tool_input"]["task_name"] = "original"
+    session_decisions = []
+    requests = []
+    post_selection_hook_bytes = []
+    monkeypatch.setattr(
+        session_log, "append_decision", lambda *a, **k: session_decisions.append((a, k))
+    )
+
+    def select(*args, **kwargs):
+        requests.append((args, kwargs))
+        if change == "off":
+            desktop.remove()
+        elif change == "off-on":
+            desktop.remove()
+            next_opt_in = datetime.now(UTC).timestamp() + 1
+            with monkeypatch.context() as clock:
+                clock.setattr(desktop.time, "time", lambda: next_opt_in)
+                desktop.configure(device.state)
+        elif change == "catalog":
+            write_config(device.home, models=[PARENT, CHILD, "system.ai.glm-5-3"])
+        elif change == "workspace":
+            device.state["workspace"] = "https://other.example"
+        elif change in {"edited-hook", "missing-hook"}:
+            hooks_path = desktop.hooks_path()
+            hooks = json.loads(hooks_path.read_bytes())
+            if change == "edited-hook":
+                hooks["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 99
+            else:
+                hooks["hooks"]["PreToolUse"].clear()
+            hooks_path.write_text(json.dumps(hooks))
+            post_selection_hook_bytes.append(hooks_path.read_bytes())
+        else:
+            desktop.RECORD_PATH.write_text("malformed json")
+        return routing.RoutingDecision(
+            model=CHILD,
+            rationale="selected",
+            raw_rationale="selected",
+            route_options=((CHILD, "codex"),),
+        ), None
+
+    monkeypatch.setattr(routing, "request_routing_decision", select)
+    result = invoke_hook(payload)
+    assert requests
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert not routing.DECISIONS_PATH.exists()
+    assert not session_decisions
+    assert payload["tool_input"]["task_name"] == "original"
+    if change in {"edited-hook", "missing-hook"}:
+        assert desktop.hooks_path().read_bytes() == post_selection_hook_bytes[0]
+
+
+@pytest.mark.parametrize("tool_name", ["spawn_agent", "multi_agent_v1.spawn_agent"])
+@pytest.mark.parametrize("state", ["enabled", "off", "router-failure"])
+def test_installed_hook_dispatch_preserves_native_fallback(
+    device, routed, monkeypatch, tool_name, state
+):
+    payload = transcript(device)
+    payload["tool_name"] = tool_name
+    group = json.loads(desktop.hooks_path().read_bytes())["hooks"]["PreToolUse"][0]
+    assert re.fullmatch(group["matcher"], tool_name)
+    argv = shlex.split(group["hooks"][0]["command"])
+    assert Path(argv[0]) == Path(sys.executable).absolute()
+    assert argv[1:3] == ["-m", "ucode.cli"]
+    requests = []
+
+    def unavailable(*args, **kwargs):
+        requests.append((args, kwargs))
+        return None, "unavailable"
+
+    if state == "off":
+        desktop.remove()
+        monkeypatch.setattr(
+            cli, "_router_hook_token", lambda *a: pytest.fail("disabled hook authenticated")
+        )
+    elif state == "router-failure":
+        monkeypatch.setattr(routing, "request_routing_decision", unavailable)
+    result = CliRunner().invoke(cli.app, argv[3:], input=json.dumps(payload))
+    assert result.exit_code == 0, result.output
+    if state == "enabled":
+        assert routed
+        updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+        assert updated == {**payload["tool_input"], "model": CHILD}
+    else:
+        assert result.stdout == ""
+        assert not routed
+        if state == "router-failure":
+            assert requests

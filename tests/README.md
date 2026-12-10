@@ -2709,6 +2709,13 @@ Subagent-routing failures have shared warning coverage in `test_codex_routing.py
 the live hook journeys retain their routing assertions and include stderr when no
 decision is returned. This diagnostic coverage does not prove routing service health.
 
+Codex Desktop v1 component coverage is in `test_codex_desktop_routing.py`. It uses temporary
+native `config.toml`/catalog and `hooks.json` files and covers exact catalog precedence (excluding
+the UG CLI profile), canonical model filtering, native Desktop identity guards, hook ownership,
+edited-hook preservation, workspace/home provenance, and malformed-file failures. These tests do
+not launch Desktop or approve native hooks. Control commands also preserve both hook and
+preference files, reporting unchanged state when dry-run or machine-wide scope suppresses writes.
+
 Smart-routing scenarios use checked-in model menus assigned to the explicit CI
 workspace. Codex uses one fixture (GPT-6 Sol / Luna) in both CI workspaces. Claude uses DeepSeek V4.1 Flash / Sonnet 5.5 / GLM 5.3 Flash / Sonnet 4.6.
 Direct hook inputs share the US fixture; managed TUI inputs use their workspace's

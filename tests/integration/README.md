@@ -3216,3 +3216,10 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+## Codex Desktop routing component boundary
+
+Codex Desktop routing setup is covered as a local component workflow only: configure/on/off/status,
+user-only scope rejection, native catalog precedence, hook provenance, rollback, and plaintext
+fallbacks are exercised with temporary files. No integration test claims native Desktop launch,
+hook approval, or live router availability.

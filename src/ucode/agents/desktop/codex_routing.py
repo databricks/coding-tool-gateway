@@ -1,0 +1,567 @@
+"""User opt-in for native Codex Desktop v1 subagent routing."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shlex
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import BinaryIO, NamedTuple
+
+import tomlkit
+
+from ucode import config_io, workspace
+from ucode.codex_config import ModelVisibility, catalog_slugs, codex_managed_config_path
+from ucode.custom_oauth import state_cli_profile
+from ucode.databricks import build_tool_base_url
+from ucode.managed_files import codex_system_config_path, machine_wide_only
+from ucode.os_compatibility.file_io_cross_os import replace_file
+from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
+from ucode.smart_routing.codex_hooks import routing_models
+from ucode.smart_routing.codex_routing import codex_model_id, route_pre_tool_use
+from ucode.smart_routing.routing import spawn_assignment
+from ucode.ui import print_warning
+
+HOOK_MARKER = "--desktop-routing-v1"
+RECORD_PATH = config_io.APP_DIR / "codex-desktop-routing.json"
+HOOK_INPUT_LIMIT = 1_048_576
+TRANSCRIPT_HEAD_LIMIT = 1_048_576
+TRANSCRIPT_TAIL_LIMIT = 4_194_304
+
+
+def hooks_path() -> Path:
+    root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    return root.expanduser().resolve() / "hooks.json"
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    if path.is_symlink():
+        raise RuntimeError(f"Refusing to replace symlink {path}.")
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _document(data: bytes | None, path: Path) -> dict:
+    if data is None:
+        return {}
+    try:
+        value = json.loads(data)
+    except (ValueError, UnicodeError) as exc:
+        raise RuntimeError(f"Cannot read JSON object at {path}.") from exc
+    if not isinstance(value, dict):
+        raise RuntimeError(f"Expected a JSON object at {path}.")
+    return value
+
+
+def _record() -> dict:
+    record = _document(_read_bytes(RECORD_PATH), RECORD_PATH)
+    if record and (
+        record.get("version") != 1
+        or not isinstance(record.get("home"), str)
+        or not Path(record["home"]).is_absolute()
+        or not isinstance(record.get("group"), dict)
+    ):
+        raise RuntimeError(f"Unsupported Desktop routing record at {RECORD_PATH}.")
+    return record
+
+
+def _identity(state: dict) -> dict:
+    return {
+        "workspace": state.get("workspace"),
+        "workspace_id": state.get("workspace_id") or None,
+        "profile": state_cli_profile(state),
+    }
+
+
+def _same_workspace(record: dict, state: dict) -> bool:
+    return all(record.get(key) == value for key, value in _identity(state).items())
+
+
+class RoutingStatus(NamedTuple):
+    enabled: bool
+    hook_installed: bool
+
+
+def status() -> RoutingStatus:
+    record = _record()
+    if not record:
+        return RoutingStatus(False, False)
+    return RoutingStatus(record.get("enabled") is True, _owned_hook_present(record))
+
+
+def _owned_hook_present(record: dict) -> bool:
+    path = Path(record["home"]) / "hooks.json"
+    document = _document(_read_bytes(path), path)
+    return record["group"] in _groups(document)
+
+
+class NativeConfigError(RuntimeError):
+    pass
+
+
+def _native_config(home: Path) -> dict:
+    effective: dict = {}
+    for path in (codex_system_config_path(), home / "config.toml", codex_managed_config_path()):
+        if path is None or not path.is_file():
+            continue
+        try:
+            layer = tomlkit.parse(path.read_text(encoding="utf-8-sig")).unwrap()
+        except (OSError, ValueError) as exc:
+            raise NativeConfigError(f"Cannot read native Codex config {path}.") from exc
+        if layer.get("profile"):
+            raise NativeConfigError(
+                "Desktop routing does not support a selected native config profile."
+            )
+        reference = layer.get("model_catalog_json")
+        if reference is not None:
+            if not isinstance(reference, str) or not reference.strip():
+                raise NativeConfigError(f"Invalid native model catalog in {path}.")
+            catalog = Path(reference).expanduser()
+            layer["model_catalog_json"] = str(
+                catalog if catalog.is_absolute() else path.parent / catalog
+            )
+        effective = config_io.deep_merge_dict(effective, layer)
+    return effective
+
+
+def configured_native_models(home: Path | None = None) -> list[str]:
+    settings = _native_config(home or hooks_path().parent)
+    reference = settings.get("model_catalog_json")
+    if not isinstance(reference, str):
+        return []
+    try:
+        catalog = _document(_read_bytes(Path(reference)), Path(reference))
+    except (OSError, RuntimeError) as exc:
+        raise NativeConfigError(f"Cannot read native model catalog {reference}.") from exc
+    return catalog_slugs(catalog, required_visibility=ModelVisibility.LIST)
+
+
+def native_compatible_models(configured: list[str], native: list[str]) -> list[str]:
+    return [model for model in dict.fromkeys(configured) if codex_model_id(model) in native]
+
+
+def _provider_matches(home: Path, state: dict) -> bool:
+    settings = _native_config(home)
+    providers = settings.get("model_providers")
+    if settings.get("model_provider") != "Databricks" or not isinstance(providers, dict):
+        return False
+    provider = providers.get("Databricks")
+    if not isinstance(provider, dict) or provider.get("requires_openai_auth"):
+        return False
+    if provider.get("base_url") != build_tool_base_url("codex", state["workspace"]):
+        return False
+    selector_names = {name.casefold() for name in workspace.SELECTOR_HEADER_NAMES}
+    dynamic_headers = provider.get("env_http_headers", {})
+    if not isinstance(dynamic_headers, Mapping) or any(
+        isinstance(name, str) and name.casefold() in selector_names for name in dynamic_headers
+    ):
+        return False
+    headers = provider.get("http_headers", {})
+    if not isinstance(headers, Mapping):
+        return False
+    selectors: dict[str, str] = {}
+    for name, value in headers.items():
+        if isinstance(name, str) and name.casefold() in selector_names:
+            normalized_name = name.casefold()
+            if normalized_name in selectors or not isinstance(value, str) or not value:
+                return False
+            selectors[normalized_name] = value
+    workspace_id = state.get("workspace_id")
+    if not workspace_id:
+        return not selectors
+    workspace_header = workspace.SELECTOR_HEADER_NAMES[1].casefold()
+    if selectors.get(workspace_header) != workspace_id:
+        return False
+    if any(value != workspace_id for value in selectors.values()):
+        return False
+    return True
+
+
+def _groups(document: dict) -> list:
+    hooks = document.get("hooks", {})
+    if not isinstance(hooks, dict) or not isinstance(hooks.get("PreToolUse", []), list):
+        raise RuntimeError("Cannot safely update malformed Codex PreToolUse hooks.")
+    return hooks.get("PreToolUse", [])
+
+
+def _mentions_routing(group: object) -> bool:
+    if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+        return False
+    return any(
+        isinstance(hook, dict)
+        and any(HOOK_MARKER in str(hook.get(key, "")) for key in ("command", "command_windows"))
+        for hook in group["hooks"]
+    )
+
+
+def hook_argv(state: dict, models: list[str]) -> list[str]:
+    profile = state_cli_profile(state)
+    if not profile:
+        raise RuntimeError("Select a Databricks CLI profile before enabling Desktop routing.")
+    argv = [
+        os.path.abspath(sys.executable),
+        "-m",
+        "ucode.cli",
+        "codex-router-hook",
+        "route-subagent",
+        HOOK_MARKER,
+        "--host",
+        state["workspace"],
+        "--profile",
+        profile,
+    ]
+    if state.get("workspace_id"):
+        argv += ["--workspace-id", state["workspace_id"]]
+    if state.get("use_pat"):
+        argv.append("--use-pat")
+    return argv + [arg for model in models for arg in ("--model", model)]
+
+
+def _hook_group(state: dict, models: list[str]) -> dict:
+    argv = hook_argv(state, models)
+    return {
+        "matcher": "^spawn_agent$|^multi_agent_v1\\.spawn_agent$",
+        "hooks": [
+            {
+                "type": "command",
+                "command": shlex.join(argv),
+                "command_windows": subprocess.list2cmdline(argv),
+                "timeout": 35,
+                "statusMessage": "Routing subagent model",
+            }
+        ],
+    }
+
+
+def _encode(document: dict) -> bytes:
+    return (json.dumps(document, indent=2) + "\n").encode()
+
+
+def _atomic_bytes(path: Path, data: bytes | None, mode: int = 0o600) -> None:
+    if data is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
+        Path(name).chmod(mode)
+        replace_file(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+@contextmanager
+def _locked():
+    RECORD_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with RECORD_PATH.with_suffix(".lock").open("a+") as handle:
+        acquire_exclusive_file_lock(handle, timeout=5)
+        try:
+            yield
+        finally:
+            release_file_lock(handle)
+
+
+def _commit(changes: Sequence[tuple[Path, bytes | None, bytes | None]]) -> None:
+    applied: list[tuple[Path, bytes | None, bytes | None, int]] = []
+    try:
+        for path, before, after in changes:
+            if _read_bytes(path) != before:
+                raise RuntimeError(f"{path} changed during Desktop routing setup; retry.")
+            mode = stat.S_IMODE(path.stat().st_mode) if before is not None else 0o600
+            _atomic_bytes(path, after, mode)
+            applied.append((path, before, after, mode))
+    except (OSError, RuntimeError):
+        for path, before, after, mode in reversed(applied):
+            # Another writer's change must survive even if our transaction failed.
+            if _read_bytes(path) == after:
+                _atomic_bytes(path, before, mode)
+        raise
+
+
+def configure(state: dict) -> None:
+    if config_io.is_dry_run() or machine_wide_only():
+        return
+    with _locked():
+        _configure_locked(state)
+
+
+def _configure_locked(state: dict) -> None:
+    if not state.get("workspace") or not state_cli_profile(state):
+        raise RuntimeError("Run ug configure --agents codex with an explicit profile first.")
+    home = hooks_path().parent
+    if not _provider_matches(home, state):
+        raise RuntimeError(
+            "Desktop must use the configured Databricks gateway provider before enabling routing."
+        )
+    native_models = configured_native_models(home)
+    models = native_compatible_models(routing_models(state), native_models)
+    if not models:
+        raise RuntimeError(
+            "No configured models match Desktop's native catalog; reconfigure Codex first."
+        )
+    group = _hook_group(state, models)
+    record_bytes = _read_bytes(RECORD_PATH)
+    previous = _record()
+    paths = [hooks_path()]
+    if previous:
+        paths.insert(0, Path(previous["home"]) / "hooks.json")
+    changes = []
+    for path in dict.fromkeys(paths):
+        before = _read_bytes(path)
+        document = _document(before, path)
+        groups = _groups(document)
+        if previous and path.parent == Path(previous["home"]):
+            groups = [item for item in groups if item != previous["group"]]
+        if any(_mentions_routing(item) for item in groups):
+            raise RuntimeError(
+                "An unowned or edited Desktop routing hook exists; preserve or remove it manually before enabling."
+            )
+        if path == hooks_path():
+            groups = [*groups, group]
+        if groups != _groups(document):
+            document.setdefault("hooks", {})["PreToolUse"] = groups
+            changes.append((path, before, _encode(document)))
+    record = {
+        "version": 1,
+        "enabled": True,
+        "home": str(home),
+        "group": group,
+        "models": models,
+        "native_models": native_models,
+        **_identity(state),
+    }
+    unchanged = all(previous.get(key) == value for key, value in record.items())
+    record["enabled_since"] = (
+        previous.get("enabled_since", time.time()) if unchanged else time.time()
+    )
+    changes.append((RECORD_PATH, record_bytes, _encode(record)))
+    _commit(changes)
+
+
+def remove(*, forget: bool = False) -> bool:
+    if config_io.is_dry_run() or machine_wide_only():
+        return False
+    with _locked():
+        return _remove_locked(_record(), forget=forget)
+
+
+def _remove_locked(record: dict, *, forget: bool = False) -> bool:
+    if not record:
+        return False
+    was_enabled = record.get("enabled") is True
+    record["enabled"] = False
+    config_io.atomic_write_json(RECORD_PATH, record)
+    path = Path(record["home"]) / "hooks.json"
+    before = _read_bytes(path)
+    document = _document(before, path)
+    groups = _groups(document)
+    kept = [group for group in groups if group != record["group"]]
+    removed = kept != groups
+    if removed:
+        document["hooks"]["PreToolUse"] = kept
+        _commit([(path, before, _encode(document))])
+    retained = any(_mentions_routing(group) for group in kept)
+    if retained:
+        print_warning(
+            "Routing is disabled. An edited hook was preserved; remove it manually if no longer needed."
+        )
+    elif forget:
+        _commit([(RECORD_PATH, _read_bytes(RECORD_PATH), None)])
+        return True
+    return was_enabled or removed
+
+
+def refresh(state: dict) -> None:
+    if config_io.is_dry_run() or machine_wide_only():
+        return
+    with _locked():
+        record = _record()
+        if record.get("enabled") is not True:
+            return
+        reason = None
+        try:
+            if not _owned_hook_present(record):
+                reason = "the owned hook was removed or edited"
+            elif not _same_workspace(record, state) or not _provider_matches(
+                hooks_path().parent, state
+            ):
+                reason = "the workspace or provider changed"
+            elif not native_compatible_models(routing_models(state), configured_native_models()):
+                reason = "no configured models match Desktop's native catalog"
+        except NativeConfigError as exc:
+            reason = str(exc)
+        if reason is not None:
+            _remove_locked(record)
+            print_warning(
+                f"Codex Desktop routing disabled: {reason}. "
+                "Run ug codex-desktop-smart-routing on to re-enable after correcting the configuration."
+            )
+            return
+        _configure_locked(state)
+
+
+def _session_context(payload: dict, home: Path) -> tuple[dict, dict]:
+    reference = payload.get("transcript_path")
+    if not isinstance(reference, str):
+        return {}, {}
+    path = Path(reference).resolve()
+    if not path.is_relative_to((home / "sessions").resolve()):
+        return {}, {}
+    with path.open("rb") as source:
+        first = source.readline(TRANSCRIPT_HEAD_LIMIT + 1)
+        if len(first) > TRANSCRIPT_HEAD_LIMIT:
+            return {}, {}
+        record = json.loads(first)
+        if not isinstance(record, dict) or record.get("type") != "session_meta":
+            return {}, {}
+        metadata = record.get("payload")
+        if not isinstance(metadata, dict) or metadata.get("id") != payload.get("session_id"):
+            return {}, {}
+        if metadata.get("originator") != "Codex Desktop":
+            return metadata, {}
+        end = source.seek(0, os.SEEK_END)
+        start = max(0, end - TRANSCRIPT_TAIL_LIMIT)
+        source.seek(start)
+        if start:
+            source.readline(TRANSCRIPT_TAIL_LIMIT)
+        tail = source.read(TRANSCRIPT_TAIL_LIMIT)
+    for line in reversed(tail.splitlines()):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("type") == "turn_context":
+            context = record.get("payload")
+            return metadata, context if isinstance(context, dict) else {}
+    return metadata, {}
+
+
+def runtime_models(
+    payload: dict,
+    state: dict,
+    *,
+    host: str | None,
+    profile: str | None,
+    workspace_id: str | None,
+    models: list[str],
+) -> list[str]:
+    record = _record()
+    home = hooks_path().parent
+    if (
+        record.get("enabled") is not True
+        or record.get("home") != str(home)
+        or not _same_workspace(record, state)
+        or record.get("workspace") != host
+        or record.get("profile") != profile
+        or record.get("workspace_id") != workspace_id
+        or record.get("models") != models
+        or not _owned_hook_present(record)
+    ):
+        return []
+    metadata, context = _session_context(payload, home)
+    if (
+        metadata.get("originator") != "Codex Desktop"
+        or metadata.get("model_provider") != "Databricks"
+        or context.get("multi_agent_version") != "v1"
+        or context.get("model") != payload.get("model")
+    ):
+        return []
+    if not _provider_matches(home, state):
+        return []
+    created = metadata.get("timestamp")
+    enabled_since = record.get("enabled_since")
+    if not isinstance(created, str) or not isinstance(enabled_since, (int, float)):
+        return []
+    created_at = datetime.fromisoformat(created.replace("Z", "+00:00"))
+    if created_at.tzinfo is None or created_at.timestamp() < enabled_since:
+        return []
+    cwd = payload.get("cwd")
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+        return []
+    directory = Path(cwd).resolve()
+    if any(
+        (ancestor / ".codex" / "config.toml").exists()
+        for ancestor in (directory, *directory.parents)
+        if ancestor / ".codex" != home
+    ):
+        return []
+    native = configured_native_models(home)
+    if payload.get("model") not in native or native != record.get("native_models"):
+        return []
+    return native
+
+
+def route_hook(
+    source: BinaryIO,
+    *,
+    host: str | None,
+    profile: str | None,
+    workspace_id: str | None,
+    models: list[str],
+    use_pat: bool,
+    state_loader: Callable[[], dict],
+    token_loader: Callable[[str, str | None, bool], str | None],
+) -> dict | None:
+    """Handle a native Desktop spawn, preserving input when routing is unavailable."""
+    try:
+        data = source.read(HOOK_INPUT_LIMIT + 1)
+        if len(data) > HOOK_INPUT_LIMIT:
+            return None
+        payload = json.loads(data)
+        if not isinstance(payload, dict) or payload.get("tool_name") not in {
+            "spawn_agent",
+            "multi_agent_v1.spawn_agent",
+        }:
+            return None
+        tool_input = payload.get("tool_input")
+        if (
+            not isinstance(tool_input, dict)
+            or not isinstance(tool_input.get("message"), str)
+            or spawn_assignment(tool_input) is None
+        ):
+            return None
+
+        def current_native_models() -> list[str]:
+            return runtime_models(
+                payload,
+                state_loader(),
+                host=host,
+                profile=profile,
+                workspace_id=workspace_id,
+                models=models,
+            )
+
+        native_models = current_native_models()
+        available = native_compatible_models(models, native_models)
+        if not available or not host:
+            return None
+        token = token_loader(host, profile, use_pat)
+        if not token:
+            return None
+        return route_pre_tool_use(
+            payload,
+            workspace=host,
+            token=token,
+            available_models=available,
+            audit_decision=True,
+            show_notice=False,
+            native_models=native_models,
+            subagent_only=True,
+            route_is_current=lambda: current_native_models() == native_models,
+        )
+    except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
+        logging.getLogger(__name__).debug("Desktop routing unavailable; preserving native input")
+        return None
