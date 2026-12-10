@@ -362,10 +362,10 @@ def _check_route_options_with_retry(
             payload, diagnostics, reason = _check_route_options_once(
                 workspace, token, body, provider, retried=True, outcome=second
             )
-    if _failure_reason(payload, reason) is not None:
-        # The final attempt failed, but an attempt may have answered with a real verdict
+    if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
+        # The retry also timed out, but an attempt may have answered with a real verdict
         # after its own deadline and inside the session budget; that verdict keeps the
-        # session routed. Freshest first; a failed late answer still loses to the timeout.
+        # session routed. Freshest first; a definitive newer answer already won above.
         for late in (second.get("response"), first.get("response")):
             if isinstance(late, tuple) and _failure_reason(late[0], late[1]) is None:
                 payload, diagnostics, reason = late[0], None, None
