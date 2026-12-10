@@ -3035,9 +3035,12 @@ saves until the next main turn. Existing `test_claude_statusline.py` tests retai
 compatibility coverage for older launchers. These component
 checks use controlled responses and do not establish a live UI pass.
 
-The custom-service native journey has its own class in `test_cuj4_smart_routing.py`,
-reusing the existing Codex 0.171.0 lane without changing catalog-test coverage. Startup routing
-rejection fails before inference and retains the gateway validation result.
+The custom-service native journey in `test_cuj7_model_discovery.py` selects the existing
+custom GPT main model and routes children from the hosted catalog in the unmanaged workspace.
+It uses the existing Codex 0.171.0 lane and isolated session fixtures. Startup routing rejection
+fails before inference and retains the gateway validation result. The earlier CUJ3 custom
+catalog rejected its Kimi candidate before inference; it cannot validate savings until that
+catalog supports routing. Custom child billing retains component coverage, not a live pass.
 `test_cuj_evidence.py` retains its report negative controls through the shared reader.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
@@ -3074,8 +3077,8 @@ Served IDs with numeric dotted versions match their hosted prices while custom
 namespaces, including numeric schemas, remain distinct. Verified non-GPT billing
 does not price unknown cache-write TTLs, and an external destination with a
 hosted-looking name remains unpriced.
-CUJ4 adds a native routed task and `$smart-router usage` against CUJ3's existing custom
-model services. Its current live result must be checked separately from component tests.
+CUJ7 adds a native routed task and `$smart-router usage` with a custom main-model baseline
+and hosted children. Its current live result must be checked separately from component tests.
 Collector tests join their background worker before fixture teardown releases the shared locks.
 
 `$smart-router usage` has component coverage through the native `ug_smart_router`

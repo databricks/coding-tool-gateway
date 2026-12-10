@@ -1,21 +1,33 @@
 """CUJ7: model discovery and scoped inference in a dedicated unmanaged workspace."""
 
+import hashlib
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
 import pytest
 from databricks.sdk.errors import DatabricksError, NotFound
 
-from tests.integration.utils.evidence import FileTask, assert_subagent_routed
+from tests.integration.utils.evidence import (
+    FileTask,
+    agent_sessions,
+    assert_completed_task_model,
+    assert_subagent_routed,
+    read_jsonl,
+)
 from tests.integration.utils.managed import MANAGED_CONFIGS_PATH, assert_no_managed_config
 from tests.integration.utils.model_discovery import (
     assert_claude_system_models_in_picker,
     assert_codex_default_models,
 )
+from tests.integration.utils.request_recorder import assert_served
 from tests.integration.utils.terminal import TerminalProcess
-from ucode.smart_routing.config import SUBAGENT_AUTO_V0_CLAUDE_ONLY
+from ucode.smart_routing.config import (
+    SUBAGENT_AUTO_V0_CLAUDE_ONLY,
+    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+)
 
 from .base import BaseCujTest, bearer
 from .helpers.constants import (
@@ -32,11 +44,13 @@ from .helpers.constants import (
     WORKSPACE_POLICY_PATH,
 )
 from .helpers.evidence import (
+    ROUTING_PATH,
     SessionEvidence,
     assert_claude_headless_model,
     assert_inference_evidence,
     canonical_model,
     claude_file_task,
+    completed_codex_usage_reports,
     served_inference_request,
     task_inference_request,
 )
@@ -458,6 +472,147 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             request_recorder, 0, CODEX, task, model, parent_schema=MODEL_SERVICE_SCHEMA
         )
         session.assert_not_routed()
+
+    @pytest.mark.codex
+    @pytest.mark.tui
+    @pytest.mark.harness_latest
+    def test_ug_codex_custom_main_smart_router_usage(self, live_session, request_recorder):
+        """Scenario: select a custom UC main model, route a file task, then ask for usage.
+
+        Expected: the custom GPT parent and a hosted routed child complete the task
+        with paired gateway responses. Native usage shows priced actual/baseline totals
+        and each service. Existing CUJ timeouts apply; workspace configuration, model
+        responses and prices are not injected. Custom child routing is covered separately
+        by the component accounting tests.
+        """
+        session, recorder = live_session, request_recorder
+        main = CODEX_LUNA_MODEL_SERVICE
+        failure = None
+        previous = session.env.get("SMART_ROUTER_CONFIG_VERSION")
+        session.env["SMART_ROUTER_CONFIG_VERSION"] = SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL
+        try:
+            recorder.configure_session(
+                session,
+                ["configure", "--agents", CODEX, "--skip-upgrade", "--disable-databricks-ai-tools"],
+            )
+            task = FileTask(session)
+            task.prompt = task.delegate_prompt
+            decisions_path = session.home / ".ucode" / "codex-smart-routing-decisions.jsonl"
+            decision_count = len(read_jsonl(decisions_path))
+            checkpoint = recorder.checkpoint()
+            recorder.prepare_launch()
+            with Terminal(
+                session, "custom-main-codex-smart-router-usage", [CODEX, "--model", main]
+            ) as tui:
+                tui.boot(timeout=150)
+                tui.wait_until(
+                    lambda: any(
+                        request.path.endswith("/routes:validate")
+                        for request in recorder.requests_after(checkpoint)
+                    ),
+                    "the startup model-list validation",
+                )
+                validations = []
+                for request in recorder.requests_after(checkpoint):
+                    if request.path.endswith("/routes:validate"):
+                        response = recorder.response_for(request)
+                        validations.append(
+                            {
+                                "request": request.payload,
+                                "status": response.status_code,
+                                "result": response.payload if response.status_code == 200 else None,
+                            }
+                        )
+                session.record("custom-main-routing-validation.json", validations)
+                assert all(
+                    item["status"] == 404
+                    or (item["status"] == 200 and item["result"].get("is_supported") is True)
+                    for item in validations
+                ), f"The hosted routing catalog must support Smart Routing: {validations}"
+                tui.submit(task.prompt)
+                tui.wait_until(
+                    lambda: (
+                        task.completed(session, CODEX, child=True)
+                        and task.completed(session, CODEX)
+                    ),
+                    "the completed native child task and parent reply",
+                )
+                decisions = read_jsonl(decisions_path)[decision_count:]
+                assert_subagent_routed(
+                    session, CODEX, task, decision_ids={d["decision_id"] for d in decisions}
+                )
+                requests = recorder.requests_after(checkpoint)
+                parent_request = task_inference_request(requests, CODEX, task.prompt)
+                assert_served(recorder, parent_request, main)
+                for decision in decisions:
+                    assert canonical_model(decision["requested_model"]).startswith("system.ai."), (
+                        decision
+                    )
+                    routes = [
+                        request
+                        for request in requests
+                        if request.path == ROUTING_PATH
+                        and hashlib.sha256(request.payload["task"]["prompt"].encode()).hexdigest()
+                        == decision["task_sha256"]
+                    ]
+                    assert routes, decision
+                    for request in routes:
+                        response = recorder.response_for(request)
+                        assert response.status_code == 200
+                        selections = response.payload["route_selection"]
+                        assert all(
+                            selection["route_option"] in request.payload["route_options"]
+                            for selection in selections
+                        ), selections
+                        assert len(selections) == 1
+                        assert selections[0]["route_option"]["model"] == decision["requested_model"]
+                        inference = task_inference_request(
+                            requests,
+                            CODEX,
+                            request.payload["task"]["prompt"],
+                            after=request.sequence,
+                        )
+                        served = served_inference_request(recorder, requests, inference, CODEX)
+                        assert_served(recorder, served, decision["requested_model"])
+                assert_completed_task_model(session, CODEX, task.value, main)
+                usage_records = {
+                    path: len(records) for path, records in agent_sessions(session, CODEX).items()
+                }
+                tui.submit("$smart-router usage")
+                tui.wait_until(
+                    lambda: bool(completed_codex_usage_reports(session, usage_records)),
+                    "the completed native usage command with the custom main model",
+                )
+                reports = completed_codex_usage_reports(session, usage_records)
+                for report in reports:
+                    assert re.search(r"Actual estimated cost:\s+<?\$[\d,]+\.\d{4,6}", report)
+                    assert re.search(r"Baseline estimated cost:\s+<?\$[\d,]+\.\d{4,6}", report)
+                    assert "Usage by model\n" in report, report
+                    models = report.split("Usage by model\n", 1)[1]
+                    assert main in models, report
+                    assert all(d["requested_model"] in models for d in decisions), report
+                tui.wait_for(lambda screen: "Actual estimated cost:" in screen, "the usage report")
+                session.record(
+                    "custom-main-codex-savings-ui.json",
+                    {
+                        "reports": reports,
+                        "baseline_model": main,
+                        "routed_models": sorted({d["requested_model"] for d in decisions}),
+                        "terminal": {"rows": tui.screen.lines, "columns": tui.screen.columns},
+                        "transcript": "".join(tui.output),
+                        "screen": tui.visible,
+                    },
+                )
+                tui.exit_normally()
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            recorder.record_evidence(session, failure)
+            if previous is None:
+                session.env.pop("SMART_ROUTER_CONFIG_VERSION", None)
+            else:
+                session.env["SMART_ROUTER_CONFIG_VERSION"] = previous
 
 
 def _assert_saved_provider_routing(session, recorder, checkpoint, agent, provider, task):

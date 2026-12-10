@@ -3091,10 +3091,12 @@ custom-service prices resolved from a single hosted billing model across all des
 late price arrival after GPT/GLM usage, and rejection of external or mixed billing.
 Component checks also cover lookup failures retaining verified prices without extending
 their expiry, while unverified prices and confirmed unpriceable destinations are removed.
-CUJ4's isolated routing and usage class runs against CUJ3's custom catalog and retains
-a native color capture when it passes. It uses CUJ4's existing Codex 0.171.0 pin and
-time limits, preserving ordinary catalog-test versions.
-Live custom-service savings remain unverified until CUJ4 passes.
+CUJ7's isolated routing and usage journey selects its existing custom GPT main model
+and routes hosted children, retaining a native color capture when it passes. It uses
+the unmanaged workspace's normal catalog, Codex 0.171.0 pin and existing time limits.
+The earlier CUJ3 catalog rejected Kimi before inference and could not exercise pricing.
+Live custom-main savings remain unverified until CUJ7 passes; custom-child billing
+has component coverage only. Workspace configuration and the routing recipe stay unchanged.
 The journey records startup validation and fails on
 an unsupported list before submitting a model task. Further component coverage includes
 stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
