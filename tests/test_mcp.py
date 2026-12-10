@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -6234,3 +6236,50 @@ class TestSameHostWorkspaceSwitch:
         assert _partition_mcp_entries_by_workspace(
             entries, "https://acme.cloud.databricks.com", same_host_switch=True
         ) == ([], entries)
+
+
+class TestInternalCallsMarkUcodeDispatch:
+    """ug's own agent CLI calls carry the marker a ucode-dispatching wrapper checks."""
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda: mcp.add_codex_mcp_server("github", _proxy_argv()),
+            lambda: mcp.remove_codex_mcp_server("github"),
+            lambda: mcp._run_mcp_list("codex"),
+            lambda: mcp._run_mcp_list("claude"),
+            lambda: mcp._run_mcp_list("kilo"),
+        ],
+        ids=["codex-add", "codex-remove", "codex-list", "claude-list", "kilo-list"],
+    )
+    def test_sets_marker(self, monkeypatch, call):
+        envs: list = []
+
+        def fake_run(args, **kwargs):
+            envs.append(kwargs.get("env"))
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        monkeypatch.delenv("_UCODE_DISPATCH_ACTIVE", raising=False)
+        monkeypatch.setattr(subprocess, "run", fake_run)
+
+        call()
+
+        assert envs
+        assert envs[0]["_UCODE_DISPATCH_ACTIVE"] == "1"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="the wrapper is a POSIX shell script")
+    def test_codex_mcp_list_reaches_real_codex_through_a_redispatching_wrapper(
+        self, tmp_path, monkeypatch
+    ):
+        wrapper = tmp_path / "codex"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            'if [ "${_UCODE_DISPATCH_ACTIVE:-}" = "1" ]; then echo "real $*"; exit; fi\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        monkeypatch.delenv("_UCODE_DISPATCH_ACTIVE", raising=False)
+        monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+        assert mcp._run_mcp_list("codex").startswith("real mcp list")

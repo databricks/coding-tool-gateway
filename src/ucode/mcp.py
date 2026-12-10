@@ -3234,6 +3234,8 @@ def _run_mcp_list(client: str) -> str | None:
         env = _opencode_cli_env()
     else:
         env = None
+    # A wrapper that re-dispatches through ucode would otherwise answer with a launch.
+    env = internal_agent_env(env)
     try:
         result = subprocess_cross_os.run(
             argv,

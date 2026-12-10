@@ -4585,3 +4585,33 @@ class TestManagedUserAgent:
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
 
         assert codex.managed_user_agent() == expected
+
+
+class TestChatgptLoginMarksUcodeDispatch:
+    """`codex login status` and `codex login` carry the marker a ucode-dispatching wrapper checks."""
+
+    def _capture(self, monkeypatch, stdout=""):
+        envs: list = []
+
+        def fake_run(args, **kwargs):
+            envs.append(kwargs.get("env"))
+            return CompletedProcess(args, 0, stdout, "")
+
+        monkeypatch.delenv("_UCODE_DISPATCH_ACTIVE", raising=False)
+        monkeypatch.setattr(codex.subprocess_cross_os.subprocess, "run", fake_run)
+        return envs
+
+    def test_login_status_sets_marker(self, monkeypatch):
+        envs = self._capture(monkeypatch, stdout="Logged in using ChatGPT")
+
+        assert codex._has_chatgpt_login("codex") is True
+        assert envs[0]["_UCODE_DISPATCH_ACTIVE"] == "1"
+
+    def test_login_sets_marker(self, monkeypatch):
+        envs = self._capture(monkeypatch)
+        monkeypatch.delenv("CODEX_ACCESS_TOKEN", raising=False)
+        monkeypatch.setattr(codex, "_has_chatgpt_login", lambda binary: False)
+
+        codex._ensure_chatgpt_login("codex")
+
+        assert envs[0]["_UCODE_DISPATCH_ACTIVE"] == "1"
