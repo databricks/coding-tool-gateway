@@ -527,16 +527,20 @@ def stallable_router(metrics_recorder):
     server.shutdown()
     for done in completions:
         done.wait(5)
-    # Wait until the released probes have recorded while this test's recorder is still
-    # the active one, so their samples cannot land in a later test's.
-    stable = 0
-    seen = -1
+    # Each validation request's probe records one transport sample; wait until every
+    # hurried response has one, so it lands in this test's recorder, not a later test's.
     deadline = time.monotonic() + 5
-    while stable < 3 and time.monotonic() < deadline:
-        count = len(metrics_recorder.pending)
-        stable = stable + 1 if count == seen else 0
-        seen = count
-        time.sleep(0.1)
+    while time.monotonic() < deadline:
+        validations = len([path for path in requests if path.endswith("routes:validate")])
+        samples = [
+            labels
+            for _, metric, _, labels in metrics_recorder.pending
+            if metric == "http_request_duration_ms"
+            and labels.get("api_operation") == "routes_validate"
+        ]
+        if len(samples) >= validations:
+            break
+        time.sleep(0.05)
     server.server_close()
     thread.join()
 

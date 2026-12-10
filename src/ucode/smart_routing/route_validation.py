@@ -215,10 +215,6 @@ def _failure_reason(payload: object, reason: str | None) -> str | None:
     return UNEXPECTED_RESPONSE_FAILURE_REASON
 
 
-def _validation_url(workspace: str) -> str:
-    return workspace_origin(workspace) + routing.VALIDATION_PATH
-
-
 def _validate_route_options(
     workspace: str,
     token: str,
@@ -227,7 +223,7 @@ def _validate_route_options(
 ) -> tuple[object, str | None]:
     started = time.monotonic()
     payload, reason = _http_post_json(
-        _validation_url(workspace),
+        workspace_origin(workspace) + routing.VALIDATION_PATH,
         token,
         body,
         timeout=VALIDATION_TIMEOUT_SECONDS,
@@ -290,7 +286,8 @@ def _check_route_options_once(
 ) -> tuple[object, str | None, str | None]:
     outcome: dict[str, Any] = {}
     timings = _NetworkTimings()
-    # The probe shares this measurement, so its HTTP status labels it; a late probe only fills `outcome`.
+    # The probe labels this measurement with its HTTP status, unless it is isolated for a
+    # retried attempt; a late probe only fills `outcome`.
     probe = threading.Thread(
         target=contextvars.copy_context().run,
         args=(
