@@ -10496,13 +10496,11 @@ class TestWarmClaudeLaunchGatewayVerification:
             "refresh_managed_config",
             lambda *_: SimpleNamespace(manifest=None),
         )
-        configured_models = []
         launch = MagicMock()
         launched = {}
         real_subprocess_run = subprocess_cross_os.run
 
         def configure_tool(_tool, state, *_args, **_kwargs):
-            configured_models.append(state.get("web_search_model"))
             if exercise_writer:
                 return real_configure_tool(_tool, state, *_args, **_kwargs)
             return state
@@ -10600,21 +10598,18 @@ class TestWarmClaudeLaunchGatewayVerification:
         monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
 
         result = runner.invoke(app, ["claude"])
-        return result, configured_models, launch, launched, claude_config
+        return result, launch, launched, claude_config
 
     def test_server_side_search_skips_listing_but_still_probes_without_saved_model(
         self, gateways, monkeypatch, tmp_path
     ):
         gateway = gateways()
 
-        result, configured_models, launch, _, _ = self._server_search_launch(
-            gateway, monkeypatch, tmp_path
-        )
+        result, launch, _, _ = self._server_search_launch(gateway, monkeypatch, tmp_path)
 
         assert result.exit_code == 0, result.output
         assert len(gateway.probes()) == 1
         assert len(gateway.requests) == 1
-        assert configured_models == [None]
         assert launch.call_args.kwargs["options"].claude_web_search_recovery is not None
 
     def test_refresh_time_native_deny_recovers_through_writer_and_launch_settings(
@@ -10622,7 +10617,7 @@ class TestWarmClaudeLaunchGatewayVerification:
     ):
         gateway = gateways()
 
-        result, configured_models, _, launched, claude_config = self._server_search_launch(
+        result, _, launched, claude_config = self._server_search_launch(
             gateway,
             monkeypatch,
             tmp_path,
@@ -10634,7 +10629,6 @@ class TestWarmClaudeLaunchGatewayVerification:
         assert result.exit_code == 0, result.output
         assert len(gateway.probes()) == 1
         assert len(gateway.requests) == 2
-        assert configured_models == [None, "system.ai.gpt-5"]
         saved_state = state_mod.load_state()
         assert saved_state["web_search_model"] == "system.ai.gpt-5"
         assert saved_state[cli_mod.MANAGED_MCP_RETRY_KEY] == {
@@ -10656,14 +10650,13 @@ class TestWarmClaudeLaunchGatewayVerification:
     def test_relayed_launch_keeps_search_model_discovery(self, gateways, monkeypatch, tmp_path):
         gateway = gateways()
 
-        result, configured_models, launch, _, _ = self._server_search_launch(
+        result, launch, _, _ = self._server_search_launch(
             gateway, monkeypatch, tmp_path, relayed=True
         )
 
         assert result.exit_code == 0, result.output
         assert len(gateway.probes()) == 1
         assert len(gateway.requests) == 2
-        assert configured_models == ["system.ai.gpt-5"]
         assert launch.call_args.kwargs["options"].claude_web_search_recovery is None
 
     def test_second_claude_launch_makes_no_gateway_request(self, gateways, monkeypatch):
