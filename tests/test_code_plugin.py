@@ -277,3 +277,73 @@ def test_cowork_failure_does_not_prevent_code_plugin_setup(code_plugins, monkeyp
 
     assert _plugin_root().exists()
     assert "Cowork has not started" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "enabled",
+        "disabled",
+        "other_root",
+        "foreign_marketplace",
+        "linked_resource",
+        "invalid_plugins",
+        "invalid_marketplaces",
+        "invalid_marketplace",
+    ],
+)
+def test_routed_plugin_preserves_enabled_code_connector_skill(code_plugins, tmp_path, case):
+    cowork.configure_code([_server("system-ai-slack")])
+    marketplace = cowork.config_io.APP_DIR / cowork.CODE_MARKETPLACE_DIRECTORY_NAME
+    settings = {
+        "enabledPlugins": {cowork.CODE_PLUGIN_ID: True},
+        "extraKnownMarketplaces": {
+            cowork.CODE_MARKETPLACE_NAME: {
+                "source": {"source": "directory", "path": str(marketplace)}
+            }
+        },
+    }
+    config_root = cowork._code_config_root()
+    config_root.mkdir(parents=True, exist_ok=True)
+    cowork.config_io.write_json_file(config_root / "settings.json", settings)
+    overrides = {}
+    if case == "disabled":
+        overrides = {"enabledPlugins": {cowork.CODE_PLUGIN_ID: False}}
+    elif case == "other_root":
+        cowork.config_io.write_json_file(
+            cowork.config_io.APP_DIR / cowork.CODE_STATE_FILENAME,
+            {"config_root": str(tmp_path / "other")},
+        )
+    elif case == "foreign_marketplace":
+        overrides = {
+            "extraKnownMarketplaces": {
+                cowork.CODE_MARKETPLACE_NAME: {
+                    "source": {"source": "directory", "path": str(tmp_path / "foreign")}
+                }
+            }
+        }
+    if case == "invalid_plugins":
+        overrides = {"enabledPlugins": None}
+    elif case == "invalid_marketplaces":
+        overrides = {"extraKnownMarketplaces": []}
+    elif case == "invalid_marketplace":
+        overrides = {"extraKnownMarketplaces": {cowork.CODE_MARKETPLACE_NAME: None}}
+    source = _plugin_root() / "skills" / cowork.CONNECTOR_SKILL_NAME
+    before = (source / "SKILL.md").read_bytes()
+    if case == "linked_resource":
+        (source / "SKILL.md").unlink()
+        target = tmp_path / "linked.md"
+        target.write_bytes(before)
+        (source / "SKILL.md").symlink_to(target)
+    destination = tmp_path / "launch-plugin"
+    if case == "linked_resource":
+        with pytest.raises(RuntimeError, match="Invalid Unity Gateway"):
+            cowork.copy_code_connector_skill(destination, overrides)
+    else:
+        cowork.copy_code_connector_skill(destination, overrides)
+        skill = destination / "skills" / cowork.CONNECTOR_SKILL_NAME / "SKILL.md"
+        if case == "enabled":
+            assert skill.read_bytes() == before
+        else:
+            assert not skill.exists()
+    assert (source / "SKILL.md").read_bytes() == before

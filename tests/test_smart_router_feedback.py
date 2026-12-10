@@ -1,6 +1,7 @@
 """Codex off collection with a controlled Isaac subprocess boundary."""
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -10,8 +11,8 @@ from uuid import uuid4
 import pytest
 from typer.testing import CliRunner
 
-from ucode import cli
-from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode import cli, config_io, skill_plugins, skills
+from ucode.constants import AGENT_CODEX, SMART_ROUTER_SKILL, SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
 from ucode.smart_routing.codex_feedback import (
     TOOL_NAME,
@@ -30,6 +31,7 @@ REASON = "  The routed model didn't finish my task.\nPlease check its tool use. 
 @pytest.fixture
 def inline_feedback(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setenv("CODEX_THREAD_ID", SESSION_ID)
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
     monkeypatch.setenv("ISAAC_LAUNCH_MODE", "direct")
@@ -956,6 +958,7 @@ def test_native_short_reason_ends_attempt_without_reopening(
     popen.assert_called_once()
 
 
+@pytest.mark.parametrize("skill_name", ["smart-router", "ug:smart-router"])
 @pytest.mark.parametrize(
     "text,selected_skill,allowed",
     [
@@ -971,17 +974,17 @@ def test_native_short_reason_ends_attempt_without_reopening(
     ],
 )
 def test_native_off_requires_explicit_skill_command_in_current_turn(
-    native_router, inline_feedback, text, selected_skill, allowed
+    native_router, inline_feedback, text, selected_skill, allowed, skill_name
 ):
     import asyncio
     from unittest.mock import AsyncMock
 
     controls, run, upload, _ = inline_feedback
     native_router.off_turns.clear()
-    inputs = [{"type": "text", "text": text}]
+    inputs = [{"type": "text", "text": text.replace("smart-router", skill_name)}]
     if selected_skill:
         inputs.append(
-            {"type": "skill", "name": "smart-router", "path": "/skills/smart-router/SKILL.md"}
+            {"type": "skill", "name": skill_name, "path": "/skills/smart-router/SKILL.md"}
         )
     native_router.before_tui(
         {
@@ -1004,6 +1007,215 @@ def test_native_off_requires_explicit_skill_command_in_current_turn(
     upload.assert_not_called()
     if not allowed:
         assert "Use $smart-router off" in response["contentItems"][0]["text"]
+
+
+def _install_native_router(tmp_path, monkeypatch, codex_home=None):
+    app = tmp_path / "app"
+    monkeypatch.setattr(config_io, "APP_DIR", app)
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    home = codex_home or tmp_path / ".codex"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    root = app / "codex-skill-marketplace"
+    plugin = root / "plugins/ug"
+    skills.write_plugin_content(plugin, AGENT_CODEX, [SMART_ROUTER_SKILL])
+    cache = home / "plugins/cache" / skill_plugins.CODEX_MARKETPLACE_NAME / "ug/1.0.0"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(plugin, cache)
+    (home / "config.toml").write_text(
+        f'[marketplaces.{skill_plugins.CODEX_MARKETPLACE_NAME}]\nsource_type = "local"\n'
+        f'source = {json.dumps(str(root))}\n[plugins."{skill_plugins.CODEX_PLUGIN_ID}"]\nenabled = true\n'
+    )
+    return cache / "skills/smart-router/SKILL.md"
+
+
+@pytest.mark.parametrize(
+    "alias_state",
+    [
+        "owned",
+        "foreign",
+        "missing",
+        "file_link",
+        "directory_link",
+        "undecodable",
+        "bad_frontmatter",
+        "disabled",
+        "foreign_marketplace",
+        "bad_plugin_identity",
+    ],
+)
+@pytest.mark.parametrize("custom_root", [False, True])
+def test_native_text_only_alias_requires_owned_installed_resource(
+    inline_feedback, tmp_path, monkeypatch, alias_state, custom_root
+):
+    import asyncio
+
+    controls, run, upload, _ = inline_feedback
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "0")
+    native_router = CodexSmartRouter(controls)
+    native_router.threads[SESSION_ID] = ThreadOwnership.ROOT
+    home = tmp_path / "custom" if custom_root else tmp_path / ".codex"
+    alias = _install_native_router(tmp_path, monkeypatch, home)
+    if alias_state == "foreign":
+        alias.write_text("---\nname: smart-router\n---\nuser command\n")
+    elif alias_state == "missing":
+        alias.unlink()
+    elif alias_state == "file_link":
+        target = tmp_path / "target.md"
+        target.write_bytes(alias.read_bytes())
+        alias.unlink()
+        alias.symlink_to(target)
+    elif alias_state == "directory_link":
+        target = tmp_path / "alias-directory"
+        alias.parent.rename(target)
+        alias.parent.symlink_to(target, target_is_directory=True)
+    elif alias_state == "undecodable":
+        alias.write_bytes(b"\xff")
+    elif alias_state == "bad_frontmatter":
+        alias.write_text(alias.read_text().replace("name: smart-router", "name: wrong"))
+    elif alias_state == "disabled":
+        config = home / "config.toml"
+        config.write_text(config.read_text().replace("enabled = true", "enabled = false"))
+    elif alias_state == "foreign_marketplace":
+        config = home / "config.toml"
+        config.write_text(config.read_text().replace("codex-skill-marketplace", "foreign"))
+    elif alias_state == "bad_plugin_identity":
+        manifest = alias.parents[2] / ".codex-plugin/plugin.json"
+        manifest.write_text(manifest.read_text().replace('"name": "ug"', '"name": "foreign"'))
+
+    native_router.off_turns.clear()
+    native_router.before_tui(
+        {
+            "id": 6,
+            "method": "turn/start",
+            "params": {
+                "threadId": SESSION_ID,
+                "input": [{"type": "text", "text": "$ug:smart-router off", "text_elements": []}],
+            },
+        }
+    )
+    turn_id = str(uuid4())
+    native_router.observe(
+        {"id": 6, "result": {"turn": {"id": turn_id, "items": [], "status": "inProgress"}}}
+    )
+
+    async def call(thread, turn):
+        return await native_router.call(
+            {"threadId": thread, "turnId": turn, "arguments": {"action": "off"}}
+        )
+
+    assert not asyncio.run(call(SESSION_ID, str(uuid4())))["success"]
+    assert not asyncio.run(call(str(uuid4()), turn_id))["success"]
+    response = asyncio.run(call(SESSION_ID, turn_id))
+    assert response["success"] == (alias_state == "owned")
+    assert session_env.session_routing_enabled(controls) == (alias_state != "owned")
+    assert not asyncio.run(call(SESSION_ID, turn_id))["success"]
+    run.assert_not_called()
+    upload.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "$smart-router off",
+        "/ug:smart-router off",
+        "`$ug:smart-router off`",
+        "Explain $ug:smart-router off",
+        "$ug:smart-router off because slow",
+        " $ug:smart-router off",
+        "Turn off Smart Router.",
+    ],
+)
+@pytest.mark.parametrize("other_skill", [False, True])
+def test_native_unselected_alias_fallback_rejects_other_inputs(
+    native_router, inline_feedback, tmp_path, monkeypatch, text, other_skill
+):
+    import asyncio
+
+    controls, run, upload, _ = inline_feedback
+    _install_native_router(tmp_path, monkeypatch)
+    native_router.off_turns.clear()
+    inputs = [{"type": "text", "text": text, "text_elements": []}]
+    if other_skill:
+        inputs.append({"type": "skill", "name": "foreign", "path": "/foreign"})
+    native_router.before_tui(
+        {"id": 6, "method": "turn/start", "params": {"threadId": SESSION_ID, "input": inputs}}
+    )
+    native_router.observe({"id": 6, "result": {"turn": {"id": "turn"}}})
+    response = asyncio.run(
+        native_router.call(
+            {"threadId": SESSION_ID, "turnId": "turn", "arguments": {"action": "off"}}
+        )
+    )
+    assert not response["success"]
+    assert session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+    upload.assert_not_called()
+
+
+def test_native_text_only_fallback_rejects_different_explicit_skill(
+    native_router, inline_feedback, tmp_path, monkeypatch
+):
+    import asyncio
+
+    controls, run, upload, _ = inline_feedback
+    _install_native_router(tmp_path, monkeypatch)
+    native_router.off_turns.clear()
+    native_router.before_tui(
+        {
+            "id": 6,
+            "method": "turn/start",
+            "params": {
+                "threadId": SESSION_ID,
+                "input": [
+                    {"type": "text", "text": "$ug:smart-router off", "text_elements": []},
+                    {"type": "skill", "name": "foreign", "path": "/foreign"},
+                ],
+            },
+        }
+    )
+    native_router.observe({"id": 6, "result": {"turn": {"id": "turn"}}})
+    result = asyncio.run(
+        native_router.call(
+            {"threadId": SESSION_ID, "turnId": "turn", "arguments": {"action": "off"}}
+        )
+    )
+    assert not result["success"]
+    assert session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+    upload.assert_not_called()
+
+
+def test_native_text_only_alias_keeps_feedback_gate(
+    native_router, inline_feedback, tmp_path, monkeypatch
+):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    controls, run, upload, _ = inline_feedback
+    _install_native_router(tmp_path, monkeypatch)
+    native_router.off_turns.clear()
+    native_router.before_tui(
+        {
+            "id": 6,
+            "method": "turn/start",
+            "params": {
+                "threadId": SESSION_ID,
+                "input": [{"type": "text", "text": "$ug:smart-router off", "text_elements": []}],
+            },
+        }
+    )
+    native_router.observe({"id": 6, "result": {"turn": {"id": "turn"}}})
+    ask = AsyncMock(return_value=["Cancel"])
+    response = asyncio.run(
+        native_router.call(
+            {"threadId": SESSION_ID, "turnId": "turn", "arguments": {"action": "off"}}, ask
+        )
+    )
+    assert response["success"]
+    ask.assert_awaited_once()
+    assert session_env.session_routing_enabled(controls)
+    run.assert_called_once()
+    upload.assert_not_called()
 
 
 @pytest.mark.parametrize("ending", ["used", "completed", "foreign_turn", "foreign_thread"])

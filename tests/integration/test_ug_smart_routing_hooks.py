@@ -204,7 +204,12 @@ def _installed_skills(session, agent: str) -> list[str]:
 
 
 def _toggle_with_skill(
-    tui, session, agent: str, enabled: bool, orchestration_enabled: bool
+    tui,
+    session,
+    agent: str,
+    enabled: bool,
+    orchestration_enabled: bool,
+    skill_name: str = "smart-router",
 ) -> None:
     installed_skills = _installed_skills(session, agent)
     expected_skills = (
@@ -213,7 +218,7 @@ def _toggle_with_skill(
     assert installed_skills == expected_skills, installed_skills
 
     state = "on" if enabled else "off"
-    invocation = f"/smart-router {state}" if agent == "claude" else f"$smart-router {state}"
+    invocation = f"/{skill_name} {state}" if agent == "claude" else f"${skill_name} {state}"
     confirmation = f"Smart Router is {state} for this session"
     if agent == "claude":
         # Claude's mod handles this locally; routing changes are checked by the next child.
@@ -889,7 +894,7 @@ def test_smart_router_skill_turns_codex_subagent_routing_back_on(
     live_session, workspace, tmp_path, SMART_ROUTER_CONFIG_VERSION
 ):
     """Scenario: launch Codex with the subagent_orch_v0 selector, spawn a child, invoke the
-    installed Smart Router skill to turn routing off, spawn a second child, turn routing back on,
+    installed $ug:smart-router alias to turn routing off, spawn a second child, turn routing back on,
     and spawn a third child in the same real TUI session.
 
     Expected: every case installs Smart Router and Smart Router
@@ -927,6 +932,7 @@ def test_smart_router_skill_turns_codex_subagent_routing_back_on(
                     "codex",
                     enabled=False,
                     orchestration_enabled=True,
+                    skill_name="ug:smart-router",
                 )
                 # Prove "off" takes effect after a routed child before turning routing back on.
                 _run_calculation(tui, session, "codex", "1+2", "3", routed=False)
@@ -937,6 +943,7 @@ def test_smart_router_skill_turns_codex_subagent_routing_back_on(
                     "codex",
                     enabled=True,
                     orchestration_enabled=True,
+                    skill_name="ug:smart-router",
                 )
                 _assert_route_validation_on_toggle(recorder, validation_checkpoint, "codex")
                 _run_calculation(tui, session, "codex", "2+2", "4", routed=True)

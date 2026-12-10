@@ -24,6 +24,7 @@ def test_plugin_contains_mod_entry_point(tmp_path):
         "register.ts",
         "auto-model.ts",
         "constants.ts",
+        "skill-commands.ts",
         "extra-body.ts",
         "isaac-feedback.ts",
         "routing-logs.ts",
@@ -97,7 +98,7 @@ def test_native_subagent_statusline_command(tmp_path):
 
     task = {
         "type": "local_agent",
-        "agentType": "ug-smart-router:ucode-route-sonnet-hash",
+        "agentType": "ug:ucode-route-sonnet-hash",
         "status": "running",
         "description": "Inspect parser",
         "label": "Reading files",
@@ -182,6 +183,7 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
         "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
+        "skillPluginDirectory": "",
         "startupValidation": "1",
     }
     # Taking the baseline must not alter the caller's launch environment.
@@ -209,8 +211,14 @@ def test_launch_options_preserve_empty_and_absent_values():
         "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
+        "skillPluginDirectory": "",
         "startupValidation": "1",
     }
+
+
+def test_native_plugin_directory_is_supplied_by_launch(tmp_path):
+    options = v2._claude_mod_launch_options({"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    assert options["skillPluginDirectory"] == ""
 
 
 @pytest.mark.parametrize("version", [None, "", "unknown_v99", *config._VERSIONS])

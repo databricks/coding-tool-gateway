@@ -1,5 +1,21 @@
 import type { EngineInterface, On } from 'claude-code';
 import { envBool, SMART_ROUTER_OFF_REPLY } from './constants.ts';
+import { pluginSkillPath, pluginSkill, SMART_ROUTER_CMDS } from './skill-commands.ts';
+
+// Claude 2.1.290 follows engine calls only within the same module.
+function ownedCommand($: EngineInterface, name: string, directory: string, cache: Map<string, Promise<boolean>>): Promise<boolean> {
+  const path = pluginSkillPath(name, directory);
+  if (typeof path === 'boolean') return Promise.resolve(path);
+  if (!cache.has(name)) cache.set(name, readOwnedCommand($, name, path));
+  return cache.get(name)!;
+}
+
+async function readOwnedCommand($: EngineInterface, name: string, path: string): Promise<boolean> {
+  try {
+    const stat = await $.fs.stat(path);
+    return stat.kind === 'file' && !stat.isLink && pluginSkill(name, await $.fs.read(path));
+  } catch { return false; }
+}
 
 const FEEDBACK_PANE = 'smart-router-feedback';
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -211,7 +227,7 @@ async function openRoutingOff(
 }
 
 export function registerIsaacFeedback(
-  on: On, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
+  on: On, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string, skillPluginDirectory: string, ownership: Map<string, Promise<boolean>>,
 ): void {
   on('session.append', {door:'command'}, ($, e, next) => {
     // Keep the engine-bound callback in this module for the native mod compiler.
@@ -283,8 +299,8 @@ export function registerIsaacFeedback(
     return { text: 'Could not open the feedback form. Retry /isaac-feedback in the Claude terminal.' };
   });
 
-  // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
-  on('command.run', {command: 'smart-router'}, async ($, e, next) => {
+  on('command.run', {command: SMART_ROUTER_CMDS}, async ($, e, next) => {
+    if (!await ownedCommand($, e.command, skillPluginDirectory, ownership)) return next(e);
     const command = parseSmartRouterCommand(e.args);
     if (command?.action !== 'off') return next(e);
     if (!offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING')) || (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni')) {

@@ -156,7 +156,7 @@ def _cache_path(directory, workspace_id=WORKSPACE_ID):
 
 def _assert_launch_options(session):
     path, settings = session.settings()
-    options = settings["pluginConfigs"]["ug-smart-router"]["options"]
+    options = settings["pluginConfigs"]["ug"]["options"]
     assert options["savings_pricer"] == [
         sys.executable,
         "-P",

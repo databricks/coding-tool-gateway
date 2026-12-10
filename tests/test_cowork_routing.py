@@ -40,6 +40,12 @@ GPT_CUSTOM_ALIAS = "anthropic-aigw-109097105110.109111100101108115.1031121160450
 
 @pytest.fixture
 def configured(monkeypatch, tmp_path):
+    # Component checks must use this checkout's resources, not an installed UG version.
+    monkeypatch.setattr(
+        orchestrator,
+        "skill_directory",
+        lambda: Path(__file__).parents[1] / "skills/smart-router-orchestrator",
+    )
     saved = {
         "workspace": WORKSPACE,
         "profile": "chosen",

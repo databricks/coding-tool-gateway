@@ -43,7 +43,7 @@ const OFF_HINT = 'smart router OFF';
 // Claude 2.1.290 has no transcript sink, but it still runs the hook up to next(e).
 const NO_TRANSCRIPT_SINK = 'no implementation for session.append';
 const START = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
-const ABOVE_PROMPT = { plugin: 'ug-smart-router', component: 'AbovePrompt', surface: 'terminal', props: {} } as const;
+const ABOVE_PROMPT = { plugin: 'ug', component: 'AbovePrompt', surface: 'terminal', props: {} } as const;
 
 const flush = async () => {
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
@@ -568,7 +568,7 @@ for (const operation of ['open', 'close']) {
     expect(result.ref).toBe(1);
     expect(session.selected()).toBe(MANUAL);
     const pane = await $.ui.mount({
-      plugin:'ug-smart-router', surface:'terminal', component:'Pane', requestId:'auto-models',
+      plugin:'ug', surface:'terminal', component:'Pane', requestId:'auto-models',
       props:{title:'Auto mode: Choose your main model', isFocused:false, bodyColumns:56, placement:'dock', scroll:{offset:0, bodyRows:6}, view:{}},
     });
     expect(await drawn(pane)).not.toContain('Subagents will be smart routed.');
@@ -584,7 +584,7 @@ test('a newer direct Auto chooser supersedes queued manual-selection feedback', 
   options:{...OPTIONS, isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'},
 }, async ($, on) => {
   const session = await feedbackSession($, on);
-  session.native.confirmModel = model => confirmModel($, model, false, {kind:'plugin', name:'ug-smart-router'});
+  session.native.confirmModel = model => confirmModel($, model, false, {kind:'plugin', name:'ug'});
   session.setSelected(MANUAL);
   await confirmModel($, MANUAL);
   await $.command.run({command:'auto', args:''});
@@ -614,8 +614,8 @@ test('restarting a session without turn completion does not defer an idle Auto f
 for (const {name, result, warning, origin, selection} of [
   {name:'unsupported', result:UNSUPPORTED, warning:UNSUPPORTED_MODEL_LIST_WARNING, origin:{kind:'engine'}, selection:'change'},
   {name:'failed', result:FAILED, warning:VALIDATION_FAILED_WARNING, origin:{kind:'engine'}, selection:'same-model Set'},
-  {name:'unsupported', result:UNSUPPORTED, warning:UNSUPPORTED_MODEL_LIST_WARNING, origin:{kind:'plugin', name:'ug-smart-router'}, selection:'same-model Set'},
-  {name:'failed', result:FAILED, warning:VALIDATION_FAILED_WARNING, origin:{kind:'plugin', name:'ug-smart-router'}, selection:'same-model Kept'},
+  {name:'unsupported', result:UNSUPPORTED, warning:UNSUPPORTED_MODEL_LIST_WARNING, origin:{kind:'plugin', name:'ug'}, selection:'same-model Set'},
+  {name:'failed', result:FAILED, warning:VALIDATION_FAILED_WARNING, origin:{kind:'plugin', name:'ug'}, selection:'same-model Kept'},
 ] satisfies {name:string; result:typeof UNSUPPORTED | typeof FAILED; warning:string; origin:PromptOrigin; selection:string}[]) {
   test(selection === 'same-model Set'
     ? `${name} warning survives ${origin.kind} fallback confirmation`

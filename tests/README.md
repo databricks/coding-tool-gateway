@@ -1,5 +1,18 @@
 # Test suites and user journeys
 
+`native_claude/mod_tests/register.test.ts` covers the standalone and native `ug`
+plugin command names, including routing flags, argument validation and feedback.
+`test_skills.py` verifies native manifests, unqualified skill frontmatter, full
+bundle resources, refresh and safe cleanup of legacy synthetic aliases. The
+native Claude process journey loads one `ug` plugin containing hooks, agents, and
+skills through `--plugin-dir` and toggles with
+zero model turns. A companion case configures the real Code connector plugin and
+requires both native command names after launch. Native Auto hook tests cover the
+plugin's workflow commands.
+`test_smart_router_feedback.py` checks explicit Codex off authorization, feedback
+and same-turn/single-use guards. The existing Codex back-on integration journey
+uses `$ug:smart-router`; the off journey retains `$smart-router` compatibility.
+
 Host test workflows use `.github/actions/setup-test-tools` to select Node, uv, and the
 Databricks CLI with explicit inputs. Integration jobs load it from the workflow revision;
 container images install tools separately. Workflow contracts check pins, setup order,

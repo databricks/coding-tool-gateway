@@ -1735,6 +1735,22 @@ class TestV2Launch:
                 plugin_dir = Path(argv[argv.index("--plugin-dir") + 1])
                 captured["plugin_dir"] = plugin_dir
                 captured["plugin_models"] = _plugin_agent_models(plugin_dir)
+                bundled_plugin = plugin_dir
+                assert (
+                    json.loads((bundled_plugin / ".claude-plugin/plugin.json").read_text())["name"]
+                    == "ug"
+                )
+                names = (
+                    ["smart-router", "smart-router-orchestrator"]
+                    if auto_picker
+                    else ["smart-router"]
+                )
+                for name in names:
+                    assert (
+                        (bundled_plugin / "skills" / name / "SKILL.md")
+                        .read_text()
+                        .startswith(f"---\nname: {name}\n")
+                    )
                 assert json.loads((plugin_dir / "hooks/hooks.json").read_text()) == {
                     "modules": ["./register.ts"]
                 }
@@ -1797,6 +1813,7 @@ class TestV2Launch:
                 **v2.CLAUDE_SAVINGS_OPTION_DEFAULTS,
                 "logsCommand": ["/bin/ug", "smart-router-logs"],
                 "routeCommand": route_argv,
+                "skillPluginDirectory": str(captured["plugin_dir"]),
                 **validate_command,
             }
         }
@@ -2642,7 +2659,7 @@ class TestSubagentRouting:
         v2._write_routed_claude_plugin(plugin_dir, models)
 
         manifest = json.loads((plugin_dir / ".claude-plugin" / "plugin.json").read_text())
-        assert manifest["name"] == "ug-smart-router"
+        assert manifest["name"] == "ug"
         assert _plugin_agent_models(plugin_dir) == {
             "system.ai.claude-opus-4-8",
             "system.ai.glm-5-3",
@@ -3376,13 +3393,31 @@ class TestInstalledSkillYield:
         assert _context(_prompt_payload(transcript)) == _todays_context()
 
     def test_ug_own_skills_do_not_count(self, skill_session):
+        command = skill_session / "home/.claude/commands/ug/smart-router-orchestrator.md"
+        command.parent.mkdir(parents=True, exist_ok=True)
+        command.write_text("---\nug-owner: smart-router-orchestrator\n---\n")
         transcript = _write_lines(
             skill_session / "t.jsonl",
             _skill_call("smart-router-orchestrator"),
-            _skill_call("ug-smart-router:sonnet"),
+            _skill_call("ug:sonnet"),
             _invoked_skills(("smart-router", "userSettings:smart-router")),
+            _invoked_skills(
+                ("ug:smart-router-orchestrator", "userSettings:ug:smart-router-orchestrator")
+            ),
         )
         assert _context(_prompt_payload(transcript)) == _todays_context()
+
+    @pytest.mark.parametrize(
+        "name", ["another-plugin:smart-router", "another-plugin:smart-router-orchestrator"]
+    )
+    def test_foreign_namespaced_skill_supersedes_orchestrator(self, skill_session, name):
+        command = skill_session / "home/.claude/commands/ug" / f"{name}.md"
+        command.parent.mkdir(parents=True, exist_ok=True)
+        command.write_text("User command")
+        transcript = _write_lines(
+            skill_session / "t.jsonl", _invoked_skills((name, f"plugin:{name}"))
+        )
+        assert _context(_prompt_payload(transcript)) == _skill_context()
 
     @pytest.mark.parametrize("kind", ["missing", "directory", "malformed"])
     def test_unreadable_or_malformed_transcript_fails_open(self, skill_session, kind):
@@ -3438,7 +3473,7 @@ class TestInstalledSkillYield:
             "session_id": "s1",
             "cwd": str(skill_session),
             "transcript_path": str(transcript),
-            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+            "tool_input": {"subagent_type": "ug:sonnet", "prompt": "do it"},
         }
         output = v2.installed_skill_refusal(spawn, hook_output=True)
         assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -3474,7 +3509,7 @@ class TestInstalledSkillYield:
             "session_id": "s1",
             "cwd": str(skill_session),
             "transcript_path": str(transcript),
-            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+            "tool_input": {"subagent_type": "ug:sonnet", "prompt": "do it"},
         }
         assert v2.installed_skill_refusal(spawn, hook_output=True) is None
         assert (
@@ -3500,7 +3535,7 @@ class TestInstalledSkillYield:
             "session_id": "s1",
             "cwd": str(skill_session),
             "transcript_path": str(transcript),
-            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+            "tool_input": {"subagent_type": "ug:sonnet", "prompt": "do it"},
         }
         assert v2.installed_skill_refusal(spawn, hook_output=True) is None
         assert (
@@ -3553,7 +3588,10 @@ class TestInstalledSkillYield:
         transcript = _write_lines(skill_session / "t.jsonl", *_slash_command(_INSTALLED_SKILL))
         assert _context(_prompt_payload(transcript)) == _skill_context()
 
-    @pytest.mark.parametrize("name", ["model", "claude-api", "ug:unity-gateway-connectors"])
+    @pytest.mark.parametrize(
+        "name",
+        ["model", "claude-api", "ug:unity-gateway-connectors"],
+    )
     def test_slash_command_of_a_builtin_or_own_skill_does_not_count(self, skill_session, name):
         transcript = _write_lines(skill_session / "t.jsonl", *_slash_command(name))
         assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False
@@ -3832,7 +3870,7 @@ class TestInstalledSkillYield:
         spawn = {
             "session_id": "sess-1",
             "tool_name": "Agent",
-            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+            "tool_input": {"subagent_type": "ug:sonnet", "prompt": "do it"},
         }
         assert orchestrator.installed_skill_active(spawn) is False
         assert v2.installed_skill_refusal(spawn, hook_output=False) is None
@@ -3873,7 +3911,7 @@ class TestInstalledSkillYield:
         spawn = {
             "session_id": "sess-1",
             "tool_name": "Agent",
-            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+            "tool_input": {"subagent_type": "ug:sonnet", "prompt": "do it"},
         }
         assert v2.installed_skill_refusal(spawn, hook_output=False) == {
             "deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL

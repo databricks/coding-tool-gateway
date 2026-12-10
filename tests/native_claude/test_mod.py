@@ -22,9 +22,11 @@ from session import Session, install_header_mod
 from test_credentials import _STREAM
 
 from tests.native_claude.messages_api import messages_api
+from ucode import skills
 from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
-from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode.agents.desktop import cowork
+from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_ENV_KEYS
 from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import claude_statusline, config, orchestrator, savings, session_env
 from ucode.smart_routing.v2 import (
@@ -194,6 +196,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
             **_claude_mod_launch_options(env),
             **CLAUDE_SAVINGS_OPTION_DEFAULTS,
             **savings_options,
+            "skillPluginDirectory": str(a.plugin),
             "autoPicker": "",
             "validateCommand": [],
         }
@@ -201,6 +204,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
         assert b.observe()["options"] == {
             **_claude_mod_launch_options({}),
             **CLAUDE_SAVINGS_OPTION_DEFAULTS,
+            "skillPluginDirectory": str(b.plugin),
             "autoPicker": "",
             "validateCommand": [],
         }
@@ -640,6 +644,94 @@ def test_disabled_savings_does_not_create_usage_file(native_binary, tmp_path, fl
     with Session(native_binary, root, env, options=options) as session:
         session.observe()
     assert not Path(options["savings_usage_dir"]).exists()
+
+
+@pytest.mark.parametrize("code_connector", [False, True])
+def test_smart_router_namespaced_command_toggles_without_inference(
+    native_binary, tmp_path, monkeypatch, code_connector
+):
+    """The installed alias switches routing and orchestration without any model turn."""
+    root = tmp_path / "session"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root / "config"))
+    if code_connector:
+        # Configure the real companion through the selected native host.
+        monkeypatch.setenv(
+            "PATH", str(Path(native_binary).parent) + os.pathsep + os.environ["PATH"]
+        )
+        assert cowork.configure_code(
+            [
+                {
+                    "name": "system-ai-test",
+                    "url": "https://workspace.example/mcp",
+                    "clients": ["claude"],
+                }
+            ]
+        )
+    with monkeypatch.context() as installer:
+        installer.setenv("CLAUDE_CONFIG_DIR", str(root / "config"))
+        installer.setattr(Path, "home", lambda: root)
+        skills.install_skill(skills.SMART_ROUTER_SKILL, AGENT_CLAUDE)
+    env = {
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        "ENABLE_SMART_ROUTER_ORCHESTRATOR": "1",
+        "CLAUDE_CONFIG_DIR": str(root / "config"),
+        "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+    }
+    session_env.start_session(env, directory=tmp_path)
+    with Session(native_binary, root, env) as session:
+        for action, enabled in [("off", "0"), ("on", "1")]:
+            result = session.send(f"/ug:smart-router {action}")
+            assert f"Smart Router is {action}" in result["result"]
+            assert result["num_turns"] == 0
+            assert result["usage"]["output_tokens"] == 0
+            environment = session.observe()["environment"]
+            assert environment["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == enabled
+            assert environment["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == enabled
+        if code_connector:
+            commands = session.initialization["slash_commands"]
+            assert "ug:unity-gateway-connectors" in commands
+            assert "ug:smart-router" in commands
+        transcripts = list((root / "config/projects").glob("*/*.jsonl"))
+        assert transcripts
+        assert all("hooks module did not load" not in path.read_text() for path in transcripts)
+        assert not any("hooks module did not load" in line for line in session.errors)
+
+
+@pytest.mark.parametrize("name", ["smart-router", "smart-router-orchestrator"])
+@pytest.mark.parametrize("auto", [False, True])
+def test_foreign_namespaced_command_reaches_native_instructions(
+    native_binary, tmp_path, name, auto
+):
+    root = tmp_path / "session"
+    command = root / "config/commands/ug" / f"{name}.md"
+    command.parent.mkdir(parents=True)
+    command.write_text("---\ndescription: User command\n---\nFOREIGN_USER_COMMAND $ARGUMENTS\n")
+    env = {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"}
+    auto_picker = None
+    if auto:
+        env["SMART_ROUTER_CONFIG_VERSION"] = config.SUBAGENT_AUTO_V0_CLAUDE_ONLY
+        auto_picker = {
+            "model": "ug-auto-sonnet",
+            "mainModel": "claude-sonnet-4-6",
+            "description": "Auto",
+            "storeKey": "test-main",
+            "models": [
+                {"model": "claude-sonnet-4-6", "label": "Sonnet", "autoModel": "ug-auto-sonnet"}
+            ],
+        }
+    with Session(
+        native_binary,
+        root,
+        env,
+        bundled_skills=False,
+        auto_picker=auto_picker,
+    ) as session:
+        before = session.observe()["environment"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"]
+        # The native command is expanded before inference, which has no configured credentials.
+        session.send(f"/ug:{name} off", expect_error=True)
+        transcripts = list((root / "config/projects").glob("*/*.jsonl"))
+        assert any("FOREIGN_USER_COMMAND off" in path.read_text() for path in transcripts)
+        assert session.observe()["environment"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == before
 
 
 def test_orchestrator_instructions_follow_native_toggles(native_binary, tmp_path):
@@ -1135,7 +1227,7 @@ print(json.dumps({"model": sys.argv[1], "rationale": "Synthetic route",
                 selected_model,
                 routed_type,
             ]
-            settings = {"pluginConfigs": {"ug-smart-router": {"options": options}}}
+            settings = {"pluginConfigs": {"ug": {"options": options}}}
             header_root = install_header_mod(root / "managed-mod")
             _enable_header_mod(settings, header_root)
             server.requests = []

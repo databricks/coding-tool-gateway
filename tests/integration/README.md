@@ -1,5 +1,12 @@
 # Integration tests
 
+Smart Router skills are available both standalone and in the native `ug` plugin.
+The Codex off journey uses `$smart-router`; the back-on journey uses
+`$ug:smart-router` for off and on, preserving completion, routing controls and
+correlated native-tool/validation assertions. Claude bundles the skills in its
+existing routing/agent plugin, named `ug`. The native component journey verifies
+that the configured Code connector skill remains available in that shared bundle.
+
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
 loaded from the workflow revision. The integration container installs the CLI in its image
 because host tools do not enter containers.
@@ -1726,9 +1733,8 @@ PATH conflicts for the Smart Router skill have subprocess/component coverage in
 establish PowerShell command execution.
 
 The toggle journeys retain the legacy routing-only and orchestration cases and add each of
-the three subagent-only `SMART_ROUTER_CONFIG_VERSION` presets. They require only `smart-router`
-for routing-only cases, and both `smart-router-orchestrator` and `smart-router` when orchestration
-is enabled. Claude checks each local mod confirmation and the recorded `smart_router_recipe_name`
+the three subagent-only `SMART_ROUTER_CONFIG_VERSION` presets. They require the canonical
+skill directories, plus Codex alias directories, for each enabled workflow. Claude checks each local mod confirmation and the recorded `smart_router_recipe_name`
 on the following calculation's real gateway requests. Codex verifies saved session controls,
 a new CLI confirmation in native tool-result records, and a completed answer to the
 following calculation. Skill toggles finish normally without interrupting the main turn.

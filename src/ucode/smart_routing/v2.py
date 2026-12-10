@@ -49,6 +49,7 @@ from ucode.constants import (
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
+    UG_PLUGIN_NAME,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token
 from ucode.databricks import (
@@ -66,11 +67,13 @@ from ucode.os_compatibility.file_lock_cross_os import (
     acquire_exclusive_file_lock,
     release_file_lock,
 )
+from ucode.skill_plugins import prepare_codex_plugin, remove_codex_plugin
 from ucode.skills import (
     SMART_ROUTER_ORCHESTRATOR_SKILL,
     SMART_ROUTER_SKILL,
     install_skill,
     uninstall_agent_skill,
+    write_plugin_content,
 )
 from ucode.smart_routing import (
     claude_routing,
@@ -136,8 +139,7 @@ HEALTH_REQUEST_TIMEOUT_SECONDS = 1
 HEALTH_POLL_INTERVAL_SECONDS = 0.25
 CLAUDE_ROUTE_SELECTION_TIMEOUT_S = 20.0
 CLAUDE_ROUTED_AGENT_PREFIX = "ucode-route-"
-# Omnigent matches the "ug-smart-router" plugin name exactly; update Omnigent if it changes.
-CLAUDE_ROUTING_PLUGIN_NAME = "ug-smart-router"
+CLAUDE_ROUTING_PLUGIN_NAME = UG_PLUGIN_NAME
 # Native plugin options for the savings mod, at the values Claude fills in for a launch that omits
 # them: no pricer (the estimate is off).
 CLAUDE_SAVINGS_OPTION_DEFAULTS: dict[str, str | int | list[str]] = {
@@ -162,7 +164,16 @@ def _prepare_smart_router_session(agent: str, *, directory: Path | None = None) 
         skills.append(SMART_ROUTER_ORCHESTRATOR_SKILL)
     for skill in skills:
         try:
-            install_skill(skill, agent, config_io.APP_DIR.parent)
+            config_dir = os.environ.get("CLAUDE_CONFIG_DIR") if agent == AGENT_CLAUDE else None
+            install_skill(
+                skill,
+                agent,
+                config_io.APP_DIR.parent,
+                claude_config_dir=Path(config_dir) if config_dir else None,
+                codex_config_dir=Path(os.environ["CODEX_HOME"])
+                if agent == AGENT_CODEX and os.environ.get("CODEX_HOME")
+                else None,
+            )
         except (OSError, RuntimeError) as exc:
             print_warning(f"Could not install the {skill} skill: {exc}")
     return start_session(directory=directory)
@@ -170,9 +181,23 @@ def _prepare_smart_router_session(agent: str, *, directory: Path | None = None) 
 
 def remove_smart_router_session_skills(agent: str) -> None:
     """Stop offering the session controls for a launch that has no smart routing."""
+    if agent == AGENT_CODEX:
+        try:
+            remove_codex_plugin()
+        except (OSError, RuntimeError) as exc:
+            print_warning(f"Could not remove the UG skills plugin: {exc}")
     for skill in (SMART_ROUTER_SKILL, SMART_ROUTER_ORCHESTRATOR_SKILL):
         try:
-            uninstall_agent_skill(skill, agent, config_io.APP_DIR.parent)
+            config_dir = os.environ.get("CLAUDE_CONFIG_DIR") if agent == AGENT_CLAUDE else None
+            uninstall_agent_skill(
+                skill,
+                agent,
+                config_io.APP_DIR.parent,
+                claude_config_dir=Path(config_dir) if config_dir else None,
+                codex_config_dir=Path(os.environ["CODEX_HOME"])
+                if agent == AGENT_CODEX and os.environ.get("CODEX_HOME")
+                else None,
+            )
         except (OSError, RuntimeError, ValueError) as exc:
             print_warning(f"Could not remove the {skill} skill: {exc}")
 
@@ -443,6 +468,7 @@ def _claude_mod_launch_options(
         ),
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
+        "skillPluginDirectory": "",
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
     }
 
@@ -644,6 +670,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
             "description": "Launch-scoped agents for Unity Gateway smart routing.",
             "author": {"name": "Databricks"},
             "userConfig": {
+                "skillPluginDirectory": {
+                    "type": "string",
+                    "default": "",
+                    "title": "UG skills plugin directory",
+                    "description": "UG plugin containing the routing hooks, agents and bundled skills",
+                },
                 "autoPicker": {
                     "type": "string",
                     "default": "",
@@ -764,6 +796,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
         "register.ts",
         "auto-model.ts",
         "constants.ts",
+        "skill-commands.ts",
         "extra-body.ts",
         "isaac-feedback.ts",
         "routing-state.ts",
@@ -1352,6 +1385,10 @@ def launch_claude(
                     baseline_session_start=route_first_prompt,
                 ),
             }
+            mod_options["skillPluginDirectory"] = str(plugin_dir)
+            bundled_skills = [SMART_ROUTER_SKILL]
+            if orchestrator.feature_enabled(agent=AGENT_CLAUDE):
+                bundled_skills.append(SMART_ROUTER_ORCHESTRATOR_SKILL)
             # The managed recipe mod, which alone writes the extra body, reads its recipe here:
             # pluginConfigs are the user tier's options and need not reach a policy-tier mod.
             env[routing.ROUTER_NAME_ENV_VAR] = (
@@ -1383,6 +1420,10 @@ def launch_claude(
                     file_writes=file_writes,
                 )
             try:
+                from ucode.agents.desktop.cowork import copy_code_connector_skill
+
+                write_plugin_content(plugin_dir, AGENT_CLAUDE, bundled_skills)
+                copy_code_connector_skill(plugin_dir, settings)
                 write_json_file(settings_path, settings)
                 _write_routed_claude_plugin(plugin_dir)
             except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
@@ -1585,7 +1626,14 @@ def launch_codex(
         "You are a child agent completing the task assigned by your parent. "
         "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
     )
-    session_env_path = _prepare_smart_router_session("codex")
+    session_env_path = _prepare_smart_router_session(AGENT_CODEX)
+    bundled_skills = [SMART_ROUTER_SKILL]
+    if orchestrator.feature_enabled(agent=AGENT_CODEX):
+        bundled_skills.append(SMART_ROUTER_ORCHESTRATOR_SKILL)
+    try:
+        prepare_codex_plugin(bundled_skills, binary)
+    except (OSError, RuntimeError) as exc:
+        print_warning(f"Could not install the UG skills plugin: {exc}")
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
     auto_picker = (

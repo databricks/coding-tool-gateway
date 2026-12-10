@@ -9,7 +9,9 @@ import threading
 import time
 from pathlib import Path
 
+from ucode import skills
 from ucode.agents.claude import _enable_header_mod, managed_mod_files
+from ucode.agents.desktop.cowork import copy_code_connector_skill
 from ucode.constants import AGENT_CLAUDE
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.v2 import (
@@ -45,6 +47,7 @@ class Session:
         managed_settings=None,
         extra_body='{"caller_field":"keep"}',
         plugin_root=None,
+        bundled_skills=True,
         tools=("Agent",),
     ):
         assert not {"env", "pluginConfigs"}.intersection(launch_settings or {}), (
@@ -67,10 +70,20 @@ class Session:
             (self.plugin / "hooks/hooks.json").write_text('{"modules":["./observe.ts"]}')
         if plugin_root is None:
             skill = root / "config/skills/smart-router"
-            skill.mkdir(parents=True)
-            shutil.copyfile(
-                Path(__file__).parents[2] / "skills/smart-router/SKILL.md", skill / "SKILL.md"
+            if not (skill / "SKILL.md").exists():
+                skill.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(
+                    Path(__file__).parents[2] / "skills/smart-router/SKILL.md", skill / "SKILL.md"
+                )
+        if bundled_skills:
+            manifest_path = self.plugin / ".claude-plugin" / "plugin.json"
+            manifest = json.loads(manifest_path.read_text())
+            skills.write_plugin_content(
+                self.plugin,
+                AGENT_CLAUDE,
+                [skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL],
             )
+            manifest_path.write_text(json.dumps(manifest))
         if user_settings is not None:
             (root / "config").mkdir(exist_ok=True)
             (root / "config/settings.json").write_text(json.dumps(user_settings))
@@ -78,6 +91,7 @@ class Session:
             **_claude_mod_launch_options(env),
             **(options or {}),
             "routeCommand": list(route_command),
+            "skillPluginDirectory": str(self.plugin) if bundled_skills else "",
         }
         if auto_picker is not None:
             options["autoPicker"] = json.dumps(auto_picker)
@@ -93,6 +107,7 @@ class Session:
         }
         if hooks is not None:
             settings["hooks"] = hooks
+        copy_code_connector_skill(self.plugin, settings)
         header_root = install_header_mod(root / "managed-mod")
         _enable_header_mod(settings, header_root)
         command_prefix = []
@@ -189,6 +204,8 @@ class Session:
         deadline = time.monotonic() + timeout
         while True:
             event = json.loads(self.lines.get(timeout=max(0, deadline - time.monotonic())))
+            if event.get("type") == "system" and event.get("subtype") == "init":
+                self.initialization = event
             if event.get("type") == "result":
                 assert bool(event.get("is_error")) == expect_error, event.get("result")
                 return event

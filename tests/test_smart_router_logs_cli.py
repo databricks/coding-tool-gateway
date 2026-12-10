@@ -455,7 +455,7 @@ def test_detail_handles_missing_rationale_candidates_and_route_agent(log_dir):
         "type": "decision",
         "decision_id": "abcd1234",
         "prompt": None,
-        "original": {"subagent_type": "ug-smart-router:ucode-route-x"},
+        "original": {"subagent_type": "ug:ucode-route-x"},
         "selected_model": "m",
         "routing_ms": 50,
         "rationale": "  ",

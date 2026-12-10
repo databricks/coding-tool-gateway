@@ -18,6 +18,10 @@ version 0.171.0 or newer.
 The existing `ENABLE_SMART_ROUTER_ORCHESTRATOR=1` opt-in remains supported when
 `SMART_ROUTER_CONFIG_VERSION` is unset; `subagent_only_v0` explicitly leaves orchestration off.
 Otherwise the feature is off; routing alone installs only `smart-router`.
+Eligible sessions include this skill in the native `ug` plugin. Claude exposes it
+as `/ug:smart-router-orchestrator` and Codex as `$ug:smart-router-orchestrator`,
+while its frontmatter retains `name: smart-router-orchestrator`. The workflow
+follows the session’s routing controls.
 
 ## Codex owner-contract delivery
 
@@ -45,12 +49,12 @@ User instructions take precedence, and easy tasks remain in the root.
 
 When a Claude session invokes an installed skill (a user, project or plugin skill; built-in
 skills and UG's own skills do not count), the prompt and compaction hook replaces this
-workflow with one line deferring to that skill, and spawns of `ug-smart-router:<role>`
+workflow with one line deferring to that skill, and spawns of `ug:<role>`
 agents are denied by the routing hook, in both the native mod and the PreToolUse path. The
 Agent tool description drops the orchestrator advice too. The hook reads only the transcript
 bytes appended since its last call, so long sessions stay within the hook timeout.
 
-Claude loads the bundled roles as `ug-smart-router:<role>` in its temporary
+Claude loads the bundled roles as `ug:<role>` in its temporary
 routing plugin. Claude omits model overrides; its bundled roles default to Sonnet.
 Codex requests Luna without a reasoning effort override. The routing hook can
 replace the requested model.

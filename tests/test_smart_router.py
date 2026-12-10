@@ -13,11 +13,39 @@ import pytest
 from typer.testing import CliRunner
 
 from ucode import cli, config_io, skills
-from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, SMART_ROUTING_ENV_KEYS
 from ucode.skills import SMART_ROUTER_SKILL
 from ucode.smart_routing import orchestrator, session_env, v2
 
 runner = CliRunner()
+
+
+def test_claude_session_installs_and_removes_in_custom_config(tmp_path, monkeypatch):
+    custom = tmp_path / "custom"
+    monkeypatch.delenv(session_env.SESSION_ENV_VAR, raising=False)
+    monkeypatch.delenv(session_env.SESSION_PYTHON_ENV_VAR, raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(custom))
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+    v2._prepare_smart_router_session(AGENT_CLAUDE, directory=tmp_path)
+    for skill in (skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL):
+        assert (custom / "skills" / skill / "SKILL.md").is_file()
+        assert not (custom / "commands/ug" / f"{skill}.md").exists()
+    v2.remove_smart_router_session_skills(AGENT_CLAUDE)
+    for skill in (skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL):
+        assert not (custom / "skills" / skill).exists()
+        assert not (custom / "commands/ug" / f"{skill}.md").exists()
+
+
+def test_codex_session_keeps_standalone_skills_in_active_home(tmp_path, monkeypatch):
+    custom = tmp_path / "codex-config"
+    monkeypatch.setenv("CODEX_HOME", str(custom))
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+    v2._prepare_smart_router_session(AGENT_CODEX, directory=tmp_path)
+    for name in (skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL):
+        assert (custom / "skills" / name / "SKILL.md").is_file()
+    v2.remove_smart_router_session_skills(AGENT_CODEX)
+    assert not (custom / "skills/smart-router").exists()
+    assert not (custom / "skills/smart-router-orchestrator").exists()
 
 
 @pytest.mark.parametrize(
@@ -116,6 +144,40 @@ def test_smart_routed_session_installs_skill(tmp_path, monkeypatch, agent):
     assert session_path == Path(os.environ[session_env.SESSION_ENV_VAR])
     assert Path(os.environ[session_env.SESSION_ENV_VAR]).is_file()
     assert os.environ["UCODE_SMART_ROUTER_PYTHON"] == sys.executable
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_orchestrator_standalone_follows_session_opt_in(tmp_path, monkeypatch, agent, enabled):
+    monkeypatch.setenv(
+        "SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0" if enabled else "subagent_only_v0"
+    )
+    v2._prepare_smart_router_session(agent, directory=tmp_path)
+    home = config_io.APP_DIR.parent
+    alias = home / (
+        ".claude/skills/smart-router-orchestrator/SKILL.md"
+        if agent == AGENT_CLAUDE
+        else ".codex/skills/smart-router-orchestrator/SKILL.md"
+    )
+    assert alias.is_file() is enabled
+    v2.remove_smart_router_session_skills(agent)
+    assert not alias.exists()
+
+
+@pytest.mark.parametrize("name", ["smart-router", "smart-router-orchestrator"])
+def test_routed_launch_preserves_non_utf8_alias_and_installs_other_skills(
+    tmp_path, monkeypatch, capsys, name
+):
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+    home = config_io.APP_DIR.parent
+    alias = home / ".claude/commands/ug" / f"{name}.md"
+    alias.parent.mkdir(parents=True, exist_ok=True)
+    alias.write_bytes(b"\xffforeign")
+    v2._prepare_smart_router_session(AGENT_CLAUDE, directory=tmp_path)
+    for skill in ("smart-router", "smart-router-orchestrator"):
+        assert (home / ".claude/skills" / skill / "SKILL.md").is_file()
+    assert alias.read_bytes() == b"\xffforeign"
+    assert "Could not install" not in capsys.readouterr().out
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Exercises the skill's POSIX shell commands")

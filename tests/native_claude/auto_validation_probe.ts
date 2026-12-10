@@ -46,13 +46,13 @@ export const register: Register = (on) => {
   let restored = false;
   on('command.run', {command: 'model'}, async ($, event, next) => {
     if (event.args === 'claude-sonnet-4-6' && event.origin.kind === 'plugin'
-      && event.origin.name === 'ug-smart-router') {
+      && event.origin.name === 'ug') {
       await $.fs.write(`${$.plugin.root}/fallback-request.json`, JSON.stringify({
         model: event.args, origin: event.origin,
       }));
     }
     if (event.args === 'ug-auto-probe-sonnet' && event.origin.kind === 'plugin'
-      && event.origin.name === 'ug-smart-router') await gate($, 'restore');
+      && event.origin.name === 'ug') await gate($, 'restore');
     return next(event);
   });
   on('classic.PreModelSwitch', async ($, event, next) => {
@@ -97,7 +97,7 @@ export const register: Register = (on) => {
     const result = await next(event);
     const model = await $.session.model();
     if (model === 'ug-auto-probe-sonnet' && event.origin.kind === 'plugin'
-      && event.origin.name === 'ug-smart-router') restored = true;
+      && event.origin.name === 'ug') restored = true;
     await $.fs.write(`${$.plugin.root}/confirmation-${++sequence}.json`, JSON.stringify({
       model, origin: event.origin, content: event.message.content, autoPanes,
       feedback: await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'),

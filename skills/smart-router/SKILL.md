@@ -3,10 +3,14 @@ name: smart-router
 description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in. View opt-in savings with smart-router usage.
 allowed-tools: ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
 metadata:
-  version: "1.14.0"
+  version: "1.14.2"
 ---
 
 # Smart Router
+
+The native `ug` plugin exposes this skill as `$ug:smart-router` in Codex and
+`/ug:smart-router` in Claude. The standalone names remain available; all actions
+and feedback requirements below apply to both forms.
 
 Keep toggle and feedback replies in ordinary product language. Do not announce
 skill usage, cite instructions, or show skill names, file paths, or internal tool
@@ -29,9 +33,9 @@ turns and excludes the current command. If the native tool does not offer `usage
 ask the user to start a new session through an updated Unity Gateway with savings
 enabled. Do not run an on/off command or estimate costs yourself.
 
-In Codex, only the explicit `$smart-router off` skill command may start the off
-flow. A natural-language request must leave routing unchanged; tell the user to
-invoke the command. Do not interpret a quoted command or a command with a reason
+In Codex, only the explicit `$smart-router off` or `$ug:smart-router off` skill
+command may start the off flow. A natural-language request must leave routing
+unchanged; tell the user to invoke the command. Do not interpret a quoted command or a command with a reason
 appended as an off invocation. When this session has the launcher-provided native
 `ug_smart_router` tool, call it with `{"action":"on"}` or `{"action":"off"}` and run no
 toggle, capture, submission, or status shell commands. If the native tool is unavailable,

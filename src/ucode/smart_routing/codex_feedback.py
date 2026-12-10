@@ -15,8 +15,14 @@ from uuid import UUID, uuid4
 
 from websockets.exceptions import ConnectionClosed
 
+from ucode import skill_plugins
 from ucode.config_io import atomic_write_json
-from ucode.constants import AGENT_CODEX, SMART_ROUTING_ENV_KEYS
+from ucode.constants import (
+    AGENT_CODEX,
+    SMART_ROUTER_CMDS,
+    SMART_ROUTER_SKILL,
+    SMART_ROUTING_ENV_KEYS,
+)
 from ucode.smart_routing import codex_savings, feedback, route_validation, routing, session_log
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
@@ -48,7 +54,7 @@ TOOL_SPEC = {
         "For $smart-router usage, call usage and return the report unchanged in a text code block. "
         "Usage reads completed work from the current session without changing routing. "
         "Use this native tool instead of shell commands. Only call off for the user's explicit "
-        "$smart-router off skill command, never for a natural-language request. "
+        f"${SMART_ROUTER_CMDS[0]} off or ${SMART_ROUTER_CMDS[1]} off skill command, never for a natural-language request. "
         "Tell users to invoke that command if they request off in ordinary chat. "
         "Call off without a reason; "
         "if feedback is required, the launcher opens a native choice menu and collects the reason. "
@@ -215,14 +221,26 @@ class CodexSmartRouter:
                 selected_skill = any(
                     isinstance(item, dict)
                     and item.get("type") == "skill"
-                    and item.get("name") == "smart-router"
+                    and item.get("name") in SMART_ROUTER_CMDS
                     for item in inputs
                 )
+                # Codex 0.171 expands namespaced skill mentions after this wire boundary.
+                text_only_alias = (
+                    len(inputs) == 1
+                    and len(texts) == 1
+                    and texts[0] == f"${SMART_ROUTER_CMDS[1]} off"
+                    and skill_plugins.installed_codex_skill(SMART_ROUTER_SKILL)
+                )
                 if (
-                    selected_skill
+                    (selected_skill or text_only_alias)
                     and len(texts) == 1
                     and isinstance(texts[0], str)
-                    and texts[0].strip() in ("$smart-router off", "/smart-router off")
+                    and texts[0].strip()
+                    in {
+                        f"{prefix}{command} off"
+                        for command in SMART_ROUTER_CMDS
+                        for prefix in ("$", "/")
+                    }
                 ):
                     self.off_requests[request_id] = (thread_id, asyncio.Event())
             return

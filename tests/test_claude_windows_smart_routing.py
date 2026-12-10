@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import builtins
 import json
-from pathlib import Path, PosixPath
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,7 +13,7 @@ from tests.conftest import assert_poll_hold_hook
 from ucode import custom_oauth
 from ucode.agents import claude
 from ucode.databricks import AnthropicModelCatalog
-from ucode.smart_routing import session_env, v2
+from ucode.smart_routing import v2
 
 
 def _plugin_agent_models(plugin_dir: Path) -> set[str]:
@@ -44,14 +45,9 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     captured: dict = {}
     warnings: list[str] = []
 
-    host_os_name = v2.os.name
     path_type = type(tmp_path)
-    monkeypatch.setattr(v2.os, "name", "nt")
-    # ``pathlib.Path`` follows the process-wide os.name even on this Linux test host. Keep the
-    # filesystem seam POSIX while exercising the Windows routing branch.
-    if host_os_name != "nt":
-        monkeypatch.setattr(v2, "Path", PosixPath)
-        monkeypatch.setattr(session_env, "Path", PosixPath)
+    # Keep the host filesystem intact while exercising the Windows launch branch.
+    monkeypatch.setattr(v2, "os", SimpleNamespace(name="nt", environ=v2.os.environ))
     monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
     monkeypatch.delenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, raising=False)
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
@@ -88,6 +84,10 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
             captured["plugin_dir"] = plugin_dir
             captured["settings"] = json.loads(settings_path.read_text())
             captured["plugin_models"] = _plugin_agent_models(plugin_dir)
+            captured["skill_plugin_manifest"] = json.loads(
+                (plugin_dir / ".claude-plugin" / "plugin.json").read_text()
+            )
+            assert (plugin_dir / "skills" / "smart-router" / "SKILL.md").is_file()
 
         def wait(self):
             return 7
@@ -116,6 +116,7 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     settings = captured["settings"]
     assert captured["argv"][0] == str(native_binary)
     assert captured["argv"].count("--plugin-dir") == 2
+    assert captured["skill_plugin_manifest"]["name"] == "ug"
     assert captured["argv"][-len(caller_args) :] == caller_args
     assert captured["plugin_models"] == set()
     assert settings["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"

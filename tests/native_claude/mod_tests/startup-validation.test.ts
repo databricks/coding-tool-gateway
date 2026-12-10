@@ -20,7 +20,7 @@ const FAILED = {
 };
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 const abovePrompt = {
-  plugin: 'ug-smart-router', component: 'AbovePrompt', surface: 'terminal', props: {},
+  plugin: 'ug', component: 'AbovePrompt', surface: 'terminal', props: {},
 } as const;
 
 // The engine beneath the mod: a routed environment, the session-controls file Python owns,
@@ -41,7 +41,9 @@ function engine(on: On) {
   });
   on('session.start', () => ({ cwd: '/resolved-work' }));
   on('session.id', () => ({ value: 'session-one' }));
+  on('fs.stat', () => ({ value: { kind: 'file', isLink: false, size: 1, mtimeMs: 0 } }));
   on('fs.read', ($, e) => {
+    if (e.path === '/aliases/skills/smart-router/SKILL.md') return { value: '---\nname: smart-router\n---\n' };
     if (e.path === '/session/env.validation.json') state.reads += 1;
     const value = files[e.path];
     if (value === undefined) throw new Error('pending');
@@ -242,18 +244,18 @@ for (const disabled of [true, false]) {
 }
 
 const VALIDATE_COMMAND = ['/bin/ug', 'validate'];
-const TOGGLE_VALIDATED = { ...ROUTED, validateCommand: VALIDATE_COMMAND, logsCommand: ['/bin/ug', 'smart-router-logs'] };
+const TOGGLE_VALIDATED = { ...ROUTED, skillPluginDirectory: '/aliases', validateCommand: VALIDATE_COMMAND, logsCommand: ['/bin/ug', 'smart-router-logs'] };
 const UNSUPPORTED_VERDICT = JSON.stringify({ ...FAILED, validation_failed: undefined, validation_failure_reason: undefined });
 const toggleCases = [
   { name: 'an unsupported list on toggle on keeps routing off and warns', options: TOGGLE_VALIDATED, stdout: UNSUPPORTED_VERDICT, routed: false, warning: UNSUPPORTED_MODEL_LIST_WARNING, recorded: true },
   { name: 'a failed check on toggle on keeps routing off and warns', options: TOGGLE_VALIDATED, stdout: JSON.stringify(FAILED), routed: false, warning: VALIDATION_FAILED_WARNING, recorded: true },
-  { name: 'unreadable validation output on toggle on keeps routing off without a logs row', options: TOGGLE_VALIDATED, stdout: '', routed: false, warning: VALIDATION_FAILED_WARNING, recorded: false },
+  { name: 'unreadable validation output on toggle on keeps routing off without a logs row', commands: ['smart-router', 'ug:smart-router'], options: TOGGLE_VALIDATED, stdout: '', routed: false, warning: VALIDATION_FAILED_WARNING, recorded: false },
   { name: 'a supported list on toggle on turns routing on without a warning', options: TOGGLE_VALIDATED, stdout: '{"routing_disabled":false}', routed: true, warning: undefined, recorded: false },
   { name: 'without the validate option toggle on runs no validation', options: ROUTED, stdout: '', routed: true, warning: undefined, recorded: false },
 ];
 
-for (const { name, options, stdout, routed, warning, recorded } of toggleCases) {
-  test(name, { options }, async ($, on) => {
+for (const { name, commands, options, stdout, routed, warning, recorded } of toggleCases) {
+  for (const command of commands ?? ['smart-router']) test(`${name} (${command})`, { options }, async ($, on) => {
     const { env } = engine(on);
     env.UCODE_SMART_ROUTER_PYTHON = '/bin/python';
     env.ISAAC_LAUNCH_MODE = 'omni';
@@ -269,7 +271,7 @@ for (const { name, options, stdout, routed, warning, recorded } of toggleCases) 
     });
     const ui = await $.ui.mount(abovePrompt);
     await $.session.start(start);
-    expect((await $.command.run({ command: 'smart-router', args: 'on' })).text).toBe(routed ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY);
+    expect((await $.command.run({ command, args: 'on' })).text).toBe(routed ? SMART_ROUTER_ON_REPLY : SMART_ROUTER_OFF_REPLY);
     await new Promise((resolve) => setTimeout(resolve, 0));
     const shown = JSON.stringify(await ui.drawn());
     expect(validations.length).toBe(options === ROUTED ? 0 : 1);

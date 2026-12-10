@@ -22,6 +22,9 @@ from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
+    SMART_ROUTER_CMDS,
+    SMART_ROUTER_ORCHESTRATOR_CMDS,
+    UG_SKILL_PREFIX,
 )
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.hooks import sync_managed_hooks
@@ -71,11 +74,11 @@ INSTALLED_SKILL_SPAWN_DENIAL = (
 # The connector guidance this package installs; it names a plugin skill, so it is exempt by name.
 _UG_CONNECTOR_SKILL = "ug:unity-gateway-connectors"
 _OWN_SKILL_NAMES = frozenset(
-    {skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL, _UG_CONNECTOR_SKILL}
+    {*SMART_ROUTER_CMDS, *SMART_ROUTER_ORCHESTRATOR_CMDS, _UG_CONNECTOR_SKILL}
 )
 # The record also names the head bytes it scanned, so a replaced file is rescanned.
 _TRANSCRIPT_HEAD_BYTES = 4096
-_OWN_PLUGIN_PREFIX = "ug-smart-router:"
+_OWN_PLUGIN_PREFIX = UG_SKILL_PREFIX
 _SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _SKILL_STATE_SUFFIX = ".installed-skills.json"
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")

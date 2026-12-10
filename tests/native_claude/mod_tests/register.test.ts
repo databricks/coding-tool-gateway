@@ -6,6 +6,7 @@ import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
 
 const CALLER_BODY = '{"caller_field":"keep"}';
 const ROUTED = {
+  skillPluginDirectory: '/aliases',
   ENABLE_SMART_ROUTING_V2: '0',
   ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
   ENABLE_SMART_ROUTER_ORCHESTRATOR: '1',
@@ -34,6 +35,57 @@ function setup(on: On, { launched = true } = {}) {
     return { value: undefined };
   });
   return { env, writes };
+}
+
+function aliasFile(on: On, text = '---\nname: smart-router\n---\n', isLink = false) {
+  on('fs.stat', () => ({ value: { kind: 'file', isLink, size: 1, mtimeMs: 0 } }));
+  on('fs.read', () => ({ value: text }));
+}
+
+test('foreign namespaced commands pass through every routing handler', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  aliasFile(on, 'user command');
+  const runs: unknown[] = [];
+  on('process.run', (_, e) => { runs.push(e.argv); return { value: { exitCode: 0, stdout: '', stderr: '' } }; });
+  on('command.run', (_, e) => ({ text: `native ${e.command} ${e.args}` }));
+  env.ISAAC_SMART_ROUTER_FEEDBACK = '1';
+  env.ISAAC_LAUNCH_MODE = 'omni';
+  for (const args of ['on', 'off', 'off --feedback-collected', 'logs', 'usage']) {
+    expect((await $.command.run({ command: 'ug:smart-router', args })).text).toBe(`native ug:smart-router ${args}`);
+  }
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  expect(runs).toEqual([]);
+});
+
+test('alias ownership stays consistent within a session and resets on clear', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+  let content = '---\nname: smart-router\n---\n';
+  let reads = 0;
+  on('fs.stat', () => ({ value: { kind: 'file', isLink: false, size: 1, mtimeMs: 0 } }));
+  on('fs.read', () => { reads++; return { value: content }; });
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }));
+  on('command.run', () => ({ text: 'native command' }));
+  on('session.start', ($, e) => ({ cwd: e.cwd }));
+  on('session.end', () => ({ sessionId: 'session-1' }));
+  await $.session.start(start);
+  expect((await $.command.run({ command: 'ug:smart-router', args: 'off' })).text).toBe('Smart Router is off');
+  content = 'foreign command';
+  expect((await $.command.run({ command: 'ug:smart-router', args: 'on' })).text).toBe('Smart Router is on');
+  expect(reads).toBe(1);
+  await $.session.end({ reason: 'clear', sessionId: 'session-1' });
+  expect((await $.command.run({ command: 'ug:smart-router', args: 'off' })).text).toBe('native command');
+  expect(reads).toBe(2);
+});
+
+for (const [text, isLink] of [['---\nname: smart-router\n---\n', true], ['---\nname: smart-router\n---\n\ufffd', false]] as const) {
+  test(`an ${isLink ? 'aliased link' : 'undecodable alias'} remains native`, { options: ROUTED }, async ($, on) => {
+    setup(on);
+    aliasFile(on, text, isLink);
+    on('command.run', () => ({ text: 'native command' }));
+    expect((await $.command.run({ command: 'ug:smart-router', args: 'off' })).text).toBe('native command');
+  });
 }
 
 test('session start moves only the routing flags and forwards the event and result', { options: ROUTED }, async ($, on) => {
@@ -79,38 +131,47 @@ test('an Auto flag without a launch picker leaves model and effort commands nati
   expect(registered).not.toContain('auto');
 });
 
-test('a toggle moves the flags and never the protected body', { options: ROUTED }, async ($, on) => {
-  const { env, writes } = setup(on);
-  // A routed launch supplies the session controls the toggle must also reach.
-  env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
-  env.UCODE_SESSION_ENV_FILE = '/session/env.json';
-  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }));
-  on('session.start', ($, e) => ({ cwd: e.cwd }));
-  await $.session.start(start);
+for (const command of ['smart-router', 'ug:smart-router']) {
+  test(`${command}: a toggle moves the flags and never the protected body`, { options: ROUTED }, async ($, on) => {
+    const { env, writes } = setup(on);
+    aliasFile(on, command === 'ug:smart-router' ? '---\r\nname: smart-router\r\n---\r\n' : undefined);
+    // A routed launch supplies the session controls the toggle must also reach.
+    env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
+    env.UCODE_SESSION_ENV_FILE = '/session/env.json';
+    on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }));
+    on('session.start', ($, e) => ({ cwd: e.cwd }));
+    await $.session.start(start);
 
-  const reply = await $.command.run({ command: 'smart-router', args: 'off' });
+    const reply = await $.command.run({ command, args: 'off' });
 
-  expect(reply.text).toBe('Smart Router is off');
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-  expect(writes).not.toContain('CLAUDE_CODE_EXTRA_BODY');
-  // A body that is not even a JSON object is no concern of the session mod's.
-  expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);
-});
+    expect(reply.text).toBe('Smart Router is off');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    expect(env.ENABLE_SMART_ROUTER_ORCHESTRATOR).toBe('0');
+    expect((await $.command.run({ command, args: 'on' })).text).toBe('Smart Router is on');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    expect(env.ENABLE_SMART_ROUTER_ORCHESTRATOR).toBe('1');
+    expect(writes).not.toContain('CLAUDE_CODE_EXTRA_BODY');
+    // A body that is not even a JSON object is no concern of the session mod's.
+    expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);
+  });
 
-test('a launch without routing keeps the command inert', { options: { ...ROUTED, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' } }, async ($, on) => {
-  const { env } = setup(on, { launched: false });
-  on('session.start', () => ({ cwd: '/work' }));
-  await $.session.start(start);
+  test(`${command}: a launch without routing keeps the command inert`, { options: { ...ROUTED, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' } }, async ($, on) => {
+    const { env } = setup(on, { launched: false });
+    aliasFile(on);
+    on('session.start', () => ({ cwd: '/work' }));
+    await $.session.start(start);
 
-  const reply = await $.command.run({ command: 'smart-router', args: 'off' });
+    const reply = await $.command.run({ command, args: 'off' });
 
-  expect(reply.text).toContain('was not enabled');
-  const explain = await $.command.run({ command: 'smart-router', args: 'explain on' });
-  expect(explain.text).toBe('Usage: /smart-router on|off|logs|usage');
-  const invalidExplain = await $.command.run({ command: 'smart-router', args: 'explain invalid' });
-  expect(invalidExplain.text).toBe('Usage: /smart-router on|off|logs|usage');
-  expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);
-});
+    expect(reply.text).toContain('was not enabled');
+    const explain = await $.command.run({ command, args: 'explain on' });
+    expect(explain.text).toBe('Usage: /smart-router on|off|logs|usage');
+    const invalidExplain = await $.command.run({ command, args: 'explain invalid' });
+    expect(invalidExplain.text).toBe('Usage: /smart-router on|off|logs|usage');
+    expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);
+  });
+
+}
 
 test('merging keeps other request metadata and rejects a non-object body', async () => {
   expect(JSON.parse(mergeExtraBody('{"caller":1,"label":"old"}', { label: 'new', nested: { enabled: true } })))
@@ -121,7 +182,7 @@ test('merging keeps other request metadata and rejects a non-object body', async
   }
 });
 
-const ABOVE_PROMPT = { plugin: 'ug-smart-router', surface: 'terminal', component: 'AbovePrompt', props: {} } as const;
+const ABOVE_PROMPT = { plugin: 'ug', surface: 'terminal', component: 'AbovePrompt', props: {} } as const;
 
 const hasBand = (tree: unknown): boolean => JSON.stringify(tree).includes('unity gateway smart router');
 
@@ -351,7 +412,7 @@ const CLI_OFF = ['/ug/python', '-m', 'ucode.cli', 'claude', '--disable-smart-rou
 const REASON = 'The routed model was too slow';
 const WITH_ISAAC = { ...ROUTED, isaacExecutable: '/isaac/bin/isaac', isaacFeedbackDirectory: '/isaac/feedback' };
 const FEEDBACK_PANE = {
-  plugin: 'ug-smart-router', surface: 'terminal', component: 'Pane', requestId: 'smart-router-feedback',
+  plugin: 'ug', surface: 'terminal', component: 'Pane', requestId: 'smart-router-feedback',
   props: { title: 'Turn Smart Router off', isFocused: true, bodyColumns: 56, placement: 'dock', scroll: { offset: 0, bodyRows: 6 }, view: {} },
 } as const;
 
@@ -385,20 +446,24 @@ function feedbackSession(on: On, extra: Record<string, string> = {}, offExitCode
   return { env, writes, runs, logs, panes };
 }
 
-test('an omni launch skips the form only for an off marked --feedback-collected', { options: ROUTED }, async ($, on) => {
-  const { env, runs } = feedbackSession(on);
-  const off = async (args: string) => (await $.command.run({ command: 'smart-router', args })).text;
+for (const command of ['smart-router', 'ug:smart-router']) {
+  test(`${command}: an omni launch skips the form only for an off marked --feedback-collected`, { options: ROUTED }, async ($, on) => {
+    const { env, runs } = feedbackSession(on);
+    aliasFile(on);
+    const off = async (args: string) => (await $.command.run({ command, args })).text;
 
-  // Without Isaac's executable the form cannot open, so a form off keeps routing on.
-  expect(await off('off --feedback-collected')).toContain('Smart Router is still on');
-  env.ISAAC_LAUNCH_MODE = 'omni';
-  expect(await off('off')).toContain('Smart Router is still on');
-  expect(runs).toEqual([]);
+    // Without Isaac's executable the form cannot open, so a form off keeps routing on.
+    expect(await off('off --feedback-collected')).toContain('Smart Router is still on');
+    env.ISAAC_LAUNCH_MODE = 'omni';
+    expect(await off('off')).toContain('Smart Router is still on');
+    expect(runs).toEqual([]);
 
-  expect(await off('off --feedback-collected')).toBe('Smart Router is off');
-  expect(runs).toEqual([CLI_OFF]);
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-});
+    expect(await off('off --feedback-collected')).toBe('Smart Router is off');
+    expect(runs).toEqual([CLI_OFF]);
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  });
+
+}
 
 test('--feedback-collected is accepted only after off', { options: ROUTED }, async ($, on) => {
   const { env, writes, runs } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'omni' });

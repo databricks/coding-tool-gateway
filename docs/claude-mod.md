@@ -1,7 +1,7 @@
 # Claude mod entry point
 
 UG's Claude launcher loads `hooks/register.ts` through the existing launch-scoped
-`ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
+`ug` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
 newer is required.
 
 Managed routing and `--enable-smart-routing` default to
@@ -170,7 +170,7 @@ running another classifier or changing its selection policy.
 
 While an installed skill is directing the session, the routing hooks record it beside the
 session controls, and `tool.describe` keeps the routing guidance without the orchestrator advice.
-In orchestrated sessions a spawn of a `ug-smart-router:<role>` agent is refused while that skill is active, with the reason "an installed skill is directing this session; use its own agents or general-purpose", and the spawn does not run. Routing-only sessions keep their routed spawns.
+In orchestrated sessions a spawn of a `ug:<role>` agent is refused while that skill is active, with the reason "an installed skill is directing this session; use its own agents or general-purpose", and the spawn does not run. Routing-only sessions keep their routed spawns.
 
 In eligible Smart Router Orchestrator launches, `tool.describe` replaces the native
 Agent/Task delegation advice with the orchestrator's instructions. It changes only the
@@ -255,7 +255,14 @@ position: "$.env.get takes a literal name as its first argument". Keep those nam
 
 The mod merges the launch recipe into `CLAUDE_CODE_EXTRA_BODY` as
 `smart_router_recipe_name` and intercepts the existing skill's `/smart-router on|off` command locally, without inference or command
-registration. Off sets every routing flag to `0` and the recipe to `DISABLED`; on
+registration. The same launch-scoped `ug` plugin bundles its agents and skills and
+exposes `/ug:smart-router on|off|logs|usage` and, in eligible sessions,
+`/ug:smart-router-orchestrator`. Each bundled skill retains its original name;
+Claude supplies the `ug:` namespace for both skills and agent roles from the
+shared plugin manifest. An enabled UG Code connector skill is carried into that
+bundle because Claude shadows an installed plugin with the same name. Disabled
+registrations and other config roots are excluded.
+Off sets every routing flag to `0` and the recipe to `DISABLED`; on
 restores the original flags and recipe, including originally absent variables.
 Other request-body fields are preserved. The mod leaves `ANTHROPIC_CUSTOM_HEADERS`
 untouched, and UG no longer adds a recipe header to Claude's settings.
@@ -392,7 +399,7 @@ uv run pytest tests/native_claude/test_mod.py -q
 See [Claude Mods](https://code.claude.com/docs/en/plugins/mods/overview).
 
 UG passes the resolved routing flags and recipe in the existing launch settings under
-`pluginConfigs["ug-smart-router"].options`. Claude supplies these to `register(on, options)`.
+`pluginConfigs["ug"].options`. Claude supplies these to `register(on, options)`.
 `unset` lists originally absent flags because native options cannot carry null values.
 The source remains static; no additional launch snapshot file is created.
 
