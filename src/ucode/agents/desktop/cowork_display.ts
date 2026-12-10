@@ -14,7 +14,7 @@ const headerLabel = (original: string, decision: Decision): string => {
 };
 
 type RoutingState = {
-  enabled?: boolean; controlVersion: number;
+  enabled?: boolean; controlVersion: number; pendingControlVersion?: number;
   decisions: Map<string, Decision>; attempted: Set<string>;
   guards: Map<string, string>; origins: Map<string, {route_origin: string; display_guard: string}>;
 };
@@ -33,19 +33,31 @@ async function logs($: any, decision?: string) {
   return {text};
 }
 async function controls($: any, state: RoutingState, applied: Set<string>, action = 'status') {
-  const controlVersion = ++state.controlVersion;
-  const result = await hook($, {hook_event_name: 'NativeControl', action});
-  const response = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
-  if (typeof response?.enabled !== 'boolean') throw new Error('Controls unavailable');
-  if (action === 'status' && controlVersion !== state.controlVersion) return response;
-  state.enabled = response.enabled;
-  if (typeof response.controls_path === 'string') {
-    await $.env.set('UCODE_SESSION_ENV_FILE', response.controls_path);
-    await $.env.set('ENABLE_SMART_ROUTING_SUBAGENT_ONLY', response.enabled ? '1' : '0');
-    await $.env.set('SMART_ROUTER_NAME', response.router_name);
+  const isStatus = action === 'status';
+  const controlVersion = isStatus ? state.controlVersion : ++state.controlVersion;
+  if (!isStatus) state.pendingControlVersion = controlVersion;
+  const isCurrent = () => controlVersion === state.controlVersion
+    && (!isStatus || state.pendingControlVersion !== controlVersion);
+  try {
+    const result = await hook($, {hook_event_name: 'NativeControl', action});
+    const response = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
+    if (typeof response?.enabled !== 'boolean') throw new Error('Controls unavailable');
+    if (!isCurrent()) return response;
+    if (typeof response.controls_path === 'string') {
+      await $.env.set('UCODE_SESSION_ENV_FILE', response.controls_path);
+      await $.env.set('ENABLE_SMART_ROUTING_SUBAGENT_ONLY', response.enabled ? '1' : '0');
+      await $.env.set('SMART_ROUTER_NAME', response.router_name);
+    }
+    if (!isCurrent()) return response;
+    state.enabled = response.enabled;
+    if (!response.enabled) for (const id of state.decisions.keys()) if (!applied.has(id)) state.decisions.delete(id);
+    return response;
+  } finally {
+    if (!isStatus && state.pendingControlVersion === controlVersion) {
+      state.pendingControlVersion = undefined;
+      state.controlVersion++;
+    }
   }
-  if (!response.enabled) for (const id of state.decisions.keys()) if (!applied.has(id)) state.decisions.delete(id);
-  return response;
 }
 async function route($: any, state: RoutingState, applied: Set<string>, tool: string, id: string, input: Record<string, any>, agentId?: string, origin = 'tool-call') {
   const {decisions, attempted} = state;

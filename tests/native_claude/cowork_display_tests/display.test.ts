@@ -64,13 +64,18 @@ test('logs use the local Cowork reader and native command output without inferen
   }
 });
 
-for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 'unavailable', 'denied', 'host-records-original', 'no-streamed-input', 'host-no-spawn']) {
+for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 'unavailable', 'denied', 'host-records-original', 'no-streamed-input', 'host-no-spawn', 'parallel-recovery']) {
   test(`native stream selection and permission preservation: ${mode}`, async ($, on) => {
     const host = $;
     const requests: any[] = [];
     const forwarded: any[] = [];
     const spawns: any[] = [];
     const traces: any[] = [];
+    let statusCalls = 0;
+    let releaseSecondStatus!: () => void;
+    let signalSecondStatus!: () => void;
+    const secondStatusStarted = new Promise<void>(resolve => { signalSecondStatus = resolve; });
+    const secondStatusReleased = new Promise<void>(resolve => { releaseSecondStatus = resolve; });
     const selectedModel = (id: string) => (mode === 'gateway-alias' ? 'anthropic-aigw-77df06ea-' : '')
       + (id === 'one' ? 'system.ai.claude-haiku-5-5' : 'system.ai.claude-sonnet-5-5');
     on('env.get', ($, e) => ({value: (['server-review', 'gateway-alias'].includes(mode) && e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER')
@@ -79,9 +84,24 @@ for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 
     on('session.id', () => ({value: 'session-one'}));
     on('env.set', () => ({value: undefined}));
     // Only the external router process and native host are controlled; run the real module.
-    on('process.run', ($, e) => {
+    on('process.run', async ($, e) => {
       const payload = JSON.parse(e.init.stdin);
-      if (payload.hook_event_name === 'NativeControl') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+      if (payload.hook_event_name === 'NativeControl') {
+        if (mode !== 'parallel-recovery') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+        statusCalls++;
+        if (statusCalls === 1) return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":false}'}};
+        if (statusCalls === 2) {
+          await secondStatusStarted;
+          setTimeout(releaseSecondStatus, 0);
+          return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+        }
+        if (statusCalls === 3) {
+          signalSecondStatus();
+          await secondStatusReleased;
+          return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+        }
+        return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":false}'}};
+      }
       if (payload.hook_event_name === 'NativeDisplay') {
         traces.push(payload); return {value: {exitCode: 0, stderr: '', stdout: '{}'}};
       }
@@ -144,6 +164,7 @@ for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 
           : {...spawn(id), model: selectedModel(id)});
     }
     expect(requests.length).toBe(2);
+    if (mode === 'parallel-recovery') expect(statusCalls).toBe(3);
     expect(requests.map(r => r.tool_input)).toEqual([input, input]);
     if (mode !== 'unavailable') {
       expect(traces.map(t => t.tool_use_id)).toEqual(['one', 'two']);
@@ -189,7 +210,7 @@ test('off discards a selection still returning from the router process', async (
   expect(launched).toEqual([spawn('one')]);
 });
 
-for (const scenario of ['recovered', 'still disabled', 'newer explicit off', 'off during recovery status'] as const) {
+for (const scenario of ['recovered', 'still disabled', 'newer explicit off', 'off during recovery status', 'on during recovery status', 'off before recovery status', 'failed status can retry'] as const) {
   test(`native route selection follows recovered controls: ${scenario}`, async ($, on) => {
     const selectedModel = 'system.ai.claude-haiku-5-5';
     const actions: string[] = [];
@@ -201,10 +222,14 @@ for (const scenario of ['recovered', 'still disabled', 'newer explicit off', 'of
     let releaseRoute!: () => void;
     let signalRecoveryStatusStarted!: () => void;
     let releaseRecoveryStatus!: () => void;
+    let signalOffStarted!: () => void;
+    let releaseOff!: () => void;
     const routeStarted = new Promise<void>(resolve => { signalRouteStarted = resolve; });
     const routeReleased = new Promise<void>(resolve => { releaseRoute = resolve; });
     const recoveryStatusStarted = new Promise<void>(resolve => { signalRecoveryStatusStarted = resolve; });
     const recoveryStatusReleased = new Promise<void>(resolve => { releaseRecoveryStatus = resolve; });
+    const offStarted = new Promise<void>(resolve => { signalOffStarted = resolve; });
+    const offReleased = new Promise<void>(resolve => { releaseOff = resolve; });
     on('session.id', () => ({value: 'session-one'}));
     on('fs.read', () => ({value: '{"routeCommand":["/runtime/python"]}'}));
     on('env.set', () => ({value: undefined}));
@@ -214,10 +239,21 @@ for (const scenario of ['recovered', 'still disabled', 'newer explicit off', 'of
       actions.push(`${payload.hook_event_name}:${payload.action ?? ''}`);
       if (payload.hook_event_name === 'NativeControl') {
         if (payload.action === 'status') statusCalls++;
-        if (payload.action === 'off') explicitOff = true;
-        const enabled = payload.action === 'status' && statusCalls > 1
-          && ['recovered', 'off during recovery status'].includes(scenario) && !explicitOff;
-        if (payload.action === 'status' && statusCalls > 1 && scenario === 'off during recovery status') {
+        if (payload.action === 'off') {
+          if (scenario === 'off before recovery status') {
+            signalOffStarted();
+            await offReleased;
+          }
+          explicitOff = true;
+        }
+        if (payload.action === 'status' && scenario === 'failed status can retry' && statusCalls === 2) {
+          return {value: {exitCode: 1, stderr: 'temporary status failure', stdout: ''}};
+        }
+        const statusEnabled = scenario === 'failed status can retry' ? statusCalls > 2 : statusCalls > 1;
+        const enabled = payload.action === 'on' || (payload.action === 'status' && statusEnabled
+          && ['recovered', 'off during recovery status', 'off before recovery status', 'failed status can retry'].includes(scenario) && !explicitOff);
+        if (payload.action === 'status' && statusCalls > 1
+          && ['off during recovery status', 'on during recovery status', 'off before recovery status'].includes(scenario)) {
           capturedRecoveryStatus = enabled;
           signalRecoveryStatusStarted();
           await recoveryStatusReleased;
@@ -251,24 +287,48 @@ for (const scenario of ['recovered', 'still disabled', 'newer explicit off', 'of
     const statusTurn = $.turn.step({turnId: 'status', index: 0, model: 'parent-model', messageCount: 1});
     let statusItem = await statusTurn.next();
     while (!statusItem.done) statusItem = await statusTurn.next();
+    if (scenario === 'off before recovery status') {
+      const offCall = $.command.run({command: 'smart-router', args: 'off'});
+      await offStarted;
+      const routeCall = $.tool.call({tool: 'Agent', tool_use_id: 'recovery-one', ...input});
+      await recoveryStatusStarted;
+      expect(capturedRecoveryStatus).toBe(true);
+      releaseOff();
+      await offCall;
+      releaseRecoveryStatus();
+      await routeCall;
+      expect(statusCalls).toBe(2);
+      expect(launched).toEqual([spawn('recovery-one')]);
+      expect(actions).toEqual(['NativeControl:status', 'NativeControl:off', 'NativeRoute:', 'NativeControl:status']);
+      return;
+    }
     const routeCall = $.tool.call({tool: 'Agent', tool_use_id: 'recovery-one', ...input});
     if (scenario === 'newer explicit off') {
       await routeStarted;
       await $.command.run({command: 'smart-router', args: 'off'});
       releaseRoute();
     }
-    if (scenario === 'off during recovery status') {
+    if (scenario === 'off during recovery status' || scenario === 'on during recovery status') {
       await recoveryStatusStarted;
-      expect(capturedRecoveryStatus).toBe(true);
-      await $.command.run({command: 'smart-router', args: 'off'});
+      expect(capturedRecoveryStatus).toBe(scenario === 'off during recovery status');
+      await $.command.run({command: 'smart-router', args: scenario === 'off during recovery status' ? 'off' : 'on'});
       releaseRecoveryStatus();
+    }
+    if (scenario === 'failed status can retry') {
+      await routeCall;
+      await $.tool.call({tool: 'Agent', tool_use_id: 'recovery-two', ...input});
+      expect(statusCalls).toBe(3);
+      expect(launched).toEqual([spawn('recovery-one'), {...spawn('recovery-two'), model: selectedModel}]);
+      return;
     }
     await routeCall;
 
     expect(statusCalls).toBe(2);
-    if (scenario === 'recovered') {
+    if (scenario === 'recovered' || scenario === 'on during recovery status') {
       expect(launched[0]).toEqual({...spawn('recovery-one'), model: selectedModel});
-      expect(actions).toEqual(['NativeControl:status', 'NativeRoute:', 'NativeControl:status']);
+      expect(actions).toEqual(scenario === 'recovered'
+        ? ['NativeControl:status', 'NativeRoute:', 'NativeControl:status']
+        : ['NativeControl:status', 'NativeRoute:', 'NativeControl:status', 'NativeControl:on']);
     } else {
       expect(launched).toEqual([spawn('recovery-one')]);
       expect(actions).toEqual(scenario === 'newer explicit off'
