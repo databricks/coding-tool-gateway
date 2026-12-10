@@ -1619,7 +1619,7 @@ def launch_codex(
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
 ) -> NoReturn:
-    from ucode.agents.args import has_explicit_model_arg
+    from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 
     workspace = state.get("workspace")
     if not workspace:
@@ -1676,6 +1676,9 @@ def launch_codex(
         and not has_explicit_model_arg(tool_args)
         and tool_args[:1] != ["resume"]
     )
+    launch_models = [*available_models, start_model]
+    if explicit_model := explicit_model_arg_value(tool_args):
+        launch_models.append(explicit_model)
     try:
         catalog_path = overlay.get("model_catalog_json") or custom_catalog_path()
         if catalog_path is not None:
@@ -1683,7 +1686,7 @@ def launch_codex(
         overlay["model_catalog_json"] = _codex_routing_catalog(
             binary,
             catalog_path,
-            list(dict.fromkeys([*available_models, start_model])),
+            list(dict.fromkeys(launch_models)),
             session_env_path.with_suffix(".models.json"),
             workspace=workspace,
             get_token=lambda: token,
@@ -1726,7 +1729,7 @@ def launch_codex(
             state,
             session_env_path,
             token,
-            [*available_models, start_model],
+            launch_models,
             interactive=not app_server_launch,
             file_writes=session_file_writes,
         ),

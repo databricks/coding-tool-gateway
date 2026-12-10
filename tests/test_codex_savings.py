@@ -504,9 +504,13 @@ def test_shared_pricer_compares_routed_child_with_main_and_deduplicates(events):
     assert sum(Decimal(row["saved"]) for row in summary["usage"]["requests"]) == Decimal("9.9")
 
 
-def test_unrouted_child_cost_is_identical_in_both_totals(events):
-    events.spawn(routed=False)
+@pytest.mark.parametrize("receipt_first", [False, True])
+def test_unrouted_child_cost_is_identical_in_both_totals(events, receipt_first):
+    if receipt_first:
+        events.spawn(routed=False)
     events.child_turn()
+    if not receipt_first:
+        events.receipt(routed=False)
     assert events.display()["savings"] is None
     events.spawn("routed", call="second")
     events.child_turn("routed")
@@ -942,6 +946,66 @@ def test_missed_child_start_cannot_leave_partial_totals_visible(events):
     assert events.display()["savings"]
     events.response(thread="unattributed-child")
     assert events.display()["savings"] is None
+    events.receipt("unattributed-child", call="late-call")
+    assert events.display()["savings"] is None
+
+
+@pytest.mark.parametrize("changed_main", [False, True])
+def test_child_usage_before_spawn_receipt_keeps_its_original_baseline(events, changed_main):
+    events.child_turn()
+    assert events.display()["savings"] is None
+    if changed_main:
+        events.account.tui({"method": "turn/start", "params": {"threadId": "root", "model": CHEAP}})
+    events.receipt()
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
+
+
+@pytest.mark.parametrize("enabled", [False, None])
+def test_deferred_child_usage_preserves_disabled_or_unknown_controls(events, enabled):
+    events.spawn()
+    events.child_turn()
+    before = events.display()["savings"]
+    events.child_turn("later", "later-turn", enabled=enabled)
+    events.receipt("later", call="later-call")
+    assert events.display()["savings"] == (before if enabled is False else None)
+
+
+@pytest.mark.parametrize("native_model", [MAIN, CHEAP])
+def test_deferred_nested_child_retains_native_model_validation(events, native_model):
+    events.spawn("grandchild", model=native_model, parent="child", receipt=False)
+    events.receipt("grandchild", parent="child", call="nested")
+    events.child_turn("grandchild", "nested-turn")
+    events.child_turn()
+    events.receipt()
+    assert events.display()["savings"] == (
+        {"saved": True, "amount": "$19.80", "percent": "90%"} if native_model == CHEAP else None
+    )
+
+
+def test_deferred_child_is_accounted_only_to_its_parent_session(events):
+    events.spawn()
+    events.child_turn()
+    original = events.display()["savings"]
+    events.open(root="other", model=CHEAP)
+    events.child_turn("late", "late-turn")
+    events.receipt("late", model=MAIN, parent="other", call="other-call")
+    assert events.display()["savings"] == {"saved": False, "amount": "$9.90", "percent": "900%"}
+    events.open(root="root", resume=True)
+    assert events.display()["savings"] == original
+
+
+def test_deferred_event_overflow_hides_affected_sessions_but_not_new_ones(events, monkeypatch):
+    monkeypatch.setattr(codex_savings, "_DEFERRED_EVENT_LIMIT", 2)
+    events.spawn()
+    events.child_turn()
+    assert events.display()["savings"]
+    events.child_turn("late", "late-turn")
+    events.receipt("late", call="late-call")
+    assert events.display()["savings"] is None
+    events.open(root="fresh")
+    events.spawn("fresh-child", parent="fresh", call="fresh-call")
+    events.child_turn("fresh-child", "fresh-turn")
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
 
 
 @pytest.mark.parametrize("routed", [True, False])

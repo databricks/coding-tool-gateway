@@ -32,6 +32,7 @@ from ucode.smart_routing.session_env import SESSION_ENV_VAR, _read
 
 _DISPLAY_LIFETIME_SECONDS = 3
 _REQUEST_HISTORY_LIMIT = 200
+_DEFERRED_EVENT_LIMIT = 1024
 USAGE_UNAVAILABLE = (
     "A Smart Routing usage estimate is not available yet. "
     "It requires savings enabled in a fresh session, complete usage and current endpoint prices."
@@ -209,6 +210,14 @@ class _Turn:
     completed: bool = False
 
 
+@dataclass
+class _DeferredEvent:
+    message: dict
+    enabled: bool | None
+    at: float
+    baselines: dict[str, str | None]
+
+
 class Accounting:
     """One connection's native session ledgers. Called only by its background worker."""
 
@@ -220,6 +229,7 @@ class Accounting:
         self.roots: dict[str, dict] = {}
         self.threads: dict[str, dict] = {}
         self.turns: dict[tuple[str, str], _Turn] = {}
+        self.deferred: dict[str, list[_DeferredEvent]] = {}
         self.requests: dict[str | int, str] = {}
         self.selected: str | None = None
         self.locks: dict[str, Any] = {}
@@ -326,7 +336,14 @@ class Accounting:
     def route(self, thread: str, model: str) -> None:
         self._model(thread, model, routed=True)
 
-    def engine(self, message: dict, enabled: bool | None, at: float | None = None) -> None:
+    def engine(
+        self,
+        message: dict,
+        enabled: bool | None,
+        at: float | None = None,
+        *,
+        baselines: dict[str, str | None] | None = None,
+    ) -> None:
         method = message.get("method")
         params, result = _object(message.get("params")), _object(message.get("result"))
         request = message.get("id")
@@ -345,22 +362,43 @@ class Accounting:
             if selected and model and model_key(selected) != model_key(model):
                 document["incomplete_usage"] = True
             self._model(tid, _text(thread_info.get("model")))
+            self._replay(tid)
         elif requested and tid and not parent:
             self._open(
                 tid,
                 _text(result.get("model") or thread_info.get("model")),
                 resumed=requested == "thread/resume",
             )
-        thread = _text(params.get("threadId"))
+        thread = _text(params.get("threadId")) or (parent if tid else None)
         if not thread:
             return
         document = self._root(thread)
         if document is None:
-            if method in ("turn/started", "rawResponse/completed") and enabled is not False:
-                # A missed child-start notification must not silently omit its
-                # billable work from an otherwise valid root estimate.
-                for root in self.roots.values():
-                    root["incomplete_usage"] = True
+            # A child's turn can arrive before its parent's spawn notification.
+            # Keep the original controls and baseline, but hide all possibly
+            # affected roots until native parentage and the hook receipt agree.
+            if self.roots and method in (
+                "thread/started",
+                "turn/started",
+                "rawResponse/completed",
+                "turn/completed",
+                "thread/settings/updated",
+                "item/started",
+                "item/completed",
+                "model/rerouted",
+                "error",
+            ):
+                if sum(map(len, self.deferred.values())) >= _DEFERRED_EVENT_LIMIT:
+                    self.invalidate()
+                else:
+                    self.deferred.setdefault(thread, []).append(
+                        _DeferredEvent(
+                            message,
+                            enabled,
+                            time.time() if at is None else at,
+                            {root: self._baseline(doc) for root, doc in self.roots.items()},
+                        )
+                    )
             return
         if method == "thread/settings/updated":
             self._model(thread, _text(_object(params.get("threadSettings")).get("model")))
@@ -380,7 +418,13 @@ class Accounting:
                 self.threads[thread]["observed"] = True
                 self.turns.setdefault(
                     (thread, turn),
-                    _Turn(self.threads[thread].get("model"), self._baseline(document), enabled),
+                    _Turn(
+                        self.threads[thread].get("model"),
+                        self._baseline(document)
+                        if baselines is None
+                        else baselines.get(document["session_id"]),
+                        enabled,
+                    ),
                 )
         elif method == "rawResponse/completed":
             self._response(params, enabled, document, time.time() if at is None else at)
@@ -400,6 +444,10 @@ class Accounting:
                 self._finish(key)
         elif method == "error" and enabled is not False:
             document["incomplete_usage"] = True
+
+    def _replay(self, thread: str) -> None:
+        for event in self.deferred.pop(thread, []):
+            self.engine(event.message, event.enabled, event.at, baselines=event.baselines)
 
     def _spawn(self, params: dict, document: dict) -> None:
         item = _object(params.get("item"))
@@ -447,6 +495,7 @@ class Accounting:
             ):
                 child_routed = None
             details.update(routed=child_routed, model=actual, selected=selected)
+            self._replay(child)
             for key in list(self.turns):
                 if key[0] == child:
                     self._finish(key)
@@ -540,12 +589,19 @@ class Accounting:
         del self.turns[key]
 
     def _pending_steps(self, root: str, excluding: tuple[str, str] | None = None) -> int:
-        return sum(
-            self.threads.get(key[0], {}).get("root") == root and key != excluding
-            for key in self.turns
-        ) + sum(
-            details.get("root") == root and tid != root and not details.get("observed")
-            for tid, details in self.threads.items()
+        return (
+            sum(
+                self.threads.get(key[0], {}).get("root") == root and key != excluding
+                for key in self.turns
+            )
+            + sum(
+                details.get("root") == root and tid != root and not details.get("observed")
+                for tid, details in self.threads.items()
+            )
+            + sum(
+                any(event.enabled is not False and root in event.baselines for event in events)
+                for events in self.deferred.values()
+            )
         )
 
     def usage_report(self, thread: str, turn: str) -> str:
@@ -629,6 +685,7 @@ class Accounting:
     def invalidate(self) -> None:
         for document in self.roots.values():
             document["incomplete_usage"] = True
+        self.deferred.clear()
         # A lost startup response cannot establish a complete new session either.
         self.requests.clear()
 

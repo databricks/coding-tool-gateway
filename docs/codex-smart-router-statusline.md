@@ -61,8 +61,9 @@ Turning routing off hides the estimate immediately.
 If the adapter cannot establish whether earlier work ran with routing enabled,
 it keeps that session's estimate hidden. A new conversation starts fresh accounting.
 
-Prices refresh asynchronously using the launch's existing workspace token. Pricing and
-snapshot writes run outside native request forwarding and make no model calls.
+Prices refresh asynchronously using the launch's existing workspace token, including
+the model selected with `--model` or `-m`. Pricing and snapshot writes run outside
+native request forwarding and make no model calls.
 Custom UC model services use their backing model's endpoint rates only when every
 active primary, error fallback and budget fallback has the same Databricks-hosted
 pay-per-token model. External, mixed or unreadable service configurations remain unpriced.
@@ -78,6 +79,9 @@ Other models' positive cache-write counts hide the estimate because Codex does n
 their billing TTL.
 Children whose native turn and response events are unavailable, including the legacy
 v1 collaboration path, keep the estimate hidden instead of leaving their cost out.
+Child events that arrive before their parent is identified wait for native parentage
+and the routing receipt, retaining the original baseline and routing state. Missing
+events or an overflowing event buffer keep the estimate hidden.
 
 Usage is saved separately from Claude's under `~/.ucode/codex-savings/`, scoped to the
 fully selected workspace and native root thread. Snapshots with no writes for 30 days

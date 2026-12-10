@@ -3095,6 +3095,10 @@ their expiry and reporting fallback telemetry, while unverified prices and confi
 unpriceable destinations are removed.
 Rates-outage cases retain only unchanged verified billing and invalidate custom prices
 after authoritative metadata reports a changed or unpriceable destination.
+Component launch cases include an explicit custom `--model` or `-m` in price refreshes.
+Early child-event cases preserve the original baseline and controls, reject nested
+model mismatches, isolate sessions and hide estimates after missing events or buffer
+overflow. These checks use native event fixtures, not live model calls.
 CUJ7's isolated routing and usage journey selects its existing custom GPT main model
 and routes hosted children, retaining a native color capture when it passes. It uses
 the unmanaged workspace's normal catalog, Codex 0.171.0 pin and existing time limits.
