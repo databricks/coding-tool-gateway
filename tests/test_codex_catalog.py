@@ -594,7 +594,11 @@ def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
                 ["low", "medium", "high", "xhigh"],
                 "medium",
             )
-            for model in ("argon", "carbon", "hydrogen", "neon")
+            for model in ("argon", "carbon", "neon")
+            for prefix in ("", "system.ai.", "system.ai.databricks-")
+        ],
+        *[
+            (f"{prefix}gemini-4-hydrogen", ["text", "image"], ["none"], "none")
             for prefix in ("", "system.ai.", "system.ai.databricks-")
         ],
     ],

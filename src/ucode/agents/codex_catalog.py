@@ -40,7 +40,7 @@ _HOSTED_CAPABILITIES = {
     "deepseek-v4-1-flash-1017": (["text", "image"], ["low", "high", "xhigh", "max"], "max"),
     "gemini-4-argon": (["text", "image"], ["low", "medium", "high", "xhigh"], "medium"),
     "gemini-4-carbon": (["text", "image"], ["low", "medium", "high", "xhigh"], "medium"),
-    "gemini-4-hydrogen": (["text", "image"], ["low", "medium", "high", "xhigh"], "medium"),
+    "gemini-4-hydrogen": (["text", "image"], ["none"], "none"),
     "gemini-4-neon": (["text", "image"], ["low", "medium", "high", "xhigh"], "medium"),
 }
 _HOSTED_DEFAULTS = {
