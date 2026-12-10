@@ -587,6 +587,15 @@ def test_known_hosted_capabilities(bundled, name, modalities, efforts):
     assert model["default_reasoning_level"] == efforts[-1]
 
 
+def test_neon_uses_catalog_window_without_changing_tool_capabilities(bundled):
+    model = catalog.build_codex_catalog(bundled, ["system.ai.gemini-4-neon"])["models"][0]
+    assert model["context_window"] == model["max_context_window"] == 1048576
+    assert model.get("auto_compact_token_limit") == bundled[0].get("auto_compact_token_limit")
+    assert model["input_modalities"] == ["text"]
+    assert model["default_reasoning_level"] == "none"
+    assert model["supports_search_tool"] is False
+
+
 def test_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bundled):
     model = catalog.build_codex_catalog(bundled, ["custom.schema.kimi-k3"])["models"][0]
     assert model["input_modalities"] == ["text"]

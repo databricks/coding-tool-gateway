@@ -1,5 +1,9 @@
 # Integration tests
 
+Neon's 1,048,576-token Codex window has component coverage in
+`../test_codex_catalog.py`. This suite has no dedicated live Neon
+compaction-boundary journey.
+
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
 loaded from the workflow revision. The integration container installs the CLI in its image
 because host tools do not enter containers.

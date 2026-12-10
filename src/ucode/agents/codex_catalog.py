@@ -113,6 +113,11 @@ def _fallback_metadata(
             default_reasoning_level=efforts[-1],
             supported_reasoning_levels=_reasoning_levels(efforts),
         )
+    if key == "gemini-4-neon":
+        model.update(
+            context_window=1048576,
+            max_context_window=1048576,
+        )
     model["description"] = f"{name} served on the Databricks Unity Gateway."
     model["display_name"] = model_picker_label(name)
     return model
