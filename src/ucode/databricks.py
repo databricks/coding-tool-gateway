@@ -836,7 +836,7 @@ def _http_send_json(
             (time.perf_counter() - request_started) * 1000,
             api_operation=metrics.api_operation(url),
             http_method=method,
-            attempt=1,
+            attempt=metrics.attempt_number(1),
             http_status_code=status,
         )
         metrics.annotate(http_status_code=status)

@@ -270,12 +270,15 @@ def _validation_path(config: dict, payload: dict) -> Path | None:
 
 
 def _validate_models(config: dict, token: str) -> dict:
+    # The hook's 60 s budget covers one bounded retry of a transient timeout; a retry
+    # that also times out still disables the session.
     return route_validation.validate(
         config["workspace"],
         token,
         routing.route_options_for(config["models"], "claude"),
         router_name=config["router_name"],
         provider=_provider(config),
+        retry_on_timeout=True,
     )
 
 
@@ -286,13 +289,6 @@ def _validated(config: dict, payload: dict, token: str) -> bool:
     verdict = config_io.read_json_safe(path)
     if not verdict:
         verdict = _validate_models(config, token)
-        if verdict.get("validation_failure_reason") == route_validation.TIMED_OUT_FAILURE_REASON:
-            metrics.record(
-                metrics.HTTP_RETRY_COUNT, 1, api_operation="routes_validate", http_method="POST"
-            )
-            # Any transient timeout (a connect stall or a slow response) gets one bounded
-            # retry before the verdict disables the session; the hook's 60 s budget covers it.
-            verdict = _validate_models(config, token)
         config_io.atomic_write_json(path, verdict)
         _prune_cache(path.parent)
         if verdict.get("routing_disabled"):

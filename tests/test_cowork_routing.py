@@ -460,11 +460,12 @@ def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch)
 
 @pytest.fixture
 def stallable_router():
-    """A loopback Smart Router whose first validation requests can stall past the deadline.
+    """A loopback Smart Router whose first validation responses can stall past the deadline.
 
-    ``stalls["validations"]`` counts how many ``routes:validate`` requests sleep 0.5 s, past the
-    client's shrunk deadline; ``routes:select`` always answers with a selection. A stalled request
-    never answers, so no response write races a client that already timed out.
+    ``stalls["validations"]`` counts how many ``routes:validate`` responses trickle their body
+    slower than the client's shrunk deadline (the socket stays fed, so only the deadline ends
+    the wait, like ``test_route_validation``'s deadline case); ``routes:select`` always answers
+    with a selection. A stalled response still finishes later, so its attempt is observable.
     """
     stalls = {"validations": 0}
     requests = []
@@ -475,10 +476,9 @@ def stallable_router():
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
             requests.append(self.path)
-            if self.path.endswith("routes:validate") and stalls["validations"] > 0:
+            stalled = self.path.endswith("routes:validate") and stalls["validations"] > 0
+            if stalled:
                 stalls["validations"] -= 1
-                time.sleep(0.5)
-                return
             body = json.dumps(
                 {"route_selection": [{"route_option": {"model": SONNET, "harness": "claude"}}]}
                 if self.path.endswith("routes:select")
@@ -487,7 +487,10 @@ def stallable_router():
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            for byte in body:
+                self.wfile.write(bytes([byte]))
+                if stalled:
+                    time.sleep(0.03)
 
         def log_message(self, *args):
             pass
@@ -543,13 +546,30 @@ def test_session_start_retries_a_transient_validation_timeout(
             },
         )
     ]
+    # The recovered retry is one validation duration covering both attempts, with each HTTP
+    # attempt labeled, and no operation error from the first attempt's timeout.
+    assert len(metric_observations(metrics_recorder, "route_validation_duration_ms")) == 1
+    assert metric_observations(metrics_recorder, "ug_cli_error") == []
+    # The stalled attempt's transport sample arrives from its probe thread after the hook
+    # returned; the recorder drops contended records, so wait for it instead of racing.
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        attempts = [
+            labels["attempt"]
+            for _, labels in metric_observations(metrics_recorder, "http_request_duration_ms")
+            if labels["api_operation"] == "routes_validate"
+        ]
+        if len(attempts) == 2:
+            break
+        time.sleep(0.05)
+    assert sorted(attempts) == [1, 2]
     assert [row["selected_model"] for row in session_log.read_decisions("cowork", "session")] == [
         SONNET
     ]
 
 
 def test_two_validation_timeouts_still_disable_the_session(
-    configured, monkeypatch, stallable_router
+    configured, monkeypatch, stallable_router, metrics_recorder
 ):
     requests, url, stalls = stallable_router
     stalls["validations"] = 5
@@ -563,6 +583,9 @@ def test_two_validation_timeouts_still_disable_the_session(
     controls = json.loads(cowork_routing._controls_path(config, session).read_text())
     assert controls["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
     assert len([path for path in requests if path.endswith("routes:validate")]) == 2
+    assert len(metric_observations(metrics_recorder, "route_validation_duration_ms")) == 1
+    errors = metric_observations(metrics_recorder, "ug_cli_error")
+    assert [labels["error_code"] for _, labels in errors] == ["timeout"]
 
 
 def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monkeypatch, tmp_path):

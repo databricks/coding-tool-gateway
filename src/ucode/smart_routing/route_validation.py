@@ -261,10 +261,7 @@ def _probe(
         _HTTP_TRACE.reset(trace_token)
 
 
-@metrics.timed(
-    metrics.ROUTE_VALIDATION_DURATION_MS, reason_result=True, continued_with_fallback=True
-)
-def _check_route_options(
+def _check_route_options_once(
     workspace: str,
     token: str,
     body: dict[str, Any],
@@ -285,6 +282,48 @@ def _check_route_options(
         timings.summary() if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON else None
     )
     return payload, diagnostics, reason
+
+
+@metrics.timed(
+    metrics.ROUTE_VALIDATION_DURATION_MS, reason_result=True, continued_with_fallback=True
+)
+def _check_route_options(
+    workspace: str,
+    token: str,
+    body: dict[str, Any],
+    provider: str | None,
+    *,
+    retry_on_timeout: bool = False,
+) -> tuple[object, str | None, str | None]:
+    payload, diagnostics, reason = _run_check_once(
+        workspace, token, body, provider, attempt=1 if retry_on_timeout else None
+    )
+    if retry_on_timeout and _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
+        # Any transient timeout gets one bounded retry, measured inside this operation, so a
+        # recovered retry is one duration sample and not an operation error. Managed attempts
+        # are attempt-labeled, so the HTTP helper defers to this boundary for the final
+        # failure. Callers that cannot afford a second deadline (the mod's 16 s toggle kill,
+        # the 11 s startup publication window) keep the single, unmanaged attempt.
+        metrics.record(
+            metrics.HTTP_RETRY_COUNT, 1, api_operation="routes_validate", http_method="POST"
+        )
+        payload, diagnostics, reason = _run_check_once(workspace, token, body, provider, attempt=2)
+    return payload, diagnostics, reason
+
+
+def _run_check_once(
+    workspace: str,
+    token: str,
+    body: dict[str, Any],
+    provider: str | None,
+    *,
+    attempt: int | None,
+) -> tuple[object, str | None, str | None]:
+    # `attempt=None` marks an unmanaged single attempt whose failures the HTTP helper reports.
+    if attempt is None:
+        return _check_route_options_once(workspace, token, body, provider)
+    with metrics.http_attempt(attempt):
+        return _check_route_options_once(workspace, token, body, provider)
 
 
 def _request_body(route_options: list[tuple[str, str]], router_name: str) -> dict[str, Any]:
@@ -340,12 +379,20 @@ def validate(
     router_name: str,
     provider: str | None = None,
     available_harness: str = ROUTER_HARNESS_CLAUDE_CODE,
+    retry_on_timeout: bool = False,
 ) -> dict[str, Any]:
-    """Return the verdict; an unsupported list or a failed check disables routing."""
+    """Return the verdict; an unsupported list or a failed check disables routing.
+
+    ``retry_on_timeout`` adds one bounded retry of a timed-out attempt, for callers
+    whose budget covers a second deadline (Cowork's 60 s hook)."""
     started = time.monotonic()
     try:
         payload, diagnostics, reason = _check_route_options(
-            workspace, token, _request_body(route_options, router_name), provider
+            workspace,
+            token,
+            _request_body(route_options, router_name),
+            provider,
+            retry_on_timeout=retry_on_timeout,
         )
     except Exception:
         payload, diagnostics, reason = None, None, CHECK_FAILED_REASON
