@@ -1,7 +1,7 @@
 - date: 2026-12-10
 - test: `tests/e2e_cuj/test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent`, `tests/integration/test_ug_smart_routing_hooks.py` (Claude subagent cases)
 - kind: change detector
-- PR: pending
+- PR: #2292
 
 The scheduled harness-latest run on Claude Code 2.1.341
 (https://github.com/databricks/unity-gateway/actions/runs/48659506115) failed every Claude case
