@@ -852,7 +852,11 @@ def record_subagent_start(
     """
     actual_model = payload.get("model")
     decision = _pending_decision(
-        decisions_path, audit_path, payload.get("session_id"), actual_model
+        decisions_path,
+        audit_path,
+        payload.get("session_id"),
+        actual_model,
+        payload.get("tool_use_id"),
     )
     record = {
         "agent_id": payload.get("agent_id"),
@@ -862,10 +866,7 @@ def record_subagent_start(
         "at": time.time(),
     }
     if decision is not None:
-        # When the harness doesn't report the subagent's model (actual_model is
-        # None), we can't verify the match — record None rather than a false
-        # mismatch. The PreToolUse hook already injected the routed model, so
-        # routing still worked; the reconciliation is observability, not enforcement.
+        # Missing model information cannot establish a match.
         matches = None if actual_model is None else decision.get("requested_model") == actual_model
         record.update(
             {
@@ -956,7 +957,11 @@ def _selected_model(payload: Any) -> str | None:
 
 
 def _pending_decision(
-    decisions_path: Path, audit_path: Path, session_id: Any, actual_model: Any
+    decisions_path: Path,
+    audit_path: Path,
+    session_id: Any,
+    actual_model: Any,
+    tool_use_id: Any,
 ) -> dict[str, Any] | None:
     used = {
         record.get("decision_id") for record in _read_jsonl(audit_path) if record.get("decision_id")
@@ -966,10 +971,16 @@ def _pending_decision(
         for decision in _read_jsonl(decisions_path)
         if decision.get("session_id") == session_id and decision.get("decision_id") not in used
     ]
-    return next(
-        (decision for decision in pending if decision.get("requested_model") == actual_model),
-        pending[0] if pending else None,
-    )
+    if tool_use_id is not None:
+        pending = [decision for decision in pending if decision.get("tool_use_id") == tool_use_id]
+    elif len(pending) > 1:
+        # Concurrent children can start out of order; FIFO invents a correlation.
+        if actual_model is None:
+            return None
+        pending = [
+            decision for decision in pending if decision.get("requested_model") == actual_model
+        ]
+    return pending[0] if len(pending) == 1 else None
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:

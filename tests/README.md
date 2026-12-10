@@ -933,6 +933,10 @@ header at the gateway.
 original model selector, agent type and tool-call ID alongside the routed target.
 Omitted selectors stay null. These local audit checks do not establish a resolved
 inherited model, an executed-model match, or a remote metrics export.
+Audit correlation uses an exact tool-call ID when available, or a unique model
+match among pending decisions. Ambiguous concurrent starts remain unmatched;
+unknown tool-call IDs do not claim another decision. Single-pending behavior is
+preserved. These checks do not run live agents.
 `test_smart_router_session_log.py` covers per-session records, privacy, retention,
 permissions, failure handling and Claude subagent wiring; these are local component checks,
 not live agent, Windows, or gateway coverage.

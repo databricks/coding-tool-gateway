@@ -495,6 +495,9 @@ The running count has no live TUI coverage.
 the original model selector, agent type and tool-call ID in local routing records,
 including null omitted selectors. They do not verify inherited model resolution,
 actual execution or a remote metrics export.
+The local component tests also cover out-of-order audit correlation, exact
+tool-call IDs, and ambiguous starts remaining unmatched. This is not live
+concurrent-agent coverage.
 
 `test_ug_smart_routing_hooks.py::test_smart_router_claude_resumes_same_subagent_with_send_message`
 checks live continuation with orchestration enabled on Claude 2.1.314+: Agent/Task calls

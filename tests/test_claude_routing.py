@@ -324,6 +324,101 @@ def test_subagent_start_without_model_reports_unknown_not_mismatch(tmp_path, mon
     assert record["matches_router_decision"] is None
 
 
+@pytest.mark.parametrize("actual_model", [None, "unknown-model", "same-model"])
+def test_concurrent_starts_without_unique_identity_leave_decisions_unmatched(
+    tmp_path, actual_model
+):
+    decisions = tmp_path / "decisions.jsonl"
+    audit = tmp_path / "audit.jsonl"
+    for name in ("first", "second"):
+        model = "same-model" if actual_model == "same-model" else name + "-model"
+        routing.write_decision_record(
+            decisions,
+            {"session_id": "s1", "tool_use_id": name},
+            name,
+            routing.RoutingDecision(model=model),
+            model,
+        )
+
+    for name in ("second", "first"):
+        record = routing.record_subagent_start(
+            decisions, audit, {"session_id": "s1", "agent_id": name, "model": actual_model}
+        )
+        assert "decision_id" not in record
+        assert record["agent_id"] == name
+        assert record["model"] == actual_model
+
+    assert all("decision_id" not in json.loads(line) for line in audit.read_text().splitlines())
+
+
+@pytest.mark.parametrize("actual_model", [None, "same-model", "different-model"])
+def test_subagent_start_correlates_exact_tool_id_before_model(tmp_path, actual_model):
+    decisions = tmp_path / "decisions.jsonl"
+    audit = tmp_path / "audit.jsonl"
+    for name in ("first", "second"):
+        routing.write_decision_record(
+            decisions,
+            {"session_id": "s1", "tool_use_id": name},
+            name,
+            routing.RoutingDecision(model="same-model"),
+            "same-model",
+        )
+    by_tool = {
+        row["tool_use_id"]: row for row in map(json.loads, decisions.read_text().splitlines())
+    }
+
+    for name in ("second", "first"):
+        record = routing.record_subagent_start(
+            decisions,
+            audit,
+            {"session_id": "s1", "agent_id": name, "tool_use_id": name, "model": actual_model},
+        )
+        assert record["decision_id"] == by_tool[name]["decision_id"]
+        assert record["matches_router_decision"] is (
+            None if actual_model is None else actual_model == "same-model"
+        )
+
+
+def test_unknown_tool_id_does_not_claim_another_pending_decision(tmp_path):
+    decisions = tmp_path / "decisions.jsonl"
+    audit = tmp_path / "audit.jsonl"
+    routing.write_decision_record(
+        decisions,
+        {"session_id": "s1", "tool_use_id": "known"},
+        "review",
+        routing.RoutingDecision(model="same-model"),
+        "same-model",
+    )
+
+    record = routing.record_subagent_start(
+        decisions,
+        audit,
+        {"session_id": "s1", "agent_id": "other", "tool_use_id": "unknown", "model": "same-model"},
+    )
+
+    assert "decision_id" not in record
+
+
+def test_subagent_start_uses_unique_model_match_out_of_order(tmp_path):
+    decisions = tmp_path / "decisions.jsonl"
+    audit = tmp_path / "audit.jsonl"
+    for model in ("first-model", "second-model"):
+        routing.write_decision_record(
+            decisions,
+            {"session_id": "s1"},
+            model,
+            routing.RoutingDecision(model=model),
+            model,
+        )
+
+    for model in ("second-model", "first-model"):
+        record = routing.record_subagent_start(
+            decisions, audit, {"session_id": "s1", "model": model}
+        )
+        assert record["requested_model"] == model
+        assert record["matches_router_decision"] is True
+
+
 def test_capped_route_models_prefers_aliased_claude_families_over_the_limit():
     custom_claude = routing.encode_anthropic_gateway_model("main.models.claude-sonnet-4-6")
     gpt_alias = routing.claude_desktop_model_id("system.ai.gpt-6-luna")
