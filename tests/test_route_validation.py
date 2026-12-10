@@ -354,13 +354,14 @@ def test_router_verdict_keeps_untrusted_reason_separate_from_diagnostics():
 def test_http_error_with_timeout_text_does_not_become_a_timeout_diagnostic():
     result = validation._verdict(
         None,
-        "HTTP 504: upstream timed out",
+        "HTTP 408: request timed out",
         "stable",
         time.monotonic(),
         "codex",
         diagnostics="connect_dns_tcp=42ms",
     )
-    assert result == {"routing_disabled": False}
+    assert result["validation_failure_reason"] == "Smart Router returned an error (HTTP 408)"
+    assert "validation_diagnostics" not in result
 
 
 def test_timeout_diagnostics_exclude_untrusted_reason_text():
