@@ -9,6 +9,8 @@ journey submits the installed alias and verifies both controls with zero model t
 Codex skill lifecycle tests cover the `ug:smart-router` name, instruction refresh,
 and cleanup. Shared Codex TUI toggle journeys require the canonical skill and alias
 directories before checking routing controls and completed native tool results.
+Orchestrator alias lifecycle checks cover both agents, including user-file preservation;
+Claude installed-skill checks exempt the alias from competing-workflow detection.
 `test_smart_router_feedback.py` checks both names against the same
 explicit-command gate, including quoted commands, extra reasons, and natural-language refusals.
 

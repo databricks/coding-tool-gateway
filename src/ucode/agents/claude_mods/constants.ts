@@ -6,6 +6,7 @@ export const CLI_MODULE = 'ucode.cli';
 export const CLI_AGENT = 'claude';
 export const UG_SKILL_PREFIX = 'ug:';
 export const SMART_ROUTER_CMDS = ['smart-router', `${UG_SKILL_PREFIX}smart-router`];
+export const SMART_ROUTER_ORCHESTRATOR_CMDS = ['smart-router-orchestrator', `${UG_SKILL_PREFIX}smart-router-orchestrator`];
 export const ENABLE_ROUTING_FLAG = '--enable-smart-routing';
 export const DISABLE_ROUTING_FLAG = '--disable-smart-routing';
 // Omnigent matches the "Smart Router is on" and "Smart Router is off" replies exactly; update Omnigent if either changes.

@@ -976,6 +976,9 @@ Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_aut
 `first_prompt_and_subagent_orch_v0_router_policies_v1`, and
 `subagent_orch_savings_v0_blind_subagent_model` versions also activate
 the bundled `smart-router-orchestrator` skill.
+Those sessions also install `/ug:smart-router-orchestrator` in Claude and
+`$ug:smart-router-orchestrator` in Codex as aliases for the workflow. They do not
+change routing; use the Smart Router controls above for that.
 `--enable-smart-routing` and workspace smart routing
 select `subagent_orch_savings_v0_blind_subagent_model`, which installs both skills for Claude and Codex. An explicit
 Claude-only version still leaves Codex unrouted. For example:

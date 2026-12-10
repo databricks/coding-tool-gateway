@@ -5,25 +5,46 @@ from __future__ import annotations
 import hashlib
 import re
 import shutil
+from contextlib import suppress
 from importlib.metadata import distribution
 from pathlib import Path
 
-from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, SMART_ROUTER_SKILL, UG_SKILL_PREFIX
+from ucode.constants import (
+    AGENT_CLAUDE,
+    AGENT_CODEX,
+    SMART_ROUTER_ORCHESTRATOR_SKILL,
+    SMART_ROUTER_SKILL,
+    UG_SKILL_PREFIX,
+)
 
 _SKILL_ROOTS = {AGENT_CLAUDE: ".claude/skills", AGENT_CODEX: ".codex/skills"}
 _LEGACY_SKILL_ROOTS = (".agents/skills",)
 _SKILL_NAME_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-_SMART_ROUTER_ALIASES = {
-    AGENT_CLAUDE: Path(".claude/commands/ug/smart-router.md"),
-    AGENT_CODEX: Path(".codex/skills/ug-smart-router/SKILL.md"),
-}
-_CODEX_ALIAS_MARKER = "\n<!-- Unity Gateway Smart Router alias -->\n"
-_SMART_ROUTER_COMMAND_TEXT = (
-    "---\ndescription: Control Unity Gateway Smart Router\n---\n"
-    "Use the smart-router skill with these arguments: $ARGUMENTS.\n"
-)
-# Install the delegation workflow in the same eligible sessions as Smart Router.
-SMART_ROUTER_ORCHESTRATOR_SKILL = "smart-router-orchestrator"
+_ALIASED_SKILLS = (SMART_ROUTER_SKILL, SMART_ROUTER_ORCHESTRATOR_SKILL)
+
+
+def _alias_path(skill_name: str, agent: str) -> Path:
+    namespace = UG_SKILL_PREFIX.removesuffix(":")
+    if agent == AGENT_CLAUDE:
+        return Path(f".claude/commands/{namespace}/{skill_name}.md")
+    return Path(f".codex/skills/{namespace}-{skill_name}/SKILL.md")
+
+
+def _alias_marker(skill_name: str) -> str:
+    title = "Smart Router" if skill_name == SMART_ROUTER_SKILL else "Smart Router Orchestrator"
+    return f"\n<!-- Unity Gateway {title} alias -->\n"
+
+
+def _claude_alias_text(skill_name: str) -> str:
+    description = (
+        "Control Unity Gateway Smart Router"
+        if skill_name == SMART_ROUTER_SKILL
+        else "Use Unity Gateway Smart Router Orchestrator"
+    )
+    return (
+        f"---\ndescription: {description}\n---\n"
+        f"Use the {skill_name} skill with these arguments: $ARGUMENTS.\n"
+    )
 
 
 def _skills_source() -> Path:
@@ -103,42 +124,47 @@ def install_skill(skill_name: str, agent: str, home: Path | None = None) -> Path
         _remove_skill_path(destination)
         shutil.copytree(source, destination)
         shutil.copy2(entrypoint, destination / "SKILL.md")
-    if skill_name == SMART_ROUTER_SKILL:
-        alias = base / _SMART_ROUTER_ALIASES[agent]
-        if (alias.exists() or alias.is_symlink()) and not _owned_smart_router_alias(alias, agent):
+    if skill_name in _ALIASED_SKILLS:
+        alias = base / _alias_path(skill_name, agent)
+        if (alias.exists() or alias.is_symlink()) and not _owned_alias(alias, agent, skill_name):
             raise RuntimeError(
                 f"Cannot install Smart Router alias over an existing command: {alias}"
             )
-        text = _SMART_ROUTER_COMMAND_TEXT
+        text = _claude_alias_text(skill_name)
         if agent == AGENT_CODEX:
-            text = (
-                entrypoint.read_text(encoding="utf-8").replace(
-                    f"name: {SMART_ROUTER_SKILL}\n",
-                    f"name: {UG_SKILL_PREFIX}{SMART_ROUTER_SKILL}\n",
-                    1,
-                )
-                + _CODEX_ALIAS_MARKER
-            )
+            text = entrypoint.read_text(encoding="utf-8").replace(
+                f"name: {skill_name}\n",
+                f"name: {UG_SKILL_PREFIX}{skill_name}\n",
+                1,
+            ).replace(
+                "read `SKILL.codex.md` from the skill directory",
+                "read `SKILL.md` from the skill directory",
+            ) + _alias_marker(skill_name)
         alias.parent.mkdir(parents=True, exist_ok=True)
         alias.write_text(text, encoding="utf-8")
     return destination
 
 
-def _owned_smart_router_alias(alias: Path, agent: str) -> bool:
+def _owned_alias(alias: Path, agent: str, skill_name: str) -> bool:
     if alias.is_symlink() or not alias.is_file():
         return False
     text = alias.read_text(encoding="utf-8")
     return (
-        text == _SMART_ROUTER_COMMAND_TEXT
+        text == _claude_alias_text(skill_name)
         if agent == AGENT_CLAUDE
-        else text.endswith(_CODEX_ALIAS_MARKER)
+        else text.endswith(_alias_marker(skill_name))
     )
 
 
-def _remove_smart_router_alias(skill_name: str, agent: str, base: Path) -> Path | None:
-    alias = base / _SMART_ROUTER_ALIASES[agent]
-    if skill_name == SMART_ROUTER_SKILL and _owned_smart_router_alias(alias, agent):
+def _remove_alias(skill_name: str, agent: str, base: Path) -> Path | None:
+    if skill_name not in _ALIASED_SKILLS:
+        return None
+    alias = base / _alias_path(skill_name, agent)
+    if _owned_alias(alias, agent, skill_name):
         alias.unlink()
+        if agent == AGENT_CODEX:
+            with suppress(OSError):
+                alias.parent.rmdir()
         return alias
     return None
 
@@ -153,7 +179,7 @@ def uninstall_agent_skill(skill_name: str, agent: str, home: Path | None = None)
 
     base = Path.home() if home is None else home
     removed = _remove_skill_path(base / root / skill_name)
-    removed = _remove_smart_router_alias(skill_name, agent, base) is not None or removed
+    removed = _remove_alias(skill_name, agent, base) is not None or removed
     return removed
 
 
@@ -170,7 +196,7 @@ def uninstall_skill(skill_name: str, home: Path | None = None) -> list[Path]:
         if _remove_skill_path(destination):
             removed.append(destination)
     for agent in _SKILL_ROOTS:
-        alias = _remove_smart_router_alias(skill_name, agent, base)
+        alias = _remove_alias(skill_name, agent, base)
         if alias is not None:
             removed.append(alias)
     return removed

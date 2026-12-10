@@ -3381,6 +3381,9 @@ class TestInstalledSkillYield:
             _skill_call("smart-router-orchestrator"),
             _skill_call("ug-smart-router:sonnet"),
             _invoked_skills(("smart-router", "userSettings:smart-router")),
+            _invoked_skills(
+                ("ug:smart-router-orchestrator", "userSettings:ug:smart-router-orchestrator")
+            ),
         )
         assert _context(_prompt_payload(transcript)) == _todays_context()
 
@@ -3553,7 +3556,10 @@ class TestInstalledSkillYield:
         transcript = _write_lines(skill_session / "t.jsonl", *_slash_command(_INSTALLED_SKILL))
         assert _context(_prompt_payload(transcript)) == _skill_context()
 
-    @pytest.mark.parametrize("name", ["model", "claude-api", "ug:unity-gateway-connectors"])
+    @pytest.mark.parametrize(
+        "name",
+        ["model", "claude-api", "ug:unity-gateway-connectors", "ug:smart-router-orchestrator"],
+    )
     def test_slash_command_of_a_builtin_or_own_skill_does_not_count(self, skill_session, name):
         transcript = _write_lines(skill_session / "t.jsonl", *_slash_command(name))
         assert orchestrator.installed_skill_active(_prompt_payload(transcript)) is False

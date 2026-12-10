@@ -22,6 +22,7 @@ import {
   ENABLE_ROUTING_FLAG,
   envBool,
   SMART_ROUTER_CMDS,
+  SMART_ROUTER_ORCHESTRATOR_CMDS,
   SMART_ROUTER_OFF_REPLY,
   SMART_ROUTER_ON_REPLY,
   OMNI_LAUNCH_MODE,
@@ -1142,9 +1143,9 @@ export function register(on: On, options: PluginOptions): void {
       }
       return result;
     });
-    on('command.describe', { command: ['auto', ...SMART_ROUTER_CMDS, 'smart-router-orchestrator'] }, ($, e, next) =>
+    on('command.describe', { command: ['auto', ...SMART_ROUTER_CMDS, ...SMART_ROUTER_ORCHESTRATOR_CMDS] }, ($, e, next) =>
       next({ ...e, isHidden: true }));
-    on('skill.prompt', { skill: ['smart-router', 'smart-router-orchestrator'] }, () =>
+    on('skill.prompt', { skill: [...SMART_ROUTER_CMDS, ...SMART_ROUTER_ORCHESTRATOR_CMDS] }, () =>
       ({ text: 'Routing is controlled only by the user selecting Auto in /model. Do not change routing controls through a skill.' }));
     // The native confirmation also fires when Auto was already selected. A model
     // change hook alone misses that first-use/reselection case. Defer the next

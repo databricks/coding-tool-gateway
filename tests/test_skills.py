@@ -1,6 +1,7 @@
 """Tests for skills shipped with Unity Gateway."""
 
 import shlex
+import shutil
 from pathlib import Path
 
 import pytest
@@ -234,3 +235,72 @@ def test_codex_smart_router_alias_copies_current_instructions_and_cleans_up(bund
     assert "First version" not in alias.read_text()
     assert skills.uninstall_agent_skill(skills.SMART_ROUTER_SKILL, AGENT_CODEX, home)
     assert not alias.exists()
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+@pytest.mark.parametrize("global_cleanup", [False, True])
+def test_orchestrator_alias_refresh_and_cleanup(tmp_path, monkeypatch, agent, global_cleanup):
+    source = tmp_path / "source"
+    source.mkdir()
+    skill_name = skills.SMART_ROUTER_ORCHESTRATOR_SKILL
+    shutil.copytree(Path(__file__).parents[1] / "skills" / skill_name, source / skill_name)
+    monkeypatch.setattr(skills, "_skills_source", lambda: source)
+    home = tmp_path / "home"
+    alias = home / (
+        ".claude/commands/ug/smart-router-orchestrator.md"
+        if agent == AGENT_CLAUDE
+        else ".codex/skills/ug-smart-router-orchestrator/SKILL.md"
+    )
+    skills.install_skill(skill_name, agent, home)
+    if agent == AGENT_CLAUDE:
+        assert "Use the smart-router-orchestrator skill" in alias.read_text()
+        assert "$ARGUMENTS" in alias.read_text()
+    else:
+        assert "name: ug:smart-router-orchestrator\n" in alias.read_text()
+        assert "read `SKILL.md` from the skill directory" in alias.read_text()
+        entrypoint = source / skill_name / "SKILL.codex.md"
+        entrypoint.write_text(entrypoint.read_text() + "\nUpdated workflow.\n")
+    skills.install_skill(skill_name, agent, home)
+    if agent == AGENT_CODEX:
+        assert "Updated workflow." in alias.read_text()
+    if global_cleanup:
+        assert alias in skills.uninstall_skill(skill_name, home)
+    else:
+        assert skills.uninstall_agent_skill(skill_name, agent, home)
+    assert not alias.exists()
+    if agent == AGENT_CODEX:
+        assert not alias.parent.exists()
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+@pytest.mark.parametrize("symlink", [False, True])
+def test_orchestrator_alias_preserves_user_files(tmp_path, monkeypatch, agent, symlink):
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    home = tmp_path / "home"
+    alias = home / (
+        ".claude/commands/ug/smart-router-orchestrator.md"
+        if agent == AGENT_CLAUDE
+        else ".codex/skills/ug-smart-router-orchestrator/SKILL.md"
+    )
+    alias.parent.mkdir(parents=True)
+    target = tmp_path / "user.md"
+    target.write_text("User instructions")
+    if symlink:
+        alias.symlink_to(target)
+    else:
+        alias.write_text("User instructions")
+    with pytest.raises(RuntimeError, match="existing command"):
+        skills.install_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, agent, home)
+    skills.uninstall_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, home)
+    assert alias.read_text() == target.read_text() == "User instructions"
+
+
+def test_orchestrator_alias_cleanup_preserves_other_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    skill_name = skills.SMART_ROUTER_ORCHESTRATOR_SKILL
+    skills.install_skill(skill_name, AGENT_CODEX, tmp_path)
+    directory = tmp_path / ".codex/skills/ug-smart-router-orchestrator"
+    other = directory / "user.txt"
+    other.write_text("keep")
+    skills.uninstall_agent_skill(skill_name, AGENT_CODEX, tmp_path)
+    assert other.read_text() == "keep"

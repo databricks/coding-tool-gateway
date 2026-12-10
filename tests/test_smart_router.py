@@ -13,7 +13,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ucode import cli, config_io, skills
-from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, SMART_ROUTING_ENV_KEYS
 from ucode.skills import SMART_ROUTER_SKILL
 from ucode.smart_routing import orchestrator, session_env, v2
 
@@ -116,6 +116,24 @@ def test_smart_routed_session_installs_skill(tmp_path, monkeypatch, agent):
     assert session_path == Path(os.environ[session_env.SESSION_ENV_VAR])
     assert Path(os.environ[session_env.SESSION_ENV_VAR]).is_file()
     assert os.environ["UCODE_SMART_ROUTER_PYTHON"] == sys.executable
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_orchestrator_alias_follows_session_opt_in(tmp_path, monkeypatch, agent, enabled):
+    monkeypatch.setenv(
+        "SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0" if enabled else "subagent_only_v0"
+    )
+    v2._prepare_smart_router_session(agent, directory=tmp_path)
+    home = config_io.APP_DIR.parent
+    alias = home / (
+        ".claude/commands/ug/smart-router-orchestrator.md"
+        if agent == AGENT_CLAUDE
+        else ".codex/skills/ug-smart-router-orchestrator/SKILL.md"
+    )
+    assert alias.is_file() is enabled
+    v2.remove_smart_router_session_skills(agent)
+    assert not alias.exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Exercises the skill's POSIX shell commands")
