@@ -1974,6 +1974,8 @@ success, opens no feedback pane and still completes when dispatch fails. Manual
 Delayed-collector cases require off to finish before preparation settles, then
 commit the same feedback ID with the pre-switch routing context after preparation
 completes or rejects. The commit cannot overtake the preparation process.
+Saved-control cases model a CLI toggle with stale parent-process flags: saved OFF
+suppresses both handoffs, while saved ON still captures the pre-switch context.
 `native_claude/test_mod.py` runs the module in the pinned native Claude binary.
 These checks make no model calls; the receiving-side fixture suite lives with
 Isaac's feedback pipeline.

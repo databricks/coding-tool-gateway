@@ -1382,7 +1382,7 @@ export function register(on: On, options: PluginOptions): void {
     if (!command) return {text: 'Usage: /smart-router on|off|logs|usage'};
     if (!launchedEnabled) return {text: 'Smart Router was not enabled for this session.'};
     if (command.action === 'off') {
-      feedback.readRoutingEnabled = async () => isRoutingEnabled(await readEnvironment($));
+      feedback.readRoutingEnabled = async () => isRoutingEnabled(await readSessionEnvironment($));
       feedback.disableRouting = async (sessionControlArgs) => {
         await setRouting($, options, false, 'manual', sessionControlArgs);
         showStatusBand();

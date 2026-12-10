@@ -899,6 +899,9 @@ model-selection feedback retains its existing form and delivery handling.
 Native Claude component cases hold preparation pending while off completes, then
 require the background commit to retain the same feedback ID and routing snapshot
 after preparation completes or rejects. They do not establish live Isaac delivery.
+Saved-control component cases require native off to honor an earlier CLI toggle
+despite stale parent-process flags, avoiding duplicate capture after off and
+preserving capture after re-enable. The controls-file reads use fixture data.
 
 Live acceptance of the automatic observation still requires an approved session
 running the matching UG and Isaac changes. Trigger off, open its feedback ID on

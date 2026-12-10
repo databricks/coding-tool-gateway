@@ -361,7 +361,8 @@ function feedbackSession(
     UCODE_SESSION_ENV_FILE: '/session/env.json',
     ...extra,
   });
-  on('fs.read', () => ({ value: '{}' }));
+  const controls: Record<string, string> = {};
+  on('fs.read', ($, e) => ({ value: e.path === env.UCODE_SESSION_ENV_FILE ? JSON.stringify(controls) : '{}' }));
   on('ui.invalidate', () => ({ value: undefined }));
   const runs: (readonly string[])[] = [];
   const observations: {payload: any; env: Record<string, string>}[] = [];
@@ -396,7 +397,7 @@ function feedbackSession(
     return { value: { isPlaced: true } };
   });
   on('ui.close', () => ({ value: undefined }));
-  return { env, writes, runs, logs, panes, observations, handoffs,
+  return { env, writes, controls, runs, logs, panes, observations, handoffs,
     setOffExitCode: (code: number) => { offExitCode = code; } };
 }
 
@@ -455,6 +456,34 @@ test('repeated off is inert and off after on has a new feedback ID', { options: 
   expect(observations).toHaveLength(2);
   expect(observations[0].payload.feedback_id).not.toBe(observations[1].payload.feedback_id);
 });
+
+for (const savedRouting of ['0', '1']) {
+  test(`off honors saved routing=${savedRouting} when process flags are stale`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, controls, runs, panes, observations, handoffs } = feedbackSession(on);
+    // A CLI toggle updates the controls file without changing the parent Claude process.
+    env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = savedRouting === '1' ? '0' : '1';
+    Object.assign(controls, {
+      ENABLE_SMART_ROUTING_V2: '0',
+      ENABLE_SMART_ROUTING_SUBAGENT_ONLY: savedRouting,
+      ENABLE_SMART_ROUTER_ORCHESTRATOR: savedRouting,
+    });
+
+    expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    expect(runs).toContainEqual(CLI_OFF);
+    expect(panes).toEqual([]);
+    if (savedRouting === '0') {
+      expect(handoffs).toEqual([]);
+      expect(observations).toEqual([]);
+    } else {
+      expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'commit']);
+      expect(observations).toHaveLength(1);
+      expect(observations[0].env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+      expect(observations[0].env.UCODE_SESSION_ENV_FILE).toBe('');
+      expect(observations[0].payload.feedback_id).toBe(handoffs[0].payload.feedback_id);
+    }
+  });
+}
 
 for (const outcome of ['pending', 'failed']) {
   test(`a ${outcome} collector cannot delay off`, { options: WITH_ISAAC }, async ($, on) => {
