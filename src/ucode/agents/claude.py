@@ -412,7 +412,7 @@ def get_family_defaults(
     if managed_config or state.get("claude_static_models") or provider or parent_schema:
         return None
     path = _managed_settings_path()
-    if path is None or managed_settings_skipped():
+    if path is None:
         return None
     try:
         settings = read_native_settings(path)
