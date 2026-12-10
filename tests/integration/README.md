@@ -278,6 +278,8 @@ A forwarding recorder confirmed the full service ID, `medium` effort, and HTTP 2
 The opaque service was also tested with 50/50 GPT-6 Luna and GPT-6.1 Sol destinations; the shared
 catalog passed native validation and completed the same task with recorded `medium` requests.
 External services and provisioned endpoints have no new live coverage.
+Region- and provider-prefixed GPT destination and fallback metadata have component coverage only;
+the prefix normalization has not been validated through live inference.
 
 `../test_agent_codex.py::TestCodexManagedConfig` covers managed catalog backup and rollback with
 real backup/revert logic and temporary-file privileged writers: a second user's configure/revert,

@@ -366,6 +366,8 @@ are covered in `test_workspace_selection.py`. Provisioned endpoint identities re
 Recovery checks cover failed metadata authentication, the shared lookup-time budget, and
 credential-free custom-service draft previews. Relay and metadata parsing share the single-primary
 traffic default.
+Region- and provider-prefixed GPT targets reuse native metadata and deduplicate with unprefixed destinations;
+component checks cover fallbacks, missing GPT metadata, and preserved incompatibility errors.
 Selected-credential lookup uses controlled time; the separate deadline case advances it
 to verify that exhausted lookups do not run.
 Manual live validation on 2026-11-18 used a separate arclet, the `eng-ml-inference` profile,
