@@ -973,10 +973,8 @@ def _pending_decision(
     ]
     if tool_use_id is not None:
         pending = [decision for decision in pending if decision.get("tool_use_id") == tool_use_id]
-    elif len(pending) > 1:
-        # Concurrent children can start out of order; FIFO invents a correlation.
-        if actual_model is None:
-            return None
+    elif actual_model is not None:
+        # Even a lone decision may belong to a different, not-yet-started child.
         pending = [
             decision for decision in pending if decision.get("requested_model") == actual_model
         ]

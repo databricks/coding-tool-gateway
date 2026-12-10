@@ -261,12 +261,8 @@ def test_canary_and_audit_are_written(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("include_task_text", [True, False])
-@pytest.mark.parametrize(
-    ("actual_model", "matches_router_decision"),
-    [("system.ai.claude-opus-4-8", True), ("system.ai.claude-sonnet-5", False)],
-)
 def test_decision_is_reconciled_with_actual_subagent_model(
-    tmp_path, monkeypatch, include_task_text, actual_model, matches_router_decision
+    tmp_path, monkeypatch, include_task_text
 ):
     decisions = tmp_path / "decisions.jsonl"
     audit = tmp_path / "audit.jsonl"
@@ -301,13 +297,12 @@ def test_decision_is_reconciled_with_actual_subagent_model(
     assert saved["raw_rationale"] == decision.raw_rationale
 
     record = claude_routing.record_subagent_start(
-        {"session_id": "s1", "agent_id": "a1", "model": actual_model}
+        {"session_id": "s1", "agent_id": "a1", "model": "system.ai.claude-opus-4-8"}
     )
 
-    assert record["decision_id"] == saved["decision_id"]
     assert record["router_model"] == "system.ai.claude-opus-4-8"
     assert record["requested_model"] == "system.ai.claude-opus-4-8"
-    assert record["matches_router_decision"] is matches_router_decision
+    assert record["matches_router_decision"] is True
 
 
 def test_subagent_start_without_model_reports_unknown_not_mismatch(tmp_path, monkeypatch):
@@ -358,6 +353,35 @@ def test_concurrent_starts_without_unique_identity_leave_decisions_unmatched(
     saved = [json.loads(line) for line in audit.read_text().splitlines()]
     assert [row["agent_id"] for row in saved] == ["second", "first"]
     assert all(row["model"] == actual_model and "decision_id" not in row for row in saved)
+
+
+def test_unidentified_model_mismatch_does_not_consume_sole_decision(tmp_path):
+    decisions = tmp_path / "decisions.jsonl"
+    audit = tmp_path / "audit.jsonl"
+    routing.write_decision_record(
+        decisions,
+        {"session_id": "s1", "tool_use_id": "routed"},
+        "review",
+        routing.RoutingDecision(model="routed-model"),
+        "routed-model",
+    )
+    saved = json.loads(decisions.read_text())
+
+    unrelated = routing.record_subagent_start(
+        decisions, audit, {"session_id": "s1", "agent_id": "unrouted", "model": "other-model"}
+    )
+
+    assert "decision_id" not in unrelated
+    assert unrelated["model"] == "other-model"
+    assert unrelated.get("matches_router_decision") is None
+
+    routed = routing.record_subagent_start(
+        decisions,
+        audit,
+        {"session_id": "s1", "tool_use_id": "routed", "model": "routed-model"},
+    )
+    assert routed["decision_id"] == saved["decision_id"]
+    assert routed["matches_router_decision"] is True
 
 
 def test_unstarted_decision_does_not_steal_later_or_delayed_starts(tmp_path):
