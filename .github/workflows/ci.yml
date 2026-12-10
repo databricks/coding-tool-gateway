@@ -5,6 +5,11 @@ on:
   schedule:
     - cron: '5 * * * *'
   workflow_dispatch:
+    inputs:
+      use_mock_servers:
+        description: Run E2E and integration tests against local mock servers (pre-merge CI mode)
+        type: boolean
+        default: false
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
@@ -14,6 +19,9 @@ permissions:
 
 env:
   PYTHONUTF8: 1
+  # Mock LLM/gateway applies only to pre-merge PR CI (or explicit workflow_dispatch opt-in).
+  # Hourly scheduled runs and default manual runs on main keep full live E2E untouched.
+  UG_CI_USE_MOCK_SERVERS: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.use_mock_servers) }}
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
@@ -719,6 +727,11 @@ jobs:
             exit 1
           fi
           echo "Gemini CLI $target is below the supported ceiling (<$ceiling); per-model launch tests will run."
+      - name: Start loopback Mock LLM server
+        if: ${{ env.UG_CI_USE_MOCK_SERVERS == 'true' }}
+        uses: ./.github/actions/start-mock-llm
+        with:
+          upstream: ${{ secrets.UCODE_TEST_WORKSPACE }}
       - *budget-setup-done
       - *quarantine-download
       # Redirect stdin so any interactive `databricks auth login --no-browser`
@@ -732,6 +745,10 @@ jobs:
         run: |
           if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
             export NPM_CONFIG_CACHE="$UG_INTEGRATION_NPM_CACHE"
+          fi
+          if [ -n "${UG_MOCK_LLM_STATE_DIR:-}" ] && [ -f "$UG_MOCK_LLM_STATE_DIR/proxy-env.sh" ]; then
+            # shellcheck disable=SC1091
+            source "$UG_MOCK_LLM_STATE_DIR/proxy-env.sh"
           fi
           selection=(tests/test_e2e.py)
           if [ -n "$TEST_TARGET" ]; then selection=($TEST_TARGET); elif [ -n "$TEST_KEYWORD" ]; then selection+=(-k "$TEST_KEYWORD"); fi
@@ -828,6 +845,8 @@ jobs:
     # Integration needs CI secrets, so it runs only after the security gate passes.
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.security-gate.result == 'success' && !cancelled() }}
     uses: ./.github/workflows/integration.yml
+    with:
+      use_mock_servers: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.use_mock_servers) }}
     secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow that needs nearly every secret
 
   # Preserve the exact contexts required by the repository's branch rules.
