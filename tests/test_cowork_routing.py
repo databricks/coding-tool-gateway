@@ -459,6 +459,7 @@ def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch)
 
 
 RELEASE_VALIDATION = "release-validation"
+AFTER_FIRST_VALIDATION = "after-first-validation"
 
 
 @pytest.fixture
@@ -468,11 +469,12 @@ def stallable_router(metrics_recorder):
     ``stalls["validations"]`` lists per-request stall modes for the next ``routes:validate``
     responses: a number is a body-trickle pace (seconds per byte, socket fed, so only the
     client's shrunk deadline ends the wait, like ``test_route_validation``'s deadline case);
-    ``RELEASE_VALIDATION`` trickles until ``stalls["release"]`` is set, then finishes at once.
-    A stalled response still completes later, so its attempt and any late status annotation
-    are observable. ``stalls["validate_status"]`` lists per-validate-request response
-    statuses (200 once the list is exhausted). ``routes:select`` always answers with a
-    selection. Teardown hurries every in-flight response and waits for it, so a stalled
+    ``RELEASE_VALIDATION`` trickles until ``stalls["release"]`` is set, then finishes at
+    once; ``AFTER_FIRST_VALIDATION`` waits for the first validate response to complete, then
+    answers at once. A stalled response still completes later, so its attempt and any late
+    status annotation are observable. ``stalls["validate_status"]`` lists per-validate-request
+    response statuses (200 once the list is exhausted). ``routes:select`` always answers with
+    a selection. Teardown hurries every in-flight response and waits for it, so a stalled
     probe cannot record into a later test.
     """
     stalls = {"validations": [], "release": Event(), "hurry": Event(), "validate_status": []}
@@ -506,6 +508,9 @@ def stallable_router(metrics_recorder):
                         if stalls["release"].wait(0.05):
                             self.wfile.write(body[index + 1 :])
                             return
+                elif stalled and pace == AFTER_FIRST_VALIDATION:
+                    completions[0].wait(5)
+                    self.wfile.write(body)
                 elif stalled:
                     for index, byte in enumerate(body):
                         self.wfile.write(bytes([byte]))
@@ -536,15 +541,28 @@ def stallable_router(metrics_recorder):
         validations = len([path for path in requests if path.endswith("routes:validate")])
         samples = [
             labels
-            for _, metric, _, labels in metrics_recorder.pending
-            if metric == "http_request_duration_ms"
-            and labels.get("api_operation") == "routes_validate"
+            for _, labels in metric_observations(metrics_recorder, "http_request_duration_ms")
+            if labels.get("api_operation") == "routes_validate"
         ]
         if len(samples) >= validations:
             break
         time.sleep(0.05)
     server.server_close()
     thread.join()
+
+
+def _release_first_response_when_retry_starts(requests, stalls):
+    """Finish the stalled attempt-1 response once the retry's request is in flight."""
+
+    def release_first_response():
+        deadline = time.monotonic() + 10
+        while len([path for path in requests if path.endswith("routes:validate")]) < 2:
+            if time.monotonic() > deadline:
+                return
+            time.sleep(0.01)
+        stalls["release"].set()
+
+    Thread(target=release_first_response, daemon=True).start()
 
 
 def _real_transport_config(configured, monkeypatch, url):
@@ -648,16 +666,7 @@ def test_a_late_first_attempt_result_wins_over_a_second_timeout(
     # attempt 2 also misses its deadline: the late real verdict from inside the session
     # budget must win over the second timeout and keep the session routed.
     stalls["validations"] = [RELEASE_VALIDATION, 0.05]
-
-    def release_first_response():
-        deadline = time.monotonic() + 10
-        while len([path for path in requests if path.endswith("routes:validate")]) < 2:
-            if time.monotonic() > deadline:
-                return
-            time.sleep(0.01)
-        stalls["release"].set()
-
-    Thread(target=release_first_response, daemon=True).start()
+    _release_first_response_when_retry_starts(requests, stalls)
     config = _real_transport_config(configured, monkeypatch, url)
     session = {"hook_event_name": "SessionStart", "session_id": "session"}
     start = cowork_routing.hook_output(session, config)
@@ -698,20 +707,13 @@ def test_a_late_verdict_beats_a_failed_retry(
 ):
     requests, url, stalls = stallable_router
     # Attempt 1's response is released to finish only once attempt 2 is in flight, and
-    # attempt 2 trickles a 503 back: the late real verdict from inside the session budget
-    # must keep the session routed instead of the failed retry disabling it.
-    stalls["validations"] = [RELEASE_VALIDATION, 0.005]
+    # attempt 2 answers a 503 once attempt 1's response has completed: the late real verdict
+    # from inside the session budget must keep the session routed over the failed retry.
+    # Attempt 2's 503 answer is gated on attempt 1's response completing, so the late
+    # verdict always arrives first regardless of runner speed.
+    stalls["validations"] = [RELEASE_VALIDATION, AFTER_FIRST_VALIDATION]
     stalls["validate_status"] = [200, 503]
-
-    def release_first_response():
-        deadline = time.monotonic() + 10
-        while len([path for path in requests if path.endswith("routes:validate")]) < 2:
-            if time.monotonic() > deadline:
-                return
-            time.sleep(0.01)
-        stalls["release"].set()
-
-    Thread(target=release_first_response, daemon=True).start()
+    _release_first_response_when_retry_starts(requests, stalls)
     config = _real_transport_config(configured, monkeypatch, url)
     session = {"hook_event_name": "SessionStart", "session_id": "session"}
     start = cowork_routing.hook_output(session, config)

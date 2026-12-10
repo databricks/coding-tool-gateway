@@ -86,9 +86,10 @@ def test_without_measurement_drops_labels_but_keeps_the_workspace(metrics_record
     # The detached record still attributes to the measured workspace instead of the
     # first-bound one, and its annotation is dropped rather than labeling the measurement.
     rows = list(metrics_recorder.pending)
+    assert len(rows) == 2
     assert rows[0][0] == shared
     assert rows[0][2] == 12
-    assert "http_status_code" not in rows[0][3]
+    assert rows[1][1] == metrics.ROUTE_VALIDATION_DURATION_MS
     assert "http_status_code" not in rows[1][3]
 
 
