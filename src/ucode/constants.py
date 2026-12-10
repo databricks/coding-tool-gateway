@@ -45,6 +45,10 @@ SMART_ROUTING_ENV_KEYS = (
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
     ROUTER_POLICIES_VERSION_ENV_VAR,
 )
+# The orchestrator's root model and price cache stay out of SMART_ROUTING_ENV_KEYS:
+# they are launch-scoped values the launcher derives per session (never presets, and
+# never inherited by a child agent's launch, which derives its own), so each launch
+# captures and restores them itself instead of the preset machinery zeroing them.
 
 MODEL_PROVIDER_SERVICE_HEADER = "Databricks-Model-Provider-Service"
 

@@ -1031,7 +1031,7 @@ def route_claude_subagent(
                 "subagent_type": _routed_claude_agent_name(route.routed_model),
             }
         )
-        agent_name = updated_input["subagent_type"]
+        agent_name = updated_input.get("subagent_type") or "general-purpose"
         if orchestrator.enabled(agent=AGENT_CLAUDE):
             agent_name += " [orchestrator on]"
         routing_message = claude_routing.SUBAGENT_NOTICE_CONFIG.message(
@@ -1690,6 +1690,7 @@ def launch_codex(
     overlay[f"shell_environment_policy.set.{SESSION_PYTHON_ENV_VAR}"] = os.environ[
         SESSION_PYTHON_ENV_VAR
     ]
+    orchestrator_env_before: dict[str, str | None] = {}
     if orchestrator.feature_enabled(agent=AGENT_CODEX):
         # The delegation gates compare children against the model this launch starts,
         # at the live rates the savings pricer refreshes for the same workspace. Codex
@@ -1697,18 +1698,70 @@ def launch_codex(
         root_model = (
             state.get("codex_default_model") if app_server_launch else start_model
         ) or start_model
-        os.environ[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = str(root_model)
         price_cache = pricing.price_cache_path(
             session_env_path.parent, state_workspace_key(state) or workspace
         )
+        orchestrator_env_before = {
+            var: os.environ.get(var)
+            for var in (
+                SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
+                SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
+            )
+        }
+        os.environ[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = str(root_model)
         os.environ[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR] = str(price_cache)
-        _start_savings_price_refresh(
-            state_workspace_key(state) or workspace,
+        if not (savings_enabled(agent=AGENT_CODEX) and not app_server_launch):
+            # The interactive savings launch refreshes the same cache; refresh here
+            # only when it would not, so one fetch serves both readers.
+            _start_savings_price_refresh(
+                state_workspace_key(state) or workspace,
+                token,
+                _savings_model_services([*available_models, root_model], {}),
+                price_cache,
+                file_writes=session_file_writes,
+            )
+    try:
+        _run_codex_launch(
+            state,
+            overlay,
+            binary,
+            tool_args,
+            available_models,
+            session_env_path,
+            session_file_writes,
             token,
-            _savings_model_services([*available_models, root_model], {}),
-            price_cache,
-            file_writes=session_file_writes,
+            workspace,
+            app_server_launch=app_server_launch,
+            auto_picker=auto_picker,
+            startup_verdict=startup_verdict,
+            start_model=start_model,
         )
+    finally:
+        for var, value in orchestrator_env_before.items():
+            if value is None:
+                os.environ.pop(var, None)
+            else:
+                os.environ[var] = value
+
+
+def _run_codex_launch(
+    state: dict,
+    overlay: dict,
+    binary: str,
+    tool_args: list[str],
+    available_models: list[str],
+    session_env_path: Path,
+    session_file_writes: SessionFileWrites,
+    token: str,
+    workspace: str,
+    *,
+    app_server_launch: bool,
+    auto_picker: bool,
+    startup_verdict,
+    start_model: str,
+) -> NoReturn:
+    from ucode.agents.args import has_explicit_model_arg
+
     statusline_config = codex_statusline.launch_config(session_env_path)
     config_io.deep_merge_dict(overlay, statusline_config)
     with (

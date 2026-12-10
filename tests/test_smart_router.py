@@ -67,12 +67,14 @@ def test_orchestrator_hook_activates_in_fresh_process(tmp_path, agent):
             timeout=20,
         )
 
-    # The routing hook supplies the prompt-time context, so the module hook stays
-    # quiet for a user prompt; the compact event still delivers the session workflow.
+    # Subagent-only sessions never route the root's prompt, so the module hook
+    # delivers the standing workflow on the prompt itself; the compact event too.
     result = run_hook({"hook_event_name": "UserPromptSubmit"})
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
-    assert result.stdout == ""
+    prompt_output = json.loads(result.stdout)["hookSpecificOutput"]
+    assert prompt_output["hookEventName"] == "UserPromptSubmit"
+    assert "Smart Router Orchestrator is on for this session." in prompt_output["additionalContext"]
     result = run_hook({"hook_event_name": "SessionStart", "source": "compact"})
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""

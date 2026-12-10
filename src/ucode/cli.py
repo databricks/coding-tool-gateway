@@ -3788,12 +3788,10 @@ def _orchestrator_prompt_route(
     if orchestrator.synthetic_prompt(payload.get("prompt")):
         # A background agent's completion notice continues the current turn: no new route.
         return
-    if not orchestrator.feature_enabled(agent=agent):
-        return
-    if not orchestrator.orchestrating(agent):
-        # Off sessions pay no token fetch or router request; the routing module still
-        # clears any turn state the disabled session left behind.
-        orchestrator.prompt_route_output(payload, None, "", agent=agent)
+    if not orchestrator.prompt_route_active(agent):
+        # Sessions without V2 prompt routing (subagent-only, or the orchestrator off)
+        # never route the root's prompt, so they make no router call here; the
+        # orchestrator hook supplies the standing context instead.
         return
     if not orchestrator.prompt_route_claim(payload, agent=agent):
         # A duplicate hook for a prompt that is already being routed.

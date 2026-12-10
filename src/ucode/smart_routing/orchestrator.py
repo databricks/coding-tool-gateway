@@ -24,6 +24,7 @@ from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
+    ENABLE_SMART_ROUTING_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
 )
@@ -280,25 +281,6 @@ def bound_owner_contract(binding: Mapping[str, Any]) -> str | None:
     return f'<delegated_owner_contract sha256="{digest}">\n{contract}\n</delegated_owner_contract>'
 
 
-def _codex_owner_contract(workflow: str) -> str:
-    """Build the marked owner-contract appendix for parent forwarding."""
-    contract = bound_owner_contract(
-        {
-            "body": workflow,
-            "sha256": hashlib.sha256(workflow.encode("utf-8")).hexdigest(),
-        }
-    )
-    if contract is None:
-        return ""
-    # The workflow above already carries the marked contract once; this states how it
-    # reaches children now that no relay delivers it as a trusted developer message.
-    return (
-        "This harness does not deliver the owner contract to children directly. "
-        "Include the marked owner contract in the workflow above in every child "
-        "brief, alongside the execution contract."
-    )
-
-
 def active_context(agent: str, *, role_plugin: str | None = None, note: str = "") -> str | None:
     from ucode.smart_routing.v2 import CLAUDE_ROUTING_PLUGIN_NAME
 
@@ -306,22 +288,21 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
     try:
         entrypoint = skills.skill_entrypoint(directory, agent)
         workflow = entrypoint.read_text(encoding="utf-8")
-        appendix = _codex_owner_contract(workflow) if agent == AGENT_CODEX else ""
-    except (OSError, UnicodeError, ValueError):
-        # An unreadable skill or corrupt owner-contract markers never activate a
-        # half-trusted workflow.
-        return None
-    contract = ""
-    if agent == AGENT_CODEX:
-        contract = (
-            bound_owner_contract(
-                {
-                    "body": workflow,
-                    "sha256": hashlib.sha256(workflow.encode("utf-8")).hexdigest(),
-                }
+        contract = ""
+        if agent == AGENT_CODEX:
+            # Corrupt owner-contract markers raise here, so a half-trusted workflow
+            # never activates.
+            contract = (
+                bound_owner_contract(
+                    {
+                        "body": workflow,
+                        "sha256": hashlib.sha256(workflow.encode("utf-8")).hexdigest(),
+                    }
+                )
+                or ""
             )
-            or ""
-        )
+    except (OSError, UnicodeError, ValueError):
+        return None
     workflow = "\n\n".join(part for part in (COMPACT_WORKFLOW, contract) if part)
     appendix = "Include the marked owner contract above in every child brief." if contract else ""
     for text in (
@@ -680,20 +661,6 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
         return
 
 
-def _assignment_text(payload: dict) -> str | None:
-    tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
-        return None
-    return next(
-        (
-            tool_input[name]
-            for name in _ASSIGNMENT_FIELDS
-            if isinstance(tool_input.get(name), str) and tool_input[name].strip()
-        ),
-        None,
-    )
-
-
 # Claude Code delivers a background agent's completion as a UserPromptSubmit event: a complete
 # <task-notification> envelope naming the tool_use_id of the spawn that finished. It continues the
 # current turn rather than starting a new user request.
@@ -764,7 +731,7 @@ def prompt_route_output(payload: dict, model: str | None, rationale: str, *, age
     # Every prompt starts a clean turn, so stale delegate state never outlives a disable.
     _reset_turn(payload)
     if not orchestrating(agent):
-        _write_turn_path(payload, agent, native=None)
+        _set_native_turn(False)
         return None
     _remember_user_task(payload, agent=agent)
     root, prices = _orchestrator_context(agent)
@@ -775,9 +742,9 @@ def prompt_route_output(payload: dict, model: str | None, rationale: str, *, age
     )
     if skill or child is None or root_cost is None or child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
         _mark_session(payload, "native")
-        _write_turn_path(payload, agent, native=True)
+        _set_native_turn(True)
         return None
-    _write_turn_path(payload, agent, native=False)
+    _set_native_turn(False)
     path = _session_file(payload, "pick")
     if path is None:
         return None
@@ -853,14 +820,14 @@ def _delegating_turn(payload: dict, agent: str) -> bool:
     return isinstance(state, dict) and state.get("delegate") is True
 
 
-def _write_turn_path(payload: dict, agent: str, *, native: bool | None) -> None:
-    """Record this turn's path for the mod and hooks; None clears it."""
+def _set_native_turn(enabled: bool) -> None:
+    """Mark ("1") or clear this turn's native path for the mod and hooks."""
     try:
         marker = native_turn_marker_path(session_env_path())
     except RuntimeError:
         return
     try:
-        if native:
+        if enabled:
             marker.write_text("1", encoding="utf-8")
         else:
             marker.unlink(missing_ok=True)
@@ -929,8 +896,12 @@ def _prompt_event_identity(payload: dict) -> str | None:
 
 
 def pinned_pick(payload: dict, *, agent: str) -> tuple[str, str] | None:
-    """The prompt-time (model, rationale) an owner spawn uses instead of re-routing."""
-    if _is_explorer_spawn(payload):
+    """The prompt-time (model, rationale) an owner spawn uses instead of re-routing.
+
+    Explorers keep the filtered menu and reviewers the router's pick, so only worker
+    spawns ride the turn's pin; `selective_decline` still gates the router's reviewer.
+    """
+    if _is_explorer_spawn(payload) or _keeps_routed_model(payload):
         return None
     if not _delegating_turn(payload, agent):
         return None
@@ -1166,6 +1137,23 @@ def deny_output(reason: str) -> dict:
     return _deny(reason)
 
 
+def prompt_route_active(agent: str) -> bool:
+    """Whether this session's prompts get the prompt-time routing decision.
+
+    V2 routing owns the root's prompt, so only a V2 session with the orchestrator on
+    makes the prompt-time router call. Everywhere else (subagent-only sessions, the
+    orchestrator off at launch or in the session controls) the prompt hook makes no
+    router call, and the orchestrator's standing context covers the prompt instead.
+    """
+    try:
+        environment = effective_environment(None, agent=agent)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return False
+    if environment.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) != "1":
+        return False
+    return environment.get(ENABLE_SMART_ROUTING_ENV_VAR) == "1"
+
+
 def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
@@ -1174,9 +1162,12 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         if not synthetic_prompt(payload.get("prompt")):
             # A completion notice continues the turn; the user's request stays the task.
             _remember_user_task(payload, agent=agent)
-        # The routing hook's prompt-time decision supplies any context for this session.
-        return None
-    if not (event == "SessionStart" and payload.get("source") == "compact"):
+        if prompt_route_active(agent):
+            # The routing hook's prompt-time decision supplies any context for this session.
+            return None
+        # This session's prompts are never routed (subagent-only, or the orchestrator
+        # off), so the standing context rides the prompt as before the detached route.
+    elif not (event == "SessionStart" and payload.get("source") == "compact"):
         return None
     if native_turn(agent):
         return None
@@ -1185,8 +1176,10 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         context = active_context(agent)
         if context is None:
             return None
-        if agent == AGENT_CLAUDE and installed_skill_active(payload):
-            # UserPromptSubmit returned earlier, so only the compact event reaches here.
+        if agent == AGENT_CLAUDE and (
+            installed_skill_active(payload)
+            or (event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload))
+        ):
             context = INSTALLED_SKILL_CONTEXT
         if agent == AGENT_CLAUDE:
             # Answer delivery concerns the output surface, so it applies under a skill too.

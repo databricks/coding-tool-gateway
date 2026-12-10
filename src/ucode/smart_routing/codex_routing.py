@@ -164,6 +164,11 @@ def route_pre_tool_use(
 
         def record(payload, task, decision, requested):
             routing_ms = round((time.monotonic() - started) * 1000)
+            # A refused reviewer spawn is not a routed child: record nothing for it.
+            if isinstance(decision.model, str) and orchestrator.selective_decline(
+                payload, decision.model, agent=AGENT_CODEX
+            ):
+                return
             # Bound diagnostic text without changing the router input or native hook output.
             audit = replace(
                 decision,

@@ -22,7 +22,9 @@ SYNTHETIC_BEARER = "local-endpoint-rates-fixture"
 
 
 class EndpointRatesTransport:
-    def __init__(self, root: Path, payload, *, status=200, hold=False, disconnect=False):
+    def __init__(
+        self, root: Path, payload, *, status=200, hold=False, disconnect=False, route_selection=None
+    ):
         self.requests = []
         self.validation_requests = []
         self.validation_finished = threading.Event()
@@ -31,6 +33,7 @@ class EndpointRatesTransport:
         self.release = threading.Event()
         self.finished = threading.Event()
         self.errors = []
+        self.route_selection = route_selection
         if not hold:
             self.release.set()
 
@@ -93,6 +96,23 @@ class EndpointRatesTransport:
                 self.close_connection = True
 
             def do_POST(self):
+                if self.path == "/ai-gateway/routing/v1/routes:select":
+                    # An orchestrated launch routes each prompt; the fixture answers with
+                    # the caller's selection shape (an empty one routes the turn natively).
+                    if fixture.route_selection is None:
+                        fixture.errors.append(f"Unexpected POST: {self.path}")
+                        self.send_error(404)
+                        return
+                    self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                    body = json.dumps(fixture.route_selection).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 if self.path != "/ai-gateway/routing/v1/routes:validate":
                     fixture.errors.append(f"Unexpected POST: {self.path}")
                     self.send_error(404)

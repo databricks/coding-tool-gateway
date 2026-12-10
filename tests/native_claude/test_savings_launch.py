@@ -231,7 +231,9 @@ def test_savings_launch_completes_a_turn_before_rates_arrive(native_binary, tmp_
         },
     ]
     with (
-        EndpointRatesTransport(tmp_path / "tls", payload, hold=True) as transport,
+        EndpointRatesTransport(
+            tmp_path / "tls", payload, hold=True, route_selection={"route_selection": []}
+        ) as transport,
         messages_api(replies) as (api, requests),
         SavingsLaunch(native_binary, root, transport, api) as session,
     ):
@@ -288,7 +290,12 @@ def test_savings_launch_survives_failed_rate_refresh(native_binary, tmp_path, di
     ]
     with (
         EndpointRatesTransport(
-            tmp_path / "tls", {}, status=503, disconnect=disconnect, hold=True
+            tmp_path / "tls",
+            {},
+            status=503,
+            disconnect=disconnect,
+            hold=True,
+            route_selection={"route_selection": []},
         ) as transport,
         messages_api(replies) as (api, requests),
         SavingsLaunch(native_binary, root, transport, api) as session,
@@ -343,7 +350,11 @@ def test_savings_survive_native_exit_and_new_ug_resume_process(
     ]
     # Accounting must survive even when no prices can be shown.
     with (
-        EndpointRatesTransport(tmp_path / "tls", {"model_service_rates": []}) as transport,
+        EndpointRatesTransport(
+            tmp_path / "tls",
+            {"model_service_rates": []},
+            route_selection={"route_selection": []},
+        ) as transport,
         messages_api(replies) as (api, requests),
     ):
         with SavingsLaunch(native_binary, root, transport, api) as first:
