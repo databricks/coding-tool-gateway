@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import kilo, opencode
 from ucode.databricks import build_opencode_base_urls
 
@@ -81,17 +82,30 @@ class TestWriteToolConfigContract:
         assert state["managed_configs"]["claude"] == {"keys": [["env"]]}
         assert state["managed_configs"][tool]["keys"][0] == ["model"]
 
+    @pytest.mark.parametrize(
+        ("state", "expected_profile"),
+        [
+            pytest.param(_state(profile="prof"), "prof", id="workspace-profile"),
+            # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
+            # profile, so the write must fetch with it, never the default one.
+            pytest.param(
+                custom_oauth_launch_state(WS, opencode_models={"anthropic": ["claude-sonnet"]}),
+                CUSTOM_OAUTH_PROFILE,
+                id="custom-oauth-profile",
+            ),
+        ],
+    )
     def test_fetches_a_token_with_workspace_and_profile_when_none_is_given(
-        self, agent, tool, paths
+        self, agent, tool, paths, state, expected_profile
     ):
         with (
             patch.object(agent, "agent_version", return_value="9.9.9"),
             patch.object(agent, "save_state"),
             patch.object(agent, "get_databricks_token", return_value="fetched") as fetch,
         ):
-            _, token = agent.write_tool_config(_state(profile="prof"), "claude-sonnet")
+            _, token = agent.write_tool_config(state, "claude-sonnet")
 
-        fetch.assert_called_once_with(WS, "prof")
+        fetch.assert_called_once_with(WS, expected_profile)
         assert token == "fetched"
         provider = json.loads(paths[0].read_text())["provider"]["databricks-anthropic"]
         assert provider["options"]["apiKey"] == "fetched"
@@ -149,6 +163,7 @@ class TestStaleProviderCleanup:
                     "provider": {
                         "databricks-google": {"old": True},
                         "databricks-oss": {"old": True},
+                        "databricks-openai": {"old": True},
                         "other": {"keep": True},
                     }
                 }
@@ -160,38 +175,6 @@ class TestStaleProviderCleanup:
 
         providers = json.loads(config.read_text())["provider"]
         assert set(providers) == {"databricks-anthropic", "other"}
-
-
-class TestDatabricksOpenaiRemoval:
-    """OpenCode lists databricks-openai among the stale providers; Kilo does not."""
-
-    OLD = {"provider": {"databricks-openai": {"old": True}, "other": {"keep": True}}}
-
-    def test_opencode_removes_it(self, tmp_path, monkeypatch):
-        config = tmp_path / "opencode.json"
-        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", config)
-        monkeypatch.setattr(opencode, "OPENCODE_BACKUP_PATH", tmp_path / "backup.json")
-        monkeypatch.setattr("ucode.config_io.APP_DIR", tmp_path)
-        config.write_text(json.dumps(self.OLD), encoding="utf-8")
-
-        _write(opencode, _state())
-
-        providers = json.loads(config.read_text())["provider"]
-        assert "databricks-openai" not in providers
-        assert providers["other"] == {"keep": True}
-
-    def test_kilo_leaves_it_alone(self, tmp_path, monkeypatch):
-        config = tmp_path / "kilo.json"
-        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", config)
-        monkeypatch.setattr(kilo, "KILO_BACKUP_PATH", tmp_path / "backup.json")
-        monkeypatch.setattr("ucode.config_io.APP_DIR", tmp_path)
-        config.write_text(json.dumps(self.OLD), encoding="utf-8")
-
-        _write(kilo, _state())
-
-        providers = json.loads(config.read_text())["provider"]
-        assert providers["databricks-openai"] == {"old": True}
-        assert providers["other"] == {"keep": True}
 
 
 @pytest.mark.parametrize(("agent", "tool"), AGENTS)

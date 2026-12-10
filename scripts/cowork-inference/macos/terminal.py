@@ -10,7 +10,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from diagnostics import redact
+from diagnostics import process_group_members, redact
+from guest_boot import GuestBootObserver
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
@@ -29,6 +30,7 @@ OPTIONAL_PROBE_ENVIRONMENT = (
     "UG_COWORK_VERIFY_MODEL",
     "UG_COWORK_RELAY",
     "UG_COWORK_MCP",
+    "UG_COWORK_ROUTING_BOOTSTRAP",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "GITHUB_RUN_ID",
     "GITHUB_RUN_ATTEMPT",
@@ -102,6 +104,30 @@ def cleanup(private, failure, capability="inference"):
         evidence /= capability
     try:
         evidence.mkdir(parents=True, exist_ok=True)
+        if errors:
+            snapshot = {
+                "time_unix": time.time(),
+                "runner_uid": os.getuid() if os.name == "posix" else None,
+            }
+            try:
+                group = int((private / "pid.txt").read_text())
+                snapshot["probe_pgid"] = group
+                processes = process.run(
+                    ["/bin/ps", "-axo", "pid=,ppid=,pgid=,uid=,ruid=,stat=,comm="],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=3,
+                )
+                snapshot.update(process_group_members(processes.stdout, group))
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                snapshot["inspection_error"] = type(exc).__name__
+            try:
+                (evidence / "cleanup-processes.json").write_text(json.dumps(snapshot, indent=2))
+            except OSError as exc:
+                print(
+                    f"Cleanup process snapshot unavailable: {type(exc).__name__}", file=sys.stderr
+                )
         for source, destination in (("output.txt", "terminal.txt"), ("native.log", "native.log")):
             try:
                 path = private / source
@@ -174,7 +200,22 @@ def main():
         )
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
-    return run_terminal(args.capability)
+    observer = GuestBootObserver(
+        Path.home() / "Library/Logs/Claude-3p/coworkd.log",
+        Path(os.environ["RUNNER_TEMP"])
+        / "macos-cowork-evidence"
+        / f"guest-boot-{args.capability}.json",
+        args.capability,
+    )
+    return run_observed(args.capability, observer, run_terminal)
+
+
+def run_observed(capability, observer, run):
+    observer.start()
+    try:
+        return run(capability)
+    finally:
+        observer.stop()
 
 
 def run_terminal(capability="inference"):

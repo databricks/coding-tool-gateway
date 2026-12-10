@@ -7,6 +7,7 @@ import re
 
 import pytest
 
+from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import kilo, opencode, opencode_family
 
 WS = "https://example.databricks.com"
@@ -17,7 +18,12 @@ STATES = [
     pytest.param({"workspace": WS, "profile": "my profile", "use_pat": True}, id="profile-pat"),
 ]
 
-MANAGED_PROVIDER_IDS = ["databricks-anthropic", "databricks-google", "databricks-oss"]
+MANAGED_PROVIDER_IDS = [
+    "databricks-anthropic",
+    "databricks-google",
+    "databricks-oss",
+    "databricks-openai",
+]
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +51,11 @@ class TestSharedAuthPlugin:
                 {"workspace": WS, "profile": "my profile", "use_pat": True},
                 ["--profile", "my profile", "--use-pat"],
                 id="profile-pat",
+            ),
+            pytest.param(
+                custom_oauth_launch_state(WS),
+                ["--profile", CUSTOM_OAUTH_PROFILE],
+                id="custom-oauth-profile",
             ),
         ],
     )
@@ -117,8 +128,14 @@ URLS = {
     "anthropic": f"{WS}/ai-gateway/anthropic/v1",
     "gemini": f"{WS}/ai-gateway/gemini/v1beta",
     "oss": f"{WS}/ai-gateway/mlflow/v1",
+    "openai": f"{WS}/ai-gateway/codex/v1",
 }
-MODELS = {"anthropic": ["claude-a", "claude-b"], "gemini": ["gemini-a"], "oss": ["oss-a", "oss-b"]}
+MODELS = {
+    "anthropic": ["claude-a", "claude-b"],
+    "gemini": ["gemini-a"],
+    "oss": ["oss-a", "oss-b"],
+    "openai": ["gpt-a"],
+}
 UA = "ucode/1 tool/2 test"
 
 
@@ -156,6 +173,7 @@ class TestSharedRenderOverlay:
             "anthropic": {"context": 1, "output": 2},
             "gemini": {"context": 3, "output": 4},
             "oss": {"context": 5, "output": 6},
+            "openai": {"context": 7, "output": 8},
         }
 
         providers = self._render({b: (lambda model, b=b: limits[b]) for b in limits})
@@ -164,6 +182,7 @@ class TestSharedRenderOverlay:
             ("anthropic", "databricks-anthropic"),
             ("gemini", "databricks-google"),
             ("oss", "databricks-oss"),
+            ("openai", "databricks-openai"),
         ]:
             for entry in providers[name]["models"].values():
                 assert entry["limit"] == limits[bucket]

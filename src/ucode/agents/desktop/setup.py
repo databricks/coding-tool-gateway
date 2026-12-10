@@ -7,9 +7,12 @@ nothing of ug runs in the background.
 
 from __future__ import annotations
 
+import json
 import os
+import plistlib
 import re
 import shutil
+import subprocess
 import sys
 from collections import Counter
 from collections.abc import Iterable
@@ -41,6 +44,7 @@ from ucode.constants import (
 )
 from ucode.databricks import build_tool_base_url, get_databricks_token, list_anthropic_model_catalog
 from ucode.managed_files import OS, ManagedFileWriteUnavailable, current_os, machine_wide_only
+from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing.routing import (
     claude_desktop_model_id,
     claude_discovery_model_id,
@@ -403,6 +407,7 @@ _COPILOT_APP_LINUX_BINARIES = (Path("/usr/bin/github"), Path("/opt/GitHub Copilo
 # The app writes this desktop entry at its first run; a user's own launcher entry names the app.
 _COPILOT_APP_LINUX_DESKTOP_FILE = "com.github.githubapp.desktop"
 _COPILOT_APP_WINDOWS_KEY = r"Software\GitHub Inc.\GitHub Copilot"
+_COPILOT_CLI_VERSION = re.compile(r'COPILOT_CLI_VERSION\s*=\s*"([^"]+)"')
 # User-level telemetry keys the app's runtime rejects; it then ignores the whole settings file,
 # ug's plugin included.
 _COPILOT_REJECTED_TELEMETRY_KEYS = (
@@ -492,6 +497,96 @@ def copilot_app_location() -> Path | None:
     if copilot_app.app_running():
         return copilot_app.copilot_home() / "run"
     return None
+
+
+def copilot_app_version() -> str | None:
+    """The installed app's version, when this OS's install records it."""
+    location = copilot_app_location()
+    if location is None:
+        return None
+    system = current_os()
+    if system == OS.MACOS and location.suffix == ".app":
+        try:
+            with (location / "Contents" / "Info.plist").open("rb") as file:
+                version = plistlib.load(file).get("CFBundleShortVersionString")
+        except (OSError, plistlib.InvalidFileException, ValueError):
+            return None
+        return version if isinstance(version, str) and version else None
+    if system == OS.LINUX and location in _COPILOT_APP_LINUX_BINARIES:
+        return _linux_package_version(location)
+    return None
+
+
+def _linux_package_version(binary: Path) -> str | None:
+    """The version of the deb or rpm package that installed ``binary``."""
+
+    def query(argv: list[str]) -> str | None:
+        if shutil.which(argv[0]) is None:
+            return None
+        try:
+            done = subprocess_cross_os.run(argv, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        out = done.stdout.strip() if isinstance(done.stdout, str) else ""
+        return out if done.returncode == 0 and out else None
+
+    if owner := query(["dpkg-query", "-S", str(binary)]):
+        package = owner.split(":", 1)[0].strip()
+        if version := query(["dpkg-query", "-W", "-f=${Version}", package]):
+            return version
+    return query(["rpm", "-qf", "--queryformat", "%{VERSION}", str(binary)])
+
+
+def _copilot_app_sdk_dirs(location: Path) -> tuple[Path, ...]:
+    if location.suffix == ".app":
+        return (location / "Contents" / "Resources" / "copilot-sdk",)
+    if location in _COPILOT_APP_LINUX_BINARIES:
+        return (
+            location.resolve().parent / "copilot-sdk",
+            Path("/usr/lib/GitHub Copilot/copilot-sdk"),
+        )
+    return ()
+
+
+def copilot_app_runtime_version() -> str | None:
+    """The version of the Copilot runtime the installed app bundles, which decides what ug's plugin
+    may do there."""
+    location = copilot_app_location()
+    for directory in _copilot_app_sdk_dirs(location) if location else ():
+        try:
+            text = (directory / "cliVersion.d.ts").read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        if match := _COPILOT_CLI_VERSION.search(text):
+            return match.group(1)
+    return None
+
+
+_COPILOT_MANAGED_SETTINGS = {
+    OS.MACOS: Path("/Library/Application Support/GitHubCopilot/managed-settings.json"),
+    OS.LINUX: Path("/etc/github-copilot/managed-settings.json"),
+}
+
+
+def copilot_app_managed_blocks() -> list[str]:
+    """The keys in this device's Copilot managed settings that can keep the app from loading or
+    running ug's plugin, or its BYOK models."""
+    path = _COPILOT_MANAGED_SETTINGS.get(current_os())
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8")) if path else None
+    except (OSError, UnicodeError, ValueError):
+        return []
+    if not isinstance(settings, dict):
+        return []
+    blocks = [
+        key
+        for key in ("strictKnownMarketplaces", "allowedExtensionSources", "forceLoginOrgs")
+        if key in settings
+    ]
+    enabled = settings.get("enabledPlugins")
+    if isinstance(enabled, dict) and enabled.get(copilot_app_plugin.PLUGIN_KEY) is False:
+        blocks.append("enabledPlugins")
+    return blocks
 
 
 def copilot_app_installed() -> bool:
@@ -704,6 +799,12 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
             f"The GitHub Copilot app ignores its whole settings file while {reason}, so it won't "
             "load ug's plugin. Remove those keys."
         )
+    runtime = copilot_app_plugin.runtime_state()
+    version = copilot_app_version()
+    if relayed and (refusal := _copilot_app_refusal(runtime, version, seat_relay=provider)):
+        print_kv("GitHub Copilot app", "installed ug's plugin, but the app can't use it yet")
+        print_warning(refusal)
+        return
     if relayed:
         print_kv("GitHub Copilot app", f"installed ug's plugin, routing Copilot through {provider}")
         print_note(
@@ -711,10 +812,23 @@ def configure_copilot_app(state: dict, *, provider: str | None, location: str | 
             "GitHub Copilot model."
         )
         return
-    print_kv("GitHub Copilot app", f"installed ug's plugin with {len(catalog)} Databricks models")
+    if refusal := _copilot_app_refusal(runtime, version):
+        print_kv("GitHub Copilot app", "installed ug's plugin, but the app can't use it yet")
+        print_warning(refusal)
+        return
+    rows = sum(len(app_provider.models) for app_provider in desired.app)
+    if not rows:
+        print_kv("GitHub Copilot app", "installed ug's plugin, with no Databricks models to add")
+        return
+    print_kv(
+        "GitHub Copilot app",
+        f"installed ug's plugin; the app adds {rows} Databricks models the next time it starts "
+        "the plugin",
+    )
     print_note(
-        "In the GitHub Copilot app: open it (or restart it), then open the model picker and choose "
-        "a Databricks model."
+        "In the GitHub Copilot app: open it (or start a new chat). It restarts once by itself to "
+        "load the models; then open the model picker -> Model > and choose one marked "
+        "(Databricks). Run `ug status` with the app open to check they arrived."
     )
     if name := _managed_default_display_name(state, catalog, desired):
         print_note(
@@ -832,6 +946,77 @@ _COPILOT_REGISTRATION_LABELS = {
 }
 
 
+def _copilot_app_name(version: str | None) -> str:
+    return (
+        f"The GitHub Copilot app {version}" if version else "This version of the GitHub Copilot app"
+    )
+
+
+def _current_runtime_state(
+    runtime: copilot_app_plugin.RuntimeState | None, bundled: str | None
+) -> copilot_app_plugin.RuntimeState | None:
+    # A record from the runtime an app update replaced says nothing about the new one.
+    if runtime and bundled and runtime.runtime_version and runtime.runtime_version != bundled:
+        return None
+    return runtime
+
+
+def _copilot_app_models_pending(runtime: copilot_app_plugin.RuntimeState | None) -> str | None:
+    """Why the app's last chat has no Databricks models yet, while its extension retries them."""
+    runtime = _current_runtime_state(runtime, copilot_app_runtime_version())
+    if runtime is None:
+        return None
+    detail = f" ({runtime.error})" if runtime.error else ""
+    if runtime.models == "no_token":
+        return (
+            f"The GitHub Copilot app's last chat got no Databricks token{detail}, so its "
+            "Databricks models fail until ug's plugin gets one (it tries again every minute)."
+        )
+    if runtime.models == "sync_failed":
+        return (
+            "The GitHub Copilot app's last chat couldn't give its session the Databricks "
+            f"models{detail}, so they fail there until ug's plugin's next try (every minute)."
+        )
+    return None
+
+
+def _copilot_app_refusal(
+    runtime: copilot_app_plugin.RuntimeState | None,
+    version: str | None,
+    *,
+    seat_relay: str | None = None,
+) -> str | None:
+    """Why the installed app (``version``) can't use ug's plugin, from its bundled runtime's version
+    or what the plugin's extension last recorded; None when nothing says so."""
+    bundled = copilot_app_runtime_version()
+    runtime = _current_runtime_state(runtime, bundled)
+    runtime_version = bundled or (runtime.runtime_version if runtime else None)
+    if seat_relay:
+        refused = copilot_app_plugin.runtime_refuses_seat_relay(bundled) or bool(
+            runtime and runtime.seat_relay_refused
+        )
+        what = (
+            f"route its GitHub Copilot models through {seat_relay}, so they go to GitHub directly"
+        )
+    else:
+        refused = bool(runtime and runtime.models_refused)
+        what = "add the Databricks models"
+    if not refused:
+        return None
+    detail = f" (its Copilot runtime {runtime_version} refuses them)" if runtime_version else ""
+    return (
+        f"{_copilot_app_name(version)} doesn't let ug's plugin {what}{detail}. Use `ug copilot` or "
+        "GitHub Copilot in VS Code for now."
+    )
+
+
+_COPILOT_APP_NOT_REGISTERED = (
+    "ug's plugin is installed, but the GitHub Copilot app has no Databricks models yet. Start a "
+    "chat in the app (allow unity-gateway if the app asks to run it); the app then restarts once "
+    "to load them. If `ug status` still says not registered, run `ug doctor`."
+)
+
+
 def copilot_app_unconfigured_status() -> str | None:
     """The app's row in ``ug status`` once Copilot is no longer configured: a revert with the app
     closed is still pending until the plugin's next start."""
@@ -854,9 +1039,14 @@ def copilot_app_status(
         return CopilotAppStatus(COPILOT_APP_REMOVAL_PENDING)
     warnings: list[str] = []
     notes: list[str] = []
+    runtime = copilot_app_plugin.runtime_state() if plugin_status == "installed" else None
+    version = copilot_app_version()
     try:
         if provider and _uses_seat_relay(state, provider):
-            if copilot_app_plugin.seat_relay_provider() == provider:
+            if refusal := _copilot_app_refusal(runtime, version, seat_relay=provider):
+                registration = "not through the seat relay (the app refuses it)"
+                warnings.append(refusal)
+            elif copilot_app_plugin.seat_relay_provider() == provider:
                 registration = f"through {provider}"
             else:
                 registration = "not through the seat relay"
@@ -868,6 +1058,16 @@ def copilot_app_status(
                 _with_expanded_sources(state), provider=provider, location=location
             )
             registration = copilot_app.status(desired.app)
+            if refusal := _copilot_app_refusal(runtime, version):
+                if registration in ("not_registered", "not_running"):
+                    registration = "not available in this app version"
+                warnings.append(refusal)
+            elif registration == "not_registered" and plugin_status == "installed":
+                warnings.append(_COPILOT_APP_NOT_REGISTERED)
+            elif pending := _copilot_app_models_pending(runtime):
+                warnings.append(pending)
+            if warnings and (diagnostics := copilot_app_plugin.debug_log_path()):
+                notes.append(f"Diagnostics: {diagnostics}")
     except copilot_app.CopilotAppError as exc:
         registration = f"unknown ({exc})"
     except RuntimeError:
@@ -898,4 +1098,6 @@ def copilot_app_status(
             "`ug configure --agents copilot` again."
         )
     row = f"plugin {plugin_label}, models {_COPILOT_REGISTRATION_LABELS.get(registration, registration)}"
+    if version:
+        row += f" (app {version})"
     return CopilotAppStatus(row, tuple(warnings), tuple(notes))

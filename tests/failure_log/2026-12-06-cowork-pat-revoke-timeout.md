@@ -23,3 +23,10 @@ Real-thread tests cover bounded capture and privacy; an audit hook denies captur
 without monkeypatching. A real local HTTP response that never finishes exercises
 the unchanged 45-second deadline and artifact-writing path. This is diagnostics
 only, not a proven fix for the timeout. No product behavior or rollout flag changes.
+
+The latest harness workflow reproduced the same unresolved cleanup timeout in
+[run 48419320537](https://github.com/databricks/unity-gateway/actions/runs/48419320537/job/148716339175)
+on December 9: all native tasks passed, then revocation exceeded the deadline
+after two attempts. The artifact contains no revocation stack. Following the
+workflow split, the uploader and its contract now live in reusable `cowork.yml`,
+covering Windows, macOS and staging callers without changing retries or deadlines.

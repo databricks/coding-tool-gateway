@@ -70,7 +70,9 @@ def device(system_source, monkeypatch, tmp_path):
     state.auth = Mock(return_value="provisioning-secret")
     monkeypatch.setattr(mdm.databricks, "get_databricks_token", state.auth)
     monkeypatch.setattr(
-        managed_config, "fetch_managed_coding_agent_configs", lambda *a: ([state.manifest], None)
+        managed_config,
+        "fetch_managed_coding_agent_configs",
+        lambda *a, **_: ([state.manifest], None),
     )
     monkeypatch.setattr(
         setup,
@@ -264,7 +266,7 @@ def test_provision_rejects_shared_host_selection_before_auth(device, workspace_k
 @pytest.mark.parametrize("reason", [None, "FEATURE_DISABLED: coding agent configs unavailable"])
 def test_provision_without_managed_config(device, monkeypatch, reason):
     monkeypatch.setattr(
-        managed_config, "fetch_managed_coding_agent_configs", lambda *a: ([], reason)
+        managed_config, "fetch_managed_coding_agent_configs", lambda *a, **_: ([], reason)
     )
     mdm.configure(WORKSPACE, "admin")
     policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
@@ -321,7 +323,7 @@ def test_failed_discovery_or_download_preserves_previous_deployment(device, monk
     device.skill += b"New version.\n"
     if failure == "fetch":
         monkeypatch.setattr(
-            managed_config, "fetch_managed_coding_agent_configs", lambda *a: (None, "denied")
+            managed_config, "fetch_managed_coding_agent_configs", lambda *a, **_: (None, "denied")
         )
     elif failure == "malformed_mcp":
         device.manifest["mcp_servers"]["names"].append("bad-name")

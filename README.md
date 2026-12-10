@@ -46,6 +46,12 @@ ucode --help
 
 Future upgrades can use `ug upgrade` or `uv tool upgrade unity-gateway`.
 
+### Uninstall
+
+For a full uninstall (running `ug revert`, removing `ug`-owned directories and managed files, and
+uninstalling `ug`) on macOS or Windows—for both local and MDM deployments—see
+[scripts/uninstall/README.md](scripts/uninstall/README.md).
+
 ## Launch Agents
 
 Run the tool you want:
@@ -73,6 +79,9 @@ without asking, for example from a launcher that manages the agent install.
 Codex smart routing now requires 0.171.0, including existing managed-enabled
 workspaces. See the [compatibility and upgrade note](#codex-smart-routing-compatibility)
 for upgrade offers and automatic fallback when managed routing is unavailable.
+
+OpenCode and Kilo offer the Claude, Gemini, open-weight (Kimi, GLM, DeepSeek) and GPT
+models that `ug configure` discovers, except gpt-oss.
 
 Use `ug opencode --model system.ai.glm-5-3` (or `-m`) to select a configured
 model for one launch. OpenCode's `provider/model` form is also accepted.
@@ -213,6 +222,11 @@ ug configure --agents claude,codex --provider main.default.anthropic
 With both flags, `--workspace` is the target UG saves and uses; `--profile` selects authentication.
 An existing profile must belong to the same host. Login preserves the profile's saved workspace;
 `--use-pat` also rejects a profile that specifies a different workspace ID.
+
+When a workspace publishes a coding agent config, `--agents` configures only the listed agents the
+admin enabled and warns about any that are not enabled; if none remain, it reconciles shared
+workspace settings and exits successfully without configuring agents. Without `--agents`, configure
+applies the config to every enabled agent.
 
 `--model-location <catalog>.<schema>` and `--provider <catalog>.<schema>.<name>` pick the model
 source without the interactive picker, so a script can configure it. `--model-location` applies to
@@ -639,7 +653,7 @@ also supports Claude. `subagent_auto_savings_v0` adds the savings estimate for b
 Claude and Codex; `subagent_auto_savings_v0_claude_only` enables it for Claude only.
 The version derives
 `ENABLE_SMART_ROUTER_AUTO_MODE` internally; setting that flag directly does not enable Auto.
-Managed smart routing and `--enable-smart-routing` select `subagent_orch_v0_blind_subagent_model` when no known version is set; Auto and savings are off.
+Managed smart routing and `--enable-smart-routing` select `subagent_orch_savings_v0_blind_subagent_model` when no known version is set; savings are on and Auto is off.
 
 With the Auto version and managed Claude smart routing, configure keeps
 `replaceBuiltInOptions=true` on the UG-owned static catalog and serves Auto from
@@ -736,8 +750,8 @@ The generated shell hooks expect Git Bash; PowerShell-only setups are not covere
 
 `--enable-smart-routing` and a workspace config with `smart_routing.enabled` turn routing on
 through `SMART_ROUTER_CONFIG_VERSION`: they keep a known version and otherwise select
-`subagent_orch_v0_blind_subagent_model`. That routes subagents, enables Smart Router Orchestrator
-for Claude and Codex, and hides subagent model details in the main TUI. Auto and savings estimates are off. Saved Model Provider Services
+`subagent_orch_savings_v0_blind_subagent_model`. That routes subagents, enables Smart Router Orchestrator
+and savings estimates for Claude and Codex, and hides subagent model details in the main TUI. Auto is off. Saved Model Provider Services
 work with both agents, including without a workspace-managed configuration. UG discovers the
 provider's own model catalog and sends its provider header to routing and inference requests.
 Routing requests offer at most 128 models; oversized catalogs prioritize current Claude family
@@ -862,6 +876,9 @@ versions disable routing for Codex:
 | `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Shown | Off |
 | `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Shown | Off |
 | `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off |
+| `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off |
+| `subagent_orch_v0_blind_subagent_model_router_policies_v1` | Claude, Codex | On | Off | On | Off | Hidden | Off |
+| `first_prompt_and_subagent_orch_v0_router_policies_v1` | Claude, Codex | On | On | On | Off | Shown | Off |
 | `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Shown | Off |
 | `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Hidden | Off |
 | `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Hidden | Off |
@@ -915,8 +932,11 @@ and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. For Auto with saving
 on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use
 `subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
 in Auto, including a saved static-catalog choice. It leaves Codex routing off.
-Claude shows the estimate above the prompt; Codex shows it in the existing Smart
-Router footer. Both use accepted token usage and cached endpoint prices. All other
+In Claude, `/smart-router usage` shows costs, savings and the request log; `/usage`
+keeps Claude's original screen. Codex shows the estimate in the existing Smart
+Router footer and offers the same report through `$smart-router usage`. The Codex
+report covers completed turns and excludes its own command. Both use accepted
+token usage and cached endpoint prices. All other
 presets set savings to `"0"`, overriding an
 inherited `"1"`. Without a selector, `ENABLE_SMART_ROUTING_SAVINGS=1` works with
 legacy routing flags (`ENABLE_SMART_ROUTING_V2=1` or
@@ -949,15 +969,30 @@ prompt. Explicit routing requests still require a supported version and direct p
 `SMART_ROUTER_NAME` still selects the router independently of the preset.
 
 Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_auto_savings_v0`, `subagent_auto_v0`, `subagent_orch_v0`,
-`subagent_orch_v1`, `subagent_orch_v2`, `subagent_orch_v0_blind_subagent_model`, and
+`subagent_orch_v1`, `subagent_orch_v2`, `subagent_orch_v0_blind_subagent_model`,
+`subagent_orch_v0_router_policies_v1`,
+`subagent_orch_v0_blind_subagent_model_router_policies_v1`,
+`first_prompt_and_subagent_orch_v0_router_policies_v1`, and
 `subagent_orch_savings_v0_blind_subagent_model` versions also activate
 the bundled `smart-router-orchestrator` skill.
 `--enable-smart-routing` and workspace smart routing
-select `subagent_orch_v0_blind_subagent_model`, which installs both skills for Claude and Codex. An explicit
+select `subagent_orch_savings_v0_blind_subagent_model`, which installs both skills for Claude and Codex. An explicit
 Claude-only version still leaves Codex unrouted. For example:
 
 ```bash
 SMART_ROUTER_CONFIG_VERSION=subagent_orch_v2 ug codex
+```
+
+The `subagent_orch_v0_router_policies_v1`,
+`subagent_orch_v0_blind_subagent_model_router_policies_v1`, and
+`first_prompt_and_subagent_orch_v0_router_policies_v1` versions additionally attach the
+server's `router-policies-v1` routing policy layer to `routes:select` requests — subagent
+selects for the first two, and both first-prompt and subagent selects for the third — so the
+router can honor per-request model preferences (for example, PR reviews to Opus/Sol or a
+user's explicit model request):
+
+```bash
+SMART_ROUTER_CONFIG_VERSION=subagent_orch_v0_router_policies_v1 ug claude
 ```
 
 The version takes precedence over conflicting legacy flags. Once the agent is selected,
@@ -1137,7 +1172,7 @@ opening a public issue.
 
 ## License
 
-See [LICENSE.md](./LICENSE.md) and [NOTICE.md](./NOTICE.md).
+Licensed under the [Apache License, Version 2.0](./LICENSE). See [NOTICE.md](./NOTICE.md) for attribution.
 
 ## Publish skills from GitHub
 

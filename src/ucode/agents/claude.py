@@ -54,6 +54,7 @@ from ucode.custom_oauth import (
     build_custom_auth_shell_command,
     custom_oauth_cli_enabled,
     launch_token,
+    state_cli_profile,
 )
 from ucode.databricks import (
     ANTHROPIC_FAMILIES,
@@ -1269,6 +1270,24 @@ def ensure_hooks_modules_gate() -> None:
         _debug("Could not enable the Claude Code mods gate", traceback.format_exc())
 
 
+def can_batch_initial_mcp_registration() -> bool:
+    """Leave existing or uncertain project/local scopes to the CLI's normal cleanup."""
+    try:
+        config = _read_claude_config_for_rewrite(claude_code_config_path())
+        if config is None or config.get("projects", {}) != {} or config.get("mcpServers", {}) != {}:
+            return False
+        cwd = Path.cwd()
+        for directory in (cwd, *cwd.parents):
+            try:
+                (directory / ".mcp.json").lstat()
+            except FileNotFoundError:
+                continue
+            return False
+    except OSError:
+        return False
+    return True
+
+
 def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
     """Apply ``add``/``remove`` to Claude's user-scope ``mcpServers`` (``~/.claude.json``, or under
     ``$CLAUDE_CONFIG_DIR``) in a single read-modify-write, instead of one ``claude mcp`` subprocess
@@ -1472,10 +1491,11 @@ def _register_web_search_mcp(
             "an unchanged ug-generated registration. Review it before reconfiguring search."
         )
         return False
-    try:
-        remove_claude_mcp_server(WEB_SEARCH_MCP_NAME, MCP_USER_SCOPE)
-    except RuntimeError:
-        pass
+    if existing is not None:
+        try:
+            remove_claude_mcp_server(WEB_SEARCH_MCP_NAME, MCP_USER_SCOPE)
+        except RuntimeError:
+            pass
     entry = _web_search_mcp_entry(workspace, search_model, profile)
     try:
         add_claude_mcp_server(WEB_SEARCH_MCP_NAME, entry)
@@ -1782,7 +1802,7 @@ def _saved_relay_backed_services(state: dict, candidates: list[str]) -> list[str
 
 def _detect_relay_backed_services(state: dict, candidates: list[str]) -> list[str]:
     try:
-        token = get_databricks_token(state["workspace"], state.get("profile"))
+        token = get_databricks_token(state["workspace"], state_cli_profile(state))
     except RuntimeError:  # the configure/launch path reports auth itself
         return []
     lookups = {
@@ -2177,12 +2197,7 @@ def write_tool_config(
         ),
     )
 
-    custom_oauth = state.get("custom_oauth")
-    web_search_profile = (
-        custom_oauth.get("profile")
-        if isinstance(custom_oauth, dict) and custom_oauth.get("profile")
-        else state.get("profile")
-    )
+    web_search_profile = state_cli_profile(state)
     # Ownership describes the installed registration, even when no search model is available.
     if web_search_model and not external_search:
         web_search_entry = _web_search_mcp_entry(
@@ -3331,7 +3346,9 @@ def _rewrite_relayed_port(state: dict, port: int) -> None:
         write_json_file(CLAUDE_SETTINGS_PATH, settings)
 
 
-def _refresh_gateway_models_cache(state: dict) -> AnthropicModelCatalog | None:
+def _refresh_gateway_models_cache(
+    state: dict, catalog: AnthropicModelCatalog | None = None
+) -> AnthropicModelCatalog | None:
     if os.environ.get(GATEWAY_MODEL_DISCOVERY_ENV_VAR) != "1" or not state.get("workspace"):
         return None
     workspace = state["workspace"]
@@ -3370,7 +3387,9 @@ def _refresh_gateway_models_cache(state: dict) -> AnthropicModelCatalog | None:
             }
         }
         headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
-    models, reason = fetch_anthropic_gateway_models(workspace, token, headers=headers)
+    models, reason = fetch_anthropic_gateway_models(
+        workspace, token, headers=headers, catalog=catalog
+    )
     if models is None:
         # Claude's own startup discovery still refreshes the cache, as it does without this step.
         print_warning(f"Couldn't refresh Claude's model list before launch: {reason}.")
@@ -3396,7 +3415,7 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
     if not isinstance(port, int):
         raise RuntimeError("Relayed proxy port was not configured; re-run `ug claude`.")
 
-    profile = state.get("profile")
+    profile = state_cli_profile(state)
 
     def token_provider(force_refresh: bool) -> str:
         return get_databricks_token(workspace, profile, force_refresh=force_refresh)
@@ -3542,7 +3561,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     ):
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
-    discovery_catalog = _refresh_gateway_models_cache(state)
+    discovery_catalog = _refresh_gateway_models_cache(state, options.claude_gateway_catalog)
     if relayed and not options.launch_smart_routing:
         # The relayed settings don't pin a picked or launch-only model, so pass it the way the
         # gateway path does: Claude Code's own `--model`, unless the caller forwarded one.
@@ -3656,7 +3675,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         else:
             return
     if workspace and not custom_oauth_cli_enabled(state.get("custom_oauth")):
-        os.environ["OAUTH_TOKEN"] = get_databricks_token(workspace, state.get("profile"))
+        os.environ["OAUTH_TOKEN"] = get_databricks_token(workspace, state_cli_profile(state))
     settings_override = None
     launch_args = list(tool_args)
     if start_model := pinned_model or session_model:

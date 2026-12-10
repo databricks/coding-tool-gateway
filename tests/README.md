@@ -3,7 +3,8 @@
 Host test workflows use `.github/actions/setup-test-tools` to select Node, uv, and the
 Databricks CLI with explicit inputs. Integration jobs load it from the workflow revision;
 container images install tools separately. Workflow contracts check pins, setup order,
-Windows PATH and cache gates; native runner behavior still requires CI.
+Windows PATH and cache gates. Recovery workflow contracts also check planner outputs,
+matrices, and empty Cowork lanes; native runner behavior still requires CI.
 
 The root pytest plugin `fixture_isolation.py` checks every environment key and newly leaked Mock attributes on `ucode` modules at fixture-scope boundaries, reporting names without values. It does not repair state. Higher-scoped fixtures remain active across their tests; lazy outer-fixture changes update only the affected lower-scope baselines. Parameterized instances share their declared scope checkpoint, so a leak can be reported at that scope's final teardown. Only pytest's `PYTEST_CURRENT_TEST` key is excluded. Subprocess tests cover arbitrary-key/Mock leaks, report-only behavior, nested scopes, late/parameterized fixtures, setup failure/skip and inherited bearer baselines. Standalone live suites using `--confcutdir` do not load the root plugin.
 
@@ -45,6 +46,10 @@ has component/native-host coverage and awaits a fresh Desktop UI run. macOS comm
 decode HTML entities before comparing transcript output with visible model names. Component
 regressions cover context hints, underscores and ampersands in both native transcript formats,
 while still rejecting wrong model output and inference during local commands.
+The macOS toggle journey checks recorded readable model labels in detail output, with
+decoded model IDs for older records without labels. Component regressions cover both
+native transcript formats and reject missing or incorrect labels; live Desktop verification
+of this assertion change remains pending.
 The after-off reader journey checks that long multiline assignments use the same
 bounded preview in list and detail views. JSON detail coverage across Claude Code,
 Codex and Cowork verifies that history stores only the preview, digest and length,
@@ -139,7 +144,7 @@ Pending-session checks retain child transcripts and history for timeout capture.
 component checks cover partial/BOM transcripts and preservation of the original task error.
 The Windows PowerShell preparation check covers model-label ambiguity and verifies that both
 routing modes use the shared prompt without a file or expected value. These component tests do not
-establish native execution. Windows Desktop and the macOS hosted-model file leg run one routing-on
+establish native execution. Windows Desktop and the macOS hosted-model leg run one routing-on
 then routing-off journey with delegated inference, correlated classifier decisions and child model
 identity; no reply value or file Read is required. Desktop restarts between phases; each keeps its
 own evidence.
@@ -297,6 +302,22 @@ forwarded feature table preserves plaintext subagent routing and collaboration g
 `test_codex_statusline.py` and `test_codex_smart_routing_v2.py` cover this configuration
 boundary; they do not establish a live routed-child pass.
 
+An app-server launch whose launcher sets `UG_CODEX_FIRST_PROMPT_ROUTING_FILE` gets the first
+prompt's route command at that path. `test_codex_smart_routing_v2.py` checks that a first-prompt
+preset writes the command and the launch env it needs, a subagent-only preset writes nothing, and
+Codex never inherits the variable. `test_codex_first_prompt_util.py` runs
+`smart-router-first-prompt-route` through the CLI with mocked HTTP: the router's pick prints as
+Codex's model slug, while a router failure, a missing token, or a session whose routing was turned
+off or whose controls can't be read prints nothing. It also runs the command a launch signed in
+through the Databricks CLI writes, in an environment without the launch's variables, and checks it
+signs in the same way without forcing a token refresh. It also checks that an unwritable routing
+file path only warns, and runs the written command in its own process through `ug`'s entry point,
+from a checkout that holds another `ucode` package. That run sends an empty prompt, so it stops
+before the token lookup and router request.
+`test_workspace_selection.py::TestHelperArgv` checks that on a host serving several workspaces the
+written command carries `--workspace-id` and its `routes:select` request carries that workspace.
+None of these cover a live client applying the model.
+
 The Codex smart-routing floor is stable 0.171.0. `test_agent_codex.py` covers the
 stable boundary, prerelease rejection at the minimum, and slow-probe recovery.
 `test_codex_smart_routing_v2.py` and `test_cli.py` cover explicit/managed upgrade
@@ -421,8 +442,9 @@ wait while approvals, child interrupts, and upstream events continue; recovery u
 latest state. Persistent failures forward the original request without a metadata update
 or user-facing error, and a later turn can recover without reconnecting. Hook cases ensure
 an unreadable off state never becomes an on stamp through inherited launch flags.
-Shared controls, routing fallback, and subagent model-mismatch diagnostics use debug logs
-instead of terminal warnings or hook messages. Audit records remain available.
+Shared controls and subagent model-mismatch diagnostics use debug logs. A failed subagent
+route emits a warning with the HTTP status when available, without task or response content,
+and preserves the original model. Audit records remain available.
 These cases control filesystem and transport boundaries, not native Windows contention.
 
 `test_codex_interaction_evidence.py` requires native delivery receipts matching the
@@ -533,12 +555,18 @@ Native macOS Cowork inference is covered by `cowork-inference-macos` in
 `.github/workflows/integration.yml`, alongside the Windows job. On a disposable
 `macos-15-intel` runner it installs signed Claude Desktop 4.23118.0, configures
 installed UG through its CLI, and asserts a completed exact-answer task through macOS
-Accessibility for each model source: Databricks Hosted, the Anthropic MPS, and the
-Anthropic relay MPS (see `scripts/cowork-inference/README.md`). Both jobs block the
-integration gate. Each macOS model source has three parallel matrix legs: inference then
-file read, inference then skill execution, and inference then MCP web search. First-launch
-onboarding and the skill task's account directory stay on the same runner; each leg uploads
-separate evidence and retains its source's blocking time budget. Contract coverage in
+Accessibility for the Claude Databricks Hosted and Anthropic relay MPS sources
+(see `scripts/cowork-inference/README.md`). Both jobs block the
+integration gate. Each macOS model source is one matrix leg that completes first-launch
+onboarding and the folded-in file read in one owned Desktop session, then runs that
+source's remaining capability checks sequentially: skill execution, the separate Smart
+Routing on and off checks for Databricks Hosted, and MCP web search last so the desktop
+policy it applies cannot color another check's evidence. The hosted GPT and OSS sources
+keep their file-read-only coverage, mirroring the Windows job's per-source legs, and
+each source keeps its own blocking time budget and job ceiling. The skill task's account
+directory stays on the same runner; every check is its own step, so one failure does not
+hide the others, and each check keeps its own evidence under the leg's single artifact.
+Contract coverage in
 `test_integration_contract.py` checks the capability matrix and inference prerequisite;
 these local contracts do not establish a live macOS pass. Apple Silicon, Code-tab, MCP
 services other than `system.ai.web_search`, and file writes remain uncovered.
@@ -557,6 +585,12 @@ removal, invalid UTF-8 in diagnostic transcript copies, separate UI/session capt
 and graceful timeout termination of a real isolated subprocess. Denied process-group signals
 are tolerated only after bounded inspection finds no live members; live groups, failed
 inspection and malformed output still fail cleanup without changing the probe result.
+The same harness verifies the shared baseline/file launch checkpoint, startup before
+intentional shutdown, immediate pre-stop recheck and ordered cleanup evidence for sources
+that include routing. It also checks startup after successful routing-on/off tasks and before
+routing-on toggles. Shared-session cases cover checkpoint handoff, startup failure, missing
+checkpoint and missing shutdown evidence; standalone cases cover a pre-stop race. Native
+validation must cover the current consolidated sequencing.
 Component tests also cover
 transient OAuth and PAT-revocation retries, bounded bearer-command deadlines, and
 fail-closed authentication errors. `test_integration_runner.py` covers the CI OAuth
@@ -611,6 +645,16 @@ normal and exceptional exit, clearing the terminal line, and leaving redirected
 output free of animation threads. These component
 checks use thread synchronization rather than elapsed-time thresholds; they do not
 establish end-to-end agent startup latency.
+
+`test_gateway_proxy_security.py` checks request rejection before credential lookup or
+outbound HTTP across Claude and Codex relays, model-service relays, OTLP, and gateway-auth
+handlers. Synthetic tokens and mocked outbound transport cover destination confinement,
+path traversal (including gateway-auth cases beneath an allowed prefix), browser headers,
+Host validation, query preservation, and refetch of an initially expired synthetic JWT.
+Inference accepts Node fetch's lone `Sec-Fetch-Mode: cors`; OTLP and requests with additional
+browser markers retain rejection. Existing
+socket tests retain valid inference and OTLP forwarding coverage. These checks do not
+establish live agent or Desktop behavior.
 
 Proxy authentication regressions in `test_gateway_proxy.py` synchronize concurrent
 401/403 responses and verify one refresh per rejected token generation, including
@@ -810,21 +854,33 @@ OpenCode or Kilo behavior.
 
 `test_opencode_family_models.py` covers how both agents resolve an explicit model, pick a default
 model and check the installed version: the exact error messages, Kilo's configure hint and Kilo
-ignoring `opencode_default_model`. The installed version is patched on each wrapper module, so these
-are component checks and do not establish live OpenCode or Kilo behavior.
+ignoring `opencode_default_model`. The default is the first model of the first non-empty bucket in
+the order anthropic, gemini, oss, openai, so a workspace with only GPT models still gets a
+default. The installed version is patched on each wrapper module, so these are component checks
+and do not establish live OpenCode or Kilo behavior.
 
 `test_opencode_family_write.py` covers how both agents write their config file and `mcp` table:
 the tool name and keys recorded as managed, the one state save, when a token is fetched, the
-backup, the stale provider list (OpenCode also removes `databricks-openai`, Kilo does not), and
+backup, the stale provider list (both agents remove every managed provider id), and
 the MCP writers' return values and untouched files. The version, token, state and path names are
 patched on each wrapper module, so these are component checks and do not establish live
 OpenCode or Kilo behavior.
 
 `test_opencode_family_overlay.py` covers the overlay both agents render into their config file: the
-whole output for all three providers, the User-Agent and request-tag headers on every model, the
+whole output for all four providers, the User-Agent and request-tag headers on every model, the
 workspace selector taken from the first base URL, and token limits only on OSS models. The version
 and base URL inputs are patched or passed in, so these are component checks and do not establish
 live OpenCode or Kilo behavior.
+
+The `openai` bucket holds the discovered Codex-family models minus ids whose name contains
+`gpt-oss` (`openai_models` in `agents/opencode_family.py`); `codex_models` itself keeps them.
+`test_cli.py` covers this on discovery: an opencode-only or kilo-only configure stores
+`codex_models` and the filtered `openai` bucket
+(`test_opencode_or_kilo_only_configure_persists_gpt_models`), and the state built for live
+`ug status` has the bucket, with the buckets in the order anthropic, gemini, oss, openai
+(`TestStatusLiveModels`). `test_managed_resolve.py` covers the managed path: OpenCode's buckets
+include GPT models, a GPT-only config is servable and a gpt-oss-only config is unservable. These
+are component checks.
 
 `ug configure --global` (machine-wide settings only) is covered by unit/component checks:
 `TestConfigureScopeFlags` in `test_cli.py` (the flag lasts one run, per-user-only agents are
@@ -870,8 +926,15 @@ permissions, failure handling and Claude subagent wiring; these are local compon
 not live agent, Windows, or gateway coverage.
 Record-shape assertions live here; missing/unreadable reader behavior is covered through
 the CLI tests below. Filesystem failure cases cover directory creation, opening, and locking.
-`test_smart_router_logs_cli.py` covers the hidden `ug smart-router-logs` JSON reader:
-overview shape/order, malformed/foreign-version/unknown-type line skipping, missing and unreadable sessions,
+`test_smart_router_logs_cli.py` covers the hidden `ug smart-router-logs` JSON reader.
+Python supplies `selected_model_display_name` for overview/detail selections and `display_name`
+for detail candidates and validation options through additive response fields. Component cases cover numeric and
+legacy aliases, context hints, custom names and malformed aliases without changing stored
+JSONL, raw model IDs or recorded Desktop labels. Native pane cases consume reader names,
+retain raw candidate/explanation identity even when labels collide, and fall back to prefix
+stripping when optional display fields are absent or invalid. Desktop Markdown still prefers
+recorded profile labels; these checks do not establish a live Desktop UI pass.
+Coverage also includes overview shape/order, malformed/foreign-version/unknown-type line skipping, missing and unreadable sessions,
 and `--decision` hit/miss; local component checks only. Native logs-pane tests cover rendering and
 launch gating with a fake logs reader, drill-down into preview-only decision details (metadata,
 stale-request handling, Back navigation, detail-load failures and their error envelopes), reader
@@ -889,6 +952,12 @@ not overriding them. `native_claude/test_credentials.py` runs the CI-pinned Clau
 fake API with both shell variables set: the blanks make it send the `apiKeyHelper` token, or on the relayed
 path its own OAuth token, with no empty header; without them the shell's values win (control cases). It
 skips on a machine with Claude managed settings, which would replace the fixture's.
+
+`native_claude/test_poll_hold.py` runs the installed poll-hold PreToolUse and PostToolUse commands inside a real
+Claude session. A scripted model has a subagent start a 20 s background build and poll its output file. With
+routing on, the second poll is held until the harness appends the exit marker, and the finished read lifts the
+subagent's counters; after routing is switched off through the session controls, the next poll of the still-running
+task returns at once and the poll-hold state is left untouched. Component cases are in `test_claude_poll_hold.py`.
 
 `test_claude_header_mod.py` covers installing the Claude header mod's files and managed entries
 (no rewrite when unchanged), keeping an admin's `prependPlugins`, a failed install never enabling
@@ -1064,6 +1133,11 @@ header and omit the payload field; disabled Codex presets omit routing metadata 
 Codex startup checks in `test_e2e_cuj_helpers.py` replay the 0.154/0.165 prompt layouts
 and delayed hook review. The driver waits for the model/directory footer before typing;
 the early startup draft is insufficient. These offline PTY checks do not run native agents.
+Captured-screen checks in `test_integration_evidence.py` allow up to six blank or
+ASCII/box-drawing border lines between Codex's input prompt and project footer,
+rejecting numbered choices, missing/wrong-project footers and intervening text.
+The offline PTY startup checks also retain hook review over a visible ready screen.
+Live latest-agent journeys still require CI validation.
 
 Agent-specific smart-routing preset component checks cover shared base presets, explicit agent mappings,
 complete per-agent validation, session precedence, and preserving the preset selector
@@ -1560,6 +1634,10 @@ selection, and errors without browser consent through the MCP handler. These
 component checks replace external auth/network boundaries; they do not establish
 live search, parent/child discovery, or classifier permission behavior.
 
+`TestRegisterWebSearchMcp` also checks that an absent user entry skips removal,
+a stale generated entry is removed before replacement, and removal errors still
+allow registration. These component tests replace the Claude MCP helpers.
+
 `test_databricks.py` also covers process-local CLI token memoization, expiry
 margins on both wall and monotonic clocks (including suspend and clock rollback),
 short-lived failure entries only for confirmed invalid/missing credentials,
@@ -1642,6 +1720,13 @@ existing Isaac server when no GPT model is available. These component tests mock
 external discovery and the Claude CLI; they do not establish live search coverage.
 `TestResolveWebSearchModel` in `test_agent_claude.py` checks malformed saved model entries,
 including blank/non-string names, whitespace normalization, and an entirely invalid list.
+
+`test_metrics.py` covers interactive prompt labels on nested configuration/dependency timings
+and startup handoff/finish, non-interactive input, terminal/nonterminal sudo, and unmarked
+root/dry-run sudo paths. `test_interactive_picker.py` drives the real Questionary checkbox
+with space/Enter input and checks startup/configuration wait labels, nonterminal input,
+and unmarked construction/skipped questions. These component checks do not verify live
+telemetry uploads.
 
 `test_agent_claude.py`, `test_agent_codex.py`, and `test_managed_files.py` cover headless repair of
 conflicting managed settings, compatible/absent no-ops, policy and backup preservation, denied
@@ -1772,6 +1857,7 @@ Windows command limits and child lifecycle are otherwise simulated; the native
 Bedrock integration journey still supplies live Windows/Claude coverage.
 These are actual argv/configuration assertions, not native classifier acceptance
 coverage.
+<a id="claude-gateway-catalog-coverage"></a>
 `test_databricks.py` checks bounded Anthropic catalog requests with `limit=1000`, including
 scoped routing headers, model display metadata, skipped malformed entries, and rejection of an
 incomplete catalog after 100 pages.
@@ -1781,9 +1867,28 @@ reconciliation, custom OAuth with unrelated saved metadata, and discovery
 that routing enables before setup or an unrouted setup-error fallback, for direct and relayed
 launches. Cache refresh follows proxy setup and precedes the native relayed fast path as well.
 `test_cli.py` isolates the launch catalog HTTP boundary while exercising native model arguments.
-The gateway fetch uses its own Claude catalog refresh duration metric. These checks do not measure
-live startup latency. `test_databricks.py` also verifies that Windows CLI install
-and upgrade use WinGet and report an actionable error when WinGet is unavailable. Windows
+`test_claude_gateway_catalog_reuse.py` exercises CLI launches against a loopback gateway for
+unmanaged, managed MPS and managed UC-location catalogs. It checks one models GET and the full
+cached model dictionaries when requests match, live fallback with the changed headers, credentials
+or workspace selector on the wire, pagination after a truncated first page, and missing or failed
+speculation.
+The picker request retains its original headers. For the models endpoint, reuse excludes the
+coding-agent-mode header from request identity comparison; it does not remove it from requests.
+Other header mismatches still trigger a live refresh. The tests check HTTP and refresh metric
+counts and `cache_hit` labels for reuse and fallback, including 401/200 recovery. A real loopback
+response changes ambient headers to verify the catalog keeps the sent request's identity;
+another check verifies credential, workspace, provider and Accept precedence on the wire.
+The shared decorated fetch measures both reuse and live refresh. A real loopback
+request between discovery and launch verifies an unrelated HTTP call cannot replace the catalog
+identity, whose digest contains no raw authorization header. The
+complete catalog travels in launch options, and a CLI lifecycle case verifies it never enters state
+writes during or after a normal handoff.
+`test_claude_smart_routing_v2.py::TestV2Launch::test_relayed_setup_fallback_reuses_listener_and_releases_port`
+checks real relay port reassignment and state persistence without the transient catalog. These are
+component tests with stubbed authentication and agent handoff, not live startup latency or
+inference measurements.
+The gateway fetch uses its own Claude catalog refresh duration metric. `test_databricks.py` also
+verifies that Windows CLI install and upgrade use WinGet and report an actionable error when WinGet is unavailable. Windows
 PATH refresh regressions prime a cached missing CLI, then verify that existing WinGet aliases
 and persisted user PATH entries are discovered without reinstalling, including repeated bootstrap.
 These are component checks, not a live Windows launch. Subprocess regression checks force a
@@ -2009,7 +2114,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_sources_copilot_discovers_mixed_models_and_uses_service_default` in CUJ9 | Configure mixed model sources, inspect the live registry, and complete a TUI task on the hosted GPT default | Exact active registry IDs and wire providers, a native completed answer, paired exact-model HTTP 200 inference, and registry removal on exit |
 | `test_sources_{claude,codex,copilot}_inference_on_each_source_model` in CUJ9 | Run an explicit headless file task on every expanded source model | Each provider deep link, custom service, schema wildcard and provider wildcard contribution serves a hidden-value task; Codex and Copilot never route |
 | `test_sources_claude_routing_response_selects_an_expanded_source` in CUJ9 | Delegate a real TUI task with Claude-only managed smart routing | At least one routing request; every `routes:select` request names the task, offers Claude models from the expanded catalog, and has its own HTTP 200 response selecting one offered model. Native recovery may issue additional requests; the child and parent must complete their answers |
-| `test_cuj_configuration`, `test_cuj_codex_inference`, `test_cuj_claude_inference`, `test_cuj_claude_mps_smart_routing_header` in `test_cuj2_mps_mcp.py` | Read the permanently preconfigured two-agent MPS/MCP config; run separate configure, Codex TUI, Claude TUI, and Claude smart-routing cases | Configuration verifies both native MPS APIs, generated settings, and sandbox inclusion with web_search excluded; inference cases record the MPS target header, model, paired HTTP 200, and completed greeting. The smart-routing case checks the managed MPS header on first-prompt and delegated-task router requests, their HTTP 200 responses, and completed native turns. Request IDs correlate greeting traffic. Live sandbox execution is deferred because MAS cannot downscope the CI service principal. No workspace config CRUD is performed |
+| `test_cuj_configuration`, `test_cuj_codex_inference`, `test_cuj_claude_inference`, `test_cuj_claude_mps_smart_routing_header` in `test_cuj2_mps_mcp.py` | Read the permanently preconfigured two-agent MPS/MCP config; run separate configure, Codex TUI, Claude TUI, and Claude smart-routing cases | Configuration verifies both native MPS APIs, generated settings, and sandbox inclusion with web_search excluded; inference cases record the MPS target header, model, paired HTTP 200, and completed greeting. The smart-routing case checks the managed MPS header on first-prompt and delegated-task router requests, their HTTP 200 responses, and completed native turns. The recorder matches the exact greeting prompt, excluding auxiliary session-title requests; offline tests cover both request orderings. Live sandbox execution is deferred because MAS cannot downscope the CI service principal. No workspace config CRUD is performed |
 | `test_ug_configure_claude_databricks` | Configure Databricks Hosted; execute the generated auth helper; launch plain `ug claude`, read a file, and open `/model` | Generated helper invokes `ug` with clean token stdout; assistant returns an unpredictable file value; native discovery caches `system.ai` models and the picker shows a discovered model without an opt-in flag; normal exit; reopen with working keyboard input |
 | `test_ug_configure_claude_anthropic_mps` | Select Anthropic MPS in the real configure picker; launch Claude | Saved provider in status; completed TUI file task on the pinned Haiku model; out-of-allowlist model rejected; normal exit |
 | `test_ug_configure_claude_foundry_mps` | Select Foundry MPS in the real configure picker; launch Claude without an explicit model | Saved provider and Haiku/Sonnet deployment defaults; completed TUI file task on Sonnet; normal exit |
@@ -2048,6 +2153,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_vscode_copilot_chat_reads_a_file_on_a_provider_service_model` | `ug configure --agents copilot --provider` with the OpenAI MPS, then in the real window: first launch as above, pick the service's GPT model, read a file | The extension lists the service's model id; the answer contains the file value; every request hits `/ai-gateway/openai/v1/responses` with the provider service header, for that model, with a non-empty 200; the gateway's backend is not asserted (blocking CI lane on Linux; the Windows leg runs in the scheduled advisory workflow) |
 | `test_vscode_copilot_chat_lists_the_new_models_after_reconfigure` | Claude turn, quit VS Code from the keyboard, `ug configure --agents copilot --provider` with the OpenAI MPS, reopen the same profile | After reconfigure the extension lists only the service's models; a turn on the service's model hits `/ai-gateway/openai/v1/responses` with the provider header and a non-empty 200; then the picker's search finds no workspace Claude model (blocking CI lane on Linux; the Windows leg runs in the scheduled advisory workflow) |
 | `test_ug_opencode_headless_prompt_argument` | Run OpenCode from a script (`run --format json --auto`) with an argument prompt | Completed Read tool call; final text answer contains the file value; exit zero (blocking CI lane) |
+| `test_ug_opencode_headless_gpt_model` | Configure OpenCode through a recording proxy, then run the same headless task with `ug opencode --model <GPT model>` from the configured `openai` bucket | Completed Read tool call and final answer as above; every request on `/ai-gateway/codex/v1/responses` gets a non-empty 200; at least one request for the chosen model carries a `function_call_output` input item; other models on that route only from the `openai` bucket; no request counts (blocking CI lane) |
 | `test_ug_agents_self_managed_opencode_journey` | Under the injected `managed_workspace_default` config (enables Claude/Codex, not OpenCode): bare configure, `ug agents list`, refused OpenCode launch, `ug agents add opencode`, real headless task, `ug agents remove opencode` (marker `managed_fixture and opencode`, blocking CI lane) | OpenCode absent from the list and launch fails with "doesn't enable OpenCode" / `ug agents add opencode`; after add it is listed self-managed and the headless Read task returns the fixture value; after remove it is hidden and refused again |
 | `test_ug_agents_admin_managed_guardrails` | `ug agents add` / `remove` on an agent the admin config enables | Add is a no-op noting the admin manages it; remove is rejected with nonzero exit |
 | `test_ug_claude_headless_fresh_workspace`, `test_ug_codex_headless_fresh_workspace` | From fresh state, launch an agent with `--workspace` against a workspace with no managed config | Claude Haiku 4.5 and Codex GPT-5.4 Nano read an unpredictable file value through the gateway and return it in a structured completed answer; exit zero; no routing |
@@ -2066,8 +2172,8 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_ug_codex_app_reports_unknown_argument` | Pass an invalid option directly to `ug codex app` with legacy smart routing off/on | Real Codex parser error and status preserved |
 | `test_ug_codex_app_server_client_initializes` | Connect a stdio client, direct/`--` separator, with legacy smart routing off/on (routing-on runs in the Codex smart routing lane) | Actual JSON-RPC initialize response; no non-JSON stdout; `hooks/list` shows ug's subagent routing hook with routing on and not with routing off; no routing wrapper |
 | `test_ug_codex_app_server_runs_unrouted_below_routing_floor` | Connect a stdio client with legacy smart routing on, on the baseline lane's Codex below the smart routing floor | Actual JSON-RPC initialize response; no upgrade prompt; stderr warns the app-server runs without smart routing; no routing wrapper |
-| `test_smart_routing_claude_route_subagent_hook`, `test_smart_routing_codex_route_subagent_hook` | Pipe a native spawn payload to the installed Claude mod command or Codex PreToolUse hook with legacy subagent routing or each supported routing preset | Claude returns model/rationale/updatedInput JSON naming the routed agent the mod labels; Codex returns an allow-hook decision; requested model replaced by a routed agent definition (Claude) or bundled catalog slug (Codex) from the offered models; one audited decision matching the session and task |
-| `test_smart_router_routes_claude_subagent_at_launch`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_off`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_back_on` | Configure, launch a real subagent-only TUI with legacy routing-only/orchestration flags or the three subagent-only presets, each in its own fresh session: spawn a tagged child at launch (Claude also with `subagent_only_v0` and a GLM-only menu; Codex launch coverage is the first phase of its back-on journey); invoke the installed Smart Router skill to turn routing off then spawn a child; or spawn a routed child, turn routing off and spawn an unrouted child, then turn routing back on and spawn a routed child | Routing-only cases install `smart-router`; orchestration cases also install `smart-router-orchestrator`; each tagged native child completes; routed children (launch, before off and after back on) produce a live routing decision correlated with the child and, except under the managed default (`subagent_orch_v0_blind_subagent_model`, which hides it), show a native model/rationale row (Claude) or subagent banner (Codex), while each child after off shows neither and has no decision; Claude's recorded task inference payloads carry `smart_router_recipe_name` as the launch recipe (`at_launch`, `back_on`, where the second child must match the launch child) or DISABLED (after off), omit the recipe header, and receive successful gateway responses; opted-in Codex banners include `[orchestrator on]`; no first-prompt routing wrapper; the customer full-mode preset is intentionally outside this journey; normal exit |
+| `test_smart_routing_claude_route_subagent_hook`, `test_smart_routing_codex_route_subagent_hook` | Pipe a native spawn payload to the installed Claude mod command or Codex PreToolUse hook with legacy subagent routing or each supported routing preset | Claude returns model/rationale/updatedInput JSON naming the routed agent the mod labels; Codex returns an allow-hook decision; requested model replaced by a routed agent definition (Claude) or ug's dashed-to-dotted native slug for an offered model (Codex); one audited decision matching the session and task |
+| `test_smart_router_routes_claude_subagent_at_launch`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_off`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_back_on` | Configure, launch a real subagent-only TUI with legacy routing-only/orchestration flags or the three subagent-only presets, each in its own fresh session: spawn a tagged child at launch (Claude also with `subagent_only_v0` and a GLM-only menu; Codex launch coverage is the first phase of its back-on journey); invoke the installed Smart Router skill to turn routing off then spawn a child; or spawn a routed child, turn routing off and spawn an unrouted child, then turn routing back on and spawn a routed child | Routing-only cases install `smart-router`; orchestration cases also install `smart-router-orchestrator`; each tagged native child completes; routed children (launch, before off and after back on) produce a live routing decision correlated with the child and, except under the managed default (`subagent_orch_savings_v0_blind_subagent_model`, which hides it), show a native model/rationale row (Claude) or subagent banner (Codex), while each child after off shows neither and has no decision; Claude's recorded task inference payloads carry `smart_router_recipe_name` as the launch recipe (`at_launch`, `back_on`, where the second child must match the launch child) or DISABLED (after off), omit the recipe header, and receive successful gateway responses; opted-in Codex banners include `[orchestrator on]`; no first-prompt routing wrapper; the customer full-mode preset is intentionally outside this journey; normal exit |
 | `test_smart_router_managed_default_matches_codex_version_at_launch`, `test_smart_router_managed_default_routes_supported_codex_at_launch` | Configure with managed smart routing and no explicit selector, then launch Codex and delegate a tagged calculation | Supported Codex installs both routing skills; the child and parent complete with a correlated live routing decision and no first-prompt routing. The version-aware journey also checks that declining the upgrade on older Codex continues without routing skills or a decision |
 | `test_ug_codex_native_v2_plain_assignment_routing` | Configure and launch the orchestration-enabled `subagent_orch_v0` preset with a native v2 catalog and a user-owned observer hook; delegate a multiline Unicode file task | Requested text begins the plaintext native assignment, optionally enclosed in BEGIN/END lines and followed by orchestration instructions; the full message reaches the router and native child; observer retains the original task name while the child has its enabled attribution suffix; a successful file read and child completion use the routed model; parent completes on its selected model; Databricks provider and user settings are preserved |
 | `test_ug_configure_claude_repeat_and_revert`, `test_ug_configure_codex_repeat_and_revert` | Configure twice over user settings; complete a task; revert twice | Settings preserved; no bearer in ug state; generated config removed; status unconfigured |
@@ -2298,10 +2404,10 @@ locally; it does not establish live inference or in-session model switching.
 Check names describe the coverage: `Unit tests`, `Gateway API tests`,
 `Agent launch tests · Claude`, `Smoke journeys · Claude`, and
 `Full journeys · Claude` (with the other agents named likewise).
-Unit tests run as 24 Linux and 64 Windows shards (`Unit tests · <OS> · <n>/<total>`). `tests/shard.py` assigns each test slower than 2 s on its own, plus every file's remaining tests in interleaved 4-second chunks, slowest first to the least-loaded shard using `tests/unit_test_times.json` (measured per OS on hosted runners); each shard receives only its files, so it imports and collects only what it runs. `Unit test times` runs wherever the shards do, pull requests included, and fails unless, for each OS, every unit ran exactly once, every test ran exactly once and both OSes' shards are present; `test` requires it, so every run proves shard coverage before merge. Main's run also records fresh per-file timings as an artifact to commit when shards drift. `Checks` runs ruff check, ruff format and ty and lists every failing one. All of them restore one Python environment keyed on `uv.lock` and `pyproject.toml`, saved by main, and run its tools directly; uv is installed only when that cache misses. `E2E CUJs · CUJ <N> · <topic>` runs one runner per
+Unit tests run as 24 Linux and 64 Windows shards (`Unit tests · <OS> · <n>/<total>`). `tests/shard.py` assigns each test slower than 2 s on its own, plus every file's remaining tests in interleaved 4-second chunks, slowest first to the least-loaded shard using `tests/unit_test_times.json` (measured per OS on hosted runners); each shard receives only its files, so it imports and collects only what it runs. `Unit test times` runs wherever the shards do, pull requests included, and fails unless, for each OS, every unit ran exactly once, every test ran exactly once and both OSes' shards are present; `test` requires it, so every run proves shard coverage before merge. Each run records fresh per-file timings as an artifact; the audit warns when a recorded file gains more than ten cases, so commit that artifact to refresh stale weights while allowing small test additions. `Checks` runs ruff check, ruff format and ty and lists every failing one. All of them restore one Python environment keyed on `uv.lock` and `pyproject.toml`, saved by main, and run its tools directly; uv is installed only when that cache misses. `E2E CUJs · CUJ <N> · <topic>` runs one runner per
 `tests/e2e_cuj/test_cuj<N>_*.py` file, because CUJs share machine-wide `/etc` agent
 settings — except a file recorded with several shards in `tests/live_test_times.json`
-(`CUJ 4` runs four), which runs that many runners, each keeping only its cases.
+(`CUJ 4` runs five), which runs that many runners, each keeping only its cases.
 CUJ 4's weights come from all 37 cases in run 46561132535 rather than equal estimates.
 Ordinary Full Codex Linux runs two shards using the same coverage contract and that run's JUnit times.
 Codex desktop macOS and Windows run independently: their app state, managed fixture inputs,
@@ -2488,6 +2594,30 @@ retrieval-only drift, configure-only sudo selection, Windows ProgramData install
 with a stubbed `icacls` (elevated only, administrator hint otherwise, linked folders refused),
 Windows launch/revert rules, per-user cache only for `UG_SKIP_OS_SETTINGS`, deferred-update warning/fallback, matching
 removal, workspace isolation, fingerprint invalidation, and dry-run behavior.
+Policy-read authentication cases in `test_managed_config.py` drive a PATH-isolated fake
+`databricks` CLI (argv logged per invocation) shared from `tests/conftest.py`: the profile cases
+serve the managed-config GET from a real loopback HTTP server (machine policy and per-user cache
+paths, custom-OAuth and workspace profiles, asserting the `Authorization: Bearer` token on the
+wire and that the next launch replays the recorded outcome without another token or HTTP call),
+the re-auth cases fake the GET at the HTTP transport boundary over a CLI whose `auth token` fails
+until `auth login --no-browser` signs in (bare `ug`, explicit configure, the spec check, and the
+`ug agents add/remove/list` commands re-authenticate; `ug <agent>` launches never do, and a cold
+unauthenticated machine degrades to "no policy" reporting only a recovered `ug_cli_error`), and
+the read's fetch is timed once even when a later timed fetch reuses the token. `test_cli.py`
+runs a real bare `ug` launch against the loopback server and the recovery CLI, asserting the
+sign-in and the re-authenticated bearer on the wire, and `test_agents_commands.py` does the same
+for the agents commands.
+Startup-path profile cases share `tests/conftest.py`'s profile-bound fake CLI (`auth token`
+serves only the custom-OAuth profile; every other one fails like the credential-less default):
+the relay lookup, the Claude launch's exported `OAUTH_TOKEN`, the budget recommendation, the
+skills refresh, and the provider-service resolutions each assert the `--profile` on the token
+fetch's argv, the Codex web-search overlay asserts it on the registered proxy argv, the relayed
+launch's proxy token provider and the Gemini, Pi, OpenCode, and Kilo config writes assert the
+launch profile reaches their token provider or fetch, the Pi and OpenCode/Kilo auth-helper
+commands assert it on the rendered `auth-token` argv, and a warm `ug claude` launch replays a
+cached policy with a verified gateway record so every in-process `auth token` invocation in its
+log carries the launch profile. These are component checks of the subprocess and HTTP
+boundaries; they do not establish live sign-in or gateway latency.
 Pending-change regressions cover one warning across rechecks, distinct-change warnings,
 retrieval/key-order stability, removal, and clearing after remote/MDM/configure reconciliation.
 Workspace-lock regressions in `test_managed_config.py` and `test_cli.py` refuse foreign workspaces
@@ -2520,8 +2650,8 @@ verify that neither a sudo capability probe nor a prompting worker is started.
 | Full allow/deny tool-permission matrix | Not covered; onboarding/trust uses actual TUI choices |
 | Desktop Codex app, Isaac itself, auto-upgrades | Not covered by command forwarding or pinned-version tests. Codex desktop's shared-config catalog pointer (repeat configure and a user-owned pointer) is covered by `integration/test_ug_configure_codex_desktop.py`; GUI inference, local skill execution and MCP web-search invocation on macOS and Windows by `integration/test_ug_codex_desktop_macos.py` and `integration/test_ug_codex_desktop_windows.py`; UC skill downloads through the desktop, connector browser sign-in, desktop tracing and Linux GUI are not |
 | Native macOS/Windows live TUI, managed settings, resize/signals | Windows fresh-install, CLI, local helpers, and the Claude headless gateway journey run in required lanes; Codex Windows CI is blocked on npm proxy access. Live PTY/TUI, managed settings, and signal behavior still need separate platform implementation and coverage |
-| Other agents | Live scope is Claude Code and Codex, plus a required OpenCode headless case |
-| OpenCode `--model` / `-m` | Unit/component tests cover raw CLI forwarding, configured model selection, launch arguments, rejection of unknown models before starting the native process, and the existing failure when no default model is available; no dedicated live integration journey |
+| Other agents | Live scope is Claude Code and Codex, plus two required OpenCode headless cases. OpenCode and Kilo provider journey via TUI: not covered. Kilo has no live journey |
+| OpenCode `--model` / `-m` | Unit/component tests cover raw CLI forwarding, configured model selection, launch arguments, rejection of unknown models before starting the native process, and the existing failure when no default model is available. Live: `test_ug_opencode_headless_gpt_model` passes `--model` with a GPT model; `-m` and other providers have no live journey |
 
 See [integration/README.md](integration/README.md) for commands, CI, artifacts,
 and reproduction. Follow [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md) when
@@ -2601,6 +2731,12 @@ checks, not native Cowork invocation or live provider sign-in.
 
 `test_mcp_proxy.py` also runs the real SDK HTTP transport against a mock HTTP boundary
 to check server-negotiated protocol headers, malformed negotiation, and preserved metadata.
+Modern stdio envelopes supply per-request HTTP version/method/name headers without a
+legacy initialize handshake. Header checks cover mixed-case stale overrides, invalid
+metadata and safe name encoding. The real relay/backend/HTTP journeys in
+`test_mcp_proxy_shared.py` exercise discovery and named tool/resource/prompt/event requests
+with changing versions, foreign metadata, Unicode/control characters and literal encoding
+sentinels. These local protocol checks do not establish a latest Desktop or gateway pass.
 
 Proxy startup has component coverage in `test_mcp_proxy_cli.py`: both console-script
 entry points bypass MCP and CLI imports, preserve saved workspace/profile/PAT
@@ -2657,6 +2793,15 @@ estimates, and the default-hidden estimates control. Invalid explanation data le
 selected route and rationale visible. These checks do not establish deployed-service
 explanation availability. See the Claude mod guide for the optional service response
 contract.
+
+The Claude `/smart-router logs` pane and Codex table decode Claude Desktop's numeric model
+aliases and Claude's legacy gateway aliases for display. Cowork Markdown logs use the same
+`display_model` and profile `labelOverride` names as the delegated-task display, including
+candidate labels when available, with the normal `system.ai.` display prefix removed; older
+records and candidates without labels fall back to decoded model names. Decision IDs remain
+stored as routing IDs, and malformed aliases remain
+unchanged. Component checks cover overview rows, selected-model details, candidates, and
+Codex/Cowork output; they do not establish native Desktop or terminal rendering.
 
 Routed child identity regressions cover model-visible launch context, original-result
 preservation, reversed parallel completion, missing model information, denied/failed
@@ -2822,26 +2967,58 @@ or explicit Claude exclusion. This additional coverage is not a native Windows U
 
 ## Smart Routing savings
 
-`test_claude_statusline.py` covers the green savings/yellow extra-cost segment,
-session and launch isolation, expiry, malformed data, OFF controls, and the native
-stdin/stdout command. Native mod fixtures cover the one-time introduction, reader
-acknowledgement renewal, fallback after reader loss, fresh receipts after same-session
-or cross-session resume, and suppression after failed saves or clear. During pending
-requests the compact amount is hidden while reader acknowledgements continue; the
-fallback banner retains the last completed estimate. Background steps starting before
-or after the parent finishes refresh the cost line without another prompt, including
-successive steps and main-thread side requests after the turn ends. The changed
-amount is checked after those background completions. OFF/ON requires a new
-introduction and reader acknowledgement even
-when the previous receipt has not expired. Recovery from a missing estimate shows the
-full banner until a fresh reader acknowledgement permits collapse. Redraws reuse the cached reader
-state without filesystem reads. Ordinary tool-loop steps save and price once at the turn
-boundary; background completions can trigger later saves until the next main turn.
-The publisher uses the reader's expiry limit passed through native plugin options.
-A native subprocess check verifies the returned amount and brackets the real Python
-reader's receipt timestamp with Claude's own clock, covering timestamp units and clock
-compatibility. Color assertions remain in `test_claude_statusline.py`. These are component
-checks with controlled responses; the live native cost-line UI is unverified here.
+Request-log tests check per-response endpoint prices against cumulative totals, including
+sub-cent GLM costs, cache TTL splits, unrouted children and negative savings. Native
+component tests cover completion ages, precise amounts, history retention through resume,
+the 200-row limit without reducing totals, out-of-order completion timestamps, and
+fresh history after clear. Missing older
+history is labeled rather than reconstructed from totals. These are component checks,
+not a live request-log demonstration.
+Native startup checks verify resolved model aliases and an empty, complete request
+history without rejecting additive snapshot metadata.
+A full request log retains each distinct response in a bounded, scrollable pane.
+Untimed rows cannot crowd out new responses; malformed zero-token history rows
+mark the history incomplete without changing valid session totals.
+
+Native savings component tests cover the on-demand `/smart-router usage` pane, its savings and
+extra-cost colors, actual and baseline gateway cost totals, per-model costs and token
+counts, and Claude's cached context figures without token-count requests. Session elapsed
+uses the native start time across resume and clear; missing, invalid or future start times
+are omitted. Missing, invalid or denied native context leaves savings available. The pane
+shows both cost totals only while the estimate is reliable. Its labeled U button opens
+Claude's built-in Usage screen even if closing the pane is denied. Direct `/usage`
+keeps its original arguments and response when savings are available.
+`test_smart_routing_savings.py` checks that grouped model costs sum to the same
+actual total used for savings, including an unrouted child's unchanged baseline.
+Fresh sessions open the pane before the first task and populate it after a response
+is priced. Incomplete, expired and pending data keep the pane available without dollar
+amounts. Disabled savings or unreadable controls produce an unavailable message that
+points to `/usage`; denied or unplaced panes identify a panel-opening failure.
+The new command leaves routing controls unchanged and works in Auto mode. Clear closes the pane and
+cannot show the previous session's total. Opening the command does not save or reprice
+usage; missing or malformed breakdowns cannot display dollar amounts. Native placement and
+keyboard navigation need separate TUI validation.
+Routing-off launches retain native Usage even when the savings flag is on. Native
+and file-based off toggles close an open pane, including after prices expire, and
+suppress its routing content even if closing is denied. Re-enabling routing restores
+the pane on the next `/smart-router usage`, with amounts only while its estimate is valid.
+If closing is denied while opening native Usage, the pane keeps watching for routing
+off after its estimate expires, even with the prompt hidden.
+Denied-close cases cover native Usage navigation, unavailable and unplaced panes,
+session end and routing toggles with an expired estimate and hidden prompt.
+Clear and resume also complete while an optional pane close remains pending.
+Launch options are checked against the native declared defaults.
+
+Fixtures assert that savings amounts appear only in the requested Usage pane:
+accepted estimates and legacy reader acknowledgements cannot show an amount above
+the prompt, and routing confirmations and warnings remain visible. The shared web
+publication keeps its expiry, session/activation identity, pending state and completed
+background updates, with `compact:false` to suppress older terminal readers. Off/on,
+resume, failed saves and clear still isolate the accounting. Ordinary tool-loop steps
+save and price once at the turn boundary; background completions can trigger later
+saves until the next main turn. Existing `test_claude_statusline.py` tests retain
+compatibility coverage for older launchers. These component
+checks use controlled responses and do not establish a live UI pass.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
@@ -2867,17 +3044,44 @@ during rendering. These checks use controlled native events; they do not establi
 live Codex savings or Windows rendering coverage.
 Collector tests join their background worker before fixture teardown releases the shared locks.
 
+`$smart-router usage` has component coverage through the native `ug_smart_router`
+tool, including an Auto session with real model identities behind its display alias.
+It reports completed turns while excluding only the requesting root turn, keeps
+the footer suppressed during that turn, and leaves routing controls unchanged.
+Tests cover exact cached pricing, per-response costs, bounded history with retained
+totals, extra cost, wrong-root rejection, and disabled, pending, incomplete,
+expired and cold-resumed accounting. A fresh report shows an empty state without
+prices, then numeric costs after completion; pending children or incomplete usage
+cannot produce that empty state. The report path makes no model or price-refresh
+calls. A concurrency regression checks that on/off commands, including the required
+off feedback, complete while a usage report is held pending, and that the report
+does not undo the changed routing state. Collector tests cover report-only failures
+without footer loss and successful reports after recovery. Failed saves suppress
+otherwise-valid completed usage until persistence recovers; the interposer case
+also completes the usage turn and checks that the footer returns. Root-only history
+and worker cases run once because they do not exercise collaboration protocols.
+A native Codex skill invocation with live model calls remains unverified.
+
 CUJ4 runs the complete correlated parent/child file-task journey with
-`subagent_auto_savings_v0` for Claude and Codex, and uses that preset for both Auto
-picker journeys. After the child and parent complete, the delegation journey requires
-numeric dollars and percentages in Claude's native savings band (or dollars in its
-compact cost line) and Codex's footer when routing changed a model. If routing kept
-the main model, the native product hides the estimate and the journey requires absence.
-Router selection cannot guarantee a different model, so an unchanged-model run does
-not establish numeric savings display. Offline negative controls reject quoted prose,
-stale rows, malformed amounts and routing OFF. The journey retains native ANSI output,
-screens and model evidence before exit. Live CI remains required; these assertions do
-not establish a fixed-dollar or billing-reconciliation result.
+`subagent_auto_savings_v0` and `subagent_orch_savings_v0_blind_subagent_model` for Claude
+and Codex, and uses the Auto preset for both Auto picker journeys. Claude first opens
+an empty usage pane and verifies that the command makes no inference request.
+After the child and parent complete, the Claude journey opens
+`/smart-router usage` and requires numeric actual/baseline costs, savings, request
+history and the native Usage button, then closes the pane. Request rows must name
+the routed models, and the report must show zero savings when routing keeps the main model.
+The check accepts a pane beside the conversation and reads its contents independently
+so transcript model names cannot satisfy the request-history checks.
+Codex invokes `$smart-router usage` before and after the tasks, requiring new native
+tool results and a completed answer that reproduces the report. The first report
+has no dollar amounts; the second has costs, savings, requests and routed-model usage.
+The command itself is model-mediated and excludes its current turn. Codex still
+requires a footer estimate only when routing changed a model.
+Offline negative controls reject the old Claude
+banner, quoted panes at a prompt, missing routed models, false savings for unchanged
+models, incomplete reports and malformed amounts. The journey retains native ANSI
+output, screens and model evidence per preset before exit. Live CI
+remains required; these assertions do not establish a billing-reconciliation result.
 
 Config tests preserve model blinding and legacy defaults,
 and cover the Claude-only Auto savings preset and explicit-version precedence.

@@ -27,10 +27,19 @@ from typer.testing import CliRunner
 
 import ucode.cli as cli_mod
 import ucode.databricks as db_mod
+import ucode.managed_config as managed_config_mod
 import ucode.managed_files as managed_files
 import ucode.metrics as metrics_mod
 import ucode.state as state_mod
-from tests.conftest import metric_observations
+from tests.conftest import (
+    CLAUDE_ONLY_CODING_AGENT_CONFIG,
+    CUSTOM_OAUTH_PROFILE,
+    custom_oauth_launch_state,
+    install_profile_token_cli,
+    install_reauth_recovery_cli,
+    loopback_json_server,
+    metric_observations,
+)
 from ucode import agents, tls
 from ucode.agents import copilot as copilot_agent
 from ucode.cli import app
@@ -39,7 +48,7 @@ from ucode.databricks import GatewayProbe
 from ucode.managed_config import ManagedConfigResult, normalize_managed_config
 from ucode.mcp import McpRevertResult
 from ucode.smart_routing import config as smart_routing_config
-from ucode.smart_routing import session_log
+from ucode.smart_routing import orchestrator, session_log
 from ucode.smart_routing.claude_hooks import ROUTE_VALIDATION_MOD_EVENT
 from ucode.state import save_state as real_save_state
 
@@ -204,6 +213,7 @@ class TestHelp:
             "codex-router-hook",
             "claude-router-hook",
             "smart-router-describe",
+            "smart-router-first-prompt-route",
         ):
             assert command not in output
 
@@ -691,6 +701,10 @@ def _launch_policy_patches(
             "ucode.cli.list_anthropic_model_catalog", return_value=picker_catalog
         ) as list_catalog,
         patch("ucode.cli.configure_tool", return_value=launch_state) as configure,
+        # The auto-configure path reconfigures through the agents' configure_single_tool,
+        # which the launch patch above does not cover; without this, copilot launch tests
+        # write the real ~/.copilot/ucode.env and race other xdist workers on it.
+        patch("ucode.cli.configure_single_tool", return_value=launch_state),
         patch("ucode.cli.launch_agent") as launch,
     ):
         yield {
@@ -813,22 +827,22 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("launch_env", "expected_version"),
         [
-            ({}, smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL),
+            ({}, smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL),
             (
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
             ),
             (
                 {"ENABLE_SMART_ROUTING_V2": "0"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
             ),
             (
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
             ),
             (
                 {"SMART_ROUTER_CONFIG_VERSION": "unknown_version"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
             ),
             *(
                 ({"SMART_ROUTER_CONFIG_VERSION": version}, version)
@@ -1155,31 +1169,31 @@ class TestSubcommandRouting:
             (
                 [],
                 {},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "0"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (
@@ -1207,7 +1221,7 @@ class TestSubcommandRouting:
             (
                 ["--enable-smart-routing"],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
                 {"claude", "codex"},
             ),
             (["--disable-smart-routing"], {}, None, set()),
@@ -1277,7 +1291,9 @@ class TestSubcommandRouting:
             monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
         managed = {"enabled_agents": {"claude": {"smart_routing_enabled": True}}}
         monkeypatch.setattr("ucode.cli.install_databricks_cli", lambda *a, **k: None)
-        monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (managed, False))
+        monkeypatch.setattr(
+            "ucode.cli.refresh_managed_config", lambda state, **kwargs: (managed, False)
+        )
         before = _routing_env()
         observed = []
         with _launch_policy_patches(managed) as calls:
@@ -1574,7 +1590,9 @@ class TestSubcommandRouting:
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", smart_routing_config.SUBAGENT_ONLY_V0)
         managed = {"enabled_agents": {"claude": {"smart_routing_enabled": True}}}
         monkeypatch.setattr("ucode.cli.install_databricks_cli", lambda *a, **k: None)
-        monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (managed, False))
+        monkeypatch.setattr(
+            "ucode.cli.refresh_managed_config", lambda state, **kwargs: (managed, False)
+        )
         observed = []
 
         with _launch_policy_patches(managed) as calls:
@@ -1583,6 +1601,99 @@ class TestSubcommandRouting:
 
         assert result.exit_code == 0, result.output
         assert observed == [_version_routing_env(smart_routing_config.SUBAGENT_ONLY_V0, "claude")]
+
+    def test_bare_launch_policy_read_may_reauth(self, tmp_path, monkeypatch):
+        # Bare `ug` launches an unsaved policy read that may re-authenticate: the expired
+        # session signs in through `auth login --no-browser` and the read carries the fresh
+        # token over the wire.
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        log, signed_in = install_reauth_recovery_cli(monkeypatch, tmp_path)
+        with loopback_json_server(
+            monkeypatch, {"coding_agent_configs": [CLAUDE_ONLY_CODING_AGENT_CONFIG]}
+        ) as (workspace, requests):
+            monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **k: None)
+            monkeypatch.setattr(
+                cli_mod,
+                "_launch_workspace_state",
+                lambda _workspace: custom_oauth_launch_state(workspace, profile="expired-default"),
+            )
+            with patch("ucode.cli._launch_tool") as launch:
+                result = runner.invoke(app, [])
+
+        assert result.exit_code == 0, result.output
+        launch.assert_called_once()
+        assert signed_in.exists()
+        assert f"auth login --host {workspace} --profile {CUSTOM_OAUTH_PROFILE} --no-browser" in (
+            log.read_text().splitlines()
+        )
+        assert [authorization for _, authorization in requests] == ["Bearer reauthorized-token"]
+
+    def test_warm_custom_oauth_launch_makes_no_default_profile_fetch(self, tmp_path, monkeypatch):
+        """A warm custom-OAuth `ug claude` launch: every in-process token fetch authenticates
+        with the saved launch profile, so no caller falls back to the credential-less default."""
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+        monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
+        workspace = "https://ws.example.databricks.com"
+        # The profile a `--client-id` configure derives for this workspace and client.
+        custom = f"ug-oauth-{urlsplit(workspace).hostname}-isaac"
+        log = install_profile_token_cli(monkeypatch, tmp_path, custom)
+        real_save_state(
+            {
+                "workspace": workspace,
+                "available_tools": ["claude"],
+                "web_search_model": "system.ai.gpt-5",
+                "gateway_verified": {
+                    "at": time.time() - 60,
+                    "profile": None,
+                    "auth": "custom_oauth",
+                    "custom_oauth": {
+                        "client_id": "isaac",
+                        "scopes": ["all-apis", "offline_access"],
+                        "redirect_url": "http://localhost:8020",
+                        "profile": custom,
+                    },
+                    "version": cli_mod.ug_version(),
+                },
+                "custom_oauth": {
+                    "client_id": "isaac",
+                    "redirect_url": "http://localhost:8020",
+                    "scopes": ["offline_access", "all-apis"],
+                    "profile": custom,
+                },
+            }
+        )
+        # The policy a prior launch read and cached per user, so this one replays it offline.
+        managed_config_mod._save_user_cache(
+            workspace, CLAUDE_ONLY_CODING_AGENT_CONFIG, outcome="published"
+        )
+
+        with (
+            patch("ucode.cli.ensure_bootstrap_dependencies"),
+            # configure_tool registers the web-search MCP server through the `claude` CLI; a
+            # registration stub keeps the launch hermetic on runners without Claude Code.
+            patch("ucode.agents.claude.add_claude_mcp_server"),
+            patch("ucode.agents.claude.remove_claude_mcp_server", return_value=False),
+            patch("ucode.cli.launch_agent"),
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "claude",
+                    "--client-id",
+                    "isaac",
+                    "--redirect-url",
+                    "http://localhost:8020",
+                    "--scopes",
+                    "offline_access,all-apis",
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        token_fetches = [
+            line for line in log.read_text().splitlines() if line.startswith("auth token")
+        ]
+        assert token_fetches, "the warm launch should still authenticate"
+        assert all(f"--profile {custom}" in line for line in token_fetches)
 
     @pytest.mark.parametrize("command", ["antigravity", "agy"])
     def test_antigravity_commands_launch_with_provider_and_model(self, command):
@@ -2220,6 +2331,15 @@ class TestSubcommandRouting:
         mock_token, mock_route = self._invoke_codex_subagent_hook({"OAUTH_TOKEN": "opaque-token"})
 
         mock_token.assert_called_once_with("https://example.com", "my-profile", force_refresh=True)
+        assert mock_route.call_args.kwargs["token"] == "fresh-token"
+
+    def test_codex_subagent_hook_takes_the_cached_token_without_a_launch_token(self, monkeypatch):
+        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+        monkeypatch.delenv("OAUTH_TOKEN", raising=False)
+
+        mock_token, mock_route = self._invoke_codex_subagent_hook({})
+
+        mock_token.assert_called_once_with("https://example.com", "my-profile", force_refresh=False)
         assert mock_route.call_args.kwargs["token"] == "fresh-token"
 
     def test_codex_subagent_hook_reuses_bearer(self):
@@ -3969,6 +4089,9 @@ class TestStatusLiveModels:
         assert live["claude_models"] == {"opus": "live-claude"}
         assert live["codex_models"] == ["live-codex"]
         assert live["opencode_models"]["oss"] == ["live-oss"]
+        assert live["opencode_models"]["openai"] == ["live-codex"]
+        # `ug status` shows the first model listed as the default, so the order matters.
+        assert list(live["opencode_models"]) == ["anthropic", "gemini", "oss", "openai"]
         assert state["codex_models"] == ["cached-codex"]
         get_token.assert_called_once_with("https://example.databricks.com", "explicit-profile")
         legacy_claude.assert_not_called()
@@ -7410,6 +7533,164 @@ class TestConfigureAgentsSelection:
         assert installed == ["claude", "codex"]
         assert configured == ["claude", "codex"]
 
+    @pytest.mark.parametrize(
+        ("agent_args", "expected", "unavailable", "failing_tool"),
+        [
+            (["--agents", "codex,claude"], ["codex", "claude"], None, "codex"),
+            (["--agents", "claude,pi"], ["claude"], "Pi", None),
+            (["--agents", "pi"], [], "Pi", None),
+        ],
+        ids=["subset", "disabled", "no-overlap"],
+    )
+    def test_managed_config_respects_agent_selection(
+        self, monkeypatch, agent_args, expected, unavailable, failing_tool
+    ):
+        self._assert_managed_config_selection(
+            monkeypatch, agent_args, expected, unavailable, failing_tool=failing_tool
+        )
+
+    @pytest.mark.parametrize("scope", [None, "--user", "--global"])
+    def test_managed_selection_without_enabled_agents_across_scopes(self, monkeypatch, scope):
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "_require_shared_installation", lambda: None)
+        self._assert_managed_config_selection(
+            monkeypatch,
+            ["--agents", "codex", *([scope] if scope else [])],
+            [],
+            "Codex",
+            enabled_agents=("claude", "copilot"),
+            refused="`ug configure --user` can't be used" if scope == "--user" else None,
+        )
+
+    def test_managed_global_filter_excludes_skipped_per_user_agents_from_summary(self, monkeypatch):
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "_require_shared_installation", lambda: None)
+        self._assert_managed_config_selection(
+            monkeypatch,
+            ["--global"],
+            ["claude", "codex"],
+            None,
+            enabled_agents=("claude", "codex", "copilot"),
+        )
+
+    @pytest.mark.parametrize(
+        "source_args",
+        [["--model-location", "main.models"], ["--provider", "main.default.anthropic"]],
+        ids=["model-location", "provider"],
+    )
+    def test_managed_selection_still_rejects_model_source_on_no_overlap(
+        self, monkeypatch, source_args
+    ):
+        self._assert_managed_config_selection(
+            monkeypatch,
+            ["--agents", "codex", *source_args],
+            [],
+            None,
+            enabled_agents=("claude",),
+            refused="the managed config controls the model source",
+        )
+
+    def _assert_managed_config_selection(
+        self,
+        monkeypatch,
+        agent_args,
+        expected,
+        unavailable,
+        *,
+        failing_tool=None,
+        enabled_agents=("claude", "codex", "copilot"),
+        refused=None,
+    ):
+        state = {**MINIMAL_STATE, "available_tools": []}
+        enabled = {name: {} for name in enabled_agents}
+        managed = {
+            "enabled_agents": enabled,
+            "mcp_servers": {"names": ["main.default.server"]},
+            "skills": {"names": ["main.default.skill"]},
+        }
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(cli_mod, "configure_shared_state", lambda *a, **k: state)
+        monkeypatch.setattr(cli_mod, "load_state", lambda: state)
+        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (managed, False))
+        monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda *a: True)
+        monkeypatch.setattr(cli_mod, "resolve_state", lambda _m, s, _t: dict(s))
+        monkeypatch.setattr(cli_mod, "records_for_scope", lambda *_a: [])
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "_sync_claude_cowork_plugin", lambda *a, **k: None)
+        monkeypatch.setattr(
+            "ucode.agents.desktop.setup.configure_claude_desktop", lambda *a, **k: None
+        )
+        install = MagicMock(return_value=True)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", install)
+        expand = MagicMock(side_effect=lambda m, _s, _t: (m, {}))
+        monkeypatch.setattr(cli_mod, "_expand_managed_model_sources", expand)
+        configure = MagicMock(
+            side_effect=lambda s, tools, **_k: {
+                **s,
+                "available_tools": [*(s.get("available_tools") or []), *tools],
+                "last_configured_tools": [tool for tool in tools if tool != failing_tool],
+            }
+        )
+        monkeypatch.setattr(cli_mod, "configure_selected_tools", configure)
+        reconcile_mcp = MagicMock(return_value=[])
+        monkeypatch.setattr(cli_mod, "reconcile_managed_mcp_servers", reconcile_mcp)
+        reconcile_skills = MagicMock(return_value=([], []))
+        monkeypatch.setattr(cli_mod, "reconcile_managed_skills", reconcile_skills)
+        monkeypatch.setattr(
+            cli_mod, "prompt_for_tools", lambda *_a: pytest.fail("managed config must not prompt")
+        )
+
+        result = runner.invoke(
+            app, ["configure", "--workspace", "https://example.databricks.com", *agent_args]
+        )
+
+        output = " ".join(_strip_ansi(result.output).split())
+        if refused:
+            assert result.exit_code == 1, output
+            assert refused in output
+            reconcile_mcp.assert_not_called()
+            reconcile_skills.assert_not_called()
+            install.assert_not_called()
+            return
+        assert result.exit_code == 0, output
+        assert [call.args[0] for call in install.call_args_list] == list(expected)
+        assert [call.args[2] for call in expand.call_args_list] == list(expected)
+        assert [tool for call in configure.call_args_list for tool in call.args[1]] == list(
+            expected
+        )
+        assert set(managed["enabled_agents"]) == set(enabled_agents)
+        if unavailable:
+            assert (
+                "Skipping agent(s) not enabled by the workspace's published "
+                f"configuration: {unavailable}." in output
+            )
+        else:
+            assert "Skipping agent(s)" not in output
+        mcp_agents = set(enabled) & set(cli_mod.MCP_CLIENTS)
+        reconcile_mcp.assert_called_once_with(managed, mcp_agents)
+        if "--global" in agent_args:
+            reconcile_skills.assert_not_called()
+            assert "Skipped your workspace's skills" in output
+        else:
+            reconcile_skills.assert_called_once_with(managed)
+        if not expected:
+            assert "No coding agents selected — nothing to configure." in output
+            assert "Coding Agents:" not in output
+            return
+        assert "Coding Agents:" in output
+        for name in expected:
+            assert cli_mod._agent_label(name) in output
+        for name in set(enabled) - set(expected):
+            assert cli_mod._agent_label(name) not in output
+        if failing_tool:
+            configured_labels = ", ".join(
+                cli_mod._agent_label(name) for name in expected if name != failing_tool
+            )
+            assert f"Coding Agents: {configured_labels}" in output
+            assert f"Failed to configure: {cli_mod._agent_label(failing_tool)}" in output
+        else:
+            assert "Failed to configure:" not in output
+
     def test_managed_summary_separates_configured_and_failed_agents(self, capsys, monkeypatch):
         # An enabled agent that failed to configure is listed under "Failed to configure",
         # not as a configured coding agent.
@@ -9242,6 +9523,21 @@ class TestConfigureSharedStateUsePat:
         assert state["codex_models"] == ["system.ai.gpt-5-6-sol"]
         assert state["oss_models"] == ["system.ai.glm-5-2"]
 
+    @pytest.mark.parametrize("tool", ["opencode", "kilo"])
+    def test_opencode_or_kilo_only_configure_persists_gpt_models(self, monkeypatch, tool):
+        cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
+        codex_models = ["system.ai.gpt-oss-120b", "system.ai.gpt-5-6-sol"]
+        monkeypatch.setattr(
+            cli_mod,
+            "discover_model_services",
+            lambda w, t: ({}, codex_models, [], [], None),
+        )
+
+        state = cli_mod.configure_shared_state(self.WS, profile="DEFAULT", tools=[tool])
+
+        assert state["opencode_models"]["openai"] == ["system.ai.gpt-5-6-sol"]
+        assert state["codex_models"] == codex_models
+
     def _stub_with_fable(self, monkeypatch):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
         monkeypatch.setattr(
@@ -10829,7 +11125,7 @@ class TestDeniedMachineWorkspaceSwitch:
         monkeypatch.setattr(
             mc_mod,
             "fetch_managed_coding_agent_configs",
-            lambda *_a: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
+            lambda *_a, **_kw: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
         )
 
         configure = MagicMock()
@@ -10862,7 +11158,7 @@ class TestDeniedMachineWorkspaceSwitch:
         monkeypatch.setattr(
             mc_mod,
             "fetch_managed_coding_agent_configs",
-            lambda *_a: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
+            lambda *_a, **_kw: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
         )
         monkeypatch.setattr(pub_mod, "sign_in", lambda *_a: "tok")
         monkeypatch.setattr(
@@ -10897,7 +11193,7 @@ class TestDeniedMachineWorkspaceSwitch:
         monkeypatch.setattr(
             mc_mod,
             "fetch_managed_coding_agent_configs",
-            lambda *_a: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
+            lambda *_a, **_kw: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
         )
         configure = MagicMock()
         monkeypatch.setattr(cli_mod, "configure_single_tool", configure)
@@ -11267,7 +11563,7 @@ class TestInstalledMachineWorkspace:
             selected.append(workspace)
             state["workspace"] = workspace
 
-        def refresh(current):
+        def refresh(current, **kwargs):
             refreshed.append(current["workspace"])
             return managed, False
 
@@ -11321,12 +11617,15 @@ class TestFetchManagedConfig:
 
     def test_fetches_fresh_when_enabled(self, monkeypatch):
         monkeypatch.setattr(
-            "ucode.cli.refresh_managed_config", lambda state: ({"enabled_agents": {}}, False)
+            "ucode.cli.refresh_managed_config",
+            lambda state, **kwargs: ({"enabled_agents": {}}, False),
         )
         assert self._fetch({"workspace": "https://w"}) == ({"enabled_agents": {}}, False)
 
     def test_feature_disabled_returns_none_and_the_flag(self, monkeypatch):
-        monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (None, True))
+        monkeypatch.setattr(
+            "ucode.cli.refresh_managed_config", lambda state, **kwargs: (None, True)
+        )
         assert self._fetch({"workspace": "https://w"}) == (None, True)
 
 
@@ -11343,7 +11642,9 @@ class TestManagedConfigDecidesDiscoveryFromFreshRead:
         }
         fresh = {"enabled_agents": {"claude": {"model_config": {}}}}
         monkeypatch.setattr("ucode.cli.load_managed_state", lambda ws: stale_cache)
-        monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (fresh, False))
+        monkeypatch.setattr(
+            "ucode.cli.refresh_managed_config", lambda state, **kwargs: (fresh, False)
+        )
 
         state = dict(MINIMAL_STATE)
         with (
@@ -11382,9 +11683,13 @@ class TestBareUcode:
         monkeypatch.setattr("ucode.cli.load_state", lambda: {"workspace": "https://w"})
 
         if coding_agent_config_feature_disabled:
-            monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (None, True))
+            monkeypatch.setattr(
+                "ucode.cli.refresh_managed_config", lambda state, **kwargs: (None, True)
+            )
         else:
-            monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (managed, False))
+            monkeypatch.setattr(
+                "ucode.cli.refresh_managed_config", lambda state, **kwargs: (managed, False)
+            )
 
         monkeypatch.setattr("ucode.cli.load_managed_state", lambda ws: cached)
         monkeypatch.setattr(
@@ -11515,7 +11820,9 @@ class TestBareUcode:
             "default_agent": "claude",
             "enabled_agents": {"claude": {"model_config": {"default_model": "m"}}},
         }
-        monkeypatch.setattr("ucode.cli.refresh_managed_config", lambda state: (managed, False))
+        monkeypatch.setattr(
+            "ucode.cli.refresh_managed_config", lambda state, **kwargs: (managed, False)
+        )
         monkeypatch.setattr("ucode.cli._fetch_budget_recommendation", lambda state, m: None)
         monkeypatch.setattr("ucode.cli._print_managed_summary", lambda *a, **k: None)
         seen: dict = {}
@@ -11599,6 +11906,32 @@ class TestBudgetRecommendationAtLaunch:
         assert cfg.call_args.args[0] == "claude"
         assert cfg.call_args.args[2] == "system.ai.claude-opus-4-8"
         assert result.output.count("Could not check your budget") == warnings
+
+    def test_budget_check_fetches_with_the_launch_profile(self, tmp_path, monkeypatch):
+        # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
+        # profile, so the budget read must authenticate with it, never the default one.
+        log = install_profile_token_cli(monkeypatch, tmp_path, CUSTOM_OAUTH_PROFILE)
+        # The file's autouse stub keeps launches off real auth; this test drives the real fetch.
+        monkeypatch.setattr(cli_mod, "get_databricks_token", db_mod.get_databricks_token)
+        tokens = []
+
+        def recommendation(workspace, token):
+            tokens.append(token)
+            return {"agent": "claude"}, None
+
+        monkeypatch.setattr(cli_mod, "get_model_recommendation", recommendation)
+
+        result = cli_mod._fetch_budget_recommendation(
+            custom_oauth_launch_state(MINIMAL_STATE["workspace"]),
+            {"smart_defaults": {"tiers": [{"recommended_agent": "claude"}]}},
+        )
+
+        assert result == {"agent": "claude"}
+        assert tokens == ["custom-token"]
+        assert log.read_text().splitlines() == [
+            "auth token --host https://example.databricks.com "
+            f"--profile {CUSTOM_OAUTH_PROFILE} --output json"
+        ]
 
     def test_bare_launch_reuses_recommended_agent_and_model(self, monkeypatch):
         """The new checked flag must preserve an existing successful agent/model override."""
@@ -13252,6 +13585,33 @@ class TestLaunchOverlapsPickerCatalogWithConfigure:
         assert len(calls["catalog_calls"]) == 1
 
 
+def test_claude_launch_keeps_catalog_out_of_persisted_state():
+    with _launch_policy_patches(None) as calls:
+        catalog = db_mod.AnthropicModelCatalog(
+            model_ids=["catalog-model"],
+            model_id_to_display_name={},
+            raw_models=[
+                {"id": "catalog-model", "extra": "catalog-only", "sentinel": "test-secret"}
+            ],
+            request_identity="fixture-digest",
+        )
+        calls["list_catalog"].return_value = catalog
+
+        def launch(_tool, state, _args, *, options):
+            assert options.claude_gateway_catalog is catalog
+            real_save_state(state)
+            persisted = state_mod.STATE_PATH.read_text()
+            assert "test-secret" not in persisted
+            assert "catalog-only" not in persisted
+
+        calls["launch"].side_effect = launch
+        result = runner.invoke(app, ["claude"])
+
+    assert result.exit_code == 0, result.output
+    real_save_state(calls["state"])
+    assert state_mod.load_state()["workspace"] == calls["state"]["workspace"]
+
+
 class TestSpeculativePickerCatalogJoin:
     """The speculation's join drops the result unless the launch identity and the catalog
     scope it started with still match; None sends that caller to the serial fetch."""
@@ -13279,3 +13639,203 @@ class TestSpeculativePickerCatalogJoin:
         assert catalog_calls == [
             ("https://example.databricks.com", {"parent_schema": "main.default"})
         ]
+
+
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        ("route-subagent-mod", {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}),
+        (
+            "route-subagent",
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL,
+                }
+            },
+        ),
+    ],
+)
+def test_claude_hook_refuses_an_installed_skill_spawn_without_a_router_token(event, expected):
+    spawn = json.dumps(
+        {
+            "session_id": "s1",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+        }
+    )
+    with (
+        patch("ucode.cli._router_hook_token", return_value=None) as token,
+        patch("ucode.smart_routing.v2.smart_routing_enabled", return_value=True),
+        patch("ucode.smart_routing.orchestrator.enabled", return_value=True),
+        patch("ucode.smart_routing.orchestrator.installed_skill_active", return_value=True),
+    ):
+        result = runner.invoke(
+            app,
+            ["claude-router-hook", event, "--host", "https://example.com"],
+            input=spawn,
+        )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == expected
+    token.assert_not_called()
+
+
+def test_claude_hook_routes_when_the_orchestrator_is_off():
+    spawn = json.dumps(
+        {
+            "session_id": "s1",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+        }
+    )
+    with (
+        patch("ucode.cli._router_hook_token", return_value=None) as token,
+        patch("ucode.smart_routing.v2.smart_routing_enabled", return_value=True),
+        patch("ucode.smart_routing.orchestrator.enabled", return_value=False),
+        patch("ucode.smart_routing.orchestrator.installed_skill_active", return_value=True),
+    ):
+        result = runner.invoke(
+            app,
+            ["claude-router-hook", "route-subagent-mod", "--host", "https://example.com"],
+            input=spawn,
+        )
+    # No refusal: the hook goes on to the router, which here has no token to answer with.
+    assert result.exit_code == 0, result.output
+    assert result.output == ""
+    token.assert_called_once()
+
+
+class TestForceAgentConfigCli:
+    def test_status_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def fake_status():
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with patch("ucode.cli.status", side_effect=fake_status):
+            result = runner.invoke(app, ["status", "--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False
+
+    def test_claude_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[tuple[bool, str | None]] = []
+
+        def fake_launch(*args, **kwargs):
+            seen.append(
+                (mc_mod.force_agent_config_enabled(), os.environ.get("UG_FORCE_AGENT_CONFIG"))
+            )
+
+        with patch("ucode.cli._launch_tool", side_effect=fake_launch):
+            result = runner.invoke(app, ["claude", "--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [(True, "1")]
+        assert mc_mod.force_agent_config_enabled() is False
+        assert "UG_FORCE_AGENT_CONFIG" not in os.environ
+
+    def test_codex_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def fake_launch(*args, **kwargs):
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with patch("ucode.cli._launch_tool", side_effect=fake_launch):
+            result = runner.invoke(app, ["codex", "--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False
+
+    def test_configure_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def fake_configure(*args, **kwargs):
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with (
+            patch("ucode.cli.configure_workspace_command", side_effect=fake_configure),
+            patch("ucode.cli.save_requested_mdm_os"),
+            patch("ucode.cli.save_config_scope"),
+        ):
+            result = runner.invoke(app, ["configure", "--user", "--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False
+
+    @pytest.mark.parametrize("scope", [[], ["--global"], ["--user"]])
+    def test_configure_scopes_see_force_agent_config(self, scope):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def record(*args, **kwargs):
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with (
+            patch("ucode.cli.configure_workspace_command", side_effect=record),
+            patch("ucode.cli._configure_global_from_agent_config", side_effect=record),
+            patch("ucode.cli.save_requested_mdm_os"),
+            patch("ucode.cli.save_config_scope"),
+        ):
+            result = runner.invoke(app, ["configure", *scope, "--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen and all(seen)
+        assert mc_mod.force_agent_config_enabled() is False
+
+    def test_configure_flag_applies_before_a_subcommand(self):
+        import ucode.managed_config as mc_mod
+        from ucode.cli import configure_app
+
+        seen: list[bool] = []
+
+        @configure_app.command("force-probe")
+        def force_probe():
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        try:
+            result = runner.invoke(app, ["configure", "--force-agent-config", "force-probe"])
+        finally:
+            configure_app.registered_commands.pop()
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False
+        assert "UG_FORCE_AGENT_CONFIG" not in os.environ
+
+    def test_flag_and_env_are_restored_when_launch_fails(self):
+        import ucode.managed_config as mc_mod
+
+        with patch("ucode.cli._launch_tool", side_effect=RuntimeError("boom")):
+            result = runner.invoke(app, ["claude", "--force-agent-config"])
+
+        assert result.exit_code != 0
+        assert mc_mod.force_agent_config_enabled() is False
+        assert "UG_FORCE_AGENT_CONFIG" not in os.environ
+
+    def test_bare_ug_flag_sets_and_resets_force_agent_config(self):
+        import ucode.managed_config as mc_mod
+
+        seen: list[bool] = []
+
+        def fake_default(*args, **kwargs):
+            seen.append(mc_mod.force_agent_config_enabled())
+
+        with patch("ucode.cli._launch_managed_default", side_effect=fake_default):
+            result = runner.invoke(app, ["--force-agent-config"])
+
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert mc_mod.force_agent_config_enabled() is False

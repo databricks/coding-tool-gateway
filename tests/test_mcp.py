@@ -1989,6 +1989,43 @@ def _stub_location_base(monkeypatch, state):
 
 
 class TestConfigureMcpFromLocation:
+    @pytest.mark.parametrize("scope", ["empty", "local", "project", "user", "invalid"])
+    def test_initial_pat_selection_preserves_scope_cleanup(self, monkeypatch, tmp_path, scope):
+        _stub_location_base(monkeypatch, {**CLAUDE_STATE, "use_pat": True})
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        workspace = tmp_path / "repo"
+        workspace.mkdir()
+        monkeypatch.chdir(workspace)
+        path = tmp_path / ".claude.json"
+        config = {"unrelated": True}
+        if scope == "local":
+            config["projects"] = {str(workspace): {"mcpServers": {"system-ai-example": {}}}}
+        elif scope == "project":
+            (tmp_path / ".mcp.json").write_text('{"mcpServers":{"system-ai-example":{}}}')
+        elif scope == "user":
+            config["mcpServers"] = {"existing": {}}
+        path.write_text(json.dumps(config) if scope != "invalid" else "{")
+        names = {"system.ai.example", "system.ai.other"}
+        monkeypatch.setattr(
+            mcp, "list_mcp_services", lambda workspace, token, parent: (sorted(names), None)
+        )
+        monkeypatch.setattr(mcp, "save_state", lambda state: None)
+        configured = []
+        monkeypatch.setattr(
+            mcp,
+            "configure_client_mcp_server",
+            lambda client, name, *a, **kw: configured.append(name),
+        )
+        assert mcp.configure_mcp_command(services=names) == 0
+        expected = {"system-ai-example", "system-ai-other"}
+        if scope == "empty":
+            saved = json.loads(path.read_text())
+            assert saved["unrelated"] is True
+            assert set(saved["mcpServers"]) == expected
+            assert not configured
+        else:
+            assert set(configured) == expected
+
     def test_rejects_malformed_location(self, monkeypatch):
         _stub_location_base(monkeypatch, {**CLAUDE_STATE})
         monkeypatch.setattr(mcp, "list_mcp_services", lambda *a, **kw: ([], None))

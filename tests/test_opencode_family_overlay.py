@@ -30,11 +30,13 @@ BASE_URLS = {
     "anthropic": f"{WS}/ai-gateway/anthropic/v1",
     "gemini": f"{WS}/ai-gateway/gemini/v1beta",
     "oss": f"{WS}/ai-gateway/mlflow/v1",
+    "openai": f"{WS}/ai-gateway/codex/v1",
 }
 ALL_MODELS = {
     "anthropic": ["claude-a", "claude-b"],
     "gemini": ["gemini-a"],
     "oss": ["system.ai.glm-5-2", "system.ai.fake-model"],
+    "openai": ["system.ai.gpt-5-6-sol"],
 }
 
 
@@ -56,7 +58,7 @@ def _ua(product: str) -> str:
 
 @pytest.mark.parametrize(("agent", "product"), AGENTS)
 class TestWholeOverlay:
-    def test_all_three_providers_exactly(self, agent, product, monkeypatch):
+    def test_every_provider_exactly(self, agent, product, monkeypatch):
         _pin_versions(monkeypatch, agent)
         monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", TAGS)
         headers = {"User-Agent": _ua(product), TAGS_HEADER: TAGS}
@@ -95,6 +97,11 @@ class TestWholeOverlay:
                         "system.ai.fake-model": {"headers": headers},
                     },
                 },
+                "databricks-openai": {
+                    "npm": "@ai-sdk/openai",
+                    "options": {"baseURL": BASE_URLS["openai"], "apiKey": "tok", "headers": auth},
+                    "models": {"system.ai.gpt-5-6-sol": {"headers": headers}},
+                },
             },
         }
         assert keys == [
@@ -102,6 +109,7 @@ class TestWholeOverlay:
             ["provider", "databricks-anthropic"],
             ["provider", "databricks-google"],
             ["provider", "databricks-oss"],
+            ["provider", "databricks-openai"],
         ]
 
     def test_missing_and_empty_buckets_are_skipped(self, agent, product):
