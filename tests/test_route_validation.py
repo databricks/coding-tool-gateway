@@ -380,7 +380,9 @@ def test_validation_probe_does_not_install_a_global_profiler(router, monkeypatch
     )
     timings = validation._NetworkTimings()
     outcome = {}
-    validation._probe(router.url, "test-token", {"route_options": []}, None, outcome, timings)
+    validation._probe(
+        router.url, "test-token", {"route_options": []}, None, outcome, timings, accept_late=False
+    )
     assert outcome["response"] == ({"is_supported": True}, None)
 
 
@@ -393,7 +395,9 @@ def test_validation_probe_preserves_response_when_diagnostics_raise(router, monk
 
     monkeypatch.setattr(timings, "trace", broken_trace)
     outcome = {}
-    validation._probe(router.url, "test-token", {"route_options": []}, None, outcome, timings)
+    validation._probe(
+        router.url, "test-token", {"route_options": []}, None, outcome, timings, accept_late=False
+    )
     assert outcome["response"] == ({"is_supported": True}, None)
 
 
@@ -414,6 +418,7 @@ def test_validation_probe_restores_request_trace_after_success_and_failure(route
             None,
             outcome,
             validation._NetworkTimings(),
+            accept_late=False,
         )
         assert outcome["response"] == ({"is_supported": True}, None)
         assert databricks._HTTP_TRACE.get() is previous
@@ -428,7 +433,15 @@ def test_validation_probe_restores_request_trace_after_success_and_failure(route
             raise RuntimeError("synthetic transport failure")
 
         monkeypatch.setattr(validation, "_validate_route_options", fail)
-        validation._probe(router.url, "test-token", {}, None, outcome, validation._NetworkTimings())
+        validation._probe(
+            router.url,
+            "test-token",
+            {},
+            None,
+            outcome,
+            validation._NetworkTimings(),
+            accept_late=False,
+        )
         assert outcome["response"] == (None, validation.CHECK_FAILED_REASON)
         assert databricks._HTTP_TRACE.get() is previous
     finally:

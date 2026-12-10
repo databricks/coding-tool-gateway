@@ -251,7 +251,7 @@ def _probe(
     outcome: dict[str, Any],
     timings: _NetworkTimings,
     *,
-    accept_late: bool = False,
+    accept_late: bool,
 ) -> None:
     def trace(event: str, info: dict[str, Any]) -> None:
         # Diagnostic failures must not turn a successful validation into a failure.
@@ -277,7 +277,7 @@ def _isolated_probe(
     outcome: dict[str, Any],
     timings: _NetworkTimings,
     *,
-    accept_late: bool = False,
+    accept_late: bool,
 ) -> None:
     # A retried attempt's probe is detached from the enclosing measurement: once its deadline
     # expired, its late annotations must not label an operation that has moved to the next
@@ -292,18 +292,18 @@ def _check_route_options_once(
     body: dict[str, Any],
     provider: str | None,
     *,
-    isolated: bool = False,
+    retried: bool = False,
     outcome: dict[str, Any] | None = None,
-    accept_late: bool = False,
 ) -> tuple[object, str | None, str | None]:
     outcome = {} if outcome is None else outcome
     timings = _NetworkTimings()
-    # The probe labels this measurement with its HTTP status, unless it is isolated for a
-    # retried attempt; a late probe only fills `outcome`.
+    # A retried attempt runs an isolated probe (its late annotations must not label an
+    # operation that moved on) that accepts late results within the retry budget; a single
+    # attempt's late result cannot overwrite its deadline.
     probe = threading.Thread(
         target=contextvars.copy_context().run,
         args=(
-            _isolated_probe if isolated else _probe,
+            _isolated_probe if retried else _probe,
             workspace,
             token,
             body,
@@ -311,7 +311,7 @@ def _check_route_options_once(
             outcome,
             timings,
         ),
-        kwargs={"accept_late": accept_late},
+        kwargs={"accept_late": retried},
         daemon=True,
     )
     probe.start()
@@ -355,22 +355,23 @@ def _check_route_options_with_retry(
     first: dict[str, Any] = {}
     second: dict[str, Any] = {}
     payload, diagnostics, reason = _run_check_once(
-        workspace, token, body, provider, attempt=1, outcome=first, accept_late=True
+        workspace, token, body, provider, attempt=1, outcome=first
     )
     if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
         metrics.record(
             metrics.HTTP_RETRY_COUNT, 1, api_operation="routes_validate", http_method="POST"
         )
         payload, diagnostics, reason = _run_check_once(
-            workspace, token, body, provider, attempt=2, outcome=second, accept_late=True
+            workspace, token, body, provider, attempt=2, outcome=second
         )
-        if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
-            # An attempt answered after its own deadline but inside the retry budget: a real
-            # verdict beats the second timeout, freshest first.
-            for late in (second.get("response"), first.get("response")):
-                if isinstance(late, tuple) and late[1] is None and late[0] is not None:
-                    payload, diagnostics, reason = late[0], None, None
-                    break
+    if _failure_reason(payload, reason) is not None:
+        # The final attempt failed, but an attempt may have answered with a real verdict
+        # after its own deadline and inside the session budget; that verdict keeps the
+        # session routed. Freshest first; a failed late answer still loses to the timeout.
+        for late in (second.get("response"), first.get("response")):
+            if isinstance(late, tuple) and late[1] is None and late[0] is not None:
+                payload, diagnostics, reason = late[0], None, None
+                break
     if reason and reason not in (ROUTE_VALIDATION_TIMED_OUT, CHECK_FAILED_REASON):
         metrics.failure("routes_validate", reason, continued_with_fallback=True)
     # The probes are measurement-isolated, so the final attempt's status labels this
@@ -390,18 +391,11 @@ def _run_check_once(
     *,
     attempt: int,
     outcome: dict[str, Any] | None = None,
-    accept_late: bool = False,
 ) -> tuple[object, str | None, str | None]:
-    # A managed attempt: labeled, and its probe is isolated from the enclosing measurement.
+    # A retried attempt: attempt-labeled, with an isolated probe that accepts late results.
     with metrics.http_attempt(attempt):
         return _check_route_options_once(
-            workspace,
-            token,
-            body,
-            provider,
-            isolated=True,
-            outcome=outcome,
-            accept_late=accept_late,
+            workspace, token, body, provider, retried=True, outcome=outcome
         )
 
 

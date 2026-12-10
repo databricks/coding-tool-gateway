@@ -470,11 +470,12 @@ def stallable_router(metrics_recorder):
     client's shrunk deadline ends the wait, like ``test_route_validation``'s deadline case);
     ``RELEASE_VALIDATION`` trickles until ``stalls["release"]`` is set, then finishes at once.
     A stalled response still completes later, so its attempt and any late status annotation
-    are observable. ``stalls["validate_status"]`` overrides the validate response status.
-    ``routes:select`` always answers with a selection. Teardown hurries every in-flight
-    response and waits for it, so a stalled probe cannot record into a later test.
+    are observable. ``stalls["validate_status"]`` lists per-validate-request response
+    statuses (200 once the list is exhausted). ``routes:select`` always answers with a
+    selection. Teardown hurries every in-flight response and waits for it, so a stalled
+    probe cannot record into a later test.
     """
-    stalls = {"validations": [], "release": Event(), "hurry": Event(), "validate_status": 200}
+    stalls = {"validations": [], "release": Event(), "hurry": Event(), "validate_status": []}
     requests = []
     completions = []
 
@@ -495,7 +496,8 @@ def stallable_router(metrics_recorder):
                     if self.path.endswith("routes:select")
                     else {"is_supported": True}
                 ).encode()
-                self.send_response(stalls["validate_status"] if validate else 200)
+                statuses = stalls["validate_status"]
+                self.send_response((statuses.pop(0) if validate and statuses else None) or 200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 if stalled and pace == RELEASE_VALIDATION:
@@ -675,7 +677,7 @@ def test_managed_validation_failure_keeps_the_http_level_error(
     configured, monkeypatch, stallable_router, metrics_recorder
 ):
     requests, url, stalls = stallable_router
-    stalls["validate_status"] = 503
+    stalls["validate_status"] = [503]
     config = _real_transport_config(configured, monkeypatch, url)
     session = {"hook_event_name": "SessionStart", "session_id": "session"}
     assert cowork_routing.hook_output(session, config) == {
@@ -688,6 +690,39 @@ def test_managed_validation_failure_keeps_the_http_level_error(
     errors = metric_observations(metrics_recorder, "ug_cli_error")
     assert [(labels["operation"], labels["error_code"]) for _, labels in errors] == [
         ("routes_validate", "http_503")
+    ]
+
+
+def test_a_late_verdict_beats_a_failed_retry(
+    configured, monkeypatch, stallable_router, metrics_recorder
+):
+    requests, url, stalls = stallable_router
+    # Attempt 1's response is released to finish only once attempt 2 is in flight, and
+    # attempt 2 trickles a 503 back: the late real verdict from inside the session budget
+    # must keep the session routed instead of the failed retry disabling it.
+    stalls["validations"] = [RELEASE_VALIDATION, 0.005]
+    stalls["validate_status"] = [200, 503]
+
+    def release_first_response():
+        deadline = time.monotonic() + 10
+        while len([path for path in requests if path.endswith("routes:validate")]) < 2:
+            if time.monotonic() > deadline:
+                return
+            time.sleep(0.01)
+        stalls["release"].set()
+
+    Thread(target=release_first_response, daemon=True).start()
+    config = _real_transport_config(configured, monkeypatch, url)
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    start = cowork_routing.hook_output(session, config)
+    assert "Smart Routing is enabled" in start["hookSpecificOutput"]["additionalContext"]
+    assert cowork_routing.hook_output(spawn(), config)["model"] == SONNET
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 2
+    assert metric_observations(metrics_recorder, "ug_cli_error") == []
+    [(duration, labels)] = metric_observations(metrics_recorder, "route_validation_duration_ms")
+    assert labels["http_status_code"] == 200
+    assert [row["selected_model"] for row in session_log.read_decisions("cowork", "session")] == [
+        SONNET
     ]
 
 
