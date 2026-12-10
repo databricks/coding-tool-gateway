@@ -4942,7 +4942,7 @@ def test_macos_cowork_evidence_upload_runs_after_probe_failure():
 def test_cowork_pat_timeout_upload_excludes_token_state():
     jobs = _cowork_jobs()
     upload = jobs["cowork-inference-windows"].split("      - &pat-diagnostics\n", 1)[1]
-    upload = upload.split("      - *budget-check", 1)[0]
+    upload = upload.split("      - &budget-check", 1)[0]
     paths = re.findall(r"^          path: (.+)$", upload, re.MULTILINE)
     assert paths == ["${{ runner.temp }}/cowork-pat-id.diagnostics.json"]
     assert "if: always()" in upload and "if-no-files-found: ignore" in upload

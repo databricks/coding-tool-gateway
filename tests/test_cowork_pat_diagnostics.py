@@ -78,6 +78,7 @@ record(Path(sys.argv[2]), threading.current_thread(), 2)
     raw = state.with_name("state.diagnostics.json").read_text()
     data = json.loads(raw)
     assert data["capture_failed"] is True
+    assert data["attempt"] == 1
     assert data["github_run_id"] is None and data["github_run_attempt"] is None
     assert "private-run-id" not in raw and "9" * 30 not in raw
     assert "private-audit-detail" not in raw + result.stdout + result.stderr
