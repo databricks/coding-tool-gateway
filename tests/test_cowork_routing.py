@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner
 
+from tests.conftest import metric_observations
 from tests.integration.utils.request_recorder import TuiRequestRecorder
 from ucode import claude_answer_delivery, cli, config_io, managed_config, state
 from ucode import databricks as db
@@ -520,7 +521,7 @@ def _real_transport_config(configured, monkeypatch, url):
 
 
 def test_session_start_retries_a_transient_validation_timeout(
-    configured, monkeypatch, stallable_router
+    configured, monkeypatch, stallable_router, metrics_recorder
 ):
     requests, url, stalls = stallable_router
     stalls["validations"] = 1
@@ -532,6 +533,16 @@ def test_session_start_retries_a_transient_validation_timeout(
     verdict = config_io.read_json_safe(cowork_routing._validation_path(config, session))
     assert verdict == {"routing_disabled": False}
     assert len([path for path in requests if path.endswith("routes:validate")]) == 2
+    assert metric_observations(metrics_recorder, "http_retry_count") == [
+        (
+            1,
+            {
+                "command": "claude",
+                "api_operation": "routes_validate",
+                "http_method": "POST",
+            },
+        )
+    ]
     assert [row["selected_model"] for row in session_log.read_decisions("cowork", "session")] == [
         SONNET
     ]
