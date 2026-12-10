@@ -583,8 +583,7 @@ def _refresh_savings_prices(
                 continued_with_fallback=True,
                 workspace=workspace,
             )
-            return
-        prices = pricing.prices_from_endpoint_rates(rates)
+        prices = pricing.prices_from_endpoint_rates(rates) if reason is None else {}
         by_model = {pricing.model_key(name): price for name, price in prices.items()}
         for name, model in aliases.items():
             if (price := by_model.get(pricing.model_key(model))) is not None:
@@ -592,11 +591,26 @@ def _refresh_savings_prices(
         cached = pricing.read_price_cache(price_cache) or {}
         retained = {
             name
-            for name in unavailable
+            for name in model_services
             if (price := cached.get(pricing.model_key(name))) is not None
             and price.billing_model is not None
             and price.billing_model.startswith("system.ai.")
+            and (
+                name in unavailable
+                or (
+                    reason is not None
+                    and name in aliases
+                    and pricing.model_key(aliases[name]) == pricing.model_key(price.billing_model)
+                )
+            )
         }
+        refreshed = set(model_services) - retained
+        if reason is not None:
+            # A rates outage cannot invalidate fresh hosted prices, but it must
+            # not preserve a custom price whose billing model changed or vanished.
+            refreshed -= hosted
+            if not refreshed:
+                return
         # Only a previously verified, unexpired custom price can survive a failed
         # lookup. Leaving it out of the update preserves its original expiry.
         # A late background response must not recreate an exited launch's directory.
@@ -605,7 +619,7 @@ def _refresh_savings_prices(
                 pricing.write_price_cache(
                     price_cache,
                     prices,
-                    refreshed_models=set(model_services) - retained,
+                    refreshed_models=refreshed,
                     create_parent=False,
                 )
     except Exception as error:  # noqa: BLE001 - background failures must not surface in the TUI

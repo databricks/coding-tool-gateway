@@ -3091,6 +3091,8 @@ custom-service prices resolved from a single hosted billing model across all des
 late price arrival after GPT/GLM usage, and rejection of external or mixed billing.
 Component checks also cover lookup failures retaining verified prices without extending
 their expiry, while unverified prices and confirmed unpriceable destinations are removed.
+Rates-outage cases retain only unchanged verified billing and invalidate custom prices
+after authoritative metadata reports a changed or unpriceable destination.
 CUJ7's isolated routing and usage journey selects its existing custom GPT main model
 and routes hosted children, retaining a native color capture when it passes. It uses
 the unmanaged workspace's normal catalog, Codex 0.171.0 pin and existing time limits.

@@ -377,6 +377,51 @@ def test_invalid_native_cache_writes_are_not_priced(writes):
     assert codex_savings.message_usage({**USAGE, "cacheWriteInputTokens": writes}) is None
 
 
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+@pytest.mark.parametrize("backing", [None, "system.ai.gpt-6-astra", "system.ai.gpt-6-luna"])
+def test_rates_failure_preserves_custom_prices_only_for_verified_billing(
+    events, monkeypatch, backing
+):
+    custom = "team.models.worker"
+    write_price_cache(
+        events.prices,
+        {
+            custom: ModelPrice(
+                input=Decimal(1),
+                output=Decimal(2),
+                cache_read=Decimal("0.5"),
+                billing_model="system.ai.gpt-6-luna",
+            )
+        },
+    )
+    cached = pricing.read_price_cache_with_expiry(events.prices)
+    events.spawn(model=custom)
+    events.child_turn()
+    assert events.display()["savings"] is not None
+    destination = (
+        {"pay_per_token_config": {"model": backing}} if backing else {"external_model_config": {}}
+    )
+    monkeypatch.setattr(
+        v2,
+        "get_model_service",
+        lambda *_args, **_kwargs: (
+            {"config": {"routing": {"destinations": [destination]}}},
+            None,
+        ),
+    )
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_args: ([], "HTTP 503"))
+
+    v2._refresh_savings_prices(
+        WORKSPACE, "existing-token", [custom, f"system.ai.{MAIN}"], events.prices
+    )
+
+    unchanged = backing == "system.ai.gpt-6-luna"
+    assert (events.display()["savings"] is not None) == unchanged
+    assert pricing.read_price_cache_with_expiry(events.prices) == {
+        key: value for key, value in cached.items() if unchanged or key != custom
+    }
+
+
 @pytest.mark.parametrize(
     ("model", "billing_model"),
     [

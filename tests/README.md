@@ -3071,6 +3071,8 @@ metadata arrives after the native usage events. External services, differing fal
 models and failed lookups without verified cached prices remain unpriced;
 custom namespaces remain distinct in the cache. Lookup failures retain previously verified
 prices only until their original expiry; confirmed unpriceable destinations remove old prices.
+If the rates API fails, confirmed changed or unpriceable billing still removes the old
+custom price; unchanged verified billing preserves its original expiry.
 Dotted hosted destination IDs are sent unchanged to endpoint-rates; failed lookups and
 exhausted lookup budgets emit fallback telemetry.
 Served IDs with numeric dotted versions match their hosted prices while custom
