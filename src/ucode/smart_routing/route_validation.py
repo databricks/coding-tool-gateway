@@ -299,11 +299,8 @@ def _check_route_options(
         workspace, token, body, provider, attempt=1 if retry_on_timeout else None
     )
     if retry_on_timeout and _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
-        # Any transient timeout gets one bounded retry, measured inside this operation, so a
-        # recovered retry is one duration sample and not an operation error. Managed attempts
-        # are attempt-labeled, so the HTTP helper defers to this boundary for the final
-        # failure. Callers that cannot afford a second deadline (the mod's 16 s toggle kill,
-        # the 11 s startup publication window) keep the single, unmanaged attempt.
+        # The retry sits inside this measurement so a recovered timeout is one sample, not
+        # an operation error; the per-attempt labels make the HTTP helper defer to it.
         metrics.record(
             metrics.HTTP_RETRY_COUNT, 1, api_operation="routes_validate", http_method="POST"
         )
