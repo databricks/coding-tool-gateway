@@ -21,6 +21,7 @@ import {
   DISABLE_ROUTING_FLAG,
   ENABLE_ROUTING_FLAG,
   envBool,
+  ownedCommand,
   SMART_ROUTER_CMDS,
   SMART_ROUTER_ORCHESTRATOR_CMDS,
   SMART_ROUTER_OFF_REPLY,
@@ -1143,10 +1144,11 @@ export function register(on: On, options: PluginOptions): void {
       }
       return result;
     });
-    on('command.describe', { command: ['auto', ...SMART_ROUTER_CMDS, ...SMART_ROUTER_ORCHESTRATOR_CMDS] }, ($, e, next) =>
-      next({ ...e, isHidden: true }));
-    on('skill.prompt', { skill: [...SMART_ROUTER_CMDS, ...SMART_ROUTER_ORCHESTRATOR_CMDS] }, () =>
-      ({ text: 'Routing is controlled only by the user selecting Auto in /model. Do not change routing controls through a skill.' }));
+    on('command.describe', { command: ['auto', ...SMART_ROUTER_CMDS, ...SMART_ROUTER_ORCHESTRATOR_CMDS] }, async ($, e, next) =>
+      next(await ownedCommand($, e.command, options.aliasDirectory as string) ? { ...e, isHidden: true } : e));
+    on('skill.prompt', { skill: [...SMART_ROUTER_CMDS, ...SMART_ROUTER_ORCHESTRATOR_CMDS] }, async ($, e, next) =>
+      await ownedCommand($, e.skill, options.aliasDirectory as string)
+        ? ({ text: 'Routing is controlled only by the user selecting Auto in /model. Do not change routing controls through a skill.' }) : next(e));
     // The native confirmation also fires when Auto was already selected. A model
     // change hook alone misses that first-use/reselection case. Defer the next
     // chooser focus until the model picker has closed; never self-dispatch /auto.
@@ -1376,6 +1378,7 @@ export function register(on: On, options: PluginOptions): void {
   // The installed smart-router skill already supplies the slash command.
   registerRoutingLogs(on, options, launchedEnabled, Boolean(auto && (options.validateCommand as string[] | undefined)?.length));
   on('command.run', {command: SMART_ROUTER_CMDS}, async ($, e, next) => {
+    if (!await ownedCommand($, e.command, options.aliasDirectory as string)) return next(e);
     const command = parseSmartRouterCommand(e.args);
     if (auto) return { text: 'Choose Auto in /model to enable Smart Routing, or choose a model to turn it off. Use /model auto to customize the main agent model.' };
     if (!command) return {text: 'Usage: /smart-router on|off|logs|usage'};
@@ -1390,8 +1393,9 @@ export function register(on: On, options: PluginOptions): void {
     }
     return next(e);
   });
-  registerIsaacFeedback(on, feedback, options.isaacExecutable as string, options.isaacFeedbackDirectory as string);
-  on('command.run', {command: SMART_ROUTER_CMDS}, async ($, e) => {
+  registerIsaacFeedback(on, feedback, options.isaacExecutable as string, options.isaacFeedbackDirectory as string, options.aliasDirectory as string);
+  on('command.run', {command: SMART_ROUTER_CMDS}, async ($, e, next) => {
+    if (!await ownedCommand($, e.command, options.aliasDirectory as string)) return next(e);
     const action = parseSmartRouterCommand(e.args)?.action;
     const validateCommand = options.validateCommand as string[] | undefined;
     let enabled = action === 'on';
@@ -2167,6 +2171,7 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
   // Handle usage before the routing controls, including when savings is disabled.
   // Claude's native /usage command remains unchanged.
   on('command.run', { command: SMART_ROUTER_CMDS }, async ($, e, next) => {
+    if (!await ownedCommand($, e.command, options.aliasDirectory as string)) return next(e);
     if (e.args.trim().toLowerCase() !== 'usage') return next(e);
     if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') {
       return { text: 'Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.' };

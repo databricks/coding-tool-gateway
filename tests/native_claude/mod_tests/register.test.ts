@@ -6,6 +6,7 @@ import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
 
 const CALLER_BODY = '{"caller_field":"keep"}';
 const ROUTED = {
+  aliasDirectory: '/aliases',
   ENABLE_SMART_ROUTING_V2: '0',
   ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
   ENABLE_SMART_ROUTER_ORCHESTRATOR: '1',
@@ -34,6 +35,31 @@ function setup(on: On, { launched = true } = {}) {
     return { value: undefined };
   });
   return { env, writes };
+}
+
+function aliasFile(on: On, text = '---\nug-owner: smart-router\n---\n', isLink = false) {
+  on('fs.stat', () => ({ value: { kind: 'file', isLink, size: 1, mtimeMs: 0 } }));
+  on('fs.read', () => ({ value: text }));
+}
+
+test('foreign namespaced commands pass through every routing handler', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  aliasFile(on, 'user command');
+  on('command.run', (_, e) => ({ text: `native ${e.command} ${e.args}` }));
+  env.ISAAC_SMART_ROUTER_FEEDBACK = '1';
+  for (const args of ['on', 'off', 'logs', 'usage']) {
+    expect((await $.command.run({ command: 'ug:smart-router', args })).text).toBe(`native ug:smart-router ${args}`);
+  }
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+});
+
+for (const [text, isLink] of [['---\nug-owner: smart-router\n---\n', true], ['---\nug-owner: smart-router\n---\n\ufffd', false]] as const) {
+  test(`an ${isLink ? 'aliased link' : 'undecodable alias'} remains native`, { options: ROUTED }, async ($, on) => {
+    setup(on);
+    aliasFile(on, text, isLink);
+    on('command.run', () => ({ text: 'native command' }));
+    expect((await $.command.run({ command: 'ug:smart-router', args: 'off' })).text).toBe('native command');
+  });
 }
 
 test('session start moves only the routing flags and forwards the event and result', { options: ROUTED }, async ($, on) => {
@@ -82,6 +108,7 @@ test('an Auto flag without a launch picker leaves model and effort commands nati
 for (const command of ['smart-router', 'ug:smart-router']) {
   test(`${command}: a toggle moves the flags and never the protected body`, { options: ROUTED }, async ($, on) => {
     const { env, writes } = setup(on);
+    aliasFile(on, command === 'ug:smart-router' ? '---\r\nug-owner: smart-router\r\n---\r\n' : undefined);
     // A routed launch supplies the session controls the toggle must also reach.
     env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
     env.UCODE_SESSION_ENV_FILE = '/session/env.json';
@@ -104,6 +131,7 @@ for (const command of ['smart-router', 'ug:smart-router']) {
 
   test(`${command}: a launch without routing keeps the command inert`, { options: { ...ROUTED, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' } }, async ($, on) => {
     const { env } = setup(on, { launched: false });
+    aliasFile(on);
     on('session.start', () => ({ cwd: '/work' }));
     await $.session.start(start);
 
@@ -395,6 +423,7 @@ function feedbackSession(on: On, extra: Record<string, string> = {}, offExitCode
 for (const command of ['smart-router', 'ug:smart-router']) {
   test(`${command}: an omni launch skips the form only for an off marked --feedback-collected`, { options: ROUTED }, async ($, on) => {
     const { env, runs } = feedbackSession(on);
+    aliasFile(on);
     const off = async (args: string) => (await $.command.run({ command, args })).text;
 
     // Without Isaac's executable the form cannot open, so a form off keeps routing on.

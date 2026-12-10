@@ -35,14 +35,15 @@ def _alias_marker(skill_name: str) -> str:
     return f"\n<!-- Unity Gateway {title} alias -->\n"
 
 
-def _claude_alias_text(skill_name: str) -> str:
+def _claude_alias_text(skill_name: str, *, legacy: bool = False) -> str:
     description = (
         "Control Unity Gateway Smart Router"
         if skill_name == SMART_ROUTER_SKILL
         else "Use Unity Gateway Smart Router Orchestrator"
     )
+    marker = "" if legacy else f"ug-owner: {skill_name}\n"
     return (
-        f"---\ndescription: {description}\n---\n"
+        f"---\n{marker}description: {description}\n---\n"
         f"Use the {skill_name} skill with these arguments: $ARGUMENTS.\n"
     )
 
@@ -127,9 +128,7 @@ def install_skill(skill_name: str, agent: str, home: Path | None = None) -> Path
     if skill_name in _ALIASED_SKILLS:
         alias = base / _alias_path(skill_name, agent)
         if (alias.exists() or alias.is_symlink()) and not _owned_alias(alias, agent, skill_name):
-            raise RuntimeError(
-                f"Cannot install Smart Router alias over an existing command: {alias}"
-            )
+            return destination
         text = _claude_alias_text(skill_name)
         if agent == AGENT_CODEX:
             text = entrypoint.read_text(encoding="utf-8").replace(
@@ -148,9 +147,15 @@ def install_skill(skill_name: str, agent: str, home: Path | None = None) -> Path
 def _owned_alias(alias: Path, agent: str, skill_name: str) -> bool:
     if alias.is_symlink() or not alias.is_file():
         return False
-    text = alias.read_text(encoding="utf-8")
+    try:
+        text = alias.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return False
     return (
-        text == _claude_alias_text(skill_name)
+        (
+            text.startswith(f"---\nug-owner: {skill_name}\n")
+            or text == _claude_alias_text(skill_name, legacy=True)
+        )
         if agent == AGENT_CLAUDE
         else text.endswith(_alias_marker(skill_name))
     )

@@ -10,6 +10,15 @@ const pane = {
 } as const;
 const command = { command: 'smart-router', args: 'logs' };
 const now = Date.now() / 1000;
+
+test('the owned namespaced command opens routing logs', { options: { ...options, aliasDirectory: '/aliases' } }, async ($, on) => {
+  on('fs.stat', () => ({ value: { kind: 'file', isLink: false, size: 1, mtimeMs: 0 } }));
+  on('fs.read', () => ({ value: '---\nug-owner: smart-router\n---\n' }));
+  on('session.id', () => ({ value: 'session-one' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: '{"v":1,"decisions":[]}' } }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  expect((await $.command.run({ command: 'ug:smart-router', args: 'logs' })).text).toBe('Smart Router logs opened.');
+});
 const records = [
   { decision_id: 'd1', at: now - 2 * 3600, preview: 'older task', selected_model: 'system.ai.claude-sonnet', routing_ms: 1400 },
   { decision_id: 'd2', at: now - 5, preview: null, selected_model: 'databricks-fast', routing_ms: 250 },

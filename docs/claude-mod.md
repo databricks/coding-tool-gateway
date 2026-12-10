@@ -256,8 +256,12 @@ position: "$.env.get takes a literal name as its first argument". Keep those nam
 The mod merges the launch recipe into `CLAUDE_CODE_EXTRA_BODY` as
 `smart_router_recipe_name` and intercepts the existing skill's `/smart-router on|off` command locally, without inference or command
 registration. The installed `~/.claude/commands/ug/smart-router.md` also exposes
-`/ug:smart-router on|off` through the same hooks, validation and feedback gate.
-It is removed with the skill; conflicting user commands are preserved. Off sets every routing flag to `0` and the recipe to `DISABLED`; on
+`/ug:smart-router on|off|logs|usage` through the same hooks, validation and feedback
+gate. UG marks owned aliases so they can be refreshed and removed with their
+skills. A conflicting user alias, including an undecodable file, is left unchanged
+and skipped; the canonical skill and other eligible skills still install. UG only
+intercepts its own namespaced commands. Off sets every routing flag to `0` and the
+recipe to `DISABLED`; on
 restores the original flags and recipe, including originally absent variables.
 Other request-body fields are preserved. The mod leaves `ANTHROPIC_CUSTOM_HEADERS`
 untouched, and UG no longer adds a recipe header to Claude's settings.

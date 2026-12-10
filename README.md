@@ -963,11 +963,15 @@ prompt. Explicit routing requests still require a supported version and direct p
 
 `SMART_ROUTER_NAME` still selects the router independently of the preset.
 
-In Claude, `/ug:smart-router on` and `/ug:smart-router off` are aliases for
-`/smart-router on` and `/smart-router off`, with the same validation and feedback.
-In Codex, `$ug:smart-router on` and `$ug:smart-router off` are aliases for
-`$smart-router on` and `$smart-router off`. Both names use the same native tool
-and explicit-command feedback gate. Auto sessions continue to use `/model` to control routing.
+In Claude, `/ug:smart-router on|off|logs|usage` aliases `/smart-router` with the same
+arguments, validation and feedback. In Codex, `$ug:smart-router on|off|logs|usage`
+aliases `$smart-router`, including `logs --id <ID>`. Both Codex names use the same
+native tool and explicit-command feedback gate. Auto sessions continue to use
+`/model` to control routing.
+
+UG leaves conflicting user alias files unchanged and skips their aliases. The
+canonical skills and other eligible skills still install; UG does not intercept
+foreign namespaced commands.
 
 Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_auto_savings_v0`, `subagent_auto_v0`, `subagent_orch_v0`,
 `subagent_orch_v1`, `subagent_orch_v2`, `subagent_orch_v0_blind_subagent_model`,

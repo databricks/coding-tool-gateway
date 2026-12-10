@@ -13,6 +13,8 @@ Orchestrator alias lifecycle checks cover both agents, including user-file prese
 Claude installed-skill checks exempt the alias from competing-workflow detection.
 `test_smart_router_feedback.py` checks both names against the same
 explicit-command gate, including quoted commands, extra reasons, and natural-language refusals.
+Alias regressions also cover foreign-command passthrough (including Claude Auto),
+undecodable user files, marker-based refresh, and namespaced validation/logs/usage dispatch.
 
 Host test workflows use `.github/actions/setup-test-tools` to select Node, uv, and the
 Databricks CLI with explicit inputs. Integration jobs load it from the workflow revision;

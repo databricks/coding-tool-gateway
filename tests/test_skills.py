@@ -214,8 +214,7 @@ def test_smart_router_alias_preserves_an_existing_user_command(bundled_skill, sy
         command.symlink_to(target)
     else:
         command.write_text("User instructions")
-    with pytest.raises(RuntimeError, match="existing command"):
-        skills.install_skill(skills.SMART_ROUTER_SKILL, agent, home)
+    assert skills.install_skill(skills.SMART_ROUTER_SKILL, agent, home).is_dir()
     skills.uninstall_agent_skill(skills.SMART_ROUTER_SKILL, agent, home)
     skills.uninstall_skill(skills.SMART_ROUTER_SKILL, home)
     assert command.read_text() == "User instructions"
@@ -289,10 +288,44 @@ def test_orchestrator_alias_preserves_user_files(tmp_path, monkeypatch, agent, s
         alias.symlink_to(target)
     else:
         alias.write_text("User instructions")
-    with pytest.raises(RuntimeError, match="existing command"):
-        skills.install_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, agent, home)
+    assert skills.install_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, agent, home).is_dir()
     skills.uninstall_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, home)
     assert alias.read_text() == target.read_text() == "User instructions"
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+@pytest.mark.parametrize(
+    "skill_name", [skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL]
+)
+def test_non_utf8_alias_is_preserved_on_install_and_removal(
+    tmp_path, monkeypatch, agent, skill_name
+):
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    alias = tmp_path / skills._alias_path(skill_name, agent)
+    alias.parent.mkdir(parents=True)
+    alias.write_bytes(b"\xffuser content")
+    assert skills.install_skill(skill_name, agent, tmp_path).is_dir()
+    assert skills.uninstall_agent_skill(skill_name, agent, tmp_path)
+    assert alias.read_bytes() == b"\xffuser content"
+
+
+@pytest.mark.parametrize(
+    "skill_name", [skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL]
+)
+def test_claude_legacy_alias_is_migrated_and_marked_alias_refreshes(
+    tmp_path, monkeypatch, skill_name
+):
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    alias = tmp_path / skills._alias_path(skill_name, AGENT_CLAUDE)
+    alias.parent.mkdir(parents=True)
+    alias.write_text(skills._claude_alias_text(skill_name, legacy=True))
+    skills.install_skill(skill_name, AGENT_CLAUDE, tmp_path)
+    assert alias.read_text().startswith(f"---\nug-owner: {skill_name}\n")
+    alias.write_text(f"---\nug-owner: {skill_name}\n---\nOlder generated content\n")
+    skills.install_skill(skill_name, AGENT_CLAUDE, tmp_path)
+    assert "Older generated content" not in alias.read_text()
+    assert skills.uninstall_agent_skill(skill_name, AGENT_CLAUDE, tmp_path)
+    assert not alias.exists()
 
 
 def test_orchestrator_alias_cleanup_preserves_other_files(tmp_path, monkeypatch):

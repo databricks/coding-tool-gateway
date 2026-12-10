@@ -49,6 +49,7 @@ from ucode.constants import (
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
+    UG_SKILL_PREFIX,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token
 from ucode.databricks import (
@@ -443,6 +444,11 @@ def _claude_mod_launch_options(
         ),
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
+        "aliasDirectory": str(
+            Path(source.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").absolute()
+            / "commands"
+            / UG_SKILL_PREFIX.removesuffix(":")
+        ),
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
     }
 
@@ -644,6 +650,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
             "description": "Launch-scoped agents for Unity Gateway smart routing.",
             "author": {"name": "Databricks"},
             "userConfig": {
+                "aliasDirectory": {
+                    "type": "string",
+                    "default": "",
+                    "title": "UG command directory",
+                    "description": "Claude command directory for ownership checks",
+                },
                 "autoPicker": {
                     "type": "string",
                     "default": "",

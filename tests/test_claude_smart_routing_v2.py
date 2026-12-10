@@ -3376,6 +3376,9 @@ class TestInstalledSkillYield:
         assert _context(_prompt_payload(transcript)) == _todays_context()
 
     def test_ug_own_skills_do_not_count(self, skill_session):
+        command = skill_session / "home/.claude/commands/ug/smart-router-orchestrator.md"
+        command.parent.mkdir(parents=True, exist_ok=True)
+        command.write_text("---\nug-owner: smart-router-orchestrator\n---\n")
         transcript = _write_lines(
             skill_session / "t.jsonl",
             _skill_call("smart-router-orchestrator"),
@@ -3386,6 +3389,16 @@ class TestInstalledSkillYield:
             ),
         )
         assert _context(_prompt_payload(transcript)) == _todays_context()
+
+    @pytest.mark.parametrize("name", ["smart-router", "smart-router-orchestrator"])
+    def test_foreign_namespaced_skill_supersedes_orchestrator(self, skill_session, name):
+        command = skill_session / "home/.claude/commands/ug" / f"{name}.md"
+        command.parent.mkdir(parents=True, exist_ok=True)
+        command.write_text("User command")
+        transcript = _write_lines(
+            skill_session / "t.jsonl", _invoked_skills((f"ug:{name}", f"userSettings:ug:{name}"))
+        )
+        assert _context(_prompt_payload(transcript)) == _skill_context()
 
     @pytest.mark.parametrize("kind", ["missing", "directory", "malformed"])
     def test_unreadable_or_malformed_transcript_fails_open(self, skill_session, kind):
@@ -3558,7 +3571,7 @@ class TestInstalledSkillYield:
 
     @pytest.mark.parametrize(
         "name",
-        ["model", "claude-api", "ug:unity-gateway-connectors", "ug:smart-router-orchestrator"],
+        ["model", "claude-api", "ug:unity-gateway-connectors"],
     )
     def test_slash_command_of_a_builtin_or_own_skill_does_not_count(self, skill_session, name):
         transcript = _write_lines(skill_session / "t.jsonl", *_slash_command(name))

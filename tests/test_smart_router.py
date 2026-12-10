@@ -20,6 +20,11 @@ from ucode.smart_routing import orchestrator, session_env, v2
 runner = CliRunner()
 
 
+def test_claude_alias_ownership_uses_effective_config_directory(tmp_path):
+    options = v2._claude_mod_launch_options({"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    assert options["aliasDirectory"] == str(tmp_path / "commands/ug")
+
+
 @pytest.mark.parametrize(
     ("frontmatter", "expected"),
     [
@@ -134,6 +139,22 @@ def test_orchestrator_alias_follows_session_opt_in(tmp_path, monkeypatch, agent,
     assert alias.is_file() is enabled
     v2.remove_smart_router_session_skills(agent)
     assert not alias.exists()
+
+
+@pytest.mark.parametrize("name", ["smart-router", "smart-router-orchestrator"])
+def test_routed_launch_preserves_non_utf8_alias_and_installs_other_skills(
+    tmp_path, monkeypatch, capsys, name
+):
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+    home = config_io.APP_DIR.parent
+    alias = home / ".claude/commands/ug" / f"{name}.md"
+    alias.parent.mkdir(parents=True, exist_ok=True)
+    alias.write_bytes(b"\xffforeign")
+    v2._prepare_smart_router_session(AGENT_CLAUDE, directory=tmp_path)
+    for skill in ("smart-router", "smart-router-orchestrator"):
+        assert (home / ".claude/skills" / skill / "SKILL.md").is_file()
+    assert alias.read_bytes() == b"\xffforeign"
+    assert "Could not install" not in capsys.readouterr().out
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Exercises the skill's POSIX shell commands")

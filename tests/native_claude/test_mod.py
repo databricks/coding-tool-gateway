@@ -657,7 +657,9 @@ def test_smart_router_namespaced_command_toggles_without_inference(native_binary
         "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
     }
     session_env.start_session(env, directory=tmp_path)
-    with Session(native_binary, root, env) as session:
+    with Session(
+        native_binary, root, env, options={"aliasDirectory": str(command.parent)}
+    ) as session:
         for action, enabled in [("off", "0"), ("on", "1")]:
             result = session.send(f"/ug:smart-router {action}")
             assert f"Smart Router is {action}" in result["result"]
@@ -666,6 +668,43 @@ def test_smart_router_namespaced_command_toggles_without_inference(native_binary
             environment = session.observe()["environment"]
             assert environment["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == enabled
             assert environment["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == enabled
+
+
+@pytest.mark.parametrize("name", ["smart-router", "smart-router-orchestrator"])
+@pytest.mark.parametrize("auto", [False, True])
+def test_foreign_namespaced_command_reaches_native_instructions(
+    native_binary, tmp_path, name, auto
+):
+    root = tmp_path / "session"
+    command = root / "config/commands/ug" / f"{name}.md"
+    command.parent.mkdir(parents=True)
+    command.write_text("---\ndescription: User command\n---\nFOREIGN_USER_COMMAND $ARGUMENTS\n")
+    env = {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"}
+    auto_picker = None
+    if auto:
+        env["SMART_ROUTER_CONFIG_VERSION"] = config.SUBAGENT_AUTO_V0_CLAUDE_ONLY
+        auto_picker = {
+            "model": "ug-auto-sonnet",
+            "mainModel": "claude-sonnet-4-6",
+            "description": "Auto",
+            "storeKey": "test-main",
+            "models": [
+                {"model": "claude-sonnet-4-6", "label": "Sonnet", "autoModel": "ug-auto-sonnet"}
+            ],
+        }
+    with Session(
+        native_binary,
+        root,
+        env,
+        options={"aliasDirectory": str(command.parent)},
+        auto_picker=auto_picker,
+    ) as session:
+        before = session.observe()["environment"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"]
+        # The native command is expanded before inference, which has no configured credentials.
+        session.send(f"/ug:{name} off", expect_error=True)
+        transcripts = list((root / "config/projects").glob("*/*.jsonl"))
+        assert any("FOREIGN_USER_COMMAND off" in path.read_text() for path in transcripts)
+        assert session.observe()["environment"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == before
 
 
 def test_orchestrator_instructions_follow_native_toggles(native_binary, tmp_path):

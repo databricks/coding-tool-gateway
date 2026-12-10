@@ -16,6 +16,12 @@ const options = {
   unset: [],
 };
 
+test('the owned namespaced command reaches the usage handler', { options: { ...options, ENABLE_SMART_ROUTING_SAVINGS: '0', aliasDirectory: '/aliases' } }, async ($, on) => {
+  on('fs.stat', () => ({ value: { kind: 'file', isLink: false, size: 1, mtimeMs: 0 } }));
+  on('fs.read', () => ({ value: '---\nug-owner: smart-router\n---\n' }));
+  expect((await $.command.run({ command: 'ug:smart-router', args: 'usage' })).text).toContain('Use /usage');
+});
+
 test('a denied savings read preserves orchestration, startup and model requests', { options }, async ($, on) => {
   const env: Record<string, string | undefined> = { ...options } as any;
   on('env.get', (_, e) => {
