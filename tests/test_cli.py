@@ -3602,6 +3602,41 @@ class TestMcpSubcommands:
         mock_add.assert_called_once_with(location=None, services={"system.ai.github"}, agents=None)
         mock_sync.assert_called_once_with()
 
+    @pytest.mark.parametrize(
+        ("operation", "message"),
+        [
+            ("remove", "Timed out removing MCP server 'exa'"),
+            ("add", "Timed out adding MCP server 'exa'"),
+        ],
+    )
+    def test_mcp_add_reports_agent_cli_timeout_without_traceback(
+        self, monkeypatch, operation, message
+    ):
+        from ucode.agents import claude as claude_agent
+
+        secret = "timeout-secret-sentinel"
+
+        def hang(args, **kwargs):
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+        def register(**_):
+            if operation == "remove":
+                claude_agent.remove_claude_mcp_server("exa", "local")
+            else:
+                claude_agent.add_claude_mcp_server(
+                    "exa", {"command": "x", "env": {"API_KEY": secret}}
+                )
+
+        monkeypatch.setattr(claude_agent.subprocess, "run", hang)
+        monkeypatch.setattr(cli_mod, "add_mcp_command", register)
+        result = runner.invoke(app, ["mcp", "add", "--names", "system.ai.exa"])
+
+        assert result.exit_code == 1, result.output
+        assert message in " ".join(result.output.split())
+        assert not isinstance(result.exception, subprocess.TimeoutExpired)
+        assert "Traceback" not in result.output
+        assert secret not in result.output
+
     def test_mcp_remove_syncs_claude_cowork(self):
         with (
             patch("ucode.cli.remove_mcp_command") as mock_remove,
