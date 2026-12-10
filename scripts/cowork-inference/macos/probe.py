@@ -23,6 +23,12 @@ from controls import (
     model_option_label,
 )
 from diagnostics import ProbeStopped, redact
+from startup_contract import (
+    MAX_STARTUP_ATTEMPTS,
+    NATIVE_LOG_BASENAMES,
+    STARTUP_RECORD_SCHEMA_VERSION,
+    native_log_basename,
+)
 from terminal import PROBE_TIMEOUT_SECONDS
 
 from ucode.os_compatibility import subprocess_cross_os as process
@@ -841,11 +847,11 @@ def startup_probe_failure_evidence(error):
 
 
 def run_startup_recovery(attempt, cleanup, evidence_root):
-    """Run at most two readiness attempts, with cleanup required between them."""
+    """Run at most six readiness attempts, requiring cleanup before each restart."""
     evidence_root.mkdir(parents=True, exist_ok=True)
     outcomes = []
     cleanup_result = None
-    for number in (1, 2):
+    for number in range(1, MAX_STARTUP_ATTEMPTS + 1):
         directory = evidence_root / f"attempt-{number}"
         directory.mkdir(parents=True, exist_ok=True)
         try:
@@ -857,7 +863,7 @@ def run_startup_recovery(attempt, cleanup, evidence_root):
         (directory / "result.json").write_text(json.dumps(result, indent=2))
         if result["passed"]:
             break
-        if number == 2 or not retryable_native_timeout(result):
+        if number == MAX_STARTUP_ATTEMPTS or not retryable_native_timeout(result):
             break
         try:
             raw_cleanup = cleanup(raw_result, directory)
@@ -900,7 +906,7 @@ def run_startup_recovery(attempt, cleanup, evidence_root):
     summary = {
         "attemptCount": len(outcomes),
         "firstAttemptPassed": outcomes[0]["passed"],
-        "recovered": len(outcomes) == 2 and outcomes[1]["passed"],
+        "recovered": len(outcomes) > 1 and outcomes[-1]["passed"],
         "lastResult": (
             outcomes[-1]["result"]
             if cleanup_result is None or cleanup_result["passed"]
@@ -921,7 +927,11 @@ def startup_marker_record(journey_id, summary):
         return None
     attempts = summary.get("attempts")
     count = summary.get("attemptCount")
-    if not isinstance(attempts, list) or type(count) is not int or count not in {1, 2}:
+    if (
+        not isinstance(attempts, list)
+        or type(count) is not int
+        or not 1 <= count <= MAX_STARTUP_ATTEMPTS
+    ):
         return None
     if len(attempts) != count or summary.get("lastResult") not in {
         "passed",
@@ -946,14 +956,14 @@ def startup_marker_record(journey_id, summary):
     )
     final_passed = summary["lastResult"] == "passed"
     record = {
-        "schemaVersion": 1,
+        "schemaVersion": STARTUP_RECORD_SCHEMA_VERSION,
         "journeyId": journey_id,
         "firstStartupOutcome": "success" if first_passed else "failure",
         "firstFailureReason": first_reason,
         "finalStartupOutcome": "success" if final_passed else "failure",
         "startupAttemptCount": count,
         "recovered": (
-            count == 2
+            count > 1
             and not first_passed
             and first_reason == "native_vm_connection_timeout"
             and final_passed
@@ -1478,10 +1488,7 @@ def main(
     phase = "setup"
 
     def save_native_log_phase():
-        if raw_log.parent != private or raw_log.name not in {
-            "native.log",
-            "native-attempt-2.log",
-        }:
+        if raw_log.parent != private or raw_log.name not in NATIVE_LOG_BASENAMES:
             raise RuntimeError("Active native log is outside the private probe directory")
         (private / "native-log-path.txt").write_text(raw_log.name)
         (private / "native-offset.txt").write_text(str(native_log_offset))
@@ -1509,9 +1516,7 @@ def main(
                 vm_state["checkpoint"] = vm_checkpoint
         else:
             prepare_vm_log_parent(vm_log)
-        raw_log = private / (
-            "native.log" if attempt_number == 1 else f"native-attempt-{attempt_number}.log"
-        )
+        raw_log = private / native_log_basename(attempt_number)
         native_log_offset = 0
         with os.fdopen(os.open(raw_log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as log:
             save_native_log_phase()
@@ -1577,9 +1582,9 @@ def main(
             startup_gate_passed = False
             task_passed = False
             try:
-                if number == 2:
+                if number > 1:
                     launch_native_app(number)
-                if number == 2 or not preflight:
+                if number > 1 or not preflight:
                     try:
                         snapshot = tasks.new_task(sys.modules[__name__])
                     except Exception as exc:

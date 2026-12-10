@@ -13,6 +13,13 @@ from pathlib import Path
 
 from diagnostics import process_group_members, redact
 from guest_boot import GuestBootObserver
+from startup_contract import (
+    NATIVE_LOG_BASENAMES,
+    valid_startup_record,
+)
+from startup_contract import (
+    unique_json_object as unique_startup_marker_object,
+)
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
@@ -42,7 +49,6 @@ OPTIONAL_PROBE_ENVIRONMENT = (
 )
 TERMINAL_TIMEOUT_SECONDS = PROBE_TIMEOUT_SECONDS + PROBE_CLEANUP_SECONDS + 30
 STARTUP_MARKER_PREFIX = "UG_COWORK_STARTUP_RECOVERY "
-STARTUP_OUTCOMES = {"success", "failure", "unknown"}
 
 
 def terminal_outcome_path(capability):
@@ -70,46 +76,13 @@ def is_safe_startup_marker(line):
     if not line.startswith(STARTUP_MARKER_PREFIX) or len(line) > 2048:
         return False
     try:
-        marker = json.loads(line.removeprefix(STARTUP_MARKER_PREFIX))
+        marker = json.loads(
+            line.removeprefix(STARTUP_MARKER_PREFIX),
+            object_pairs_hook=unique_startup_marker_object,
+        )
     except (ValueError, RecursionError):
         return False
-    required = {
-        "schemaVersion",
-        "journeyId",
-        "firstStartupOutcome",
-        "firstFailureReason",
-        "finalStartupOutcome",
-        "startupAttemptCount",
-        "recovered",
-        "complete",
-    }
-    if not isinstance(marker, dict) or set(marker) != required:
-        return False
-    return (
-        type(marker["schemaVersion"]) is int
-        and marker["schemaVersion"] == 1
-        and isinstance(marker["journeyId"], str)
-        and marker["journeyId"] in {"inference-file", "skill-routing-on", "routing-off"}
-        and isinstance(marker["firstStartupOutcome"], str)
-        and marker["firstStartupOutcome"] in STARTUP_OUTCOMES
-        and (marker["firstFailureReason"] is None or isinstance(marker["firstFailureReason"], str))
-        and marker["firstFailureReason"] in {None, "native_vm_connection_timeout", "other"}
-        and isinstance(marker["finalStartupOutcome"], str)
-        and marker["finalStartupOutcome"] in STARTUP_OUTCOMES
-        and type(marker["startupAttemptCount"]) is int
-        and marker["startupAttemptCount"] in {1, 2}
-        and type(marker["recovered"]) is bool
-        and type(marker["complete"]) is bool
-        and marker["recovered"]
-        is (
-            marker["startupAttemptCount"] == 2
-            and marker["firstStartupOutcome"] == "failure"
-            and marker["firstFailureReason"] == "native_vm_connection_timeout"
-            and marker["finalStartupOutcome"] == "success"
-        )
-        and (marker["firstStartupOutcome"] != "success" or marker["firstFailureReason"] is None)
-        and (marker["firstStartupOutcome"] != "failure" or marker["firstFailureReason"] is not None)
-    )
+    return valid_startup_record(marker)
 
 
 def stop_process_group(private):
@@ -246,13 +219,13 @@ def cleanup(private, failure, capability="inference"):
                     phase_path = private / "native-log-path.txt"
                     if phase_path.exists():
                         phase_log = phase_path.read_text()
-                        if phase_log not in {"native.log", "native-attempt-2.log"}:
+                        if phase_log not in NATIVE_LOG_BASENAMES:
                             raise ValueError("Invalid native log phase path")
                         path = private / phase_log
                     else:
                         candidates = [
                             private / name
-                            for name in ("native.log", "native-attempt-2.log")
+                            for name in NATIVE_LOG_BASENAMES
                             if (private / name).is_file()
                         ]
                         if len(candidates) > 1:

@@ -24,7 +24,7 @@ TERMINAL_CAPABILITIES = {"inference-file", "skill-routing-on", "routing-off", "m
 
 def ready(journey):
     return {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "journeyId": journey,
         "firstStartupOutcome": "success",
         "firstFailureReason": None,
@@ -71,15 +71,16 @@ def change_startup(evidence, **updates):
     path.write_text(json.dumps(envelope))
 
 
+@pytest.mark.parametrize("attempt_count", [2, 3, 6])
 @pytest.mark.parametrize("final_outcome", ["success", "failure"])
-def test_recovery_keeps_first_failure_in_study_counts(evidence, final_outcome):
+def test_recovery_keeps_first_failure_in_study_counts(evidence, final_outcome, attempt_count):
     recovered = final_outcome == "success"
     change_startup(
         evidence,
         firstStartupOutcome="failure",
         firstFailureReason="native_vm_connection_timeout",
         finalStartupOutcome=final_outcome,
-        startupAttemptCount=2,
+        startupAttemptCount=attempt_count,
         recovered=recovered,
     )
 
@@ -118,7 +119,7 @@ def test_every_native_phase_remains_required_even_when_workflow_is_green(evidenc
         {"journeyId": []},
         {"firstStartupOutcome": []},
         {"startupAttemptCount": True},
-        {"startupAttemptCount": 3},
+        {"startupAttemptCount": 7},
         {"startupAttemptCount": 2},
         {"recovered": True},
         {"complete": "true"},
@@ -133,6 +134,22 @@ def test_invalid_recovery_evidence_fails_without_exposing_its_contents(evidence,
 
     assert summary["passed"] is False
     assert "secret-unsupported-reason" not in json.dumps(summary)
+
+
+def test_legacy_schema_one_retains_two_attempt_limit(evidence):
+    change_startup(
+        evidence,
+        schemaVersion=1,
+        firstStartupOutcome="failure",
+        firstFailureReason="native_vm_connection_timeout",
+        finalStartupOutcome="success",
+        startupAttemptCount=2,
+        recovered=True,
+    )
+    assert result(evidence)["passed"] is True
+
+    change_startup(evidence, startupAttemptCount=3)
+    assert result(evidence)["passed"] is False
 
 
 def test_missing_and_incomplete_startup_records_are_not_successes(evidence):

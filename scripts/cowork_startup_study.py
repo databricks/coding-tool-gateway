@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+import runpy
 from pathlib import Path
 
 PHASE_REPORTS = {
@@ -17,6 +18,10 @@ STARTUP_JOURNEYS = {"inference-file", "skill-routing-on", "routing-off"}
 TERMINAL_CAPABILITIES = {"inference-file", "skill-routing-on", "routing-off", "mcp"}
 OUTCOMES = {"success", "failure", "unknown"}
 MAX_REPORT_BYTES = 1024 * 1024
+STARTUP_CONTRACT = runpy.run_path(
+    str(Path(__file__).parent / "cowork-inference/macos/startup_contract.py")
+)
+valid_startup_record = STARTUP_CONTRACT["valid_startup_record"]
 
 
 def unique_object(pairs):
@@ -40,16 +45,13 @@ def read_report(path):
 
 
 def startup_record(value):
-    if (
-        not isinstance(value, dict)
-        or type(value.get("schemaVersion")) is not int
-        or value["schemaVersion"] != 1
-    ):
+    if not valid_startup_record(value):
         raise ValueError("unsupported startup schema")
     journey = value.get("journeyId")
     if not isinstance(journey, str) or journey not in STARTUP_JOURNEYS:
         raise ValueError("unexpected startup journey")
     first, final = value.get("firstStartupOutcome"), value.get("finalStartupOutcome")
+    reason = value["firstFailureReason"]
     if (
         not isinstance(first, str)
         or not isinstance(final, str)
@@ -57,37 +59,15 @@ def startup_record(value):
         or final not in OUTCOMES
     ):
         raise ValueError("invalid startup outcome")
-    count = value.get("startupAttemptCount")
-    if type(count) is not int or count not in (1, 2):
-        raise ValueError("invalid startup attempt count")
-    reason = value.get("firstFailureReason")
-    if reason not in (None, "native_vm_connection_timeout", "other"):
-        raise ValueError("invalid startup failure reason")
-    if first == "success" and reason is not None:
-        raise ValueError("successful first startup has a failure reason")
-    if first == "failure" and reason is None:
-        raise ValueError("failed first startup has no failure reason")
-    if count == 1 and first != final:
-        raise ValueError("one startup attempt has inconsistent outcomes")
-    if count == 2 and (first != "failure" or reason != "native_vm_connection_timeout"):
-        raise ValueError("startup was retried without an eligible native timeout")
-    complete, recovered = value.get("complete"), value.get("recovered")
-    if type(complete) is not bool or type(recovered) is not bool:
-        raise ValueError("startup verdicts must be booleans")
-    expected_recovery = count == 2 and first == "failure" and final == "success"
-    if recovered != expected_recovery:
-        raise ValueError("startup recovery verdict contradicts its attempts")
-    if complete and "unknown" in (first, final):
-        raise ValueError("complete startup evidence has an unknown outcome")
     return {
-        "schemaVersion": 1,
+        "schemaVersion": value["schemaVersion"],
         "journeyId": journey,
         "firstStartupOutcome": first,
         "firstFailureReason": reason,
         "finalStartupOutcome": final,
-        "startupAttemptCount": count,
-        "recovered": recovered,
-        "complete": complete,
+        "startupAttemptCount": value["startupAttemptCount"],
+        "recovered": value["recovered"],
+        "complete": value["complete"],
     }
 
 

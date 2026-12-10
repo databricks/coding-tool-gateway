@@ -204,21 +204,24 @@ journey passes the gate before the measured skill task, then keeps that app for 
 task and its classifier, child-model, display, and session-control assertions. Routing-off remains
 a separate launch. Each measured routing task also retains its post-task startup check.
 
-One recovery is allowed only for a complete, proven current-launch `guest_vsock_timeout` while
-Desktop remains alive. The same ordered log may show `startup_failed`, optionally followed by
-`auto_reinstall`, after that timeout; earlier failure/completion, shutdown, another VM start, or
-unrelated events block recovery. The harness stops and reaps Desktop, then requires an ordered VM
-shutdown marker before one fresh launch and its current-launch startup check. It never repeats the
-arithmetic, skill, file, or routing task. A failed probe, model/assertion error,
-generic timeout, missing or rotated/unreadable log, app exit, incomplete timeline, cleanup error,
-or evidence-write error blocks recovery. Each readiness phase stores separate
-`startup-recovery-attempts/attempt-1/` and
-`startup-recovery-attempts/attempt-2/` evidence, plus `attemptCount`,
-`firstAttemptPassed`, `recovered`, and `lastResult` in its phase result. A second startup failure
-keeps the job red. Cold rootfs preparation can consume four minutes before guest boot; the existing
-900-second probe deadline bounds each phase. Component coverage includes recovered and final
-failure paths as well as shared-session handoff and startup/cleanup failures. Native validation
-must cover the consolidated workflow; earlier separate routing runs do not validate this order.
+Up to five restarts are allowed, for at most six Desktop launches. A restart requires a complete,
+proven current-launch `guest_vsock_timeout` while Desktop remains alive. The same ordered log may
+show `startup_failed`, optionally followed by `auto_reinstall`, after that timeout; earlier
+failure/completion, shutdown, another VM start, or unrelated events block recovery. Before each
+restart, the harness stops and reaps Desktop and requires an ordered VM shutdown marker. Each new
+launch gets a fresh log checkpoint and a completed neutral Cowork reply from the expected model
+with no tools, followed by current-launch VM startup proof. The 900-second probe deadline covers
+the entire startup-recovery controller invocation and is not reset between attempts; slower
+attempts can therefore exhaust the deadline before six launches. The 300-second neutral-response
+and 600-second VM-readiness limits remain per attempt. The harness never repeats the arithmetic,
+skill, file, or routing task. A failed probe, model/assertion error, generic timeout, missing or
+rotated/unreadable log, app exit, incomplete timeline, cleanup error, or evidence-write error
+blocks recovery. Each launch stores separate `startup-recovery-attempts/attempt-N/` evidence,
+including its result and any cleanup record, plus `attemptCount`, `firstAttemptPassed`, `recovered`,
+and `lastResult` in its phase result. A sixth failed startup keeps the job red; a seventh launch
+cannot occur. Component coverage includes recovery at every launch index, the six-launch cap,
+final failure, shared-session handoff, and startup/cleanup failures. Native validation must cover
+the consolidated workflow; earlier separate routing runs do not validate this order.
 Each compact attempt result carries the matching readiness-gate timeline status, proof flag,
 completeness, bounded events, and optional sanitized launch-log proof. It preserves unavailable or
 unproven state and does not invent a birth-time proof for successful startup.
@@ -237,7 +240,7 @@ recovered launch must pass both checks before any later measured task; recovery 
 measured task that already completed.
 After the neutral reply, the harness visibly opens a fresh Cowork task page before submitting any
 measured task. A recovered shared session carries the active native log path and byte offset into
-its follow-on phase, including when the retained process uses the second-attempt log.
+its follow-on phase, including when the retained process uses a retry-attempt log.
 Terminal cleanup slices the active log identified by that handoff. When probe finalization has
 already saved the redacted phase log and removed its private source, a private capture record binds
 the saved evidence digest to that log name and offset; cleanup verifies it before accepting the
@@ -374,7 +377,8 @@ It also requires the three complete startup journey records, Desktop 4.23118.0, 
 native workflow. Outcomes start pending and become complete after Terminal and guest-boot
 observer cleanup; their pass bit requires a zero child exit and clean cleanup. The reader reports
 first-attempt failures and recovered starts separately from final startup failures; quarantine
-settings do not soften its evidence checks.
+settings do not soften its evidence checks. Startup journey records use schema 2 for the six-launch
+maximum; schema-1 records retain their two-launch limit. The study verdict envelope remains schema 1.
 
 `macos/ui.swift` drives the installed app through native macOS Accessibility APIs.
 The Python harness runs through Terminal to inherit the hosted image's existing

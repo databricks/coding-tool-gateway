@@ -1797,13 +1797,16 @@ def test_shared_terminal_timeout_keeps_phase_evidence(harness, monkeypatch, capa
     assert "did not finish" in (evidence / capability / "terminal.txt").read_text()
 
 
-def test_terminal_cleanup_applies_phase_offset_to_active_retry_log(harness, monkeypatch):
+@pytest.mark.parametrize("retry_attempt", [2, 6])
+def test_terminal_cleanup_applies_phase_offset_to_active_retry_log(
+    harness, monkeypatch, retry_attempt
+):
     private = harness.root / "private"
     private.mkdir()
     first_log = private / "native.log"
     first_log.write_bytes(b"first launch log")
     first_log_size = first_log.stat().st_size
-    retry_log = private / "native-attempt-2.log"
+    retry_log = private / f"native-attempt-{retry_attempt}.log"
     prefix = b"recovered skill and routing output before this phase\n"
     suffix = b"routing phase output\n"
     retry_log.write_bytes(prefix + suffix)
@@ -1855,6 +1858,44 @@ def test_terminal_cleanup_rejects_untrusted_active_log_name(harness, monkeypatch
     assert errors == ["Invalid native log phase path"]
     assert not (evidence / "native.log").exists()
     assert "Invalid native log phase path" in (evidence / "terminal.txt").read_text()
+
+
+def test_terminal_cleanup_rejects_attempt_seven_log_name(harness, monkeypatch):
+    private = harness.root / "private"
+    private.mkdir()
+    (private / "native-attempt-7.log").write_bytes(b"out of range")
+    (private / "native-log-path.txt").write_text("native-attempt-7.log")
+    (private / "native-offset.txt").write_text("0")
+    monkeypatch.setattr(harness.terminal, "stop_process_group", lambda *_args: None)
+
+    errors = harness.terminal.cleanup(private, "", "routing-on")
+
+    evidence = harness.root / "macos-cowork-evidence/routing-on"
+    assert errors == ["Invalid native log phase path"]
+    assert not (evidence / "native.log").exists()
+
+
+@pytest.mark.parametrize(
+    ("schema_version", "attempt_count", "recovered", "accepted"),
+    [(1, 2, True, True), (1, 3, False, False), (2, 6, True, True), (2, 7, False, False)],
+)
+def test_terminal_marker_gate_preserves_versioned_startup_attempt_contract(
+    harness, schema_version, attempt_count, recovered, accepted
+):
+    record = {
+        "schemaVersion": schema_version,
+        "journeyId": "routing-off",
+        "firstStartupOutcome": "failure",
+        "firstFailureReason": "native_vm_connection_timeout",
+        "finalStartupOutcome": "success",
+        "startupAttemptCount": attempt_count,
+        "recovered": recovered,
+        "complete": True,
+    }
+
+    marker = "UG_COWORK_STARTUP_RECOVERY " + json.dumps(record, separators=(",", ":"))
+
+    assert harness.terminal.is_safe_startup_marker(marker) is accepted
 
 
 def test_terminal_cleanup_rejects_missing_active_log_file(harness, monkeypatch):
@@ -2259,10 +2300,13 @@ def test_startup_probe_accepts_only_ready_with_optional_period_and_records_sanit
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
-@pytest.mark.parametrize("fail_second_probe", [False, True])
+@pytest.mark.parametrize(
+    ("last_attempt", "fail_neutral_probe"),
+    [(2, False), (2, True), (6, False), (6, True)],
+)
 @pytest.mark.parametrize("capability", ["skill", "inference"])
 def test_startup_retry_submits_fresh_neutral_task_per_launch_without_replaying_measured_task(
-    harness, tasks, monkeypatch, capability, fail_second_probe
+    harness, tasks, monkeypatch, capability, last_attempt, fail_neutral_probe
 ):
     evidence = harness.probe.BASE_EVIDENCE
     private = harness.root / "private"
@@ -2294,6 +2338,7 @@ def test_startup_retry_submits_fresh_neutral_task_per_launch_without_replaying_m
         ]
     )
     events = []
+    checkpoint_launches = []
     neutral_prompts = []
     arithmetic_submissions = []
     apps = []
@@ -2351,8 +2396,8 @@ def test_startup_retry_submits_fresh_neutral_task_per_launch_without_replaying_m
                 arithmetic_submissions.append(pending_prompt)
                 events.append(("measured-inference-submit",))
                 return "[]"
-            if fail_second_probe and len(neutral_prompts) == 2:
-                raise RuntimeError("second startup submission failed")
+            if fail_neutral_probe and len(neutral_prompts) == last_attempt:
+                raise RuntimeError("startup submission failed")
             transcript_directory = session_root / "org/account/projects/session"
             transcript_directory.mkdir(parents=True, exist_ok=True)
             transcript = transcript_directory / f"probe-{len(neutral_prompts)}.jsonl"
@@ -2394,28 +2439,35 @@ def test_startup_retry_submits_fresh_neutral_task_per_launch_without_replaying_m
             ],
         }
 
-    timeout_timeline = summary(["vm_start_beginning", "guest_vsock_timeout"])
-    timeout = harness.probe.NativeGuestStartupTimeout(
-        "startup-before-task", timeout_timeline, {}, {"status": "checkpointed"}
-    )
-
     def wait_for_vm_startup(_log, _checkpoint, app, report, phase, **_kwargs):
+        assert _checkpoint["launch"] == app.number
         events.append(("vm-ready", app.number))
         report.setdefault("vmStartupPhases", {})[phase] = {
-            "timeline": vm_event_summary(_log, _checkpoint)
+            "timeline": vm_event_summary(_log, _checkpoint, app)
         }
-        if app.number == 1:
-            raise timeout
+        if app.number < last_attempt:
+            timeout_timeline = summary(["vm_start_beginning", "guest_vsock_timeout"])
+            raise harness.probe.NativeGuestStartupTimeout(
+                "startup-before-task", timeout_timeline, {}, _checkpoint
+            )
 
-    def vm_event_summary(_log, _checkpoint):
-        app = apps[-1]
-        if app.number == 1 and app.stopped:
+    def vm_event_summary(_log, checkpoint, app=None):
+        if app is None:
+            app = apps[-1]
+        assert checkpoint["launch"] == app.number
+        if app.number < last_attempt and app.stopped:
             return summary(["vm_start_beginning", "guest_vsock_timeout", "shutdown_started"])
-        if app.number == 1:
-            return timeout_timeline
+        if app.number < last_attempt:
+            return summary(["vm_start_beginning", "guest_vsock_timeout"])
         if app.stopped:
             return summary(["vm_start_beginning", "startup_complete", "shutdown_started"])
         return summary(["vm_start_beginning", "startup_complete"])
+
+    def checkpoint_for_launch(_log):
+        launch_number = len(apps) + 1
+        checkpoint_launches.append(launch_number)
+        events.append(("checkpoint", launch_number))
+        return {"status": "checkpointed", "launch": launch_number}
 
     monkeypatch.setattr(
         harness.probe,
@@ -2430,10 +2482,9 @@ def test_startup_retry_submits_fresh_neutral_task_per_launch_without_replaying_m
     monkeypatch.setattr(
         harness.probe, "process", SimpleNamespace(popen=launch, run=lambda *_a, **_k: None)
     )
-    monkeypatch.setattr(harness.probe.signal, "alarm", lambda *_args: 0)
-    monkeypatch.setattr(
-        harness.probe, "vm_log_checkpoint_for_launch", lambda _log: {"status": "checkpointed"}
-    )
+    alarm_calls = []
+    monkeypatch.setattr(harness.probe.signal, "alarm", lambda seconds: alarm_calls.append(seconds))
+    monkeypatch.setattr(harness.probe, "vm_log_checkpoint_for_launch", checkpoint_for_launch)
     monkeypatch.setattr(harness.probe, "vm_event_summary", vm_event_summary)
     monkeypatch.setattr(harness.probe, "wait_for_vm_startup", wait_for_vm_startup)
     monkeypatch.setattr(
@@ -2474,93 +2525,107 @@ def test_startup_retry_submits_fresh_neutral_task_per_launch_without_replaying_m
     )
     phase_evidence = evidence if capability == "inference" else evidence / capability
     recovery = json.loads((phase_evidence / "startup-recovery-summary.json").read_text())
-    first = json.loads(
-        (phase_evidence / "startup-recovery-attempts/attempt-1/result.json").read_text()
-    )
-    second = json.loads(
-        (phase_evidence / "startup-recovery-attempts/attempt-2/result.json").read_text()
-    )
-
-    assert result == (1 if fail_second_probe else 0)
-    assert recovery["attemptCount"] == 2
-    assert (private / "native-log-path.txt").read_text() == "native-attempt-2.log"
-    assert first["result"] == "guest_vsock_timeout"
-    assert first["taskPassed"] is True
-    assert first["nativeEvents"] == timeout_timeline["events"]
-    assert (
+    attempt_results = [
         json.loads(
-            (phase_evidence / "startup-recovery-attempts/attempt-1/cleanup.json").read_text()
-        )["result"]
-        == "confirmed"
+            (phase_evidence / f"startup-recovery-attempts/attempt-{number}/result.json").read_text()
+        )
+        for number in range(1, last_attempt + 1)
+    ]
+
+    assert result == (1 if fail_neutral_probe else 0)
+    assert recovery["attemptCount"] == last_attempt
+    assert checkpoint_launches == list(range(1, last_attempt + 1))
+    assert (private / "native-log-path.txt").read_text() == (
+        "native-attempt-6.log" if last_attempt == 6 else "native-attempt-2.log"
     )
-    assert second["taskPassed"] is (not fail_second_probe)
-    assert (
-        phase_evidence / "startup-recovery-attempts/attempt-1/startup-probe-task.json"
-    ).is_file()
-    assert (
-        phase_evidence / "startup-recovery-attempts/attempt-2/startup-probe-task.json"
-    ).is_file()
-    assert len(neutral_prompts) == 2 and len(set(neutral_prompts)) == 2
-    assert len(model_selections) == (3 if capability == "inference" else 2)
-    retry_new_clicks = [
-        index
-        for index, event in enumerate(events)
-        if event[:2] == ("ui", "click") and event[2] == "New"
+    assert len(neutral_prompts) == last_attempt
+    assert len(set(neutral_prompts)) == last_attempt
+    assert len(model_selections) == last_attempt + int(capability == "inference")
+    assert alarm_calls == [harness.probe.PROBE_TIMEOUT_SECONDS, 0]
+    for number, attempt_result in enumerate(attempt_results, start=1):
+        attempt_path = phase_evidence / f"startup-recovery-attempts/attempt-{number}"
+        assert (attempt_path / "startup-probe-task.json").is_file()
+        if number < last_attempt:
+            assert attempt_result["result"] == "guest_vsock_timeout"
+            assert attempt_result["taskPassed"] is True
+            assert attempt_result["eventTypes"] == ["guest_vsock_timeout", "vm_start_beginning"]
+            cleanup_result = json.loads((attempt_path / "cleanup.json").read_text())
+            assert cleanup_result["result"] == "confirmed"
+        elif fail_neutral_probe:
+            assert attempt_result["result"] == "preflight_failure"
+            assert attempt_result["taskPassed"] is False
+        else:
+            assert attempt_result["result"] == "passed"
+            assert attempt_result["taskPassed"] is True
+        if number > 1:
+            launch_index = events.index(("launch", number))
+            new_task_index = next(
+                index
+                for index, event in enumerate(events)
+                if index > launch_index and event[:2] == ("ui", "click") and event[2] == "New"
+            )
+            model_index = next(
+                index
+                for index, event in enumerate(events)
+                if index > new_task_index and event[0] == "select-model"
+            )
+            submission_index = events.index(("startup-probe-type", number))
+            assert launch_index < new_task_index < model_index < submission_index
+    stop_indices = [index for index, event in enumerate(events) if event == ("stop-desktop",)]
+    next_launch_indices = [
+        events.index(("launch", number)) for number in range(2, last_attempt + 1)
     ]
-    model_selection_indices = [
-        index for index, event in enumerate(events) if event[0] == "select-model"
-    ]
-    startup_submission_indices = [
-        index for index, event in enumerate(events) if event[0] == "startup-probe-type"
-    ]
-    assert len(retry_new_clicks) >= 3
-    assert (
-        events.index(("launch", 2))
-        < retry_new_clicks[2]
-        < model_selection_indices[-1]
-        < startup_submission_indices[-1]
+    assert len(stop_indices) == last_attempt - 1
+    assert all(
+        stop < launch for stop, launch in zip(stop_indices, next_launch_indices, strict=True)
     )
     assert arithmetic_submissions == ([harness.probe.PROMPT] if capability == "inference" else [])
-    assert measured_tasks == ([] if fail_second_probe or capability == "inference" else ["skill"])
-    if fail_second_probe:
-        assert second["result"] == "preflight_failure"
+    assert measured_tasks == ([] if fail_neutral_probe or capability == "inference" else ["skill"])
+    if fail_neutral_probe:
         failure = json.loads(
             (
-                phase_evidence / "startup-recovery-attempts/attempt-2/startup-probe-failure.json"
+                phase_evidence
+                / f"startup-recovery-attempts/attempt-{last_attempt}/startup-probe-failure.json"
             ).read_text()
         )
         assert failure["failureStage"] == "ui-newtask"
         assert not (
-            phase_evidence / "startup-recovery-attempts/attempt-2/startup-probe-result.json"
+            phase_evidence
+            / f"startup-recovery-attempts/attempt-{last_attempt}/startup-probe-result.json"
         ).exists()
         assert recovery["recovered"] is False
+        assert [event for event in events if event[0] == "vm-ready"] == [
+            ("vm-ready", number) for number in range(1, last_attempt)
+        ]
     else:
-        assert second["result"] == "passed"
-        assert second["timelineStatus"] == "available"
-        assert second["launchLogProven"] is True
-        assert second["nativeTimelineComplete"] is True
-        assert second["eventTypes"] == ["startup_complete", "vm_start_beginning"]
-        assert "launchLogProof" not in second
+        final_result = attempt_results[-1]
+        assert final_result["timelineStatus"] == "available"
+        assert final_result["launchLogProven"] is True
+        assert final_result["nativeTimelineComplete"] is True
+        assert final_result["eventTypes"] == ["startup_complete", "vm_start_beginning"]
+        assert "launchLogProof" not in final_result
         assert (
             json.loads(
                 (
-                    phase_evidence / "startup-recovery-attempts/attempt-2/startup-probe-result.json"
+                    phase_evidence
+                    / f"startup-recovery-attempts/attempt-{last_attempt}/startup-probe-result.json"
                 ).read_text()
             )["passed"]
             is True
         )
         assert recovery["recovered"] is True
-        expected_vm_gates = [("vm-ready", 1), ("vm-ready", 2)]
+        expected_vm_gates = [("vm-ready", number) for number in range(1, last_attempt + 1)]
         if capability == "inference":
-            expected_vm_gates.append(("vm-ready", 2))
+            expected_vm_gates.append(("vm-ready", last_attempt))
         assert [event for event in events if event[0] == "vm-ready"] == expected_vm_gates
         if capability == "skill":
             capture = json.loads((private / "native-log-capture.json").read_text())
-            assert capture["logName"] == "native-attempt-2.log"
-            assert not (private / "native-attempt-2.log").exists()
+            final_log = f"native-attempt-{last_attempt}.log"
+            assert capture["logName"] == final_log
+            assert not (private / final_log).exists()
             assert harness.terminal.cleanup(private, "", "skill") == []
             assert not private.exists()
-            assert (phase_evidence / "native.log").read_text() == "launch 2\n"
+            assert (phase_evidence / "native.log").read_text() == f"launch {last_attempt}\n"
 
 
 @pytest.mark.parametrize("capability", ["file", "skill", "mcp", "routing-on", "routing-off"])
@@ -3023,7 +3088,7 @@ def test_native_startup_recovery_controller_retries_only_exact_current_launch_ti
             2,
             True,
         ),
-        ("second-timeout", timeout, {"passed": True, "result": "confirmed"}, timeout, 2, False),
+        ("second-timeout", timeout, {"passed": True, "result": "confirmed"}, timeout, 6, False),
         (
             "assertion",
             {**timeout, "result": "assertion_failure", "failurePhase": "routing_assertion"},
@@ -3081,7 +3146,7 @@ def test_native_startup_recovery_controller_retries_only_exact_current_launch_ti
             cascade,
             cascade_cleanup,
             cascade,
-            2,
+            6,
             False,
         ),
         (
@@ -3194,15 +3259,25 @@ def test_native_startup_recovery_controller_retries_only_exact_current_launch_ti
         assert summary["attemptCount"] == expected_count, name
         assert summary["recovered"] is recovered, name
         assert len([call for call in calls if call[0] == "attempt"]) == expected_count, name
-        assert (evidence / "attempt-1/external-ui-evidence.txt").read_text() == "attempt 1"
-        if expected_count == 2:
-            assert (evidence / "attempt-2/external-ui-evidence.txt").read_text() == "attempt 2"
+        for number in range(1, expected_count + 1):
+            assert (evidence / f"attempt-{number}/external-ui-evidence.txt").read_text() == (
+                f"attempt {number}"
+            )
+        assert not (evidence / f"attempt-{expected_count + 1}").exists()
+        expected_cleanups = (
+            expected_count
+            if name in {"cleanup-failure", "cascade-cleanup-failure"}
+            else expected_count - 1
+            if harness.probe.retryable_native_timeout(harness.probe.startup_attempt_evidence(first))
+            else 0
+        )
+        assert len([call for call in calls if call[0] == "cleanup"]) == expected_cleanups
         if name == "cleanup-failure":
             assert summary["lastResult"] == "cleanup_failure"
             assert not any(call[0] == "attempt" and call[1] == 2 for call in calls)
         if name == "second-timeout":
             assert summary["lastResult"] == "guest_vsock_timeout"
-            assert not any(call[0] == "attempt" and call[1] == 3 for call in calls)
+            assert not any(call[0] == "attempt" and call[1] == 7 for call in calls)
         if name == "timeout-reinstall-cascade":
             first = json.loads((evidence / "attempt-1/result.json").read_text())
             cleanup_artifact = json.loads((evidence / "attempt-1/cleanup.json").read_text())
@@ -3215,7 +3290,53 @@ def test_native_startup_recovery_controller_retries_only_exact_current_launch_ti
                 "shutdown_started"
             ]
         if name == "cascade-second-failure":
-            assert not any(call[0] == "attempt" and call[1] == 3 for call in calls)
+            assert not any(call[0] == "attempt" and call[1] == 7 for call in calls)
+
+
+@pytest.mark.parametrize("success_at", range(1, 7))
+def test_native_startup_recovery_can_pass_at_each_bounded_launch(harness, tmp_path, success_at):
+    launches = []
+    cleanups = []
+
+    def attempt(number, _directory):
+        launches.append(number)
+        if number == success_at:
+            return {"result": "passed", "passed": True}
+        return {
+            "result": "guest_vsock_timeout",
+            "passed": False,
+            "taskPassed": True,
+            "failurePhase": "vm_startup",
+            "checkpointStatus": "checkpointed",
+            "timelineStatus": "available",
+            "launchLogProven": True,
+            "eventTypes": ["vm_start_beginning", "guest_vsock_timeout"],
+            "appAlive": True,
+            "timeline": {
+                "status": "available",
+                "truncated": False,
+                "events": [
+                    {"at": "2026-12-10 01:02:00", "event": "vm_start_beginning"},
+                    {"at": "2026-12-10 01:03:00", "event": "guest_vsock_timeout"},
+                ],
+            },
+        }
+
+    def cleanup(_result, directory):
+        cleanups.append(directory.name)
+        return {"passed": True, "result": "confirmed"}
+
+    evidence = tmp_path / f"success-at-{success_at}"
+    summary = harness.probe.run_startup_recovery(attempt, cleanup, evidence)
+
+    assert launches == list(range(1, success_at + 1))
+    assert cleanups == [f"attempt-{number}" for number in range(1, success_at)]
+    assert summary["attemptCount"] == success_at
+    assert summary["recovered"] is (success_at > 1)
+    assert summary["lastResult"] == "passed"
+    for number in range(1, success_at + 1):
+        assert (evidence / f"attempt-{number}/result.json").is_file()
+    assert not (evidence / f"attempt-{success_at + 1}").exists()
 
 
 def test_native_startup_recovery_controller_does_not_retry_generic_attempt_errors(
@@ -3363,7 +3484,7 @@ def test_startup_marker_contract_keeps_only_startup_outcomes(harness, capsys):
     assert marker_line.startswith("UG_COWORK_STARTUP_RECOVERY ")
     record = json.loads(marker_line.removeprefix("UG_COWORK_STARTUP_RECOVERY "))
     assert record == {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "journeyId": "inference-file",
         "firstStartupOutcome": "failure",
         "firstFailureReason": "native_vm_connection_timeout",
@@ -3374,6 +3495,7 @@ def test_startup_marker_contract_keeps_only_startup_outcomes(harness, capsys):
     }
     retained = json.loads((harness.probe.BASE_EVIDENCE / "startup-recovery.json").read_text())
     assert retained == {"schemaVersion": 1, "journeys": [record]}
+    assert harness.terminal.is_safe_startup_marker(marker_line)
     harness.probe.emit_startup_recovery_marker("inference-file", summary)
     assert (
         len(
@@ -3413,6 +3535,128 @@ def test_startup_marker_does_not_call_other_startup_failures_recovered(harness):
     assert record["firstStartupOutcome"] == "failure"
     assert record["firstFailureReason"] == "other"
     assert record["recovered"] is False
+
+
+def test_startup_marker_uses_schema_two_for_six_launch_recovery(harness):
+    summary = {
+        "attemptCount": 6,
+        "lastResult": "passed",
+        "attempts": [
+            {"result": "guest_vsock_timeout", "launchLogProven": True},
+            *({"result": "guest_vsock_timeout"} for _ in range(4)),
+            {"result": "passed"},
+        ],
+    }
+
+    record = harness.probe.startup_marker_record("routing-off", summary)
+
+    assert record == {
+        "schemaVersion": 2,
+        "journeyId": "routing-off",
+        "firstStartupOutcome": "failure",
+        "firstFailureReason": "native_vm_connection_timeout",
+        "finalStartupOutcome": "success",
+        "startupAttemptCount": 6,
+        "recovered": True,
+        "complete": True,
+    }
+    assert harness.terminal.valid_startup_record(record)
+
+
+def test_six_launch_recovery_flows_from_controller_through_study_verdict(
+    harness, monkeypatch, tmp_path, capsys
+):
+    from scripts.cowork_startup_study import summarize as summarize_study
+
+    evidence = tmp_path / "macos-cowork-evidence"
+    monkeypatch.setattr(harness.probe, "BASE_EVIDENCE", evidence)
+
+    def timeline(*events):
+        return {
+            "status": "available",
+            "truncated": False,
+            "events": [
+                {"at": f"2026-12-10 01:02:{index:02d}", "event": event}
+                for index, event in enumerate(events)
+            ],
+        }
+
+    def attempt(number, _directory):
+        if number == 6:
+            return {"result": "passed", "passed": True}
+        return {
+            "result": "guest_vsock_timeout",
+            "passed": False,
+            "taskPassed": True,
+            "failurePhase": "vm_startup",
+            "checkpointStatus": "checkpointed",
+            "timelineStatus": "available",
+            "launchLogProven": True,
+            "eventTypes": ["vm_start_beginning", "guest_vsock_timeout"],
+            "appAlive": True,
+            "timeline": timeline("vm_start_beginning", "guest_vsock_timeout"),
+        }
+
+    def cleanup(_result, _directory):
+        return {
+            "passed": True,
+            "result": "confirmed",
+            "eventTypes": ["shutdown_started"],
+            "timeline": timeline("vm_start_beginning", "guest_vsock_timeout", "shutdown_started"),
+        }
+
+    summary = harness.probe.run_startup_recovery(
+        attempt, cleanup, evidence / "startup-recovery-attempts"
+    )
+    journey_ids = ("inference-file", "skill-routing-on", "routing-off")
+    records = []
+    for journey_id in journey_ids:
+        harness.probe.emit_startup_recovery_marker(journey_id, summary)
+        marker_line = capsys.readouterr().out.strip()
+        records.append(json.loads(marker_line.removeprefix("UG_COWORK_STARTUP_RECOVERY ")))
+
+    assert summary["attemptCount"] == 6
+    assert summary["recovered"] is True
+    assert all(record["schemaVersion"] == 2 for record in records)
+    assert all(record["startupAttemptCount"] == 6 for record in records)
+    assert json.loads((evidence / "startup-recovery.json").read_text()) == {
+        "schemaVersion": 1,
+        "journeys": records,
+    }
+    assert len(list((evidence / "startup-recovery-attempts").glob("attempt-*/cleanup.json"))) == 5
+
+    phase_reports = {
+        "result.json": {"responseAsserted": True},
+        "file/result.json": {"responseAsserted": True, "passed": True},
+        "skill/result.json": {"responseAsserted": True, "passed": True},
+        "routing-on/result.json": {"responseAsserted": True, "passed": True},
+        "routing-off/result.json": {"responseAsserted": True, "passed": True},
+        "mcp/result.json": {"responseAsserted": True, "passed": True},
+    }
+    for name, result in phase_reports.items():
+        path = evidence / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result))
+    (evidence / "version.txt").write_text("4.23118.0\n")
+    for capability in ("inference-file", "skill-routing-on", "routing-off", "mcp"):
+        (evidence / f"terminal-outcome-{capability}.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "capability": capability,
+                    "passed": True,
+                    "complete": True,
+                }
+            )
+        )
+
+    verdict = summarize_study(
+        evidence, sample=1, source_sha="a" * 40, run_id="123", native_outcome="success"
+    )
+
+    assert verdict["passed"] is True, verdict["errors"]
+    assert verdict["startupJourneys"] == records
+    assert verdict["recoveredStartups"] == 3
 
 
 @pytest.mark.parametrize("failure", [False, True])
