@@ -3189,6 +3189,9 @@ reopen is bounded to once without command replay; invalid output, inference, unr
 and repeated loss still fail. Native macOS verification is outstanding.
 
 The 200,000-token Codex fallback window has component coverage in
-`../test_codex_catalog.py` for Gemini, OSS, and custom model names. Native and known
-hosted-model windows retain their existing coverage. This suite has no dedicated live
-fallback compaction-boundary journey.
+`../test_codex_catalog.py` for Gemini, unknown OSS, and custom model names. The managed
+Codex fallback journey checks the generated 200K catalog entry and native model picker.
+Native and known hosted-model windows retain their existing coverage. Unknown services
+with real windows below 200K, including GPT-OSS without native metadata, can reject
+prompts before compaction; that provider-overflow case is unverified. This suite has no
+dedicated live fallback compaction-boundary journey.

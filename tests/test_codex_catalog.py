@@ -588,20 +588,15 @@ def test_known_hosted_capabilities(bundled, name, modalities, efforts):
 
 
 @pytest.mark.parametrize(
-    "name,effort",
-    [
-        ("system.ai.gemini-4-neon", "none"),
-        ("system.ai.gpt-oss-120b", "medium"),
-        ("main.team.custom", "none"),
-    ],
+    "name", ["system.ai.gemini-4-neon", "system.ai.unknown-oss-model", "main.team.custom"]
 )
-def test_fallback_uses_200k_window_without_changing_tool_capabilities(bundled, name, effort):
+def test_fallback_uses_200k_window_without_changing_tool_capabilities(bundled, name):
     bundled[0]["auto_compact_token_limit"] = 175_000
     model = catalog.build_codex_catalog(bundled, [name])["models"][0]
     assert model["context_window"] == model["max_context_window"] == 200_000
     assert model["auto_compact_token_limit"] == 175_000
     assert model["input_modalities"] == ["text"]
-    assert model["default_reasoning_level"] == effort
+    assert model["default_reasoning_level"] == "none"
     assert model["supports_search_tool"] is False
 
 
