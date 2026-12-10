@@ -801,12 +801,25 @@ def http_attempt(attempt: int) -> Iterator[None]:
 
 @contextmanager
 def without_measurement() -> Iterator[None]:
-    """Run detached from the enclosing measurement.
+    """Run detached from the enclosing measurement, keeping only its workspace binding.
 
     For a helper thread whose attempt an outer boundary may have abandoned (a retried
-    validation probe), so its late annotations cannot label an operation that moved on.
+    validation probe): its late annotations are dropped, while its own samples still
+    attribute to the bound workspace instead of whichever workspace was bound last.
     """
-    token = _scope.set(None)
+    current = _scope.get()
+    detached = (
+        {
+            "workspace": current["workspace"],
+            "labels": {},
+            "fallback": False,
+            "name": None,
+            "parent": None,
+        }
+        if current
+        else None
+    )
+    token = _scope.set(detached)
     try:
         yield
     finally:

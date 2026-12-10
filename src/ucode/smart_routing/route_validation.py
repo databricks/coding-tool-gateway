@@ -351,10 +351,12 @@ def _check_route_options_with_retry(
             metrics.HTTP_RETRY_COUNT, 1, api_operation="routes_validate", http_method="POST"
         )
         payload, diagnostics, reason = _run_check_once(workspace, token, body, provider, attempt=2)
+    # The probes are measurement-isolated, so the final attempt's status labels this
+    # operation, from the final reason — like _http_send_json does for an unmanaged attempt.
     if status := HTTP_STATUS_PATTERN.match(reason or ""):
-        # The probes are measurement-isolated, so the final attempt's status is the only
-        # one that labels this operation, from the final reason.
         metrics.annotate(http_status_code=int(status.group(1)))
+    elif reason is None:
+        metrics.annotate(http_status_code=200)
     return payload, diagnostics, reason
 
 

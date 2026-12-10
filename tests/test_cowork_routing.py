@@ -576,9 +576,11 @@ def test_session_start_retries_a_transient_validation_timeout(
             },
         )
     ]
-    # The recovered retry is one validation duration covering both attempts, with each HTTP
-    # attempt labeled, and no operation error from the first attempt's timeout.
-    assert len(metric_observations(metrics_recorder, "route_validation_duration_ms")) == 1
+    # The recovered retry is one validation duration covering both attempts, labeled with the
+    # final attempt's 200 like an unmanaged check, each HTTP attempt labeled, and no operation
+    # error from the first attempt's timeout.
+    [(duration, labels)] = metric_observations(metrics_recorder, "route_validation_duration_ms")
+    assert labels["http_status_code"] == 200
     assert metric_observations(metrics_recorder, "ug_cli_error") == []
     # The stalled attempt's transport sample arrives from its probe thread after the hook
     # returned; the recorder drops contended records, so wait for it instead of racing.
