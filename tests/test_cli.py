@@ -10169,7 +10169,7 @@ def gateways():
 
 
 class TestConfigureSharedStateCachedGatewayVerification:
-    """A warm launch trusts a recent successful probe; every other path still probes."""
+    """Warm launches trust saved probes unless required discovery was skipped."""
 
     @pytest.fixture(autouse=True)
     def _databricks_auth(self, monkeypatch):
@@ -10456,7 +10456,7 @@ class TestConfigureSharedStateCachedGatewayVerification:
 
 
 class TestWarmClaudeLaunchGatewayVerification:
-    """Two warm `ug claude` launches: the first probes and records, the second sends no request."""
+    """Warm Claude launches reuse saved gateway verification when search discovery is skipped."""
 
     @staticmethod
     def _server_search_launch(
@@ -10468,6 +10468,8 @@ class TestWarmClaudeLaunchGatewayVerification:
         late_native_deny=False,
         mcp_retry_during_reconciliation=False,
         exercise_writer=False,
+        managed_defaults=False,
+        run_second_launch=False,
     ):
         real_save_state(
             {
@@ -10569,7 +10571,20 @@ class TestWarmClaudeLaunchGatewayVerification:
         monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda *_a, **_k: None)
         monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_a, **_k: "token")
         monkeypatch.setattr(cli_mod, "ensure_bootstrap_dependencies", lambda *_a, **_k: None)
-        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: (None, False))
+        managed = (
+            {
+                "enabled_agents": {
+                    "claude": {
+                        "model_config": {"default_model": "system.ai.claude-opus-4-8"}
+                    }
+                }
+            }
+            if managed_defaults
+            else None
+        )
+        monkeypatch.setattr(
+            cli_mod, "_fetch_managed_config", lambda *_a, **_k: (managed, False)
+        )
         monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *_a, **_k: None)
         monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda _tool: cli_mod.load_state())
         monkeypatch.setattr(
@@ -10597,19 +10612,49 @@ class TestWarmClaudeLaunchGatewayVerification:
         monkeypatch.setattr(cli_mod, "refresh_downloaded_skills_on_launch", lambda *_a, **_k: None)
         monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
 
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
         result = runner.invoke(app, ["claude"])
+        if run_second_launch:
+            launched["first_result"] = result
+            launched["first_state"] = state_mod.load_state()
+            launched["first_requests"] = list(gateway.requests)
+            db_mod.clear_gateway_probe_cache()
+            db_mod.clear_model_services_cache()
+            gateway.requests.clear()
+            launched["second_result"] = runner.invoke(app, ["claude"])
+            launched["second_requests"] = list(gateway.requests)
+            launched["second_state"] = state_mod.load_state()
+            result = launched["second_result"]
         return result, launch, launched, claude_config
 
-    def test_server_side_search_skips_listing_but_still_probes_without_saved_model(
+    def test_server_side_search_caches_verification_without_saved_model(
         self, gateways, monkeypatch, tmp_path
     ):
         gateway = gateways()
 
-        result, launch, _, _ = self._server_search_launch(gateway, monkeypatch, tmp_path)
+        result, launch, launched, _ = self._server_search_launch(
+            gateway,
+            monkeypatch,
+            tmp_path,
+            managed_defaults=True,
+            run_second_launch=True,
+        )
 
         assert result.exit_code == 0, result.output
-        assert len(gateway.probes()) == 1
-        assert len(gateway.requests) == 1
+        assert launched["first_result"].exit_code == 0, launched["first_result"].output
+        assert launched["second_result"].exit_code == 0
+        assert len(launched["first_requests"]) == 1
+        probe = launched["first_requests"][0]
+        assert probe["path"] == _ModelServicesGateway.PATH
+        assert "parent" not in probe["query"]
+        assert launched["second_requests"] == []
+        assert "gateway_verified" in launched["first_state"]
+        assert "web_search_model" not in launched["first_state"]
+        assert launched["second_state"]["gateway_verified"] == launched["first_state"][
+            "gateway_verified"
+        ]
+        assert "web_search_model" not in launched["second_state"]
         assert launch.call_args.kwargs["options"].claude_web_search_recovery is not None
 
     def test_refresh_time_native_deny_recovers_through_writer_and_launch_settings(

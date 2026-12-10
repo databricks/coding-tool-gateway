@@ -698,9 +698,9 @@ def configure_shared_state(
     If allow_cached_gateway_verification is True (warm launches that skip model discovery),
     a successful Unity Gateway probe recorded within ``GATEWAY_VERIFICATION_TTL_SECONDS`` by
     the same ug version for the same workspace, profile and auth configuration skips the probe
-    and the web-search model lookup when one is already saved. Auth validation still runs.
-    A launch can skip only the web-search lookup when server-side search is effective; a missing
-    saved model still forces the live probe.
+    and the web-search model lookup when one is already saved or this launch skips that lookup.
+    Auth validation still runs. When a web-search lookup is needed, a missing saved model still
+    forces the live probe.
     Only CLI and custom OAuth launches use the cache: PAT and external-bearer launches always
     probe live, because their auth validation never calls the workspace.
     """
@@ -896,7 +896,11 @@ def configure_shared_state(
         and (verification.get("profile"), verification.get("auth"), verification.get("version"))
         == (profile, auth_mode, ug_version())
         and verification.get("custom_oauth") == oauth_verification
-        and not (want_claude and not state.get("web_search_model"))
+        and not (
+            want_claude
+            and not skip_web_search_model_discovery
+            and not state.get("web_search_model")
+        )
     )
 
     def clear_saved_gateway_verification() -> None:

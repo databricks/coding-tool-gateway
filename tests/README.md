@@ -1687,14 +1687,15 @@ by the same ug version, profile and auth mode that skips model discovery sends n
 Claude and Codex. Full discovery, explicit configure, a missing, malformed, expired or
 future-dated record, a changed ug version, profile or auth mode, changed custom OAuth settings
 (reordered scopes excepted), a workspace switch on another host or workspace ID, and a missing
-saved web-search model still probe. PAT and external-bearer launches always probe live and never
-write the record. Empty, inconclusive and not-enabled (HTTP 404) probes clear the same workspace's record
-on disk. `TestWarmClaudeLaunchGatewayVerification` runs `ug claude` through the CLI and asserts a
-server-side-search launch with no saved search model still probes but sends no listing; a native
-deny written during catalog refresh triggers lookup and a second configuration through the real
-writer, then checks the generated MCP registration and launch settings. A relayed launch keeps the
-lookup. Model-services requests use loopback HTTP and the Claude CLI subprocess is simulated. The
-test also runs two warm launches and asserts the second sends no request.
+saved web-search model when that lookup is needed still probe. PAT and external-bearer launches
+always probe live and never write the record. Empty, inconclusive and not-enabled (HTTP 404) probes
+clear the same workspace's record on disk. `TestWarmClaudeLaunchGatewayVerification` runs
+`ug claude` through the CLI and asserts a server-side-search launch with managed defaults and no
+saved search model probes once without listing; after clearing process caches, the next launch
+reuses saved verification and sends no request. A native deny written during catalog refresh
+triggers lookup and a second configuration through the real writer, then checks the generated MCP
+registration and launch settings. A relayed launch keeps the lookup. Model-services requests use
+loopback HTTP and the Claude CLI subprocess is simulated.
 `TestExplicitConfigureGatewayVerification`
 asserts `ug configure` probes despite a fresh record. Authentication, managed-config and budget
 fetches, and most agent configuration and launch behavior are faked at the CLI boundary. These are
