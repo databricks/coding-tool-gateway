@@ -3795,6 +3795,7 @@ def codex_router_hook_cmd(
     from ucode.smart_routing.codex_routing import (
         is_spawn_agent_tool,
         record_session_start,
+        record_subagent_result,
         record_subagent_start,
         route_pre_tool_use,
     )
@@ -3810,8 +3811,14 @@ def codex_router_hook_cmd(
     if event == "session-start":
         record_session_start(payload)
         return
-    if event == "record-subagent":
-        record = record_subagent_start(payload)
+    if event in ("record-subagent", "record-subagent-result"):
+        record = (
+            record_subagent_start(payload)
+            if event == "record-subagent"
+            else record_subagent_result(payload)
+        )
+        if record is None:
+            return
         matched = record.get("matches_router_decision")
         if matched is True and show_subagent_model:
             sys.stdout.write(
@@ -3828,8 +3835,7 @@ def codex_router_hook_cmd(
                 record.get("requested_model"),
                 record.get("model"),
             )
-        # When matched is None the harness didn't report the subagent model —
-        # the PreToolUse hook already injected the routed model, so emit nothing.
+        # Missing child identity or model evidence cannot verify routing.
         return
     if event != "route-subagent":
         return
@@ -4021,6 +4027,7 @@ def claude_router_hook_cmd(
 
     from ucode.smart_routing.claude_routing import (
         record_session_start,
+        record_subagent_result,
         record_subagent_start,
     )
 
@@ -4054,8 +4061,14 @@ def claude_router_hook_cmd(
     if event == "session-start":
         record_session_start(payload)
         return
-    if event == "record-subagent":
-        record = record_subagent_start(payload)
+    if event in ("record-subagent", "record-subagent-result"):
+        record = (
+            record_subagent_start(payload)
+            if event == "record-subagent"
+            else record_subagent_result(payload)
+        )
+        if record is None:
+            return
         matched = record.get("matches_router_decision")
         if matched is True and smart_routing_config.subagent_model_visible(environment):
             sys.stdout.write(
@@ -4072,8 +4085,7 @@ def claude_router_hook_cmd(
                 record.get("requested_model"),
                 record.get("model"),
             )
-        # When matched is None the harness didn't report the subagent model —
-        # routing already injected the selected model, so emit nothing.
+        # Missing child identity or model evidence cannot verify routing.
         return
     if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return

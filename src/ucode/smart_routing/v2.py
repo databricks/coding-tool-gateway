@@ -93,7 +93,11 @@ from ucode.smart_routing.claude_hooks import (
     sync_first_prompt_hook,
     sync_smart_routing_hooks,
 )
-from ucode.smart_routing.codex_hooks import merge_pre_tool_use_hooks, routing_models
+from ucode.smart_routing.codex_hooks import (
+    merge_pre_tool_use_hooks,
+    routing_models,
+    subagent_audit_hooks,
+)
 from ucode.smart_routing.config import (
     CODEX_AUTO_VERSIONS,
     apply_config,
@@ -1467,6 +1471,7 @@ def _v2_hooks(state: dict, available_models: list[str]) -> dict:
     doc = {
         "hooks": {
             "PreToolUse": merge_pre_tool_use_hooks([], state, available_models=available_models),
+            **subagent_audit_hooks(state),
         }
     }
     orchestrator.sync_hooks(doc, agent="codex")

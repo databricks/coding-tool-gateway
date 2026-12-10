@@ -36,7 +36,6 @@ def remove_smart_routing_hooks(doc: dict) -> bool:
 
 def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
     session_argv = _routing_hook_argv(state, "session-start")
-    subagent_argv = _routing_hook_argv(state, "record-subagent")
     return {
         "PreToolUse": [_pre_tool_use_hook_group(state)],
         "SessionStart": [
@@ -45,9 +44,24 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
                 "hooks": [_routing_command_hook(session_argv)],
             }
         ],
+        **subagent_audit_hooks(state),
+    }
+
+
+def subagent_audit_hooks(state: dict) -> dict[str, list[dict]]:
+    """Pair parent spawn results with child starts in launch-only configuration."""
+    subagent_argv = _routing_hook_argv(state, "record-subagent")
+    result_argv = _routing_hook_argv(state, "record-subagent-result")
+    return {
         "SubagentStart": [
             {
                 "hooks": [_routing_command_hook(subagent_argv)],
+            }
+        ],
+        "PostToolUse": [
+            {
+                "matcher": "Agent|.*spawn_agent$",
+                "hooks": [_routing_command_hook(result_argv)],
             }
         ],
     }

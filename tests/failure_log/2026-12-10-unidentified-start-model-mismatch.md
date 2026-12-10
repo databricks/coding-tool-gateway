@@ -5,6 +5,6 @@
 
 An unrelated start without a tool-call ID consumed the sole pending routing
 decision despite reporting a different model. The regression failed on that
-incorrect association. Model-based matching now rejects a different model even
-with one pending decision, leaving it available for the routed child's later
-identified start. Exact-ID starts still record genuine model mismatches.
+incorrect association. Unidentified starts now remain unmatched, leaving the
+decision available for the routed child's identified start or spawn result.
+Exact-ID observations still record genuine model mismatches.

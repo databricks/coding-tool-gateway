@@ -933,22 +933,21 @@ header at the gateway.
 original model selector, agent type and tool-call ID alongside the routed target.
 Omitted selectors stay null. These local audit checks do not establish a resolved
 inherited model, an executed-model match, or a remote metrics export.
-Audit correlation uses a unique exact tool-call ID when supplied. An unknown ID
-does not fall back to a model match, including when older decisions lack IDs.
-Without an ID, a reported model must match exactly one pending decision, even when
-only one is pending. A different model leaves that decision available for its own
-child. With neither an ID nor a model, the legacy sole-pending association remains
-an unknown verdict; multiple pending decisions cannot be distinguished.
-Ambiguous starts remain unmatched while retaining their agent ID and reported
-model. Those unidentified starts may be unrouted and cannot prove a model mismatch.
-A mismatch verdict requires an exact tool-call ID linking the start to its decision.
+`test_subagent_audit.py` covers joining a native spawn result's tool-call ID to its
+routing decision and child ID. Claude's `resolvedModel`, or Codex's child-model
+start event, supplies the comparison independently of the requested model. Tests
+cover wrong models, concurrent same-model children, both event orders, Codex's
+child session ID, failed spawns and abandoned decisions. The generated result
+hooks also exercise the real CLI recorder. Failure text and task content are not
+copied into the audit.
 
-Unstarted decisions remain candidates because age cannot distinguish cancellation
-from a delayed start. Clients without start IDs may therefore leave later starts
-unmatched; expiring or consuming a candidate would risk a false association.
-Routing and the agents continue independently of this audit. The ambiguous-start
-cases also verify that later exact-ID starts still match both decisions in reverse
-order, without rewriting decision timestamps. These checks do not run live agents.
+Starts without a known call ID remain unmatched until an identified result
+arrives. Neither model equality nor a sole pending decision establishes identity;
+legacy decisions without IDs remain unknown. Explicit Claude failures are recorded
+by call ID. No age cutoff discards slow starts, and abandoned decisions cannot
+interfere with later identified results. Missing child models remain unknown;
+the parent hook's model is never used as the child's model. These are component
+checks, not live agent coverage.
 `test_smart_router_session_log.py` covers per-session records, privacy, retention,
 permissions, failure handling and Claude subagent wiring; these are local component checks,
 not live agent, Windows, or gateway coverage.

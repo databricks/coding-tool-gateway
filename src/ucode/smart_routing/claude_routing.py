@@ -250,6 +250,12 @@ def record_subagent_start(payload: dict[str, Any]) -> dict[str, Any]:
     return routing.record_subagent_start(DECISIONS_PATH, AUDIT_PATH, payload)
 
 
+def record_subagent_result(payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not is_spawn_agent_tool(payload.get("tool_name")):
+        return None
+    return routing.record_subagent_result(DECISIONS_PATH, AUDIT_PATH, payload)
+
+
 def clear_routing_artifacts() -> None:
     """Remove ucode-owned routing canary, audit, decision, and session log files."""
     routing.clear_artifacts((CANARY_PATH, AUDIT_PATH, DECISIONS_PATH))

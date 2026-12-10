@@ -9,6 +9,6 @@ decision and attributed the wrong model to the child. Identical models and an
 explicit unknown tool-call ID also claimed unrelated decisions. All seven
 regression cases failed before the fix.
 
-Use a unique tool-call ID match when supplied, otherwise a unique model match
-or the sole pending decision. Leave ambiguous events unmatched. Routing policy
-and the reported model are unchanged.
+Use a unique tool-call ID match, supplied by the start or its native spawn result.
+Model and sole-pending fallbacks were removed by the subsequent native-result
+repair. Leave unidentified events unmatched. Routing policy is unchanged.

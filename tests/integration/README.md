@@ -498,6 +498,10 @@ actual execution or a remote metrics export.
 The [component coverage notes](../README.md) describe audit correlation and its
 limits when start IDs or models are missing. Those tests do not run live agents
 or guarantee that every native start can be correlated.
+Claude routing journeys require every recorded decision to identify a child.
+Native spawn results provide call and child IDs independently of model selection;
+any reported child-model mismatch fails the check. A client that omits both a
+result model and a child-model start cannot establish model identity.
 
 `test_ug_smart_routing_hooks.py::test_smart_router_claude_resumes_same_subagent_with_send_message`
 checks live continuation with orchestration enabled on Claude 2.1.314+: Agent/Task calls

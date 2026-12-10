@@ -490,10 +490,12 @@ def assert_subagent_routed(
     decision_ids = {decision["decision_id"] for decision in decisions}
     routed_starts = [row for row in audit if row.get("decision_id") in decision_ids]
     assert routed_starts and all(row.get("agent_id") for row in routed_starts), audit
+    assert {row["decision_id"] for row in routed_starts} == decision_ids, (
+        "A routing decision had no identified child"
+    )
     assert all(row.get("matches_router_decision") is not False for row in routed_starts), audit
-    # Some agent versions omit the child's model from SubagentStart. The report
-    # preserves that unknown value; this test claims decision + spawn + task,
-    # not model-identity verification when the agent did not expose it.
+    # Identity comes from the native spawn result, independently of its model.
+    # Older clients may omit the resolved model; preserve that unknown verdict.
 
 
 def codex_routing_display_for_task(screen: str, marker: str, *, orchestrator_on: bool) -> bool:
