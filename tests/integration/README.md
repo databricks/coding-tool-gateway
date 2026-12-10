@@ -902,6 +902,8 @@ after preparation completes or rejects. They do not establish live Isaac deliver
 Saved-control component cases require native off to honor an earlier CLI toggle
 despite stale parent-process flags, avoiding duplicate capture after off and
 preserving capture after re-enable. The controls-file reads use fixture data.
+Prompt-skip cases retain automatic capture when evidence collection is enabled
+and continue to suppress capture when evidence collection is disabled.
 
 Live acceptance of the automatic observation still requires an approved session
 running the matching UG and Isaac changes. Trigger off, open its feedback ID on

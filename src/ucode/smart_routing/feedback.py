@@ -130,7 +130,6 @@ def queue_routing_off_observation(
     """Queue the pre-switch boundary and return a nonblocking success confirmation."""
     if (
         env.get(ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR, "").strip().lower() not in TRUE_ENV_VALUES
-        or env.get(SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING_ENV_VAR) == "1"
         or env.get("UCODE_FEEDBACK_HANDOFF") == "1"
     ):
         return None

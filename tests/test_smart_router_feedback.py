@@ -447,7 +447,7 @@ def test_native_cancel_clears_pending_without_upload(native_router, inline_feedb
     "flag,mode,skip",
     [("0", "direct", "0"), ("1", "omni", "0"), ("0", "omni", "0"), ("1", "direct", "1")],
 )
-def test_native_feedback_exemptions_skip_prompt_and_isaac(
+def test_native_prompt_exemptions_preserve_collection_permissions(
     inline_feedback, monkeypatch, flag, mode, skip
 ):
     import asyncio
@@ -478,7 +478,7 @@ def test_native_feedback_exemptions_skip_prompt_and_isaac(
     assert not router.uploads
     ask.assert_not_called()
     run.assert_not_called()
-    assert popen.call_count == (4 if flag == "1" and skip != "1" else 0)
+    assert popen.call_count == (4 if flag == "1" else 0)
 
 
 # A fixed id keeps collection identical across pytest-xdist workers.
@@ -1114,13 +1114,23 @@ def test_feedback_skip_requires_exactly_one(inline_feedback, monkeypatch, skip):
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("version", [None, "subagent_auto_v0"])
-def test_cli_feedback_skip_disables_without_a_reason(inline_feedback, monkeypatch, agent, version):
-    controls, run, popen, _ = inline_feedback
+@pytest.mark.parametrize("collection_enabled", ["0", "1"])
+def test_cli_prompt_skip_preserves_collection_permissions(
+    inline_feedback, monkeypatch, agent, version, collection_enabled
+):
+    controls, run, popen, calls = inline_feedback
     monkeypatch.setenv("SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING", "1")
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", collection_enabled)
     if version is not None:
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
     result = off(agent=agent)
     assert result.exit_code == 0, result.output
     assert not session_env.session_routing_enabled(controls)
     run.assert_not_called()
-    popen.assert_not_called()
+    assert popen.call_count == (2 if collection_enabled == "1" else 0)
+    if calls:
+        prepared, committed = [json.loads(options["input"]) for _, options in calls]
+        assert prepared["feedback_id"] == committed["feedback_id"]
+        assert committed["session_id"] == SESSION_ID
+        assert committed["trigger"] == "smart_router_off"
+        assert "message" not in committed

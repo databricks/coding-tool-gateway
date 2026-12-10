@@ -290,8 +290,7 @@ export function registerIsaacFeedback(
     if (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni') return next(e);
     let confirm: (() => void) | undefined;
     try {
-      if (isaacExecutable && offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'),
-            await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING'))
+      if (isaacExecutable && envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))
           && await state.readRoutingEnabled?.()) {
         const env = await feedbackEnvironment($);
         const payload = {

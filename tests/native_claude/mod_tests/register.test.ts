@@ -546,12 +546,22 @@ for (const enabled of ['0', '1']) {
   });
 }
 
-test('an explicit feedback skip keeps off free of capture', { options: WITH_ISAAC }, async ($, on) => {
-  const { env, handoffs } = feedbackSession(on, { SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING: '1' });
-  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-  expect(handoffs).toEqual([]);
-});
+for (const enabled of ['0', '1']) {
+  test(`prompt skip preserves evidence collection=${enabled}`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, panes, observations, handoffs } = feedbackSession(on, {
+      ISAAC_SMART_ROUTER_FEEDBACK: enabled,
+      SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING: '1',
+    });
+    expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    expect(panes).toEqual([]);
+    expect(observations).toHaveLength(enabled === '1' ? 1 : 0);
+    if (enabled === '1') {
+      expect(observations[0].payload.feedback_id).toBe(handoffs[0].payload.feedback_id);
+      expect(observations[0].payload.message).toBeUndefined();
+    }
+  });
+}
 
 test('an installed skill replaces the orchestrator advice with the routing guidance', { options: RECORDED }, async ($, on) => {
   setup(on);

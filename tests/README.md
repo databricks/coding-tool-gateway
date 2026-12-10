@@ -1951,9 +1951,9 @@ Repeated off calls collect nothing. Re-enabling then switching off creates a new
 ID even when file timestamps and inode numbers repeat. Both handoffs retain the
 same native session/run and routing snapshot.
 
-`ISAAC_SMART_ROUTER_FEEDBACK` and the exact
-`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` exemption retain their existing
-permission semantics. Isaac applies the sampling audience and capture limits.
+`ISAAC_SMART_ROUTER_FEEDBACK` controls evidence collection. The prompt-only
+`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` exemption does not suppress
+automatic observations. Isaac applies the sampling audience and capture limits.
 An Omni `--feedback-collected` marker skips an additional automatic report when
 its existing UI already submitted manual feedback. Other native off commands do
 not require that marker. Changing Omni's UI is a separate change.
