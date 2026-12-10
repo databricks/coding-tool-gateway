@@ -205,6 +205,8 @@ def _isolate_override_resolve(monkeypatch):
         lambda *args, **kwargs: (None, "HTTP 404 Not Found"),
     )
     monkeypatch.setattr(managed_config_mod, "_requested_target", None)
+    monkeypatch.setattr(managed_config_mod, "_requested_force_agent_config", False)
+    monkeypatch.delenv("UG_FORCE_AGENT_CONFIG", raising=False)
 
 
 @pytest.fixture(autouse=True)

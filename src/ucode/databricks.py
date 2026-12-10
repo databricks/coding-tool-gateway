@@ -3244,9 +3244,13 @@ def _managed_config_user_agent() -> str:
 @metrics.timed(
     metrics.CODING_AGENT_CONFIG_FETCH_DURATION_MS, reason_result=True, continued_with_fallback=True
 )
-def fetch_managed_coding_agent_configs(workspace: str, token: str) -> tuple[list[dict], str | None]:
+def fetch_managed_coding_agent_configs(
+    workspace: str, token: str, *, include_opt_in: bool = False
+) -> tuple[list[dict], str | None]:
     """List the workspace's managed CodingAgentConfig(s) via the Unity Gateway."""
     url = f"{workspace_origin(workspace)}{_CODING_AGENT_CONFIGS_API_PATH}"
+    if include_opt_in:
+        url = f"{url}?include_opt_in=true"
     payload, reason = _http_get_json(
         url, token, timeout=30, headers={"User-Agent": _managed_config_user_agent()}
     )
@@ -3271,6 +3275,7 @@ def resolve_managed_coding_agent_config(
     *,
     principal: str | None = None,
     groups: Sequence[str] | None = None,
+    include_opt_in: bool = False,
 ) -> tuple[dict | None, str | None]:
     """Resolve the CodingAgentConfig with overrides applied for a principal, groups, or the caller.
 
@@ -3281,10 +3286,15 @@ def resolve_managed_coding_agent_config(
     url = f"{workspace_origin(workspace)}{_CODING_AGENT_CONFIGS_API_PATH}:resolveCodingAgentConfig"
     target = (principal or "").strip()
     cleaned_groups = [g.strip() for g in groups or [] if g and g.strip()]
+    query_params: list[tuple[str, str]] = []
     if target:
-        url = f"{url}?{urlencode({'principal': target})}"
+        query_params.append(("principal", target))
     elif cleaned_groups:
-        url = f"{url}?{urlencode([('groups', g) for g in cleaned_groups])}"
+        query_params.extend(("groups", g) for g in cleaned_groups)
+    if include_opt_in:
+        query_params.append(("include_opt_in", "true"))
+    if query_params:
+        url = f"{url}?{urlencode(query_params)}"
     payload, reason = _http_get_json(
         url, token, timeout=30, headers={"User-Agent": _managed_config_user_agent()}
     )

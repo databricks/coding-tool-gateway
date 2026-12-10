@@ -111,14 +111,12 @@ principal), so they exit 2 with `--user` or a bare `ug configure`.
 
 All matching overrides compose onto the base configuration in top-down priority order, with earlier
 entries winning conflicts. Without `--principal` or `--group`, `ug configure` — including `--user`,
-`UG_SKIP_OS_SETTINGS=1`, an OS without machine policy, and non-`--mdm` `--global` — resolves the
-signed-in caller's overrides (`UserContext`) and falls back to the base configuration on any
-resolution error. `--global --mdm` without either option skips the resolve and applies the base
-configuration, so a provisioning service principal never matches overrides meant for users.
-`--principal` and `--group` fail with a nonzero exit, instead of falling back, when overrides are
-turned off for the workspace, the gateway doesn't support them, or the read is refused. Both exit 2
-together, and with `--from-file`. The `overrides` themselves are never written to the machine-wide
-or per-user settings files.
+`UG_SKIP_OS_SETTINGS=1`, an OS without machine policy, and `--global` (with or without `--mdm`) —
+resolves the signed-in caller's overrides (`UserContext`) and falls back to the base configuration
+on any resolution error. `--principal` and `--group` fail with a nonzero exit, instead of falling
+back, when overrides are turned off for the workspace, the gateway doesn't support them, or the
+read is refused. Both exit 2 together, and with `--from-file`. The `overrides` themselves are never
+written to the machine-wide or per-user settings files.
 
 These options exit 2 in a managed run: `--use-pat`,
 `--client-id`, `--mcp`, `--provider`, `--model-location`, `--enable-databricks-ai-tools`, and

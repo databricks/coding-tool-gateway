@@ -22,7 +22,7 @@ from controls import (
     matches_labels,
     model_option_label,
 )
-from diagnostics import ProbeStopped, redact
+from diagnostics import ProbeStopped, record_prompt_failure, redact
 from startup_contract import (
     MAX_STARTUP_ATTEMPTS,
     NATIVE_LOG_BASENAMES,
@@ -163,6 +163,22 @@ def ui(*args, wait_until_enabled=True, timeout=45):
     )
     if result.returncode:
         error = result.stderr.strip()
+        if args[:2] == ("type", "Write your prompt to Claude") and error == (
+            "Control unavailable: Write your prompt to Claude"
+        ):
+            try:
+                capability = (
+                    "inference"
+                    if EVIDENCE == BASE_EVIDENCE
+                    else EVIDENCE.name
+                    if EVIDENCE.parent == BASE_EVIDENCE
+                    else None
+                )
+                record_prompt_failure(result.stdout, EVIDENCE, BASE_EVIDENCE, capability)
+            except ProbeStopped:
+                raise
+            except Exception:
+                pass
         unavailable = claude_unavailable_details(error)
         if unavailable is not None:
             kind, ax_status = unavailable

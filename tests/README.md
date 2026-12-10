@@ -658,6 +658,16 @@ output free of animation threads. These component
 checks use thread synchronization rather than elapsed-time thresholds; they do not
 establish end-to-end agent startup latency.
 
+`test_gateway_proxy_security.py` checks request rejection before credential lookup or
+outbound HTTP across Claude and Codex relays, model-service relays, OTLP, and gateway-auth
+handlers. Synthetic tokens and mocked outbound transport cover destination confinement,
+path traversal (including gateway-auth cases beneath an allowed prefix), browser headers,
+Host validation, query preservation, and refetch of an initially expired synthetic JWT.
+Inference accepts Node fetch's lone `Sec-Fetch-Mode: cors`; OTLP and requests with additional
+browser markers retain rejection. Existing
+socket tests retain valid inference and OTLP forwarding coverage. These checks do not
+establish live agent or Desktop behavior.
+
 Proxy authentication regressions in `test_gateway_proxy.py` synchronize concurrent
 401/403 responses and verify one refresh per rejected token generation, including
 unchanged token values, delayed rejections, and recovery after refresh failure.
@@ -1691,7 +1701,10 @@ future-dated record, a changed ug version, profile or auth mode, changed custom 
 (reordered scopes excepted), a workspace switch on another host or workspace ID, and a missing
 saved web-search model still probe. PAT and external-bearer launches always probe live and never
 write the record. Empty, inconclusive and not-enabled (HTTP 404) probes clear the same workspace's record
-on disk. `TestWarmClaudeLaunchGatewayVerification` runs two `ug claude` launches through the CLI
+on disk. Full Claude model discovery saves UG's selected web-search model, refreshing a stale value.
+Empty listings, listings without GPT models, and failed listings preserve it. Loopback component
+tests verify the saved model enables a subsequent warm launch without workspace discovery requests.
+`TestWarmClaudeLaunchGatewayVerification` runs two `ug claude` launches through the CLI
 and asserts the second sends no model-services request. `TestExplicitConfigureGatewayVerification`
 asserts `ug configure` probes despite a fresh record. Authentication, managed-config and budget
 fetches, agent configuration and the agent launch are faked at the CLI boundary. These are component checks and do not establish live launch-time savings.
@@ -1717,7 +1730,7 @@ prefers UC model-service IDs, replaces a saved legacy search model, and falls ba
 serving endpoints when UC returns no GPT models or fails, preserving existing agent models.
 The discovery matrix verifies UC Luna, UC Mini, then the discovered default across both setup
 paths, and one legacy fallback case per setup path, without reordering the agent's catalog.
-The discovery tests also check explicit search-model precedence and preservation of an
+The discovery tests also check refreshing a saved search model and preservation of an
 existing Isaac server when no GPT model is available. These component tests mock
 external discovery and the Claude CLI; they do not establish live search coverage.
 `TestResolveWebSearchModel` in `test_agent_claude.py` checks malformed saved model entries,

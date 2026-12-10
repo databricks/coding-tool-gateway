@@ -61,6 +61,7 @@ def test_guest_boot_observer_handles_split_markers_and_log_rotation(tmp_path):
     log.write_bytes(b"[KERNEL] Kernel panic\n".ljust(previous_size + 1, b" "))
     observer.observe()
     assert set(observer.events) == {"kernel_output", "init_started", "kernel_panic"}
+    assert not json.loads(output.read_text()).get("lostUnreadData")
 
 
 def test_guest_boot_observer_drains_output_larger_than_one_read(tmp_path):
@@ -84,6 +85,28 @@ def test_guest_boot_observer_reports_and_catches_up_bounded_backlog(tmp_path):
     observer.observe()
     assert json.loads(output.read_text())["behind"] is False
     assert "kernel_panic" in observer.events
+
+
+def test_guest_boot_observer_reports_unread_data_lost_on_log_replacement(tmp_path):
+    for mode in ("rotation", "truncation"):
+        root = tmp_path / mode
+        root.mkdir()
+        log = root / "coworkd.log"
+        output = root / "guest-boot.json"
+        observer = GuestBootObserver(log, output, "routing-off")
+        log.write_bytes(b"x" * (3 * 1024 * 1024))
+        observer.observe()
+        assert json.loads(output.read_text())["behind"] is True
+        if mode == "rotation":
+            log.rename(root / "coworkd.log.old")
+        log.write_bytes(b"[KERNEL] Kernel panic\n")
+        observer.observe()
+        result = json.loads(output.read_text())
+        assert result["lostUnreadData"] is True
+        assert result["behind"] is False
+        assert "kernel_panic" in result["events"]
+        observer.observe()
+        assert json.loads(output.read_text())["lostUnreadData"] is True
 
 
 def test_guest_boot_observer_recovers_a_failed_checkpoint_without_reading_stale_data(tmp_path):

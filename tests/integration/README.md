@@ -4,6 +4,12 @@ Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setu
 loaded from the workflow revision. The integration container installs the CLI in its image
 because host tools do not enter containers.
 
+Proxy request-validation and credential-confinement regressions live in
+`../test_gateway_proxy_security.py`. They use synthetic credentials and mocked outbound
+HTTP across shared relay, OTLP, and gateway-auth handlers. Node fetch's lone mode header is
+accepted only for inference; other browser markers remain rejected. No live agent or
+Desktop validation is claimed.
+
 Component-only startup wait assertions are in [test_metrics.py](../test_metrics.py) and [test_interactive_picker.py](../test_interactive_picker.py).
 
 Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
@@ -1081,7 +1087,8 @@ does not yet have a live integration journey.
 
 Fresh Claude-only and provider-mode search discovery and registration are covered by component
 tests in `../test_claude_search_discovery.py`, including legacy catalog fallback,
-an explicit model override, and no available GPT model. `../test_cli.py` checks provider mode
+a UG-owned saved search model refreshed on full discovery, and no available GPT model.
+`../test_cli.py` checks provider mode
 replaces saved legacy search names with UC model-service IDs and preserves agent models,
 including fallback when UC discovery is empty or unavailable. Live search remains
 outside this integration suite. The component discovery matrix covers preferring UC GPT-6 Luna,
