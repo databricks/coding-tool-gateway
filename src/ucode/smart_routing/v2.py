@@ -446,6 +446,7 @@ def _claude_mod_launch_options(
             if source.get(SESSION_ENV_VAR, "").strip()
             else ""
         ),
+        "orchestratorTurnMarker": orchestrator.TURN_NATIVE_MARKER,
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
@@ -663,6 +664,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": "",
                     "title": "Orchestrator delegation instructions",
                     "description": "Agent tool guidance for an eligible orchestration launch",
+                },
+                "orchestratorTurnMarker": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Native-turn marker",
+                    "description": "File beside the session controls that marks a turn routed to native work",
                 },
                 "installedSkillRecord": {
                     "type": "string",
@@ -1426,7 +1433,13 @@ def launch_claude(
                 # model Claude actually starts with; a launch without a known model
                 # leaves them unset and every pick stays on the main model.
                 env[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR] = str(price_cache)
-                if start_model and start_model != AUTO_MODEL:
+                # A caller-pinned --model overrides the launch model on Claude's own
+                # command line, so the session model is then unknown here.
+                if (
+                    start_model
+                    and start_model != AUTO_MODEL
+                    and not has_explicit_model_arg(remaining)
+                ):
                     env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = start_model
             if savings_enabled() or orchestrator.feature_enabled(agent=AGENT_CLAUDE):
                 if savings_enabled():
@@ -1570,6 +1583,16 @@ def _codex_routing_catalog(
     return str(output)
 
 
+def _codex_explicit_model_arg(tool_args: list[str]) -> str | None:
+    """The model a caller pinned directly on the codex command line, which overrides the config."""
+    for index, arg in enumerate(tool_args):
+        if arg in ("--model", "-m") and index + 1 < len(tool_args):
+            return tool_args[index + 1]
+        if arg.startswith("--model="):
+            return arg.split("=", 1)[1]
+    return None
+
+
 def launch_codex(
     state: dict,
     tool_args: list[str],
@@ -1681,13 +1704,20 @@ def launch_codex(
     ]
     if orchestrator.feature_enabled(agent=AGENT_CODEX):
         # The orchestrator's price rules read this launch's live rates and the model
-        # Codex actually starts with.
+        # Codex actually starts with: an explicit --model on the command line wins,
+        # then the composed config's model, then the launch's own start model.
         overlay[f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR}"] = (
-            str(pricing.price_cache_path(session_env_path.parent, workspace))
+            str(
+                pricing.price_cache_path(
+                    session_env_path.parent, state_workspace_key(state) or workspace
+                )
+            )
         )
-        overlay[f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR}"] = (
-            start_model
-        )
+        root_model = _codex_explicit_model_arg(tool_args) or overlay.get("model") or start_model
+        if isinstance(root_model, str) and root_model:
+            overlay[
+                f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR}"
+            ] = root_model
     statusline_config = codex_statusline.launch_config(session_env_path)
     config_io.deep_merge_dict(overlay, statusline_config)
     with (

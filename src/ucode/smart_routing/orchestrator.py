@@ -295,8 +295,12 @@ def sync_hooks(doc: dict, *, agent: str) -> None:
         groups = {
             "UserPromptSubmit": [{"hooks": [hook]}],
             "SessionStart": [{"matcher": "compact", "hooks": [hook]}],
-            "PreToolUse": [{"matcher": ".*", "hooks": [gate]}],
         }
+        if agent != AGENT_CODEX or os.name != "nt":
+            # Windows Codex runs command_windows, which cannot carry the POSIX guard;
+            # the gate is advisory, so that launch skips it instead of paying a
+            # process start on every tool call.
+            groups["PreToolUse"] = [{"matcher": ".*", "hooks": [gate]}]
     sync_managed_hooks(doc, HOOK_MODULE, groups)
 
 
@@ -762,9 +766,11 @@ def note_spawn(payload: object) -> None:
     if not isinstance(tool_use_id, str) or not tool_use_id or path is None:
         return
     try:
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(tool_use_id + "\n")
-    except OSError:
+        # Completions can arrive turns later, so the set is bounded, not cleared per turn.
+        lines = path.read_text(encoding="utf-8").split() if path.is_file() else []
+        lines.append(tool_use_id)
+        path.write_text("\n".join(lines[-512:]) + "\n", encoding="utf-8")
+    except (OSError, UnicodeError):
         return
 
 
@@ -900,14 +906,38 @@ def route_pending() -> bool:
 
 
 def settle_route() -> dict | None:
-    """Wait once for the turn's decision and consume the marker either way.
+    """Wait once for the turn's decision and consume the marker under the turn lock.
 
     A decision that never arrives (the worker died, or the router outlasted the wait) is dropped
-    after this one wait, so later tool calls never wait again and the turn runs native.
+    after this one wait, so later tool calls never wait again and the turn runs native. Parallel
+    waiters share the lock, so exactly one of them delivers, and a newer prompt's replacement
+    marker is left alone: only the nonce this wait started with is ever consumed.
     """
-    state = await_route()
-    discard_route()
-    return state
+    path = _route_pending_path()
+    if path is None:
+        return None
+    deadline = time.monotonic() + ROUTE_WAIT_SECONDS
+    nonce = None
+    while True:
+        with suppress(OSError), _route_lock(path):
+            state = _read_pending(path)
+            if state is None:
+                return None
+            if state.get("done"):
+                path.unlink(missing_ok=True)
+                return state
+            nonce = state.get("nonce")
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    with suppress(OSError), _route_lock(path):
+        state = _read_pending(path)
+        if state is not None and state.get("done"):
+            path.unlink(missing_ok=True)
+            return state
+        if state is None or state.get("nonce") == nonce:
+            path.unlink(missing_ok=True)
+        return None
 
 
 def discard_route() -> None:
@@ -962,7 +992,8 @@ def prompt_route_output(payload: dict, model: str | None, rationale: str, *, age
         installed_skill_active(payload) or _prompt_invokes_installed_skill(payload)
     )
     if skill or child is None or root is None or child >= root * PROMPT_ROUTE_MIN_SHARE:
-        _mark_session(payload, "native")
+        # No delegated marker: the tool gate's guard only pays for a process start
+        # on turns that actually carry the pinned owner.
         _write_turn_path(payload, agent, native=True)
         return None
     _write_turn_path(payload, agent, native=False)
@@ -1092,7 +1123,8 @@ def _prompt_event_identity(payload: dict) -> str | None:
 
 def pinned_pick(payload: dict, *, agent: str) -> tuple[str, str] | None:
     """The prompt-time (model, rationale) an owner spawn uses instead of re-routing."""
-    if _is_explorer_spawn(payload):
+    if payload.get("agent_id") or _is_explorer_spawn(payload):
+        # A child shares the root's session id; its own spawns are its own routing.
         return None
     if not _delegating_turn(payload, agent):
         return None
@@ -1120,7 +1152,8 @@ def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return payload
-    if not _delegating_turn(payload, agent):
+    if payload.get("agent_id") or not _delegating_turn(payload, agent):
+        # A child shares the root's session id; its own briefs carry only its own note.
         return payload
     if _is_explorer_spawn(payload):
         return payload
@@ -1268,21 +1301,13 @@ def _is_explorer_spawn(payload: dict) -> bool:
     return bool(roles) and all(role == "explorer" for role in roles)
 
 
-def _keeps_routed_model(payload: dict) -> bool:
-    """A reviewer spawn keeps the router's pick on the full menu: its model is fixed by routing.
-
-    A spawn's own ``model`` field is not a pin: Codex roots fill it on every spawn.
-    """
-    return "reviewer" in spawn_roles(payload)
-
-
 def explorer_route_models(payload: dict, models: list[str], *, agent: str) -> list[str]:
     """Offer an explorer spawn only models whose child run is cheap next to the root.
 
     Owner and reviewer spawns, unknown prices, and a filter that would leave nothing
     keep ``models``.
     """
-    if not _is_explorer_spawn(payload) or _keeps_routed_model(payload):
+    if not _is_explorer_spawn(payload):
         return models
     if not _delegating_turn(payload, agent):
         return models
@@ -1413,8 +1438,6 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         # This session's prompts are never routed (subagent-only, or the orchestrator
         # off), so the standing context rides the prompt as before the detached route.
     elif not (event == "SessionStart" and payload.get("source") == "compact"):
-        return None
-    elif native_turn(agent):
         return None
     if native_turn(agent):
         return None

@@ -159,15 +159,21 @@ def route_pre_tool_use(
         agent_id=payload.get("agent_id") or payload.get("session_id"),
         harness_headers=provider_http_headers(),
     )
+    decline_seen: list[str] = []
     if audit_decision:
         started = time.monotonic()
 
         def record(payload, task, decision, requested):
             routing_ms = round((time.monotonic() - started) * 1000)
-            # A refused reviewer spawn is not a routed child: record nothing for it.
-            if isinstance(decision.model, str) and orchestrator.selective_decline(
-                payload, decision.model, agent=AGENT_CODEX
-            ):
+            # One decline verdict shared by the audit record and the deny below, so the
+            # two never drift apart. A refused reviewer spawn is not a routed child.
+            decline = (
+                orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
+                if isinstance(decision.model, str)
+                else None
+            )
+            if decline is not None:
+                decline_seen.append(decline)
                 return
             # Bound diagnostic text without changing the router input or native hook output.
             audit = replace(
@@ -219,6 +225,8 @@ def route_pre_tool_use(
         ),
         record_decision=record,
     )
+    if decline_seen:
+        return orchestrator.deny_output(decline_seen[0])
     routed = ((output or {}).get("hookSpecificOutput") or {}).get("updatedInput") or {}
     model = routed.get("model")
     decline = (

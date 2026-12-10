@@ -542,9 +542,11 @@ export const registerSubagentRouting = (
     // The stream rewrite may have routed this call and recorded the refusal already.
     const denied = refusal ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
     if (denied !== undefined) return { deny: denied }
-    // Auto mode reviewed this input; model identity belongs in the result, not its arguments.
-    const result = await next(e)
+    // The routed brief rides this call, so the reviewed input is the text the child runs;
+    // model identity belongs in the result, not its arguments.
     const record = tool_use_id ? records.get(tool_use_id) : undefined
+    const reviewed = typeof record?.prompt === 'string' && record.prompt ? { ...e, prompt: record.prompt } : e
+    const result = await next(reviewed)
     if (result.deny !== undefined || result.isError || !record?.spawned) return result
     const identity = JSON.stringify({
       agent_id: record.spawned.agentId,

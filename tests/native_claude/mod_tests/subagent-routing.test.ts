@@ -1507,3 +1507,50 @@ test('a routed brief replaces the spawn prompt', async ($, on) => {
   expect(spawns[0].prompt).toBe('fix the parser\n\nParent note: inspect the parser');
   expect(spawns[0].model).toBe('system.ai.claude-sonnet-5');
 });
+test('a spawn without usable routed brief text keeps its own prompt', async ($, on) => {
+  const spawns: any[] = [];
+  on('session.id', () => ({ value: 'session-1' }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: 'child-1', model: e.model }; });
+  for (const bad of [{}, { prompt: '' }, { prompt: 7 }]) {
+    on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task', ...bad,
+    }) } }));
+    await $.tool.call({ tool: 'Agent', tool_use_id: `call-kept-${spawns.length}`, ...originalInput });
+    await $.agent.spawn({
+      tool_use_id: `call-kept-${spawns.length - 1}`, prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel: 'claude-opus-4-8',
+      provider: { plugin: 'engine', tier: 'core' as const }, background: false, fork: false,
+      name: 'caller-address', permissionMode: 'default' as const, parentAgentId: 'main', cwd: '/workspace',
+    });
+  }
+  expect(spawns.map((s) => s.prompt)).toEqual([originalInput.prompt, originalInput.prompt, originalInput.prompt]);
+});
+
+test('a resumed spawn is routed without a second decision or a swapped prompt', async ($, on) => {
+  const spawns: any[] = [];
+  let decisions = 0;
+  on('session.id', () => ({ value: 'session-1' }));
+  on('process.run', () => { decisions += 1; return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    prompt: 'fix the parser\n\nParent note: inspect the parser',
+  }) } } });
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: `child-${spawns.length}`, model: e.model }; });
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'call-resume', ...originalInput });
+  await $.agent.spawn({
+    tool_use_id: 'call-resume', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'claude-opus-4-8',
+    provider: { plugin: 'engine', tier: 'core' as const }, background: false, fork: false,
+    name: 'caller-address', permissionMode: 'default' as const, parentAgentId: 'main', cwd: '/workspace',
+    resume: 'child-1',
+  });
+  expect(decisions).toBe(1);
+  expect(spawns[0].prompt).toBe(originalInput.prompt);
+  expect(spawns[0].model).toBeUndefined();
+});
+

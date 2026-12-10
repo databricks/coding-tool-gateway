@@ -3800,14 +3800,23 @@ def _orchestrator_prompt_route(
         # orchestrator hook supplies the standing context instead.
         return
     if orchestrator.async_route_enabled(agent):
+        # The worker owns this turn's state, so a prompt that never reaches it (a dead
+        # fork, a lost decision) leaves no stale pin or brief behind.
+        orchestrator._reset_turn(payload)
         nonce = orchestrator.begin_async_route()
         if nonce is not None:
             # Route in a detached worker so the root's first call does not wait on it.
-            if os.fork() == 0:
-                _async_prompt_route_worker(
-                    payload, agent, host, profile, use_pat, models, provider, nonce
-                )
-            return
+            try:
+                forked = os.fork()
+            except OSError:
+                # A worker that could not start must not leave the hooks waiting 25s.
+                orchestrator.discard_route()
+            else:
+                if forked == 0:
+                    _async_prompt_route_worker(
+                        payload, agent, host, profile, use_pat, models, provider, nonce
+                    )
+                return
     decision = _prompt_route_decision(payload, agent, host, profile, use_pat, models, provider)
     output = orchestrator.prompt_route_output(
         payload,
