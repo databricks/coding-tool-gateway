@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from ucode import cli, config_io, skills
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.skills import SMART_ROUTER_SKILL
-from ucode.smart_routing import orchestrator, session_env, v2
+from ucode.smart_routing import feedback, orchestrator, session_env, v2
 
 runner = CliRunner()
 
@@ -255,13 +255,21 @@ def test_launcher_flags_control_routing_hook(tmp_path, monkeypatch, write_step, 
         (None, "the router picked a weak model"),
     ],
 )
-def test_launches_turn_routing_off_without_requiring_a_reason(tmp_path, launch_mode, reason):
+def test_launches_turn_routing_off_without_requiring_a_reason(
+    tmp_path, monkeypatch, launch_mode, reason
+):
+    # Exercise permitted capture without discovering Isaac or using the developer's session.
+    collector = Mock()
+    monkeypatch.setattr(feedback, "_isaac", lambda: "/test/isaac")
+    monkeypatch.setattr(feedback.subprocess_cross_os, "popen", collector)
     session_file = tmp_path / "env.json"
     session_file.write_text("{}")
     env = {
         session_env.SESSION_ENV_VAR: str(session_file),
+        "CLAUDE_CODE_SESSION_ID": "b0b0321f-2176-42f8-9ff2-a9608133ddc0",
         "ISAAC_SMART_ROUTER_FEEDBACK": "1",
         "ISAAC_LAUNCH_MODE": launch_mode,
+        "UCODE_FEEDBACK_HANDOFF": None,
     }
     args = ["claude", "--disable-smart-routing"]
     if reason is not None:
@@ -272,6 +280,7 @@ def test_launches_turn_routing_off_without_requiring_a_reason(tmp_path, launch_m
     assert result.exit_code == 0, result.output
     saved = json.loads(session_file.read_text())
     assert saved == dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")
+    assert collector.call_count == 2
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])

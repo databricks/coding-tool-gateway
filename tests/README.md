@@ -1941,6 +1941,8 @@ the smart-routing gate. Plain launches retain their existing version rules.
 Codex uses `ug_smart_router`, a session-bound native tool; older sessions without the
 tool use the CLI toggle. Disabling routing sets every registered flag to `0`.
 Read/write failures leave the saved controls unchanged.
+The reasonless-off launch cases supply a synthetic Claude session and stub Isaac
+lookup and process creation, while still requiring both observation handoffs.
 
 `test_smart_router_feedback.py` checks native root identity, exact command
 permission, original routing context and the hidden Isaac observation handoff.
