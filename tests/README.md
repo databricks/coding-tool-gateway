@@ -946,9 +946,9 @@ A mismatch verdict requires an exact tool-call ID linking the start to its decis
 Unstarted decisions remain candidates because age cannot distinguish cancellation
 from a delayed start. Clients without start IDs may therefore leave later starts
 unmatched; expiring or consuming a candidate would risk a false association.
-Routing and the agents continue independently of this audit. The delayed-start
-regression verifies that later exact-ID starts still match both the newer decision
-and the older one. These checks do not run live agents.
+Routing and the agents continue independently of this audit. The ambiguous-start
+cases also verify that later exact-ID starts still match both decisions in reverse
+order, without rewriting decision timestamps. These checks do not run live agents.
 `test_smart_router_session_log.py` covers per-session records, privacy, retention,
 permissions, failure handling and Claude subagent wiring; these are local component checks,
 not live agent, Windows, or gateway coverage.
