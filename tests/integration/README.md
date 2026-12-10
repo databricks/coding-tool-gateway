@@ -3102,7 +3102,9 @@ The earlier CUJ3 catalog rejected Kimi before inference and could not exercise p
 Live custom-main savings remain unverified until CUJ7 passes; custom-child billing
 has component coverage only. Workspace configuration and the routing recipe stay unchanged.
 The journey saves service routing metadata, actual price responses and isolated usage/price
-snapshots before report assertions, including an unavailable-estimate failure.
+snapshots before routing and report assertions, including an unavailable-estimate failure.
+The raw gateway selection must be hosted and match the receipt; native Codex aliases
+and the report's normalized names must identify the same model.
 The journey records startup validation and fails on
 an unsupported list before submitting a model task. Further component coverage includes
 stalled-accounting/controls forwarding, native raw-event subscriptions, colliding

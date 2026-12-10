@@ -3082,7 +3082,9 @@ hosted-looking name remains unpriced.
 CUJ7 adds a native routed task and `$smart-router usage` with a custom main-model baseline
 and hosted children. Its current live result must be checked separately from component tests.
 The journey saves service routing metadata, actual price responses and the session's
-usage and price snapshots before checking the report, so an unavailable estimate is diagnosable.
+usage and price snapshots before routing assertions and again before checking the report,
+so an unavailable estimate is diagnosable. Hosted gateway selections match the receipt
+exactly, while native Codex aliases and report names must identify the same models.
 Collector tests join their background worker before fixture teardown releases the shared locks.
 
 `$smart-router usage` has component coverage through the native `ug_smart_router`

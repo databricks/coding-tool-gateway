@@ -549,6 +549,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                     "the completed native child task and parent reply",
                 )
                 decisions = read_jsonl(decisions_path)[decision_count:]
+                _record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, [])
                 assert_subagent_routed(
                     session, CODEX, task, decision_ids={d["decision_id"] for d in decisions}
                 )
@@ -556,7 +557,10 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                 parent_request = task_inference_request(requests, CODEX, task.prompt)
                 assert_served(recorder, parent_request, main)
                 for decision in decisions:
-                    assert decision["requested_model"].startswith("system.ai."), decision
+                    assert decision["router_model"].startswith("system.ai."), decision
+                    assert canonical_model(decision["requested_model"]) == canonical_model(
+                        decision["router_model"]
+                    ), decision
                     routes = [
                         request
                         for request in requests
@@ -574,7 +578,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                             for selection in selections
                         ), selections
                         assert len(selections) == 1
-                        assert selections[0]["route_option"]["model"] == decision["requested_model"]
+                        assert selections[0]["route_option"]["model"] == decision["router_model"]
                         inference = task_inference_request(
                             requests,
                             CODEX,
@@ -593,44 +597,20 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                     "the completed native usage command with the custom main model",
                 )
                 reports = completed_codex_usage_reports(session, usage_records)
-                # Preserve the real pricing inputs and accounting before an assertion or
-                # terminal cleanup removes the launch's temporary price cache.
-                exchanges = []
-                for request in recorder.requests_after(checkpoint):
-                    if request.path.startswith("/api/2.1/unity-catalog/model-services/") or (
-                        request.path == "/api/ai-gateway/v2/endpoint-rates:batchGet"
-                    ):
-                        response = recorder.response_for(request)
-                        exchanges.append(
-                            {
-                                "path": request.path,
-                                "request": request.payload if request.body else None,
-                                "status": response.status_code,
-                                "response": response.payload,
-                            }
-                        )
-                session.record(
-                    "custom-main-savings-accounting.json",
-                    {
-                        "reports": reports,
-                        "exchanges": exchanges,
-                        "usage": {
-                            str(path.relative_to(session.home)): json.loads(path.read_text())
-                            for path in (session.home / ".ucode/codex-savings").glob("*/*.json")
-                        },
-                        "prices": {
-                            str(path.relative_to(launch_tmp)): json.loads(path.read_text())
-                            for path in launch_tmp.glob("ug-session-env-*/model-prices-*.json")
-                        },
-                    },
-                )
+                _record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, reports)
                 for report in reports:
                     assert re.search(r"Actual estimated cost:\s+<?\$[\d,]+\.\d{4,6}", report)
                     assert re.search(r"Baseline estimated cost:\s+<?\$[\d,]+\.\d{4,6}", report)
                     assert "Usage by model\n" in report, report
                     models = report.split("Usage by model\n", 1)[1]
                     assert main in models, report
-                    assert all(d["requested_model"] in models for d in decisions), report
+                    assert all(
+                        canonical_model(d["requested_model"])
+                        .removeprefix("system.ai.")
+                        .removeprefix("databricks-")
+                        in models
+                        for d in decisions
+                    ), report
                 tui.wait_for(lambda screen: "Actual estimated cost:" in screen, "the usage report")
                 session.record(
                     "custom-main-codex-savings-ui.json",
@@ -657,6 +637,41 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                 session.env.pop("TMPDIR", None)
             else:
                 session.env["TMPDIR"] = previous_tmp
+
+
+def _record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, reports):
+    """Preserve real prices and usage before assertions and native launch cleanup."""
+    exchanges = []
+    for request in recorder.requests_after(checkpoint):
+        if request.path.startswith("/api/2.1/unity-catalog/model-services/") or (
+            request.path == "/api/ai-gateway/v2/endpoint-rates:batchGet"
+        ):
+            response = recorder.response_for(request)
+            exchanges.append(
+                {
+                    "path": request.path,
+                    "request": request.payload if request.body else None,
+                    "status": response.status_code,
+                    "response": response.payload,
+                }
+            )
+    session.record(
+        "custom-main-savings-accounting.json"
+        if reports
+        else "custom-main-savings-accounting-before-usage.json",
+        {
+            "reports": reports,
+            "exchanges": exchanges,
+            "usage": {
+                str(path.relative_to(session.home)): json.loads(path.read_text())
+                for path in (session.home / ".ucode/codex-savings").glob("*/*.json")
+            },
+            "prices": {
+                str(path.relative_to(launch_tmp)): json.loads(path.read_text())
+                for path in launch_tmp.glob("ug-session-env-*/model-prices-*.json")
+            },
+        },
+    )
 
 
 def _assert_saved_provider_routing(session, recorder, checkpoint, agent, provider, task):
