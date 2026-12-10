@@ -1336,7 +1336,7 @@ class TestCatalogDiscoveryCodexSavings(BaseCujTest):
         """
         session, workspace, recorder = cuj
         previous = session.env.get("SMART_ROUTER_CONFIG_VERSION")
-        session.env["SMART_ROUTER_CONFIG_VERSION"] = "subagent_orch_savings_v0_blind_subagent_model"
+        session.env["SMART_ROUTER_CONFIG_VERSION"] = SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL
         try:
             recorder.configure_session(session, ["configure", "--skip-upgrade"])
             catalog = workspace.client.api_client.do(

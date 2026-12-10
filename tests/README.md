@@ -3065,7 +3065,9 @@ live Codex savings or Windows rendering coverage.
 Custom-service coverage resolves every primary and fallback to the same hosted billing
 model before using its endpoint prices. A completed GPT/GLM task remains priceable when
 metadata arrives after the native usage events. External services, differing fallback
-models and failed lookups remain unpriced; custom namespaces remain distinct in the cache.
+models and failed lookups without verified cached prices remain unpriced;
+custom namespaces remain distinct in the cache. Lookup failures retain previously verified
+prices only until their original expiry; confirmed unpriceable destinations remove old prices.
 Dotted hosted destination IDs are sent unchanged to endpoint-rates; failed lookups and
 exhausted lookup budgets emit fallback telemetry.
 Served IDs with numeric dotted versions match their hosted prices while custom

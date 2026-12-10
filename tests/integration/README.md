@@ -3089,6 +3089,8 @@ they do not make live model calls.
 Codex savings accounting and footer component coverage includes
 custom-service prices resolved from a single hosted billing model across all destinations,
 late price arrival after GPT/GLM usage, and rejection of external or mixed billing.
+Component checks also cover lookup failures retaining verified prices without extending
+their expiry, while unverified prices and confirmed unpriceable destinations are removed.
 CUJ4's isolated routing and usage class runs against CUJ3's custom catalog and retains
 a native color capture when it passes. It uses CUJ4's existing Codex 0.171.0 pin and
 time limits, preserving ordinary catalog-test versions.

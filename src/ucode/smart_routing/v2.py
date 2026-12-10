@@ -517,17 +517,17 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
 
 def _savings_billing_models(
     workspace: str, token: str, model_services: list[str]
-) -> dict[str, str]:
+) -> tuple[dict[str, str], set[str]]:
     """Resolve custom services only when all destinations share one hosted billing model.
 
     Called inside the price-refresh worker. Names alone cannot establish a custom
-    service's prices; external, mixed or unreadable destinations remain unpriced.
+    service's prices. Return unavailable lookups separately from services whose
+    destinations were read successfully but cannot be priced.
     """
     resolved = {}
+    unavailable = {name for name in model_services if not name.startswith("system.ai.")}
     deadline = time.monotonic() + 10
-    for name in sorted(set(model_services)):
-        if name.startswith("system.ai."):
-            continue
+    for name in sorted(unavailable):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             metrics.failure(
@@ -546,13 +546,14 @@ def _savings_billing_models(
                 workspace=workspace,
             )
             continue
+        unavailable.remove(name)
         targets = model_service_destination_models(service, pay_per_token_only=True)
         if not targets or any(not target.startswith("system.ai.") for target in targets):
             continue
         models = {pricing.model_key(target) for target in targets}
         if len(models) == 1:
             resolved[name] = targets[0]
-    return resolved
+    return resolved, unavailable
 
 
 def _refresh_savings_prices(
@@ -569,7 +570,7 @@ def _refresh_savings_prices(
     if not model_services:
         return
     try:
-        aliases = _savings_billing_models(workspace, token, model_services)
+        aliases, unavailable = _savings_billing_models(workspace, token, model_services)
         hosted = {name for name in model_services if name.startswith("system.ai.")}
         hosted.update(aliases.values())
         rates, reason = (
@@ -588,11 +589,24 @@ def _refresh_savings_prices(
         for name, model in aliases.items():
             if (price := by_model.get(pricing.model_key(model))) is not None:
                 prices[name] = replace(price, billing_model=model)
+        cached = pricing.read_price_cache(price_cache) or {}
+        retained = {
+            name
+            for name in unavailable
+            if (price := cached.get(pricing.model_key(name))) is not None
+            and price.billing_model is not None
+            and price.billing_model.startswith("system.ai.")
+        }
+        # Only a previously verified, unexpired custom price can survive a failed
+        # lookup. Leaving it out of the update preserves its original expiry.
         # A late background response must not recreate an exited launch's directory.
         with (file_writes or SessionFileWrites()).publish() as active:
             if active:
                 pricing.write_price_cache(
-                    price_cache, prices, refreshed_models=model_services, create_parent=False
+                    price_cache,
+                    prices,
+                    refreshed_models=set(model_services) - retained,
+                    create_parent=False,
                 )
     except Exception as error:  # noqa: BLE001 - background failures must not surface in the TUI
         metrics.failure(

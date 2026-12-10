@@ -16,7 +16,7 @@ from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
 )
-from ucode.smart_routing import codex_savings, savings, v2
+from ucode.smart_routing import codex_savings, pricing, savings, v2
 from ucode.smart_routing.pricing import (
     ModelPrice,
     price_cache_path,
@@ -322,7 +322,10 @@ def test_custom_service_lookup_failure_reports_fallback(monkeypatch, metrics_rec
     else:
         monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, "HTTP 503"))
 
-    assert v2._savings_billing_models(WORKSPACE, "token", ["catalog.schema.service"]) == {}
+    assert v2._savings_billing_models(WORKSPACE, "token", ["catalog.schema.service"]) == (
+        {},
+        {"catalog.schema.service"},
+    )
     errors = [
         (workspace, attrs)
         for workspace, metric, _value, attrs in metrics_recorder.pending
@@ -334,6 +337,39 @@ def test_custom_service_lookup_failure_reports_fallback(monkeypatch, metrics_rec
     assert attrs["operation"] == metrics.SAVINGS_PRICE_REFRESH_OPERATION
     assert attrs["continued_with_fallback"] is True
     assert attrs["error_code"] == ("timeout" if failure == "deadline" else "http_503")
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+@pytest.mark.parametrize("failure", ["lookup", "deadline"])
+def test_custom_service_lookup_failure_preserves_verified_price_until_expiry(
+    events, monkeypatch, failure
+):
+    custom = "team.models.worker"
+    price = ModelPrice(
+        input=Decimal(1),
+        output=Decimal(2),
+        cache_read=Decimal("0.5"),
+        billing_model="system.ai.gpt-6-luna",
+    )
+    write_price_cache(events.prices, {custom: price})
+    cached = pricing.read_price_cache_with_expiry(events.prices)
+    assert cached is not None
+    _, expiry = cached[custom]
+    events.spawn(model=custom)
+    events.child_turn()
+    before = events.display()["savings"]
+    assert before == {"saved": True, "amount": "$9.90", "percent": "90%"}
+    if failure == "deadline":
+        clock = iter([0, 11])
+        monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    else:
+        monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, "HTTP 503"))
+
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+
+    assert events.display()["savings"] == before
+    assert pricing.read_price_cache_with_expiry(events.prices)[custom] == (price, expiry)
+    assert custom not in (read_price_cache(events.prices, now=expiry) or {})
 
 
 @pytest.mark.parametrize("writes", [-1, True, 800_001])
@@ -395,7 +431,14 @@ def test_custom_service_with_unresolved_billing_has_no_estimate(events, monkeypa
     monkeypatch.setattr(databricks, "_http_get_json", get_json)
     write_price_cache(
         events.prices,
-        {custom: ModelPrice(input=Decimal(1), output=Decimal(2), cache_read=Decimal("0.5"))},
+        {
+            custom: ModelPrice(
+                input=Decimal(1),
+                output=Decimal(2),
+                cache_read=Decimal("0.5"),
+                billing_model=None if failure == "lookup" else "system.ai.databricks-gpt-6-luna",
+            )
+        },
     )
     v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
     events.spawn(model=custom)
