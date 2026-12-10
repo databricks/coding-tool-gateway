@@ -3794,6 +3794,11 @@ def _orchestrator_prompt_route(
     if not orchestrator.prompt_route_claim(payload, agent=agent):
         # A duplicate hook for a prompt that is already being routed.
         return
+    if not orchestrator.prompt_route_active(agent):
+        # Sessions without V2 prompt routing (subagent-only, or the orchestrator off)
+        # never route the root's prompt, so they make no router call here; the
+        # orchestrator hook supplies the standing context instead.
+        return
     if orchestrator.async_route_enabled(agent):
         nonce = orchestrator.begin_async_route()
         if nonce is not None:

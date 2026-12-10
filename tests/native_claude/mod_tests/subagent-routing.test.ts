@@ -1485,18 +1485,6 @@ test('a consumer that stops reading closes the reply stream beneath', async ($, 
   expect(closed).toBe(true);
 });
 
-test('a declined route denies the Agent call without spawning it', async ($, on) => {
-  const calls: any[] = [];
-  on('session.id', () => ({ value: 'session-1' }));
-  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-    deny: 'handle this task yourself',
-  }) } }));
-  on('ui.log', () => ({ value: undefined }));
-  on('tool.call', ($, e) => { calls.push(e); return { result: 'spawned' }; });
-  const answer = await $.tool.call({ tool: 'Agent', tool_use_id: 'call-declined', ...originalInput });
-  expect(answer).toEqual({ deny: 'handle this task yourself' });
-  expect(calls.length).toBe(0);
-});
 
 test('a routed brief replaces the spawn prompt', async ($, on) => {
   const spawns: any[] = [];

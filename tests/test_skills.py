@@ -107,10 +107,9 @@ def test_orchestrator_injects_the_installed_agent_instructions(
     assert shlex.split(hook["command"])[-2:] == ["--agent", agent]
     output = orchestrator.hook_output(payload, agent=agent)
 
-    if payload["hook_event_name"] == "UserPromptSubmit":
-        # The prompt-time route owns prompt events; this hook never injects there.
-        assert output is None
-        return
+    # Subagent-only sessions make no prompt-time router call, so this hook injects
+    # the workflow on prompts too; a V2 session's prompt events belong to the
+    # prompt-time route instead.
     assert output is not None
     context = output["hookSpecificOutput"]["additionalContext"]
     assert orchestrator.COMPACT_WORKFLOW in context

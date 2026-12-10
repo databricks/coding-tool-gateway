@@ -67,16 +67,21 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
 
 def _route_deliver_hook_group(state: dict) -> dict:
     """A POSIX shell guard so tool calls with no pending decision cost no process start."""
-    from ucode.smart_routing.orchestrator import ROUTE_PENDING_FILE
+    from ucode.smart_routing.orchestrator import ROUTE_PENDING_FILE, ROUTE_WAIT_SECONDS
     from ucode.smart_routing.session_env import SESSION_ENV_VAR
 
     argv = _routing_hook_argv(state, ROUTE_DELIVER_EVENT)
     guard = f'[ -e "${{{SESSION_ENV_VAR}%/*}}/{ROUTE_PENDING_FILE}" ] || exit 0; exec '
+    # 10 s above the wait, so the hook never cuts off a decision the worker can still record.
     return {
         "matcher": ".*",
         "hooks": [
-            {"type": "command", "command": guard + shlex.join(argv), "timeout": 35}
-        ],  # 10 s above ROUTE_WAIT_SECONDS
+            {
+                "type": "command",
+                "command": guard + shlex.join(argv),
+                "timeout": int(ROUTE_WAIT_SECONDS) + 10,
+            }
+        ],
     }
 
 

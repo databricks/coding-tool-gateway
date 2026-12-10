@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 from pathlib import Path
 
 import pytest
@@ -205,14 +206,124 @@ def _tool(name: str, **extra) -> dict:
     return {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": name, **extra}
 
 
-def test_shipped_orchestrator_defaults_carry_prices_speeds_and_root_models():
-    defaults = orchestrator._orchestrator_defaults()
-    assert isinstance(defaults.get("prices"), dict) and defaults["prices"]
-    assert isinstance(defaults.get("output_tps"), dict) and defaults["output_tps"]
-    assert defaults.get("root_models") == {
-        "claude": "databricks-claude-opus-5-5",
-        "codex": "system.ai.gpt-6-2-sol",
+# The measured per-token rates the price rules were tuned on, written to a launch-shaped
+# cache file so the orchestrator reads them the way it reads UG's live rate cache.
+_MEASURED_PRICES = {
+    "claude-haiku-5-5": {
+        "cache_read": "0.01",
+        "cache_write_5m": "0.125",
+        "input": "0.1",
+        "output": "0.5",
+    },
+    "claude-opus-5-5": {
+        "cache_read": "0.2",
+        "cache_write_5m": "5.0",
+        "input": "4.0",
+        "output": "20.0",
+    },
+    "claude-sonnet-5-5": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "glm-5-3": {"cache_read": "0.26", "cache_write_5m": "1.4", "input": "1.4", "output": "4.4"},
+    "glm-5-3-flash": {
+        "cache_read": "0.03",
+        "cache_write_5m": "0.15",
+        "input": "0.15",
+        "output": "0.5",
+    },
+    "gpt-6-1-sol": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "gpt-6-1-terra": {
+        "cache_read": "0.05",
+        "cache_write_5m": "1.25",
+        "input": "1.0",
+        "output": "5.0",
+    },
+    "gpt-6-2-astra": {
+        "cache_read": "0.4",
+        "cache_write_5m": "10.0",
+        "input": "8.0",
+        "output": "40.0",
+    },
+    "gpt-6-2-sol": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "gpt-6-astra": {
+        "cache_read": "1.0",
+        "cache_write_5m": "12.5",
+        "input": "10.0",
+        "output": "50.0",
+    },
+    "gpt-6-luna": {
+        "cache_read": "0.01",
+        "cache_write_5m": "0.125",
+        "input": "0.1",
+        "output": "0.5",
+    },
+    "kimi-k3-1-pro": {
+        "cache_read": "0.05",
+        "cache_write_5m": "1.25",
+        "input": "1.0",
+        "output": "5.0",
+    },
+}
+
+
+def _write_launch_price_cache(monkeypatch) -> Path:
+    """Write the measured rates as a live price cache and point the launch env at it."""
+    from ucode.smart_routing import pricing
+
+    prices = {
+        key: price
+        for key, raw in _MEASURED_PRICES.items()
+        if (price := pricing.load_price(raw)) is not None
     }
+    cache = session_env.session_env_path().parent / "model-prices-launch-test.json"
+    pricing.write_price_cache(cache, prices)
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
+    return cache
+
+
+def test_prices_come_from_the_live_cache(monkeypatch):
+    """The orchestrator reads the launch's rate cache, and only it, for every price rule."""
+    from ucode.smart_routing import pricing
+
+    _delegating_turn(monkeypatch, AGENT_CLAUDE)
+    cache = _write_launch_price_cache(monkeypatch)
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "databricks-claude-opus-5-5")
+    priced = orchestrator._child_price_limit(AGENT_CLAUDE)
+    assert priced is not None
+    cost, limit = priced
+    expected_root = orchestrator.blended_child_rate(
+        pricing.read_price_cache(cache)["claude-opus-5-5"]
+    )
+    assert limit == expected_root * orchestrator.EXPLORER_MAX_ROOT_SHARE
+    # An unpriced model costs nothing knowable, so it never passes the filter.
+    assert cost("system.ai.unpriced-model") is None
+
+
+def test_without_prices_every_pick_stays_on_the_main_model(monkeypatch):
+    """No rate cache: the prompt-time route marks the turn native and spawns keep the menu."""
+    _delegating_turn(monkeypatch, AGENT_CLAUDE)
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "databricks-claude-opus-5-5")
+    monkeypatch.delenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, raising=False)
+    assert orchestrator._child_price_limit(AGENT_CLAUDE) is None
+    assert orchestrator._root_rate(AGENT_CLAUDE) is None
+    explorer = {"session_id": "s1", "tool_input": {"agent_type": "explorer", "message": "find X"}}
+    assert (
+        orchestrator.explorer_route_models(explorer, _CLAUDE_MENU, agent=AGENT_CLAUDE)
+        == _CLAUDE_MENU
+    )
 
 
 def test_hook_main_fails_open_on_a_malformed_payload(monkeypatch, capsys):
@@ -289,7 +400,7 @@ def _delegate_context(agent: str) -> str:
 def _priced_root(monkeypatch, agent: str) -> None:
     root = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
     monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, root)
-    monkeypatch.delenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, raising=False)
+    _write_launch_price_cache(monkeypatch)
 
 
 @pytest.mark.parametrize(("agent", "field"), [(AGENT_CLAUDE, "prompt"), (AGENT_CODEX, "message")])
@@ -477,8 +588,13 @@ def test_l22_never_refuses_spawns_in_either_routing_path(monkeypatch):
     _feature_on(monkeypatch)
     assert not hasattr(orchestrator, "owner_spawn_limit")
     assert not hasattr(orchestrator, "OWNER_LIMIT_REASON")
-    monkeypatch.setattr(routing, "resolve_spawn_route", lambda *a, **k: (None, None), raising=False)
     monkeypatch.setattr(routing, "route_spawn_tool", lambda *a, **k: {}, raising=False)
+    # The router decides; the spawn is allowed through on the real resolve path.
+    monkeypatch.setattr(
+        v2,
+        "_request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="system.ai.gpt-6-luna"), None),
+    )
     nested = {
         "session_id": "s1",
         "agent_id": "child-1",
@@ -499,15 +615,11 @@ def test_l22_never_refuses_spawns_in_either_routing_path(monkeypatch):
             "tool_name": "Agent",
             "tool_input": {"subagent_type": "worker", "prompt": "x"},
         }
-        try:
-            res = v2.route_claude_subagent(
-                claude, workspace="https://w", token="t", available_models=[]
-            )
-        except (
-            Exception
-        ):  # routing internals may need a live router; the point is no refusal before routing
-            res = {}
-        assert "deny" not in (res or {})
+        res = v2.route_claude_subagent(
+            claude, workspace="https://w", token="t", available_models=[]
+        )
+        assert res is not None and "deny" not in res
+        assert res["model"] == v2.maybe_add_gpt_1m_suffix("system.ai.gpt-6-luna")
 
 
 @pytest.fixture(autouse=True)
@@ -518,20 +630,17 @@ def _private_tempdir(monkeypatch, tmp_path):
     (tmp_path / "tmp").mkdir()
 
 
-def test_prompt_route_claim_is_shared_across_session_controls(monkeypatch, tmp_path):
+def test_prompt_route_claim_is_shared_by_one_session_controls_dir(monkeypatch, tmp_path):
     _feature_on(monkeypatch)
     transcript = tmp_path / "t.jsonl"
     transcript.write_text("{}\n", encoding="utf-8")
     event = {**_prompt_payload(), "transcript_path": str(transcript)}
     assert orchestrator.prompt_route_claim(event, agent=AGENT_CLAUDE) is True
-    # A second hook process with its own session controls still sees the host-wide claim.
-    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    # A duplicate hook process for the same prompt event shares the session's claim.
     assert orchestrator.prompt_route_claim(event, agent=AGENT_CLAUDE) is False
-    import tempfile
-    from pathlib import Path
-
-    log = Path(tempfile.gettempdir()) / "ucode-orch-prompt-route.jsonl"
-    assert [line.count('"claimed": true') for line in log.read_text().splitlines()] == [1, 0]
+    # Another session's controls own their own claim, so this event routes there.
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    assert orchestrator.prompt_route_claim(event, agent=AGENT_CLAUDE) is True
 
 
 def test_yields_to_an_installed_skill_the_user_is_running(monkeypatch):
@@ -707,22 +816,14 @@ def test_never_refuses_a_brief_and_relays_losslessly(monkeypatch, agent, spawn, 
 @pytest.mark.parametrize(
     ("agent", "kept"),
     [
-        (AGENT_CLAUDE, ["system.ai.gpt-6-luna"]),
+        (AGENT_CLAUDE, ["system.ai.gpt-6-luna", "system.ai.glm-5-3-flash"]),
         (AGENT_CODEX, ["system.ai.gpt-6-luna", "system.ai.glm-5-3-flash"]),
     ],
 )
-def test_explorers_are_offered_only_cheap_fast_models(monkeypatch, agent, kept):
+def test_explorers_are_offered_only_cheap_models(monkeypatch, agent, kept):
     _delegating_turn(monkeypatch, agent)
     explorer = {"session_id": "s1", "tool_input": {"agent_type": "explorer", "message": "find X"}}
-    # Opus streams 106 tok/s, so glm-5-3-flash (113) is below 1.3x; gpt-6-2-sol is 77.
     assert orchestrator.explorer_route_models(explorer, _CLAUDE_MENU, agent=agent) == kept
-    # A price-only set with nothing fast enough falls back to that set and logs it.
-    slow = ["system.ai.glm-5-3-flash"]
-    assert orchestrator.explorer_route_models(explorer, slow, agent=agent) == slow
-    if agent == AGENT_CLAUDE:
-        log = session_env.session_env_path().parent / orchestrator.EXPLORER_FILTER_LOG
-        last = log.read_text(encoding="utf-8").splitlines()[-1]
-        assert '"speed_fallback_price_only": true' in last
     # Owners and reviewers keep the router's full menu.
     for role in ("worker", "reviewer"):
         spawn = {"session_id": "s1", "tool_input": {"agent_type": role, "message": "x"}}
@@ -925,6 +1026,46 @@ CLAUDE_ROOT_PROMPT_PAYLOAD = {
 
 
 @pytest.mark.parametrize("agent", [AGENT_CODEX, AGENT_CLAUDE])
+def test_cli_prompt_route_makes_no_router_call_without_v2_prompt_routing(
+    monkeypatch, capsys, agent
+):
+    """Subagent-only and orchestrator-off sessions never fetch a token or call the router."""
+    from ucode import cli
+    from ucode.smart_routing import codex_routing, routing, v2
+
+    tokens, calls = [], []
+
+    def decide(*args, **kwargs):
+        calls.append(args)
+        return routing.RoutingDecision(model="system.ai.gpt-6-luna"), None
+
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *args: tokens.append(args))
+    monkeypatch.setattr(v2, "_request_claude_routing_decision", decide)
+    monkeypatch.setattr(codex_routing, "request_routing_decision", decide)
+    args = {
+        "host": "https://w",
+        "profile": None,
+        "use_pat": False,
+        "models": ["system.ai.gpt-6-luna"],
+        "provider": None,
+    }
+    payload = (
+        {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the failing test."}
+        if agent == AGENT_CODEX
+        else {**CLAUDE_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the failing test."}
+    )
+    # The orchestrator off at launch.
+    cli._orchestrator_prompt_route(payload, agent=agent, **args)
+    # A subagent-only orchestrated session: spawns route, the root's prompt never does.
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V0)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    cli._orchestrator_prompt_route(payload, agent=agent, **args)
+    assert tokens == [] and calls == []
+    assert "additionalContext" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("agent", [AGENT_CODEX, AGENT_CLAUDE])
+@pytest.mark.skipif(sys.platform == "win32", reason="the async route needs a POSIX fork")
 def test_cli_prompt_route_skips_a_child_prompt_and_routes_root_prompts(monkeypatch, capsys, agent):
     """The cli hook makes no router call for a Codex child's brief; Claude prompts route as before."""
     from ucode import cli
@@ -991,6 +1132,7 @@ def _async_session(monkeypatch) -> None:
     _priced_root(monkeypatch, AGENT_CODEX)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the async route needs a POSIX fork")
 def test_late_delegate_decision_reaches_the_root_once(monkeypatch):
     import json
 
@@ -1071,6 +1213,7 @@ def test_a_pending_decision_is_awaited_not_lost(monkeypatch):
     assert out["hookSpecificOutput"]["additionalContext"] == _delegate_context(AGENT_CODEX)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the async route needs a POSIX fork")
 def test_the_async_route_is_codex_only_and_off_delivers_nothing(monkeypatch):
     _async_session(monkeypatch)
     payload = {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the failing test."}
@@ -1087,6 +1230,7 @@ def test_the_async_route_is_codex_only_and_off_delivers_nothing(monkeypatch):
     assert not orchestrator.async_route_enabled(AGENT_CLAUDE)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the async route needs a POSIX fork")
 def test_cli_prompt_hook_returns_before_routing_and_the_worker_records_it(monkeypatch, capsys):
     import os
 
@@ -1123,6 +1267,7 @@ def test_cli_prompt_hook_returns_before_routing_and_the_worker_records_it(monkey
     assert orchestrator.await_route(timeout=0)["context"] == _delegate_context(AGENT_CODEX)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the async route needs a POSIX fork")
 def test_async_route_registers_a_shell_guarded_deliver_hook(monkeypatch):
     from ucode.smart_routing import codex_hooks
 
@@ -1184,6 +1329,7 @@ def test_an_off_orchestrator_never_waits(monkeypatch):
     assert time.monotonic() - started < 0.5
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the async route needs a POSIX fork")
 def test_a_late_worker_waits_on_the_turn_lock_and_never_touches_the_next_turn(monkeypatch):
     import fcntl
     import threading
@@ -1212,6 +1358,7 @@ def test_a_late_worker_waits_on_the_turn_lock_and_never_touches_the_next_turn(mo
     assert not orchestrator._session_file({"session_id": payload["session_id"]}, "pick").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the async route needs a POSIX fork")
 def test_async_route_wait_leaves_headroom_under_the_hook_timeout(monkeypatch):
     from ucode.smart_routing import codex_hooks
 

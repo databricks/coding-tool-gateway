@@ -254,7 +254,7 @@ async function nativeOrchestratorTurn($: EngineInterface): Promise<boolean> {
   const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
   if (!sessionFile) return false;
   try {
-    return (await $.fs.read(sessionFile.replace(/[^/]*$/, 'orchestrator-turn-native'))).trim() === '1';
+    return (await $.fs.read(sessionFile.replace(/[^\\/]*$/, 'orchestrator-turn-native'))).trim() === '1';
   } catch {
     return false;
   }

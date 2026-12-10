@@ -1013,8 +1013,8 @@ class TestFirstPromptHook:
         from ucode import cli
 
         monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-        monkeypatch.setenv("UCODE_ORCH_EXP_ROOT_MODEL", "databricks-claude-opus-5-5")
-        monkeypatch.delenv("UCODE_ORCH_EXP_PRICE_CACHE", raising=False)
+        monkeypatch.setenv("UCODE_ORCHESTRATOR_ROOT_MODEL", "databricks-claude-opus-5-5")
+        _launch_price_cache(monkeypatch)
         monkeypatch.setattr(cli, "_router_hook_token", lambda *args: "t")
         monkeypatch.setattr(
             v2,
@@ -3390,6 +3390,34 @@ def _compact_payload(transcript: Path, **extra) -> dict:
     }
 
 
+def _launch_price_cache(monkeypatch) -> str:
+    """Write the measured rates as a launch-shaped cache and point the launch env at it."""
+    from ucode.smart_routing import pricing
+
+    prices = {
+        key: price
+        for key, raw in {
+            "claude-opus-5-5": {
+                "cache_read": "0.2",
+                "cache_write_5m": "5.0",
+                "input": "4.0",
+                "output": "20.0",
+            },
+            "gpt-6-luna": {
+                "cache_read": "0.01",
+                "cache_write_5m": "0.125",
+                "input": "0.1",
+                "output": "0.5",
+            },
+        }.items()
+        if (price := pricing.load_price(raw)) is not None
+    }
+    cache = session_env.session_env_path().parent / "model-prices-launch-test.json"
+    pricing.write_price_cache(cache, prices)
+    monkeypatch.setenv("UCODE_ORCHESTRATOR_PRICE_CACHE", str(cache))
+    return str(cache)
+
+
 def _routed_prompt(monkeypatch, payload: dict) -> dict | None:
     """The prompt-time route's output for this prompt: a delegating turn, else None.
 
@@ -3397,8 +3425,8 @@ def _routed_prompt(monkeypatch, payload: dict) -> dict | None:
     the turn native. The session must be orchestrated with a priced root.
     """
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-    monkeypatch.setenv("UCODE_ORCH_EXP_ROOT_MODEL", "databricks-claude-opus-5-5")
-    monkeypatch.delenv("UCODE_ORCH_EXP_PRICE_CACHE", raising=False)
+    monkeypatch.setenv("UCODE_ORCHESTRATOR_ROOT_MODEL", "databricks-claude-opus-5-5")
+    _launch_price_cache(monkeypatch)
     return orchestrator.prompt_route_output(
         payload, "system.ai.gpt-6-luna", "cheap for this task", agent=AGENT_CLAUDE
     )

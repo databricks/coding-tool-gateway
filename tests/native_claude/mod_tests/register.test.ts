@@ -579,3 +579,19 @@ test('a turn UG routed to native work drops the orchestrator advice without touc
   expect(await describe()).toContain('Delegate under the orchestrator.');
   expect(writes).not.toContain('ENABLE_SMART_ROUTER_ORCHESTRATOR');
 });
+
+test('a native-turn marker read beside a Windows-style session path still lands', { options: ORCHESTRATED }, async ($, on) => {
+  const { env } = setup(on);
+  env.UCODE_SESSION_ENV_FILE = 'C:\\controls\\session-env.json';
+  let readable = true;
+  on('fs.read', ($, e) => {
+    if (readable && e.path === 'C:\\controls\\orchestrator-turn-native') return { value: '1' };
+    throw new Error('missing');
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Host Agent tool instructions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+  readable = false;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});

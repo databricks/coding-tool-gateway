@@ -49,6 +49,8 @@ from ucode.constants import (
     LOOPBACK_HOST,
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token
@@ -600,24 +602,27 @@ def _codex_savings_launch(
     file_writes: SessionFileWrites,
 ):
     """Optional per-launch rates and accounting configuration for the native footer."""
-    if not interactive or not savings_enabled(agent=AGENT_CODEX):
+    if not interactive or not (
+        savings_enabled(agent=AGENT_CODEX) or orchestrator.feature_enabled(agent=AGENT_CODEX)
+    ):
         yield
         return
     workspace = state_workspace_key(state) or state["workspace"]
     price_cache = pricing.price_cache_path(controls.parent, workspace)
     try:
-        (controls.parent / "savings-spawns").mkdir(exist_ok=True)
-        config_io.atomic_write_json(
-            codex_savings.config_path(controls),
-            {
-                "usage_directory": str(
-                    savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
-                ),
-                "price_cache": str(price_cache),
-                "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
-            },
-            create_parent=False,
-        )
+        if savings_enabled(agent=AGENT_CODEX):
+            (controls.parent / "savings-spawns").mkdir(exist_ok=True)
+            config_io.atomic_write_json(
+                codex_savings.config_path(controls),
+                {
+                    "usage_directory": str(
+                        savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
+                    ),
+                    "price_cache": str(price_cache),
+                    "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
+                },
+                create_parent=False,
+            )
         services = {service for model in models if (service := _savings_model_service(model))}
         _start_savings_price_refresh(
             workspace, token, sorted(services), price_cache, file_writes=file_writes
@@ -1016,7 +1021,8 @@ def route_claude_subagent(
                 "subagent_type": _routed_claude_agent_name(route.routed_model),
             }
         )
-        agent_name = updated_input["subagent_type"]
+        # A spawn with no role uses Claude's default general-purpose agent.
+        agent_name = updated_input.get("subagent_type", "general-purpose")
         if orchestrator.enabled(agent=AGENT_CLAUDE):
             agent_name += " [orchestrator on]"
         routing_message = claude_routing.SUBAGENT_NOTICE_CONFIG.message(
@@ -1400,22 +1406,6 @@ def launch_claude(
             settings.setdefault("pluginConfigs", {}).setdefault(CLAUDE_ROUTING_PLUGIN_NAME, {})[
                 "options"
             ] = mod_options
-            if savings_enabled():
-                mod_options["savings_statusline_receipt"] = str(
-                    claude_statusline.receipt_path(session_path)
-                )
-                _start_savings_price_refresh(
-                    state_workspace_key(state) or workspace,
-                    token,
-                    _savings_model_services([*model_ids, launch_model], settings),
-                    price_cache,
-                    file_writes=file_writes,
-                )
-            try:
-                write_json_file(settings_path, settings)
-                _write_routed_claude_plugin(plugin_dir)
-            except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
-                raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
             start_model = routed_model or launch_model
             native_args = remaining[: remaining.index("--")] if "--" in remaining else remaining
             resuming = any(
@@ -1431,6 +1421,30 @@ def launch_claude(
                 start_model = auto_config["model"]
             if auto_picker and start_model == AUTO_MODEL:
                 start_model = auto_config["model"]
+            if orchestrator.feature_enabled(agent=AGENT_CLAUDE):
+                # The orchestrator's price rules read this launch's live rates and the
+                # model Claude actually starts with; a launch without a known model
+                # leaves them unset and every pick stays on the main model.
+                env[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR] = str(price_cache)
+                if start_model and start_model != AUTO_MODEL:
+                    env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = start_model
+            if savings_enabled() or orchestrator.feature_enabled(agent=AGENT_CLAUDE):
+                if savings_enabled():
+                    mod_options["savings_statusline_receipt"] = str(
+                        claude_statusline.receipt_path(session_path)
+                    )
+                _start_savings_price_refresh(
+                    state_workspace_key(state) or workspace,
+                    token,
+                    _savings_model_services([*model_ids, launch_model, start_model], settings),
+                    price_cache,
+                    file_writes=file_writes,
+                )
+            try:
+                write_json_file(settings_path, settings)
+                _write_routed_claude_plugin(plugin_dir)
+            except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
+                raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
             model_args = launch_model_args(remaining, start_model)
             argv = [
                 binary,
@@ -1665,6 +1679,15 @@ def launch_codex(
     overlay[f"shell_environment_policy.set.{SESSION_PYTHON_ENV_VAR}"] = os.environ[
         SESSION_PYTHON_ENV_VAR
     ]
+    if orchestrator.feature_enabled(agent=AGENT_CODEX):
+        # The orchestrator's price rules read this launch's live rates and the model
+        # Codex actually starts with.
+        overlay[f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR}"] = (
+            str(pricing.price_cache_path(session_env_path.parent, workspace))
+        )
+        overlay[f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR}"] = (
+            start_model
+        )
     statusline_config = codex_statusline.launch_config(session_env_path)
     config_io.deep_merge_dict(overlay, statusline_config)
     with (
