@@ -10540,6 +10540,57 @@ class TestConfigureSharedStateCachedGatewayVerification:
         assert len(gateway.requests) == 2
         assert state["web_search_model"] == "system.ai.gpt-5"
 
+    @pytest.mark.parametrize("initial_model", [None, "system.ai.gpt-5-mini"])
+    def test_full_discovery_saves_search_model_for_warm_launch(self, gateways, initial_model):
+        gateway = gateways()
+        gateway.queued["listing"] = [
+            (
+                200,
+                {
+                    "model_services": [
+                        {"name": "model-services/system.ai.claude-opus-4-8"},
+                        {"name": "model-services/system.ai.gpt-6-luna"},
+                    ]
+                },
+            )
+        ]
+        real_save_state(self._saved(workspace=gateway.url, web_search_model=initial_model))
+
+        configured = self._configure(gateway.url, allow_cached_gateway_verification=True)
+        assert configured["web_search_model"] == "system.ai.gpt-6-luna"
+        gateway.requests.clear()
+        warm = self._configure(
+            gateway.url, skip_model_discovery=True, allow_cached_gateway_verification=True
+        )
+        assert gateway.requests == []
+        assert warm["web_search_model"] == "system.ai.gpt-6-luna"
+
+    @pytest.mark.parametrize("listing", ["empty", "no-gpt", "failure"])
+    def test_full_discovery_without_search_model_preserves_saved(
+        self, gateways, monkeypatch, listing
+    ):
+        gateway = gateways()
+        models = (
+            [] if listing == "empty" else [{"name": "model-services/system.ai.claude-opus-4-8"}]
+        )
+        gateway.queued["listing"] = (
+            [(500, "unavailable")] * 4
+            if listing == "failure"
+            else [(200, {"model_services": models})]
+        )
+        real_get_json = db_mod._http_get_json
+
+        def get_json(url, token, **kwargs):
+            if "serving-endpoints:foundation-models" in url:
+                return {"endpoints": []}, None
+            return real_get_json(url, token, **kwargs)
+
+        monkeypatch.setattr(db_mod, "_http_get_json", get_json)
+        real_save_state(self._saved(workspace=gateway.url, web_search_model="system.ai.gpt-5-mini"))
+        state = self._configure(gateway.url, allow_cached_gateway_verification=True)
+        assert state["web_search_model"] == "system.ai.gpt-5-mini"
+        assert state_mod.load_state()["web_search_model"] == "system.ai.gpt-5-mini"
+
     @pytest.mark.parametrize(
         "probe_pages",
         [[(200, {})], [(200, {"next_page_token": "more"}), (500, "second page unavailable")]],

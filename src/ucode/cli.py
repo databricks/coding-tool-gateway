@@ -1014,6 +1014,10 @@ def configure_shared_state(
             state["gemini_models"] = gemini_models
         if want_codex:
             state["codex_models"] = codex_models
+        if want_claude:
+            web_search_model = claude_agent.select_web_search_model(codex_models)
+            if web_search_model:
+                state["web_search_model"] = web_search_model
         if want_oss:
             state["oss_models"] = oss_models
         if want_copilot and copilot_models is not None:
