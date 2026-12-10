@@ -569,26 +569,46 @@ def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
 
 
 @pytest.mark.parametrize(
-    "name,modalities,efforts",
+    "name,modalities,efforts,default",
     [
-        ("system.ai.glm-5-2", ["text"], ["high", "max"]),
-        ("glm-5-3", ["text"], ["low", "high", "max"]),
-        ("system.ai.glm-5-3-flash", ["text", "image"], ["low", "high", "max"]),
-        ("system.ai.kimi-k3", ["text", "image"], ["low", "high", "max"]),
-        ("system.ai.deepseek-v4-1-flash", ["text", "image"], ["low", "high", "xhigh", "max"]),
-        ("system.ai.deepseek-v4-1-flash-1017", ["text", "image"], ["low", "high", "xhigh", "max"]),
+        ("system.ai.glm-5-2", ["text"], ["high", "max"], "max"),
+        ("glm-5-3", ["text"], ["low", "high", "max"], "max"),
+        ("system.ai.glm-5-3-flash", ["text", "image"], ["low", "high", "max"], "max"),
+        ("system.ai.kimi-k3", ["text", "image"], ["low", "high", "max"], "max"),
+        (
+            "system.ai.deepseek-v4-1-flash",
+            ["text", "image"],
+            ["low", "high", "xhigh", "max"],
+            "max",
+        ),
+        (
+            "system.ai.deepseek-v4-1-flash-1017",
+            ["text", "image"],
+            ["low", "high", "xhigh", "max"],
+            "max",
+        ),
+        *[
+            (
+                f"{prefix}gemini-4-{model}",
+                ["text", "image"],
+                ["low", "medium", "high", "xhigh"],
+                "medium",
+            )
+            for model in ("argon", "carbon", "neon")
+            for prefix in ("", "system.ai.", "system.ai.databricks-")
+        ],
     ],
 )
-def test_known_hosted_capabilities(bundled, name, modalities, efforts):
+def test_known_hosted_capabilities(bundled, name, modalities, efforts, default):
     model = catalog.build_codex_catalog(bundled, [name])["models"][0]
     assert model["input_modalities"] == modalities
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == efforts
-    assert model["context_window"] == 1048576
-    assert model["default_reasoning_level"] == efforts[-1]
+    assert model["context_window"] == model["max_context_window"] == 1048576
+    assert model["default_reasoning_level"] == default
 
 
 @pytest.mark.parametrize(
-    "name", ["system.ai.gemini-4-neon", "system.ai.unknown-oss-model", "main.team.custom"]
+    "name", ["system.ai.gemini-4-unknown", "system.ai.unknown-oss-model", "main.team.custom"]
 )
 def test_fallback_uses_200k_window_without_changing_tool_capabilities(bundled, name):
     bundled[0]["auto_compact_token_limit"] = 175_000
@@ -600,16 +620,25 @@ def test_fallback_uses_200k_window_without_changing_tool_capabilities(bundled, n
     assert model["supports_search_tool"] is False
 
 
-def test_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bundled):
-    model = catalog.build_codex_catalog(bundled, ["custom.schema.kimi-k3"])["models"][0]
+@pytest.mark.parametrize("name", ["custom.schema.kimi-k3", "main.team.gemini-4-neon"])
+def test_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bundled, name):
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
     assert model["input_modalities"] == ["text"]
     assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
 
 
-def test_native_non_gpt_metadata_takes_precedence(bundled):
-    native = {**bundled[0], "slug": "kimi-k3", "context_window": 123456}
-    model = catalog.build_codex_catalog([*bundled, native], ["system.ai.kimi-k3"])["models"][0]
+@pytest.mark.parametrize("name", ["kimi-k3", "gemini-4-neon"])
+def test_native_non_gpt_metadata_takes_precedence(bundled, name):
+    native = {
+        **bundled[0],
+        "slug": name,
+        "context_window": 123456,
+        "default_reasoning_level": "high",
+    }
+    model = catalog.build_codex_catalog([*bundled, native], [f"system.ai.{name}"])["models"][0]
     assert model["context_window"] == 123456
+    assert model["default_reasoning_level"] == "high"
+    assert model["supported_reasoning_levels"] == native["supported_reasoning_levels"]
 
 
 def test_baseline_is_any_ordinary_tool_model_not_a_pinned_slug(bundled):
