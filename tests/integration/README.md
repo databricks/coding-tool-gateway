@@ -3092,8 +3092,8 @@ late price arrival after GPT/GLM usage, and rejection of external or mixed billi
 CUJ4's isolated routing and usage class runs against CUJ3's custom catalog and retains
 a native color capture when it passes. It uses CUJ4's existing Codex 0.171.0 pin and
 time limits, preserving ordinary catalog-test versions.
-Run `48402670420` rejected this workspace's model list for routing; live custom-service
-savings remain unverified. The journey now records startup validation and fails on
+Live custom-service savings remain unverified until CUJ4 passes.
+The journey records startup validation and fails on
 an unsupported list before submitting a model task. Further component coverage includes
 stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
 server-request IDs, invalid startup requests, exact response usage, hosted GPT base

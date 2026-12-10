@@ -3068,6 +3068,10 @@ metadata arrives after the native usage events. External services, differing fal
 models and failed lookups remain unpriced; custom namespaces remain distinct in the cache.
 Dotted hosted destination IDs are sent unchanged to endpoint-rates; failed lookups and
 exhausted lookup budgets emit fallback telemetry.
+Served IDs with numeric dotted versions match their hosted prices while custom
+namespaces, including numeric schemas, remain distinct. Verified non-GPT billing
+does not price unknown cache-write TTLs, and an external destination with a
+hosted-looking name remains unpriced.
 CUJ4 adds a native routed task and `$smart-router usage` against CUJ3's existing custom
 model services. Its current live result must be checked separately from component tests.
 Collector tests join their background worker before fixture teardown releases the shared locks.

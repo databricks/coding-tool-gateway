@@ -341,14 +341,23 @@ def test_invalid_native_cache_writes_are_not_priced(writes):
     assert codex_savings.message_usage({**USAGE, "cacheWriteInputTokens": writes}) is None
 
 
-@pytest.mark.parametrize("model", ["claude-opus-5-5", "custom.gpt-6-astra", "custom.gpt-6.1-sol"])
-def test_unknown_native_cache_write_ttl_is_not_guessed_from_prices(events, model):
+@pytest.mark.parametrize(
+    ("model", "billing_model"),
+    [
+        ("claude-opus-5-5", None),
+        ("custom.gpt-6-astra", None),
+        ("custom.gpt-6.1-sol", None),
+        ("team.models.glm", "system.ai.glm-5-3"),
+    ],
+)
+def test_unknown_native_cache_write_ttl_is_not_guessed_from_prices(events, model, billing_model):
     price = ModelPrice(
         input=Decimal(1),
         output=Decimal(2),
         cache_read=Decimal("0.5"),
         cache_write_5m=Decimal("1.25"),
         cache_write_1h=Decimal(2),
+        billing_model=billing_model,
     )
     write_price_cache(events.prices, {MAIN: price, model: price})
     events.spawn(model=model)
@@ -356,6 +365,7 @@ def test_unknown_native_cache_write_ttl_is_not_guessed_from_prices(events, model
     assert events.display()["savings"] is None
 
 
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
 @pytest.mark.parametrize("failure", ["lookup", "external", "split", "fallback", "budget"])
 def test_custom_service_with_unresolved_billing_has_no_estimate(events, monkeypatch, failure):
     custom = "ai_devtools_prod.default.gpt-6-luna"
@@ -363,7 +373,9 @@ def test_custom_service_with_unresolved_billing_has_no_estimate(events, monkeypa
     other = {"pay_per_token_config": {"model": "models/system.ai.databricks-gpt-6-astra"}}
     routing = {"destinations": [{**hosted, "traffic_percentage": 100}]}
     if failure == "external":
-        routing["destinations"] = [{"external_model_config": {"target": {"model": "gpt-6-luna"}}}]
+        routing["destinations"] = [
+            {"external_model_config": {"target": {"model": "system.ai.databricks-gpt-6-luna"}}}
+        ]
     elif failure == "split":
         routing["destinations"] = [
             {**hosted, "traffic_percentage": 50},

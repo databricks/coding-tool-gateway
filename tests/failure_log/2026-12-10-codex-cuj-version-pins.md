@@ -1,6 +1,5 @@
 - date: 2026-12-10
-- tests: `tests/test_flaky_plan.py::test_cuj_codex_pins_mirror_integration_yml`,
-  `tests/test_ci_time_budgets.py::test_every_dynamic_ci_shard_has_a_budget`
+- test: `tests/test_flaky_plan.py::test_cuj_codex_pins_mirror_integration_yml`, `tests/test_ci_time_budgets.py::test_every_dynamic_ci_shard_has_a_budget`
 - kind: test bug
 - PR: #2247
 

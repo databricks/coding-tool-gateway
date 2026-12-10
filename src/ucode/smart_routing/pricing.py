@@ -44,6 +44,7 @@ _PROVIDER_SUFFIX_RE = re.compile(r"(?:-20\d{6})?(?:-v\d+(?::\d+)?)?$")
 # Other served models are reported by a deployment id that drifts from the model service name:
 # `glm-5.3-flash` for `system.ai.glm-5-3-flash`, `glm-5-3-colo-on-sp-v1` for `system.ai.glm-5-3`.
 _DEPLOYMENT_SUFFIX_RE = re.compile(r"-colo-on-[a-z0-9]+(?:-v\d+(?::\d+)?)?$")
+_DEPLOYMENT_VERSION_RE = re.compile(r"[\w-]+-\d+(?:\.\d+){2}(?:-[\w-]+)?$")
 
 
 def model_key(model: str) -> str:
@@ -60,9 +61,11 @@ def model_key(model: str) -> str:
     if (
         not name.startswith("system.ai.")
         and not _PROVIDER_PREFIX_RE.match(name)
+        and not _DEPLOYMENT_VERSION_RE.fullmatch(name)
         and re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", name)
     ):
-        # UC namespaces are part of the service identity, not model version punctuation.
+        # Preserve UC namespaces, including numeric schemas, while normalizing served
+        # version IDs such as gpt-5.1.2-codex to the hosted model's dashed spelling.
         return name
     for prefix in ("system.ai.", "databricks-"):
         if name.startswith(prefix):

@@ -59,6 +59,8 @@ class TestModelKey:
         [
             ("anthropic.claude-haiku-4-5-20251001-v1:0", "system.ai.claude-haiku-4-5"),
             ("glm-5.3-flash", "system.ai.glm-5-3-flash"),
+            ("gpt-5.1.2-codex", "system.ai.gpt-5-1-2-codex"),
+            ("claude-sonnet-4.5.3", "system.ai.claude-sonnet-4-5-3"),
             ("glm-5-3-colo-on-sp-v1", "system.ai.glm-5-3"),
             ("kimi-k3-colo-on-sp-v1", "system.ai.kimi-k3"),
         ],
@@ -150,6 +152,7 @@ class TestPriceCache:
             "team-one.two.codegen": ModelPrice(
                 input=Decimal(2), billing_model="system.ai.gpt-6-sol"
             ),
+            "team.123.codegen": ModelPrice(input=Decimal(3), billing_model="system.ai.gpt-6-sol"),
         }
         pricing.write_price_cache(path, prices)
         assert pricing.read_price_cache(path) == prices
