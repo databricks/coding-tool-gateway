@@ -799,6 +799,20 @@ def http_attempt(attempt: int) -> Iterator[None]:
         _http_attempt.reset(token)
 
 
+@contextmanager
+def without_measurement() -> Iterator[None]:
+    """Run detached from the enclosing measurement.
+
+    For a helper thread whose attempt an outer boundary may have abandoned (a retried
+    validation probe), so its late annotations cannot label an operation that moved on.
+    """
+    token = _scope.set(None)
+    try:
+        yield
+    finally:
+        _scope.reset(token)
+
+
 def attempt_number(default: int) -> int:
     return _http_attempt.get() or default
 

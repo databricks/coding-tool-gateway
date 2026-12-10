@@ -458,17 +458,22 @@ def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch)
     )
 
 
+RELEASE_VALIDATION = "release-validation"
+
+
 @pytest.fixture
 def stallable_router():
     """A loopback Smart Router whose validation responses can stall past the deadline.
 
-    ``stalls["validations"]`` lists per-request body-trickle paces (seconds per byte) for the
-    next ``routes:validate`` responses; the socket stays fed, so only the client's shrunk
-    deadline ends the wait, like ``test_route_validation``'s deadline case. A stalled response
-    still finishes later, so its attempt and any late status annotation are observable.
+    ``stalls["validations"]`` lists per-request stall modes for the next ``routes:validate``
+    responses: a number is a body-trickle pace (seconds per byte, socket fed, so only the
+    client's shrunk deadline ends the wait, like ``test_route_validation``'s deadline case);
+    ``RELEASE_VALIDATION`` trickles until ``stalls["release"]`` is set, then finishes at once.
+    A stalled response still completes later, so its attempt and any late status annotation
+    are observable. ``stalls["validate_status"]`` overrides the validate response status.
     ``routes:select`` always answers with a selection.
     """
-    stalls = {"validations": []}
+    stalls = {"validations": [], "release": Event(), "validate_status": 200}
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -477,20 +482,29 @@ def stallable_router():
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
             requests.append(self.path)
-            stalled = self.path.endswith("routes:validate") and bool(stalls["validations"])
+            validate = self.path.endswith("routes:validate")
+            stalled = validate and bool(stalls["validations"])
             pace = stalls["validations"].pop(0) if stalled else 0
             body = json.dumps(
                 {"route_selection": [{"route_option": {"model": SONNET, "harness": "claude"}}]}
                 if self.path.endswith("routes:select")
                 else {"is_supported": True}
             ).encode()
-            self.send_response(200)
+            self.send_response(stalls["validate_status"] if validate else 200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            for byte in body:
-                self.wfile.write(bytes([byte]))
-                if pace:
+            if stalled and pace == RELEASE_VALIDATION:
+                for index, byte in enumerate(body):
+                    self.wfile.write(bytes([byte]))
+                    if stalls["release"].wait(0.05):
+                        self.wfile.write(body[index + 1 :])
+                        return
+            elif stalled:
+                for byte in body:
+                    self.wfile.write(bytes([byte]))
                     time.sleep(pace)
+            else:
+                self.wfile.write(body)
 
         def log_message(self, *args):
             pass
@@ -572,10 +586,17 @@ def test_two_validation_timeouts_still_disable_the_session(
     configured, monkeypatch, stallable_router, metrics_recorder
 ):
     requests, url, stalls = stallable_router
-    # Attempt 1's response trickles past the deadline but finishes while attempt 2 runs,
-    # annotating its late HTTP 200 into the still-open measurement; attempt 2 also misses
-    # the deadline, so the final timeout must not carry that stale status.
-    stalls["validations"] = [0.015, 0.03]
+    # Attempt 1's response is released to finish only once attempt 2 is in flight, so its
+    # late HTTP 200 lands in the still-open measurement while attempt 2 also misses its
+    # deadline; the final timeout must not carry that abandoned status.
+    stalls["validations"] = [RELEASE_VALIDATION, 0.05]
+
+    def release_first_response():
+        while len([path for path in requests if path.endswith("routes:validate")]) < 2:
+            time.sleep(0.01)
+        stalls["release"].set()
+
+    Thread(target=release_first_response, daemon=True).start()
     config = _real_transport_config(configured, monkeypatch, url)
     session = {"hook_event_name": "SessionStart", "session_id": "session"}
     assert cowork_routing.hook_output(session, config) == {
@@ -591,6 +612,26 @@ def test_two_validation_timeouts_still_disable_the_session(
     assert "http_status_code" not in labels
     errors = metric_observations(metrics_recorder, "ug_cli_error")
     assert [labels["error_code"] for _, labels in errors] == ["timeout"]
+
+
+def test_managed_validation_failure_keeps_the_http_level_error(
+    configured, monkeypatch, stallable_router, metrics_recorder
+):
+    requests, url, stalls = stallable_router
+    stalls["validate_status"] = 503
+    config = _real_transport_config(configured, monkeypatch, url)
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    assert cowork_routing.hook_output(session, config) == {
+        "systemMessage": "Cowork Smart Routing could not validate this model list. "
+        "Continuing with normal delegation."
+    }
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 1
+    [(duration, labels)] = metric_observations(metrics_recorder, "route_validation_duration_ms")
+    assert labels["http_status_code"] == 503
+    errors = metric_observations(metrics_recorder, "ug_cli_error")
+    assert [(labels["operation"], labels["error_code"]) for _, labels in errors] == [
+        ("routes_validate", "http_503")
+    ]
 
 
 def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monkeypatch, tmp_path):

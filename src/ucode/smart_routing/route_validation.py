@@ -261,18 +261,43 @@ def _probe(
         _HTTP_TRACE.reset(trace_token)
 
 
+def _isolated_probe(
+    workspace: str,
+    token: str,
+    body: dict[str, Any],
+    provider: str | None,
+    outcome: dict[str, Any],
+    timings: _NetworkTimings,
+) -> None:
+    # A retried attempt's probe is detached from the enclosing measurement: once its deadline
+    # expired, its late annotations must not label an operation that has moved to the next
+    # attempt. Its per-attempt HTTP sample is still recorded.
+    with metrics.without_measurement():
+        _probe(workspace, token, body, provider, outcome, timings)
+
+
 def _check_route_options_once(
     workspace: str,
     token: str,
     body: dict[str, Any],
     provider: str | None,
+    *,
+    isolated: bool = False,
 ) -> tuple[object, str | None, str | None]:
     outcome: dict[str, Any] = {}
     timings = _NetworkTimings()
     # The probe shares this measurement, so its HTTP status labels it; a late probe only fills `outcome`.
     probe = threading.Thread(
         target=contextvars.copy_context().run,
-        args=(_probe, workspace, token, body, provider, outcome, timings),
+        args=(
+            _isolated_probe if isolated else _probe,
+            workspace,
+            token,
+            body,
+            provider,
+            outcome,
+            timings,
+        ),
         daemon=True,
     )
     probe.start()
@@ -295,20 +320,37 @@ def _check_route_options(
     *,
     retry_on_timeout: bool = False,
 ) -> tuple[object, str | None, str | None]:
-    payload, diagnostics, reason = _run_check_once(
-        workspace, token, body, provider, attempt=1 if retry_on_timeout else None
+    if not retry_on_timeout:
+        return _check_route_options_once(workspace, token, body, provider)
+    return _check_route_options_with_retry(
+        workspace, token, workspace_origin(workspace) + routing.VALIDATION_PATH, body, provider
     )
-    if retry_on_timeout and _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
-        # The retry sits inside this measurement so a recovered timeout is one sample, not
-        # an operation error; the per-attempt labels make the HTTP helper defer to it.
+
+
+@metrics.http_result
+def _check_route_options_with_retry(
+    workspace: str,
+    token: str,
+    url: str,
+    body: dict[str, Any],
+    provider: str | None,
+) -> tuple[object, str | None, str | None]:
+    """One bounded retry of a timed-out attempt, inside the caller's single measurement.
+
+    `http_result` reports the final attempt's failure once, as for an unmanaged attempt;
+    each attempt's own HTTP helper stays silent (`http_attempt`), like the model-services
+    page retry loop.
+    """
+    payload, diagnostics, reason = _run_check_once(workspace, token, body, provider, attempt=1)
+    if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
         metrics.record(
             metrics.HTTP_RETRY_COUNT, 1, api_operation="routes_validate", http_method="POST"
         )
         payload, diagnostics, reason = _run_check_once(workspace, token, body, provider, attempt=2)
-        if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
-            # Attempt 1's abandoned probe shares this scope and can annotate its late status
-            # while attempt 2 runs; a final timeout produced no response, so clear it.
-            metrics.annotate(http_status_code=None)
+    if status := HTTP_STATUS_PATTERN.match(reason or ""):
+        # The probes are measurement-isolated, so the final attempt's status is the only
+        # one that labels this operation, from the final reason.
+        metrics.annotate(http_status_code=int(status.group(1)))
     return payload, diagnostics, reason
 
 
@@ -324,7 +366,7 @@ def _run_check_once(
     if attempt is None:
         return _check_route_options_once(workspace, token, body, provider)
     with metrics.http_attempt(attempt):
-        return _check_route_options_once(workspace, token, body, provider)
+        return _check_route_options_once(workspace, token, body, provider, isolated=True)
 
 
 def _request_body(route_options: list[tuple[str, str]], router_name: str) -> dict[str, Any]:
