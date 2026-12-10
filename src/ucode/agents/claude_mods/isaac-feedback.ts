@@ -89,17 +89,24 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
   return env;
 }
 
+async function inspectFeedbackTarget(
+  $: EngineInterface, isaacExecutable: string, sessionId: string,
+): Promise<string | null> {
+  const result = await $.process.run(
+    [isaacExecutable, 'feedback', '--inspect-target', '--harness', 'claude', '--session-id', sessionId],
+    { timeoutMs: 10000 },
+  );
+  if (result.exitCode !== 0) throw new Error('Could not identify the feedback target.');
+  return JSON.parse(result.stdout).message_id ?? null;
+}
+
 async function prepareFeedbackTarget(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string,
 ): Promise<void> {
   if (state.lastPromptId !== undefined) return;
   // Resumed sessions may not have emitted a prompt during this plugin's lifetime.
-  const result = await $.process.run(
-    [isaacExecutable, 'feedback', '--inspect-target', '--harness', 'claude', '--session-id', await $.session.id()],
-    { timeoutMs: 10000 },
-  );
-  if (result.exitCode !== 0) throw new Error('Could not identify the feedback target.');
-  if (state.lastPromptId === undefined) state.lastPromptId = JSON.parse(result.stdout).message_id ?? null;
+  const promptId = await inspectFeedbackTarget($, isaacExecutable, await $.session.id());
+  if (state.lastPromptId === undefined) state.lastPromptId = promptId;
 }
 
 async function uploadFeedback(
@@ -292,12 +299,13 @@ export function registerIsaacFeedback(
     try {
       if (isaacExecutable && envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))
           && await state.readRoutingEnabled?.()) {
+        const promptId = state.lastPromptId;
         const env = await feedbackEnvironment($);
         const payload = {
           schema_version: 1, feedback_id: crypto.randomUUID(),
           harness: 'claude', session_id: env.CLAUDE_CODE_SESSION_ID,
           trigger: 'smart_router_off', occurred_at: new Date().toISOString(),
-          run_id: state.lastPromptId ?? null,
+          run_id: promptId ?? null,
         };
         // Preserve pre-switch context; a failed control never commits a report.
         const send = async (stage: 'prepare' | 'commit') => {
@@ -309,7 +317,18 @@ export function registerIsaacFeedback(
             // A closing native engine can also refuse process dispatch synchronously.
           }
         };
-        const prepared = send('prepare');
+        const prepared = (async () => {
+          if (promptId === undefined) {
+            try {
+              // Resume has no prompt event yet. Inspect without delaying off, and do
+              // not let a later prompt overwrite this transition's captured target.
+              payload.run_id = await inspectFeedbackTarget($, isaacExecutable, env.CLAUDE_CODE_SESSION_ID);
+            } catch {
+              // Optional target lookup cannot prevent the observation or routing off.
+            }
+          }
+          await send('prepare');
+        })();
         // Keep the handoffs ordered without delaying the routing control or its reply.
         confirm = () => { void prepared.then(() => send('commit')); };
       }

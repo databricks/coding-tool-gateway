@@ -1,4 +1,4 @@
-import type { AgentInfo, On } from 'claude-code';
+import type { AgentInfo, EngineInterface, On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
 import { mergeExtraBody } from '../hooks/extra-body.ts';
 import { parseSmartRouterCommand } from '../hooks/isaac-feedback.ts';
@@ -353,6 +353,7 @@ const WITH_ISAAC = { ...ROUTED, isaacExecutable: '/isaac/bin/isaac', isaacFeedba
 function feedbackSession(
   on: On, extra: Record<string, string> = {}, offExitCode = 0,
   collector: string | Promise<void> = 'ready', onCommit?: () => void,
+  inspection?: Promise<string>,
 ) {
   const { env, writes } = setup(on);
   Object.assign(env, {
@@ -371,6 +372,9 @@ function feedbackSession(
   const panes: string[] = [];
   on('process.run', ($, e) => {
     runs.push(e.argv);
+    if (e.argv.includes('--inspect-target') && inspection) {
+      return inspection.then(stdout => ({ value: { exitCode: 0, stdout, stderr: '' } }));
+    }
     if (e.argv.includes('--automatic-observation')) {
       const payload = JSON.parse(e.init?.stdin ?? '{}');
       handoffs.push({payload, routing: env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY});
@@ -400,6 +404,64 @@ function feedbackSession(
   return { env, writes, controls, runs, logs, panes, observations, handoffs,
     setOffExitCode: (code: number) => { offExitCode = code; } };
 }
+
+async function feedbackPrompt($: EngineInterface, uuid: string): Promise<void> {
+  try {
+    await $.session.append({
+      door: 'prompt', origin: { kind: 'person' }, uuid,
+      message: { type: 'user', content: [{ type: 'text', text: 'A task in this session' }] },
+    });
+  } catch (error) {
+    // Claude 2.1.290 runs the prompt hooks but has no transcript sink in its test runner.
+    if (!String(error).includes('no implementation for session.append')) throw error;
+  }
+}
+
+for (const target of ['prior-task', 'empty', 'unavailable']) {
+  test(`resumed off resolves a ${target} target without waiting`, { options: WITH_ISAAC }, async ($, on) => {
+    let finishInspection = () => {};
+    const inspection = new Promise<string>((resolve, reject) => {
+      finishInspection = () => target === 'unavailable'
+        ? reject(new Error('inspection timed out'))
+        : resolve(JSON.stringify({ message_id: target === 'empty' ? null : target }));
+    });
+    // Keep a failed assertion before dispatch from leaking a rejected fixture promise.
+    void inspection.catch(() => {});
+    let onCommit = () => {};
+    const committed = new Promise<void>((resolve) => { onCommit = resolve; });
+    const { env, runs, panes, observations, handoffs } = feedbackSession(on, {}, 0, 'ready', onCommit, inspection);
+    try {
+      expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+      expect(panes).toEqual([]);
+      expect(runs).toContainEqual(['/isaac/bin/isaac', 'feedback', '--inspect-target', '--harness', 'claude', '--session-id', 'session-1']);
+      expect(handoffs).toEqual([]);
+      expect(observations).toEqual([]);
+      // A later prompt must not replace the task captured for this off transition.
+      await feedbackPrompt($, 'new-task-after-off');
+    } finally {
+      finishInspection();
+    }
+    await committed;
+    const runId = target === 'prior-task' ? target : null;
+    expect(handoffs.map(item => [item.payload.stage, item.payload.run_id])).toEqual([['prepare', runId], ['commit', runId]]);
+    expect(observations).toHaveLength(1);
+    expect(observations[0].payload.feedback_id).toBe(handoffs[0].payload.feedback_id);
+    expect(observations[0].payload.session_id).toBe('session-1');
+    expect(observations[0].env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    expect(observations[0].env.UCODE_SESSION_ENV_FILE).toBe('');
+  });
+}
+
+test('off uses an observed prompt without inspecting the session', { options: WITH_ISAAC }, async ($, on) => {
+  const { env, runs, observations, handoffs } = feedbackSession(on);
+  await feedbackPrompt($, 'observed-task');
+  await $.command.run({ command: 'smart-router', args: 'off' });
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(runs.some(argv => argv.includes('--inspect-target'))).toBe(false);
+  expect(handoffs.map(item => item.payload.run_id)).toEqual(['observed-task', 'observed-task']);
+  expect(observations).toHaveLength(1);
+});
 
 for (const mode of ['direct', 'omni']) {
   test(`off in ${mode} queues evidence without a form`, { options: WITH_ISAAC }, async ($, on) => {

@@ -1978,6 +1978,10 @@ commit the same feedback ID with the pre-switch routing context after preparatio
 completes or rejects. The commit cannot overtake the preparation process.
 Saved-control cases model a CLI toggle with stale parent-process flags: saved OFF
 suppresses both handoffs, while saved ON still captures the pre-switch context.
+Resumed-session cases hold target inspection pending while off completes, then
+require prepare and commit to use the inspected prior task even after a new prompt.
+An empty or failed inspection retains a null target without blocking collection;
+an already observed prompt bypasses inspection.
 `native_claude/test_mod.py` runs the module in the pinned native Claude binary.
 These checks make no model calls; the receiving-side fixture suite lives with
 Isaac's feedback pipeline.

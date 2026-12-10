@@ -904,6 +904,10 @@ after preparation completes or rejects. They do not establish live Isaac deliver
 Saved-control component cases require native off to honor an earlier CLI toggle
 despite stale parent-process flags, avoiding duplicate capture after off and
 preserving capture after re-enable. The controls-file reads use fixture data.
+Resumed-session component cases require background target inspection to preserve
+the prior task across a later prompt, while off finishes before inspection settles.
+Empty and failed inspections remain nonblocking; these use a controlled inspector,
+not a live resumed Isaac session.
 Prompt-skip cases retain automatic capture when evidence collection is enabled
 and continue to suppress capture when evidence collection is disabled.
 
