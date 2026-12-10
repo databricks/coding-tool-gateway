@@ -228,7 +228,10 @@ launch. The Databricks lane installs its account skill plugin and enables worksp
 one fresh Desktop launch shared by the skill and routing-on tasks. Its neutral startup probe passes
 before the skill task; routing model cards, same-task off/on controls, and logs retain their
 assertions. Workspace routing-off uses a separate fresh launch and neutral probe. Shutdown evidence
-remains ordered around each launch.
+remains ordered around each launch. Every bounded native startup attempt opens a Cowork task,
+reselects the configured model, and submits a fresh neutral probe before its VM readiness gate. A
+recovered launch must pass both checks before any later measured task; recovery never replays a
+measured task that already completed.
 After the neutral reply, the harness visibly opens a fresh Cowork task page before submitting any
 measured task. A recovered shared session carries the active native log path and byte offset into
 its follow-on phase, including when the retained process uses the second-attempt log.

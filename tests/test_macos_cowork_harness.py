@@ -474,6 +474,7 @@ def test_inference_and_file_share_owned_desktop_and_keep_independent_results(
     monkeypatch.setattr(harness.probe, "open_cowork", lambda: "[]")
     monkeypatch.setattr(harness.probe, "select_model", lambda *a: "model")
     monkeypatch.setattr(tasks, "new_task", lambda desktop: "[]")
+    monkeypatch.setattr(tasks, "run_startup_probe", lambda *_args: None)
     monkeypatch.setattr(tasks, "prepare_task", prepare)
     monkeypatch.setattr(tasks, "run_task", run_task)
     monkeypatch.setattr(tasks, "capture_sessions", lambda *a: None)
@@ -2100,6 +2101,295 @@ def test_startup_probe_accepts_only_ready_with_optional_period_and_records_sanit
     assert "response-test-token" not in desktop.saved["startup-probe-response.json"]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="macOS probe uses POSIX signals")
+@pytest.mark.parametrize("fail_second_probe", [False, True])
+@pytest.mark.parametrize("capability", ["skill", "inference"])
+def test_startup_retry_submits_fresh_neutral_task_per_launch_without_replaying_measured_task(
+    harness, tasks, monkeypatch, capability, fail_second_probe
+):
+    evidence = harness.probe.BASE_EVIDENCE
+    private = harness.root / "private"
+    private.mkdir(mode=0o700)
+    profile = harness.root / harness.probe.DESKTOP_PROFILE
+    profile.parent.mkdir(parents=True)
+    profile.write_text(json.dumps({"inferenceModels": [{"name": harness.probe.MODEL}]}))
+    (evidence / "configuration.json").write_text(json.dumps({"label": "Claude Haiku 4.5"}))
+    session_root = harness.root / "sessions"
+    session_root.mkdir()
+    monkeypatch.setattr(tasks, "session_root", lambda: session_root)
+    monkeypatch.setenv(
+        harness.probe.ROUTING_BOOTSTRAP_ENV, "true" if capability == "inference" else "false"
+    )
+
+    sidebar = json.dumps([["AXButton", "New", "", "", "", "1", "0"]])
+    navigation = json.dumps(
+        [
+            ["AXButton", "Cowork", "", "", "", "1", "0"],
+            ["AXButton", "Scheduled", "", "", "", "1", "0"],
+        ]
+    )
+    task_page = json.dumps([["AXWebArea", "New task - Claude", "", "", "", "1", "0"]])
+    composer = json.dumps(
+        [
+            ["AXWebArea", "New task - Claude", "", "", "", "1", "0"],
+            ["AXTextArea", "", "Write your prompt to Claude", "", "", "1", "0"],
+            ["AXButton", "", "Start task", "", "", "1", "0"],
+        ]
+    )
+    events = []
+    neutral_prompts = []
+    arithmetic_submissions = []
+    apps = []
+    pending_prompt = None
+    measured_tasks = []
+
+    class App:
+        def __init__(self, number):
+            self.number = number
+            self.stopped = False
+
+        def poll(self):
+            return 0 if self.stopped else None
+
+        def terminate(self):
+            self.stopped = True
+            events.append(("terminate", self.number))
+
+        def wait(self, **_kwargs):
+            return 0
+
+    def launch(*_args, **kwargs):
+        number = len(apps) + 1
+        events.append(("launch", number))
+        kwargs["stdout"].write(f"launch {number}\n")
+        app = App(number)
+        apps.append(app)
+        return app
+
+    def wait_for(labels, **kwargs):
+        events.append(("wait-for", labels))
+        if "Cowork" in labels:
+            return navigation
+        if "New" in labels:
+            return sidebar
+        if kwargs.get("role") == "AXWebArea":
+            return task_page
+        if kwargs.get("require_all"):
+            return composer
+        return composer
+
+    def ui(*args, **_kwargs):
+        nonlocal pending_prompt
+        action, label = args[:2]
+        events.append(("ui", action, label))
+        if action == "type":
+            pending_prompt = args[2]
+            if pending_prompt == harness.probe.PROMPT:
+                events.append(("measured-inference-type",))
+            else:
+                neutral_prompts.append(pending_prompt)
+                events.append(("startup-probe-type", len(neutral_prompts)))
+        elif action == "click" and label == "Start task":
+            if pending_prompt == harness.probe.PROMPT:
+                arithmetic_submissions.append(pending_prompt)
+                events.append(("measured-inference-submit",))
+                return "[]"
+            if fail_second_probe and len(neutral_prompts) == 2:
+                raise RuntimeError("second startup submission failed")
+            transcript_directory = session_root / "org/account/projects/session"
+            transcript_directory.mkdir(parents=True, exist_ok=True)
+            transcript = transcript_directory / f"probe-{len(neutral_prompts)}.jsonl"
+            transcript.write_text(
+                "\n".join(
+                    json.dumps(record)
+                    for record in (
+                        {
+                            "message": {
+                                "role": "user",
+                                "content": [{"type": "text", "text": pending_prompt}],
+                            }
+                        },
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "model": harness.probe.MODEL,
+                                "stop_reason": "end_turn",
+                                "content": [{"type": "text", "text": "READY."}],
+                            }
+                        },
+                    )
+                )
+                + "\n"
+            )
+            future = time.time() + 1
+            os.utime(transcript, (future, future))
+        return "[]"
+
+    def summary(names):
+        return {
+            "status": "available",
+            "launchLogProven": True,
+            "truncated": False,
+            "eventTypes": names,
+            "events": [
+                {"at": f"2026-12-10 01:02:{index:02d}", "event": name}
+                for index, name in enumerate(names)
+            ],
+        }
+
+    timeout_timeline = summary(["vm_start_beginning", "guest_vsock_timeout"])
+    timeout = harness.probe.NativeGuestStartupTimeout(
+        "startup-before-task", timeout_timeline, {}, {"status": "checkpointed"}
+    )
+
+    def wait_for_vm_startup(_log, _checkpoint, app, _report, _phase, **_kwargs):
+        events.append(("vm-ready", app.number))
+        if app.number == 1:
+            raise timeout
+
+    def vm_event_summary(_log, _checkpoint):
+        app = apps[-1]
+        if app.number == 1 and app.stopped:
+            return summary(["vm_start_beginning", "guest_vsock_timeout", "shutdown_started"])
+        if app.number == 1:
+            return timeout_timeline
+        if app.stopped:
+            return summary(["vm_start_beginning", "startup_complete", "shutdown_started"])
+        return summary(["vm_start_beginning", "startup_complete"])
+
+    monkeypatch.setattr(
+        harness.probe,
+        "sys",
+        SimpleNamespace(
+            platform="darwin", modules=sys.modules, exception=sys.exception, stderr=sys.stderr
+        ),
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
+    monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
+    monkeypatch.setattr(
+        harness.probe, "process", SimpleNamespace(popen=launch, run=lambda *_a, **_k: None)
+    )
+    monkeypatch.setattr(harness.probe.signal, "alarm", lambda *_args: 0)
+    monkeypatch.setattr(
+        harness.probe, "vm_log_checkpoint_for_launch", lambda _log: {"status": "checkpointed"}
+    )
+    monkeypatch.setattr(harness.probe, "vm_event_summary", vm_event_summary)
+    monkeypatch.setattr(harness.probe, "wait_for_vm_startup", wait_for_vm_startup)
+    monkeypatch.setattr(
+        harness.probe, "stop_desktop_processes", lambda: events.append(("stop-desktop",))
+    )
+    monkeypatch.setattr(harness.probe, "wait_for", wait_for)
+    monkeypatch.setattr(harness.probe, "ui", ui)
+    model_selections = []
+
+    def select_model(_snapshot, label):
+        events.append(("select-model", label))
+        model_selections.append(label)
+        return "Model: Claude Haiku 4.5"
+
+    monkeypatch.setattr(harness.probe, "select_model", select_model)
+    monkeypatch.setattr(
+        tasks,
+        "prepare_task",
+        lambda capability, _desktop: {
+            "capability": capability,
+            "platform": "macos",
+            "expectedModel": harness.probe.MODEL,
+            "expectedFile": str(harness.root / "unused-skill-file"),
+        },
+    )
+
+    def run_measured_task(_desktop, _task, report, _deadline):
+        measured_tasks.append("skill")
+        assert report["startupRecovery"]["recovered"] is True
+        report["responseAsserted"] = True
+
+    monkeypatch.setattr(tasks, "run_task", run_measured_task)
+    monkeypatch.setattr(tasks, "capture_sessions", lambda *_args: None)
+    monkeypatch.setattr(harness.probe, "configure", lambda: "Claude Haiku 4.5")
+
+    result = harness.probe.main(
+        private, capability, None, None, {} if capability == "inference" else None
+    )
+    phase_evidence = evidence if capability == "inference" else evidence / capability
+    recovery = json.loads((phase_evidence / "startup-recovery-summary.json").read_text())
+    first = json.loads(
+        (phase_evidence / "startup-recovery-attempts/attempt-1/result.json").read_text()
+    )
+    second = json.loads(
+        (phase_evidence / "startup-recovery-attempts/attempt-2/result.json").read_text()
+    )
+
+    assert result == (1 if fail_second_probe else 0)
+    assert recovery["attemptCount"] == 2
+    assert first["result"] == "guest_vsock_timeout"
+    assert first["taskPassed"] is True
+    assert first["nativeEvents"] == timeout_timeline["events"]
+    assert (
+        json.loads(
+            (phase_evidence / "startup-recovery-attempts/attempt-1/cleanup.json").read_text()
+        )["result"]
+        == "confirmed"
+    )
+    assert second["taskPassed"] is (not fail_second_probe)
+    assert (
+        phase_evidence / "startup-recovery-attempts/attempt-1/startup-probe-task.json"
+    ).is_file()
+    assert (
+        phase_evidence / "startup-recovery-attempts/attempt-2/startup-probe-task.json"
+    ).is_file()
+    assert len(neutral_prompts) == 2 and len(set(neutral_prompts)) == 2
+    assert len(model_selections) == (3 if capability == "inference" else 2)
+    retry_new_clicks = [
+        index
+        for index, event in enumerate(events)
+        if event[:2] == ("ui", "click") and event[2] == "New"
+    ]
+    model_selection_indices = [
+        index for index, event in enumerate(events) if event[0] == "select-model"
+    ]
+    startup_submission_indices = [
+        index for index, event in enumerate(events) if event[0] == "startup-probe-type"
+    ]
+    assert len(retry_new_clicks) >= 3
+    assert (
+        events.index(("launch", 2))
+        < retry_new_clicks[2]
+        < model_selection_indices[-1]
+        < startup_submission_indices[-1]
+    )
+    assert arithmetic_submissions == ([harness.probe.PROMPT] if capability == "inference" else [])
+    assert measured_tasks == ([] if fail_second_probe or capability == "inference" else ["skill"])
+    if fail_second_probe:
+        assert second["result"] == "preflight_failure"
+        failure = json.loads(
+            (
+                phase_evidence / "startup-recovery-attempts/attempt-2/startup-probe-failure.json"
+            ).read_text()
+        )
+        assert failure["failureStage"] == "ui-newtask"
+        assert not (
+            phase_evidence / "startup-recovery-attempts/attempt-2/startup-probe-result.json"
+        ).exists()
+        assert recovery["recovered"] is False
+    else:
+        assert second["result"] == "passed"
+        assert (
+            json.loads(
+                (
+                    phase_evidence / "startup-recovery-attempts/attempt-2/startup-probe-result.json"
+                ).read_text()
+            )["passed"]
+            is True
+        )
+        assert recovery["recovered"] is True
+        expected_vm_gates = [("vm-ready", 1), ("vm-ready", 2)]
+        if capability == "inference":
+            expected_vm_gates.append(("vm-ready", 2))
+        assert [event for event in events if event[0] == "vm-ready"] == expected_vm_gates
+
+
 @pytest.mark.parametrize("capability", ["file", "skill", "mcp", "routing-on", "routing-off"])
 def test_prepared_task_prompts_have_distinct_nonces(harness, tasks, monkeypatch, capability):
     profile = harness.root / harness.probe.DESKTOP_PROFILE
@@ -3030,7 +3320,7 @@ def test_desktop_shutdown_reaps_graceful_and_stuck_apps(harness, shutdown_second
     ],
 )
 def test_routing_bootstrap_gates_baseline_startup_through_intentional_close(
-    harness, monkeypatch, failure, expected_error
+    harness, tasks, monkeypatch, failure, expected_error
 ):
     private = harness.root / "private"
     private.mkdir(mode=0o700)
@@ -3094,11 +3384,17 @@ def test_routing_bootstrap_gates_baseline_startup_through_intentional_close(
         return actual_cleanup_check(summary)
 
     monkeypatch.setenv(harness.probe.ROUTING_BOOTSTRAP_ENV, "true")
-    monkeypatch.setattr(harness.probe, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(
+        harness.probe, "sys", SimpleNamespace(platform="darwin", modules=sys.modules)
+    )
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
+    monkeypatch.setitem(sys.modules, harness.probe.__name__, harness.probe)
+    monkeypatch.setitem(sys.modules, "tasks", tasks)
     monkeypatch.setattr(harness.probe, "configure", lambda: "model")
     monkeypatch.setattr(harness.probe, "open_cowork", lambda: "[]")
     monkeypatch.setattr(harness.probe, "select_model", lambda *_args: "model")
+    monkeypatch.setattr(tasks, "new_task", lambda *_args: "[]")
+    monkeypatch.setattr(tasks, "run_startup_probe", lambda *_args: None)
     monkeypatch.setattr(harness.probe, "wait_for", wait_for)
     monkeypatch.setattr(harness.probe, "ui", lambda *_args, **_kwargs: "[]")
     monkeypatch.setattr(harness.probe, "wait_for_vm_startup", wait_for_startup)

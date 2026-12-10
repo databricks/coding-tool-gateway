@@ -1549,11 +1549,27 @@ def main(
             if number == 1:
                 copy_phase_evidence(directory, recovery_root)
             EVIDENCE = directory
+            startup_gate_passed = False
+            task_passed = False
             try:
                 if number == 2:
                     launch_native_app(number)
-                elif preflight:
-                    tasks.run_startup_probe(sys.modules[__name__], expected_model, candidates)
+                if number == 2 or not preflight:
+                    try:
+                        snapshot = tasks.new_task(sys.modules[__name__])
+                    except Exception as exc:
+                        raise tasks.StartupProbeFailure("ui-newtask", exc) from exc
+                    save("startup-probe-cowork-ui.json", snapshot)
+                    try:
+                        initial_model = select_model(snapshot, model_label)
+                    except Exception as exc:
+                        raise tasks.StartupProbeFailure("model", exc) from exc
+                    save(
+                        "startup-probe-model-selection.json",
+                        json.dumps({"expectedLabel": model_label, "initialLabel": initial_model}),
+                    )
+                tasks.run_startup_probe(sys.modules[__name__], expected_model, candidates)
+                task_passed = True
             except Exception as exc:
                 startup_failure = startup_probe_failure_evidence(exc)
                 save("startup-probe-failure.json", json.dumps(startup_failure))
@@ -1561,7 +1577,7 @@ def main(
                 return {
                     "result": "preflight_failure",
                     "passed": False,
-                    "taskPassed": False,
+                    "taskPassed": task_passed,
                     "failurePhase": "startup_probe",
                     "failureStage": startup_failure["failureStage"],
                     "checkpointStatus": (vm_checkpoint or {}).get("status"),
@@ -1569,7 +1585,6 @@ def main(
                     "eventTypes": [],
                     "appAlive": app is not None and app.poll() is None,
                 }
-            task_passed = preflight or report.get("taskPassed") is True
             try:
                 wait_for_vm_startup(vm_log, vm_checkpoint, app, report, gate_phase)
             except NativeGuestStartupTimeout as exc:

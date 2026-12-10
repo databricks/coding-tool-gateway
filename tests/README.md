@@ -573,7 +573,10 @@ services other than `system.ai.web_search`, and file writes remain uncovered.
 `test_macos_cowork_harness.py` also checks phase-specific native verdicts after a successful
 task and failed VM startup, blocked session toggles, skill/routing tasks sharing one launch,
 plugin/config preparation before launch, per-phase Terminal timeouts, isolated logs, and
-bounded Desktop termination. These component checks do not establish native VM reliability.
+bounded Desktop termination. These component checks do not establish native VM reliability. The
+retry controller also requires a new Cowork page, model selection, and completed neutral probe on
+each launch before accepting that launch's VM readiness; it preserves the first timeout and cleanup
+evidence and does not replay a completed measured task.
 
 `test_macos_cowork_harness.py` checks sanitized evidence, private raw logs, multiline prompt
 fields, exact enabled controls, bounded Accessibility retries, unambiguous model labels,
