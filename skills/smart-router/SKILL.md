@@ -76,7 +76,7 @@ Isaac may queue an automatic observation of an actual on-to-off action within th
 existing collection permissions, audience and limits. It captures the session context
 without a comment or form and uploads in the background. Capture failure never
 prevents turning routing off. Do not run separate feedback commands or invent text.
-Manual `/isaac-feedback` remains available for a comment.
+Use `isaac feedback` for a manual comment; Claude also supports `/isaac-feedback`.
 
 With no argument, explain that `on`, `off`, `logs`, and `usage` are accepted; Codex also supports `logs --id <ID>`. Do not edit the state file.
 This affects subsequent subagent model selection in the current session, not the root model
