@@ -1174,6 +1174,34 @@ class TestLaunchCodex:
         assert "--model system.ai.gpt-5-6-sol" in routing_commands[0]
         assert "--model old" not in routing_commands[0]
 
+    def test_v2_hooks_register_the_prompt_route_and_deliver_events(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex"))
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+        monkeypatch.setattr(v2.os, "fork", lambda: 1, raising=False)
+
+        configured = v2._v2_hooks(
+            {"workspace": WS, "profile": "myprof"},
+            ["system.ai.gpt-5-6-sol"],
+        )
+        prompt_commands = [
+            hook["command"] for group in configured["UserPromptSubmit"] for hook in group["hooks"]
+        ]
+        assert any("codex-router-hook route-orch-prompt" in command for command in prompt_commands)
+        assert any("--model system.ai.gpt-5-6-sol" in command for command in prompt_commands), (
+            prompt_commands
+        )
+        deliver = [
+            hook["command"]
+            for group in configured["PreToolUse"]
+            for hook in group["hooks"]
+            if "deliver-route" in hook["command"]
+        ]
+        assert len(deliver) == 1
+        assert deliver[0].startswith(
+            '[ -e "${UCODE_SESSION_ENV_FILE%/*}/orchestrator-route-pending" ] || exit 0; exec '
+        )
+
     def test_missing_cached_models_starts_with_bootstrap_model(self, monkeypatch):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(

@@ -21,6 +21,12 @@ type RoutingRecord = {
 }
 
 const MAX_EXPLANATION_BYTES = 64 * 1024
+// A routed brief only prepends the user's task to the parent's own assignment, so one that
+// drops that assignment or outgrows the cap is not a brief and the spawn keeps its prompt.
+const MAX_BRIEF_CHARS = 200_000
+const routedBrief = (brief: unknown, original: unknown): string | undefined =>
+  typeof brief === 'string' && brief && brief.length <= MAX_BRIEF_CHARS
+    && (typeof original !== 'string' || brief.includes(original.trim())) ? brief : undefined
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
 const safeText = (value: unknown, limit: number): string | undefined => {
@@ -436,6 +442,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   if (tool_use_id) {
     pending.delete(tool_use_id)
     if (route) {
+      const brief = routedBrief(route.prompt, input.prompt)
       records.set(tool_use_id, {
         name: names.get(tool_use_id)!,
         title: taskTitle(input),
@@ -443,7 +450,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
         rationale: route.rationale,
         seconds,
         ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
-        ...(typeof route.prompt === 'string' && route.prompt ? { prompt: route.prompt } : {}),
+        ...(brief ? { prompt: brief } : {}),
       })
     }
     $.ui.invalidate('ui.render')
@@ -565,8 +572,11 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
+    // A server-side verdict reviewed the spawn's own input; the stream rewrite steps
+    // aside for it, and so does the brief, so the reviewed text is what runs.
+    const swapBrief = route?.prompt && !(await $.serverReview())
     const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}),
-      ...(route.prompt ? { prompt: route.prompt } : {}) } : e)
+      ...(swapBrief ? { prompt: route.prompt } : {}) } : e)
     if (route && result.agentId && !result.deny) {
       route.spawned = { agentId: result.agentId, model: result.model || undefined, background: e.background }
       routedModels.started(route)

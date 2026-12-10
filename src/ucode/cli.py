@@ -3823,6 +3823,7 @@ def _orchestrator_prompt_route(
         decision.model if decision else None,
         decision.rationale if decision else "",
         agent=agent,
+        route_options=decision.route_options if decision else (),
     )
     if output is not None:
         sys.stdout.write(json.dumps(output))
@@ -3834,15 +3835,32 @@ def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provi
     token = _router_hook_token(host, profile, use_pat) if host else None
     if not (host and token and isinstance(prompt, str) and prompt.strip()):
         return None
+    from ucode.smart_routing import routing
+
+    # This prompt is the human's latest message, so it is the policy layer's instruction too.
+    policy_version = routing.configured_policy_version()
+    latest_user_instruction = prompt if policy_version else None
     if agent == AGENT_CLAUDE:
         decision, _ = smart_routing_v2._request_claude_routing_decision(
-            host, token, prompt, models, provider
+            host,
+            token,
+            prompt,
+            models,
+            provider,
+            policy_version=policy_version,
+            latest_user_instruction=latest_user_instruction,
         )
         return decision
     from ucode.smart_routing.codex_routing import request_routing_decision
 
     decision, _ = request_routing_decision(
-        host, token, prompt, models, **({"provider": provider} if provider else {})
+        host,
+        token,
+        prompt,
+        models,
+        **({"provider": provider} if provider else {}),
+        policy_version=policy_version,
+        latest_user_instruction=latest_user_instruction,
     )
     return decision
 

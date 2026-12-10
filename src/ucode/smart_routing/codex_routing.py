@@ -205,7 +205,7 @@ def route_pre_tool_use(
         payload,
         is_spawn_agent=is_spawn_agent_tool,
         decision_fn=lambda task: (
-            (RoutingDecision(model=pinned[0], rationale=pinned[1]), None)
+            (RoutingDecision(model=pinned[0], rationale=pinned[1], route_options=pinned[2]), None)
             if (pinned := orchestrator.pinned_pick(payload, agent=AGENT_CODEX))
             else request_routing_decision(
                 workspace,

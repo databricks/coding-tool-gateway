@@ -403,6 +403,34 @@ def _priced_root(monkeypatch, agent: str) -> None:
     _write_launch_price_cache(monkeypatch)
 
 
+def test_prompt_route_forwards_the_policy_and_the_prompt(monkeypatch):
+    from ucode import cli
+    from ucode.smart_routing import codex_routing, routing
+
+    seen = {}
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *a: "t")
+    monkeypatch.setattr(routing, "configured_policy_version", lambda: "policies_v1")
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *a, **k: (seen.update(k), (None, None))[1]
+    )
+    cli._prompt_route_decision(
+        {"prompt": "fix it"}, AGENT_CODEX, "https://w", None, False, ["m"], None
+    )
+    assert seen["policy_version"] == "policies_v1"
+    assert seen["latest_user_instruction"] == "fix it"
+
+
+def test_a_session_whose_prompts_never_route_promises_no_attachment(monkeypatch):
+    """Subagent-only orchestration composes briefs from the note alone, so the
+    standing context must not promise the verbatim attachment."""
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V0)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    context = orchestrator.active_context(AGENT_CLAUDE)
+    assert orchestrator.VERBATIM_BRIEF_GUIDANCE not in context
+    assert orchestrator.TERSE_ROOT_GUIDANCE not in context
+    assert orchestrator.THIN_ROOT_GUIDANCE in context
+
+
 @pytest.mark.parametrize(("agent", "field"), [(AGENT_CLAUDE, "prompt"), (AGENT_CODEX, "message")])
 def test_the_user_task_is_attached_verbatim_to_owner_briefs(monkeypatch, agent, field):
     _delegating_turn(monkeypatch, agent)
@@ -423,6 +451,8 @@ def test_the_user_task_is_attached_verbatim_to_owner_briefs(monkeypatch, agent, 
     assert orchestrator.with_verbatim_brief(explorer, agent=agent) is explorer
     restated = {"session_id": "s1", "tool_input": {field: "add a test now"}}
     assert orchestrator.with_verbatim_brief(restated, agent=agent) is restated
+    encrypted = {"session_id": "s1", "tool_input": {field: "gAAAAABkZXJuZXQtdG9rZW4="}}
+    assert orchestrator.with_verbatim_brief(encrypted, agent=agent) is encrypted
 
 
 @pytest.mark.parametrize(
@@ -455,7 +485,7 @@ def test_native_branch_injects_nothing_and_delegate_branch_pins_the_pick(
     context = output["hookSpecificOutput"]["additionalContext"]
     assert context == _delegate_context(agent)
     owner = {"session_id": "delegate", "tool_input": {"prompt": "Do the task."}}
-    assert orchestrator.pinned_pick(owner, agent=agent) == (low, "easy")
+    assert orchestrator.pinned_pick(owner, agent=agent) == (low, "easy", ())
     explorer = {"session_id": "delegate", "tool_input": {"agent_type": "explorer", "message": "x"}}
     assert orchestrator.pinned_pick(explorer, agent=agent) is None
 
@@ -682,7 +712,7 @@ def test_routes_every_prompt_and_briefs_the_current_one(monkeypatch, capsys):
     picks = iter(["system.ai.gpt-6-luna", "databricks-claude-opus-5-5", "system.ai.gpt-6-luna"])
     calls = []
 
-    def decide(host, token, prompt, *rest):
+    def decide(host, token, prompt, *rest, **policy):
         calls.append(prompt)
         return routing.RoutingDecision(model=next(picks)), None
 

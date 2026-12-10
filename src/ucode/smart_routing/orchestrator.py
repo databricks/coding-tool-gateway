@@ -361,12 +361,22 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
         return None
     workflow = "\n\n".join(part for part in (COMPACT_WORKFLOW, contract) if part)
     appendix = "Include the marked owner contract above in every child brief." if contract else ""
+    # The verbatim attachment is the prompt-time route's work: sessions whose prompts
+    # are never routed (subagent-only, Cowork) compose briefs from the parent's note
+    # alone, so they must not promise an attachment that will not happen.
+    attached = (
+        (
+            VERBATIM_BRIEF_GUIDANCE,
+            TERSE_ROOT_GUIDANCE,
+        )
+        if prompt_route_active(agent)
+        else ()
+    )
     for text in (
         THIN_ROOT_GUIDANCE,
         FAST_DISPATCH_GUIDANCE,
-        VERBATIM_BRIEF_GUIDANCE,
+        *attached,
         REVIEW_ROLE_GUIDANCE,
-        TERSE_ROOT_GUIDANCE,
     ):
         workflow = f"{workflow}\n\n{text}"
     if role_plugin:
@@ -962,7 +972,9 @@ def deliver_route(payload: dict, *, agent: str) -> dict | None:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context}}
 
 
-def prompt_route_output(payload: dict, model: str | None, rationale: str, *, agent: str):
+def prompt_route_output(
+    payload: dict, model: str | None, rationale: str, *, agent: str, route_options=()
+):
     """Act on this prompt's routing decision for the turn it answers.
 
     A pick at or above half the root's rate (or no pick) runs the turn as plain native: the turn
@@ -1001,7 +1013,12 @@ def prompt_route_output(payload: dict, model: str | None, rationale: str, *, age
     if path is None:
         return None
     try:
-        path.write_text(json.dumps({"model": model, "rationale": rationale}), encoding="utf-8")
+        path.write_text(
+            json.dumps(
+                {"model": model, "rationale": rationale, "route_options": list(route_options)}
+            ),
+            encoding="utf-8",
+        )
     except OSError:
         return None
     _mark_session(payload, "delegate")
@@ -1121,8 +1138,12 @@ def _prompt_event_identity(payload: dict) -> str | None:
     return None
 
 
-def pinned_pick(payload: dict, *, agent: str) -> tuple[str, str] | None:
-    """The prompt-time (model, rationale) an owner spawn uses instead of re-routing."""
+def pinned_pick(payload: dict, *, agent: str) -> tuple[str, str, tuple] | None:
+    """The prompt-time pick an owner spawn uses instead of re-routing.
+
+    The route options ride along so the pinned decision keeps the exact-launch metadata
+    the router's own decision would have carried.
+    """
     if payload.get("agent_id") or _is_explorer_spawn(payload):
         # A child shares the root's session id; its own spawns are its own routing.
         return None
@@ -1138,7 +1159,9 @@ def pinned_pick(payload: dict, *, agent: str) -> tuple[str, str] | None:
     model = pick.get("model") if isinstance(pick, dict) else None
     if not isinstance(model, str) or not model:
         return None
-    return model, str(pick.get("rationale") or "")
+    options = pick.get("route_options")
+    options = tuple((name, hint) for name, hint in options) if isinstance(options, list) else ()
+    return model, str(pick.get("rationale") or ""), options
 
 
 def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
@@ -1174,6 +1197,12 @@ def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
         return payload
     note = tool_input[field].strip()
     if not task or task in note:
+        return payload
+    from ucode.smart_routing import routing
+
+    if routing._FERNET_TOKEN_RE.fullmatch(note):
+        # An encrypted assignment must reach the child exactly as addressed; prepending
+        # the task would break the token match the child relies on.
         return payload
     brief = f"{task}\n\n{VERBATIM_BRIEF_NOTE} {note}"
     return {**payload, "tool_input": {**tool_input, field: brief}}

@@ -38,6 +38,25 @@ def remove_smart_routing_hooks(doc: dict) -> bool:
     return hooks.remove_managed_hooks(doc, ROUTING_HOOK_COMMAND_MARKER)
 
 
+def prompt_route_hook_group(state: dict, *, available_models: list[str] | None = None) -> dict:
+    """The UserPromptSubmit group that runs the orchestrator's prompt-time route."""
+    prompt_argv = _routing_hook_argv(
+        state, ROUTE_ORCH_PROMPT_EVENT, available_models=available_models
+    )
+    return {"hooks": [_routing_command_hook(prompt_argv)]}
+
+
+def deliver_hook_group(state: dict) -> dict | None:
+    """The guarded PreToolUse group that hands a late decision to the root, or None
+    on a platform where the route cannot fork a worker."""
+    from ucode.constants import AGENT_CODEX
+    from ucode.smart_routing import orchestrator
+
+    if not orchestrator.async_route_enabled(AGENT_CODEX):
+        return None
+    return _route_deliver_hook_group(state)
+
+
 def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
     session_argv = _routing_hook_argv(state, "session-start")
     subagent_argv = _routing_hook_argv(state, "record-subagent")
@@ -55,13 +74,11 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
             }
         ],
     }
-    from ucode.constants import AGENT_CODEX
-    from ucode.smart_routing import orchestrator
 
-    prompt_argv = _routing_hook_argv(state, ROUTE_ORCH_PROMPT_EVENT)
-    groups["UserPromptSubmit"] = [{"hooks": [_routing_command_hook(prompt_argv)]}]
-    if orchestrator.async_route_enabled(AGENT_CODEX):
-        groups["PreToolUse"].append(_route_deliver_hook_group(state))
+    groups["UserPromptSubmit"] = [prompt_route_hook_group(state)]
+    deliver = deliver_hook_group(state)
+    if deliver is not None:
+        groups["PreToolUse"].append(deliver)
     return groups
 
 

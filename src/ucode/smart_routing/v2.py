@@ -981,7 +981,12 @@ def route_claude_subagent(
         payload,
         is_spawn_agent=claude_routing.is_spawn_agent_tool,
         decision_fn=lambda task: (
-            (routing.RoutingDecision(model=pinned[0], rationale=pinned[1]), None)
+            (
+                routing.RoutingDecision(
+                    model=pinned[0], rationale=pinned[1], route_options=pinned[2]
+                ),
+                None,
+            )
             if (pinned := orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE))
             else _request_claude_routing_decision(
                 workspace,
@@ -1517,11 +1522,22 @@ def _cached_routing_models(state: dict) -> list[str]:
 
 def _v2_hooks(state: dict, available_models: list[str]) -> dict:
     # Codex combines hook sources itself; copying user hooks here would register them twice.
+    from ucode.smart_routing import codex_hooks
+
     doc = {
         "hooks": {
             "PreToolUse": merge_pre_tool_use_hooks([], state, available_models=available_models),
         }
     }
+    if orchestrator.feature_enabled(agent=AGENT_CODEX):
+        # The prompt-time route pins the turn's owner from this launch's model menu;
+        # sessions without it never route prompts, so they register no extra hooks.
+        doc["hooks"]["UserPromptSubmit"] = [
+            codex_hooks.prompt_route_hook_group(state, available_models=available_models)
+        ]
+        deliver = codex_hooks.deliver_hook_group(state)
+        if deliver is not None:
+            doc["hooks"]["PreToolUse"] = [*doc["hooks"]["PreToolUse"], deliver]
     orchestrator.sync_hooks(doc, agent="codex")
     return doc["hooks"]
 
