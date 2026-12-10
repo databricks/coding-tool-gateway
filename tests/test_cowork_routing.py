@@ -615,22 +615,9 @@ def test_two_validation_timeouts_still_disable_the_session(
     configured, monkeypatch, stallable_router, metrics_recorder
 ):
     requests, url, stalls = stallable_router
-    # Attempt 1's response is released to finish only once attempt 2 is in flight, so its
-    # late HTTP 200 lands in the still-open measurement while attempt 2 also misses its
-    # deadline; the final timeout must not carry that abandoned status.
-    stalls["validations"] = [RELEASE_VALIDATION, 0.05]
-
-    def release_first_response():
-        # Bounded: a regression that drops the retry must fail this test's own
-        # assertions, not spin a daemon thread for the rest of the pytest process.
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            if len([path for path in requests if path.endswith("routes:validate")]) >= 2:
-                break
-            time.sleep(0.01)
-        stalls["release"].set()
-
-    Thread(target=release_first_response, daemon=True).start()
+    # Both responses trickle past both deadlines without answering in time, so no real
+    # verdict exists inside the session budget and the retry also times out.
+    stalls["validations"] = [0.05, 0.05]
     config = _real_transport_config(configured, monkeypatch, url)
     session = {"hook_event_name": "SessionStart", "session_id": "session"}
     assert cowork_routing.hook_output(session, config) == {
@@ -648,6 +635,39 @@ def test_two_validation_timeouts_still_disable_the_session(
     # A deadline timeout belongs to the outer operation, as in the CLI path.
     assert [(labels["operation"], labels["error_code"]) for _, labels in errors] == [
         ("route_validation", "timeout")
+    ]
+
+
+def test_a_late_first_attempt_result_wins_over_a_second_timeout(
+    configured, monkeypatch, stallable_router, metrics_recorder
+):
+    requests, url, stalls = stallable_router
+    # Attempt 1's response is released to finish only once attempt 2 is in flight, and
+    # attempt 2 also misses its deadline: the late real verdict from inside the session
+    # budget must win over the second timeout and keep the session routed.
+    stalls["validations"] = [RELEASE_VALIDATION, 0.05]
+
+    def release_first_response():
+        deadline = time.monotonic() + 10
+        while len([path for path in requests if path.endswith("routes:validate")]) < 2:
+            if time.monotonic() > deadline:
+                return
+            time.sleep(0.01)
+        stalls["release"].set()
+
+    Thread(target=release_first_response, daemon=True).start()
+    config = _real_transport_config(configured, monkeypatch, url)
+    session = {"hook_event_name": "SessionStart", "session_id": "session"}
+    start = cowork_routing.hook_output(session, config)
+    assert "Smart Routing is enabled" in start["hookSpecificOutput"]["additionalContext"]
+    assert cowork_routing.hook_output(spawn(), config)["model"] == SONNET
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 2
+    assert metric_observations(metrics_recorder, "ug_cli_error") == []
+    [(duration, labels)] = metric_observations(metrics_recorder, "route_validation_duration_ms")
+    assert duration > 350  # ms: both attempts' deadlines
+    assert labels["http_status_code"] == 200
+    assert [row["selected_model"] for row in session_log.read_decisions("cowork", "session")] == [
+        SONNET
     ]
 
 

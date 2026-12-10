@@ -614,11 +614,12 @@ def test_network_trace_prefers_same_safe_request_id_as_forwarder():
 
 
 class _SynchronousThread:
-    def __init__(self, *, target, args=(), daemon):
+    def __init__(self, *, target, args=(), kwargs=None, daemon):
         self._target, self._args = target, args
+        self._kwargs = kwargs or {}
 
     def start(self):
-        self._target(*self._args)
+        self._target(*self._args, **self._kwargs)
 
     def join(self, timeout=None):
         pass

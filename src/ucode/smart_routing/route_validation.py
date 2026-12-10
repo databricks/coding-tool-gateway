@@ -220,6 +220,8 @@ def _validate_route_options(
     token: str,
     body: dict[str, Any],
     provider: str | None,
+    *,
+    accept_late: bool = False,
 ) -> tuple[object, str | None]:
     started = time.monotonic()
     payload, reason = _http_post_json(
@@ -229,7 +231,9 @@ def _validate_route_options(
         timeout=VALIDATION_TIMEOUT_SECONDS,
         headers={MODEL_PROVIDER_SERVICE_HEADER: provider} if provider else None,
     )
-    if not reason and time.monotonic() - started > VALIDATION_TIMEOUT_SECONDS:
+    # A single attempt's late result cannot overwrite its deadline; a retried attempt's
+    # caller reads late results itself, within its larger retry budget.
+    if not accept_late and not reason and time.monotonic() - started > VALIDATION_TIMEOUT_SECONDS:
         return None, ROUTE_VALIDATION_TIMED_OUT
     return payload, reason
 
@@ -246,6 +250,8 @@ def _probe(
     provider: str | None,
     outcome: dict[str, Any],
     timings: _NetworkTimings,
+    *,
+    accept_late: bool = False,
 ) -> None:
     def trace(event: str, info: dict[str, Any]) -> None:
         # Diagnostic failures must not turn a successful validation into a failure.
@@ -254,7 +260,9 @@ def _probe(
 
     trace_token = _HTTP_TRACE.set(trace)
     try:
-        outcome["response"] = _validate_route_options(workspace, token, body, provider)
+        outcome["response"] = _validate_route_options(
+            workspace, token, body, provider, accept_late=accept_late
+        )
     except Exception:
         outcome["response"] = (None, CHECK_FAILED_REASON)
     finally:
@@ -268,12 +276,14 @@ def _isolated_probe(
     provider: str | None,
     outcome: dict[str, Any],
     timings: _NetworkTimings,
+    *,
+    accept_late: bool = False,
 ) -> None:
     # A retried attempt's probe is detached from the enclosing measurement: once its deadline
     # expired, its late annotations must not label an operation that has moved to the next
     # attempt. Its per-attempt HTTP sample is still recorded.
     with metrics.without_measurement():
-        _probe(workspace, token, body, provider, outcome, timings)
+        _probe(workspace, token, body, provider, outcome, timings, accept_late=accept_late)
 
 
 def _check_route_options_once(
@@ -283,8 +293,10 @@ def _check_route_options_once(
     provider: str | None,
     *,
     isolated: bool = False,
+    outcome: dict[str, Any] | None = None,
+    accept_late: bool = False,
 ) -> tuple[object, str | None, str | None]:
-    outcome: dict[str, Any] = {}
+    outcome = {} if outcome is None else outcome
     timings = _NetworkTimings()
     # The probe labels this measurement with its HTTP status, unless it is isolated for a
     # retried attempt; a late probe only fills `outcome`.
@@ -299,6 +311,7 @@ def _check_route_options_once(
             outcome,
             timings,
         ),
+        kwargs={"accept_late": accept_late},
         daemon=True,
     )
     probe.start()
@@ -339,12 +352,25 @@ def _check_route_options_with_retry(
     unmanaged attempt's helper would; deadline and check failures belong to the outer
     operation, which the CLI path also reports as `route_validation`.
     """
-    payload, diagnostics, reason = _run_check_once(workspace, token, body, provider, attempt=1)
+    first: dict[str, Any] = {}
+    second: dict[str, Any] = {}
+    payload, diagnostics, reason = _run_check_once(
+        workspace, token, body, provider, attempt=1, outcome=first, accept_late=True
+    )
     if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
         metrics.record(
             metrics.HTTP_RETRY_COUNT, 1, api_operation="routes_validate", http_method="POST"
         )
-        payload, diagnostics, reason = _run_check_once(workspace, token, body, provider, attempt=2)
+        payload, diagnostics, reason = _run_check_once(
+            workspace, token, body, provider, attempt=2, outcome=second, accept_late=True
+        )
+        if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
+            # An attempt answered after its own deadline but inside the retry budget: a real
+            # verdict beats the second timeout, freshest first.
+            for late in (second.get("response"), first.get("response")):
+                if isinstance(late, tuple) and late[1] is None and late[0] is not None:
+                    payload, diagnostics, reason = late[0], None, None
+                    break
     if reason and reason not in (ROUTE_VALIDATION_TIMED_OUT, CHECK_FAILED_REASON):
         metrics.failure("routes_validate", reason, continued_with_fallback=True)
     # The probes are measurement-isolated, so the final attempt's status labels this
@@ -363,10 +389,20 @@ def _run_check_once(
     provider: str | None,
     *,
     attempt: int,
+    outcome: dict[str, Any] | None = None,
+    accept_late: bool = False,
 ) -> tuple[object, str | None, str | None]:
     # A managed attempt: labeled, and its probe is isolated from the enclosing measurement.
     with metrics.http_attempt(attempt):
-        return _check_route_options_once(workspace, token, body, provider, isolated=True)
+        return _check_route_options_once(
+            workspace,
+            token,
+            body,
+            provider,
+            isolated=True,
+            outcome=outcome,
+            accept_late=accept_late,
+        )
 
 
 def _request_body(route_options: list[tuple[str, str]], router_name: str) -> dict[str, Any]:
