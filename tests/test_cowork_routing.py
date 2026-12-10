@@ -621,7 +621,12 @@ def test_two_validation_timeouts_still_disable_the_session(
     stalls["validations"] = [RELEASE_VALIDATION, 0.05]
 
     def release_first_response():
-        while len([path for path in requests if path.endswith("routes:validate")]) < 2:
+        # Bounded: a regression that drops the retry must fail this test's own
+        # assertions, not spin a daemon thread for the rest of the pytest process.
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if len([path for path in requests if path.endswith("routes:validate")]) >= 2:
+                break
             time.sleep(0.01)
         stalls["release"].set()
 
