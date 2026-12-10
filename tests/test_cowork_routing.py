@@ -471,10 +471,12 @@ def stallable_router():
     ``RELEASE_VALIDATION`` trickles until ``stalls["release"]`` is set, then finishes at once.
     A stalled response still completes later, so its attempt and any late status annotation
     are observable. ``stalls["validate_status"]`` overrides the validate response status.
-    ``routes:select`` always answers with a selection.
+    ``routes:select`` always answers with a selection. Teardown hurries every in-flight
+    response and waits for it, so a stalled probe cannot record into a later test.
     """
-    stalls = {"validations": [], "release": Event(), "validate_status": 200}
+    stalls = {"validations": [], "release": Event(), "hurry": Event(), "validate_status": 200}
     requests = []
+    completions = []
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -482,29 +484,36 @@ def stallable_router():
         def do_POST(self):
             self.rfile.read(int(self.headers["Content-Length"]))
             requests.append(self.path)
-            validate = self.path.endswith("routes:validate")
-            stalled = validate and bool(stalls["validations"])
-            pace = stalls["validations"].pop(0) if stalled else 0
-            body = json.dumps(
-                {"route_selection": [{"route_option": {"model": SONNET, "harness": "claude"}}]}
-                if self.path.endswith("routes:select")
-                else {"is_supported": True}
-            ).encode()
-            self.send_response(stalls["validate_status"] if validate else 200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            if stalled and pace == RELEASE_VALIDATION:
-                for index, byte in enumerate(body):
-                    self.wfile.write(bytes([byte]))
-                    if stalls["release"].wait(0.05):
-                        self.wfile.write(body[index + 1 :])
-                        return
-            elif stalled:
-                for byte in body:
-                    self.wfile.write(bytes([byte]))
-                    time.sleep(pace)
-            else:
-                self.wfile.write(body)
+            done = Event()
+            completions.append(done)
+            try:
+                validate = self.path.endswith("routes:validate")
+                stalled = validate and bool(stalls["validations"])
+                pace = stalls["validations"].pop(0) if stalled else 0
+                body = json.dumps(
+                    {"route_selection": [{"route_option": {"model": SONNET, "harness": "claude"}}]}
+                    if self.path.endswith("routes:select")
+                    else {"is_supported": True}
+                ).encode()
+                self.send_response(stalls["validate_status"] if validate else 200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if stalled and pace == RELEASE_VALIDATION:
+                    for index, byte in enumerate(body):
+                        self.wfile.write(bytes([byte]))
+                        if stalls["release"].wait(0.05):
+                            self.wfile.write(body[index + 1 :])
+                            return
+                elif stalled:
+                    for index, byte in enumerate(body):
+                        self.wfile.write(bytes([byte]))
+                        if stalls["hurry"].wait(pace):
+                            self.wfile.write(body[index + 1 :])
+                            return
+                else:
+                    self.wfile.write(body)
+            finally:
+                done.set()
 
         def log_message(self, *args):
             pass
@@ -513,7 +522,14 @@ def stallable_router():
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield requests, f"http://127.0.0.1:{server.server_port}", stalls
+    stalls["hurry"].set()
+    stalls["release"].set()
     server.shutdown()
+    for done in completions:
+        done.wait(5)
+    # Let the released probes finish reading and record while this test's scope is still
+    # the active one, so their samples cannot land in a later test's recorder.
+    time.sleep(0.1)
     server.server_close()
     thread.join()
 
