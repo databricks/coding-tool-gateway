@@ -23,7 +23,7 @@ Claude discovery aliases must be enabled;
 Kimi, GPT Luna and Gemini use `anthropic-aigw-<8-character SHA-256 prefix>-<service FQN>`.
 
 Twelve independently configured model cases cover picker discovery, default launches, and explicit models.
-The separate `test_cuj3_savings.py` Smart Routing usage case adds a delegated file task on the existing custom
+The isolated Smart Routing usage class in `test_cuj4_smart_routing.py` adds a delegated file task on the existing custom
 services, followed by `$smart-router usage`. It requires completed native parent/child
 turns, paired gateway responses and a priced report, retaining the native color capture.
 It does not change workspace configuration or create model services.
@@ -56,8 +56,9 @@ workspace configuration remains read-only. Each case cleans up with public `ug r
 the next case configures, including after failures. Set `UG_CUJ_SP_CLIENT_ID` and
 `UG_CUJ_SP_CLIENT_SECRET` before a live run.
 
-CI discovers each test file and runs it on its own runner. The savings file uses
-Codex 0.171.0; existing catalog tests retain the requested version (0.156.0 by default).
+CI discovers each test file and runs it on its own runner. The usage case shares
+CUJ4's existing Codex 0.171.0 lane and time limits; catalog tests retain the requested
+version (0.156.0 by default).
 No catalog-specific workspace secret is needed. Locally,
 install ug, both agents, and the Databricks CLI on a clean POSIX host, then run:
 

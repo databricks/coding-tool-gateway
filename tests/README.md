@@ -3035,8 +3035,8 @@ saves until the next main turn. Existing `test_claude_statusline.py` tests retai
 compatibility coverage for older launchers. These component
 checks use controlled responses and do not establish a live UI pass.
 
-The custom-service native journey is isolated in `test_cuj3_savings.py` so its
-Codex 0.171.0 pin does not change ordinary catalog-test coverage. Startup routing
+The custom-service native journey has its own class in `test_cuj4_smart_routing.py`,
+reusing the existing Codex 0.171.0 lane without changing catalog-test coverage. Startup routing
 rejection fails before inference and retains the gateway validation result.
 `test_cuj_evidence.py` retains its report negative controls through the shared reader.
 
@@ -3068,7 +3068,7 @@ metadata arrives after the native usage events. External services, differing fal
 models and failed lookups remain unpriced; custom namespaces remain distinct in the cache.
 Dotted hosted destination IDs are sent unchanged to endpoint-rates; failed lookups and
 exhausted lookup budgets emit fallback telemetry.
-CUJ3 adds a native routed task and `$smart-router usage` against its existing custom
+CUJ4 adds a native routed task and `$smart-router usage` against CUJ3's existing custom
 model services. Its current live result must be checked separately from component tests.
 Collector tests join their background worker before fixture teardown releases the shared locks.
 

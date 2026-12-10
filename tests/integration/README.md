@@ -3089,8 +3089,9 @@ they do not make live model calls.
 Codex savings accounting and footer component coverage includes
 custom-service prices resolved from a single hosted billing model across all destinations,
 late price arrival after GPT/GLM usage, and rejection of external or mixed billing.
-CUJ3's `test_cuj3_savings.py` routing and usage journey retains a native color capture
-when it passes. Its separate Codex pin preserves ordinary catalog-test versions.
+CUJ4's isolated routing and usage class runs against CUJ3's custom catalog and retains
+a native color capture when it passes. It uses CUJ4's existing Codex 0.171.0 pin and
+time limits, preserving ordinary catalog-test versions.
 Run `48402670420` rejected this workspace's model list for routing; live custom-service
 savings remain unverified. The journey now records startup validation and fails on
 an unsupported list before submitting a model task. Further component coverage includes
