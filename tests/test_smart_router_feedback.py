@@ -1023,7 +1023,7 @@ def _install_native_router(tmp_path, monkeypatch, codex_home=None):
     shutil.copytree(plugin, cache)
     (home / "config.toml").write_text(
         f'[marketplaces.{skill_plugins.CODEX_MARKETPLACE_NAME}]\nsource_type = "local"\n'
-        f'source = "{root}"\n[plugins."{skill_plugins.CODEX_PLUGIN_ID}"]\nenabled = true\n'
+        f'source = {json.dumps(str(root))}\n[plugins."{skill_plugins.CODEX_PLUGIN_ID}"]\nenabled = true\n'
     )
     return cache / "skills/smart-router/SKILL.md"
 

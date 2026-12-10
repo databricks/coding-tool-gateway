@@ -29,7 +29,7 @@ def test_rejects_foreign_marketplace_and_preserves_files(codex_env):
     foreign = root / "foreign"
     foreign.write_text("keep")
     with pytest.raises(RuntimeError, match="not owned"):
-        skill_plugins.prepare_codex_plugin(["smart-router"], "/nonexistent/codex")
+        skill_plugins.prepare_codex_plugin(["smart-router"], str(codex_env / "codex-bin"))
     assert foreign.read_text() == "keep"
 
 
@@ -39,20 +39,22 @@ def test_rejects_conflicting_registration(codex_env):
     config.write_text(
         '[marketplaces.unity-gateway-skills]\nsource_type = "local"\nsource = "/other"\n'
     )
+    binary = str(codex_env / "codex-bin")
     with pytest.raises(RuntimeError, match="another source"):
-        skill_plugins.prepare_codex_plugin(["smart-router"], "/nonexistent/codex")
-    skill_plugins.remove_codex_plugin("/nonexistent/codex")
+        skill_plugins.prepare_codex_plugin(["smart-router"], binary)
+    skill_plugins.remove_codex_plugin(binary)
     assert 'source = "/other"' in config.read_text()
 
 
 def test_resolves_bare_codex_executable(codex_env, monkeypatch):
     calls = []
-    monkeypatch.setattr(skill_plugins.shutil, "which", lambda name: "/test/bin/codex")
+    binary = str(codex_env / "bin" / "codex")
+    monkeypatch.setattr(skill_plugins.shutil, "which", lambda name: binary)
     monkeypatch.setattr(
         skill_plugins, "_native_command", lambda binary, home, args: calls.append(binary)
     )
     skill_plugins.prepare_codex_plugin(["smart-router"], "codex")
-    assert calls == ["/test/bin/codex", "/test/bin/codex"]
+    assert calls == [binary, binary]
 
 
 def _native_skills(binary: str, env: dict[str, str], cwd: Path) -> list[dict]:
