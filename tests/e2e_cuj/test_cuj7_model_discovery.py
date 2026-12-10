@@ -489,8 +489,19 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
         main = CODEX_LUNA_MODEL_SERVICE
         failure = None
         previous = session.env.get("SMART_ROUTER_CONFIG_VERSION")
+        previous_tmp = session.env.get("TMPDIR")
+        launch_tmp = session.home / "launch-tmp"
+        launch_tmp.mkdir()
+        session.env["TMPDIR"] = str(launch_tmp)
         session.env["SMART_ROUTER_CONFIG_VERSION"] = SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL
         try:
+            service = self.workspace.api_client.do(
+                "GET", f"/api/2.1/unity-catalog/model-services/{main}"
+            )
+            session.record(
+                "custom-main-service.json",
+                {"name": service.get("name"), "routing": service.get("config", {}).get("routing")},
+            )
             recorder.configure_session(
                 session,
                 ["configure", "--agents", CODEX, "--skip-upgrade", "--disable-databricks-ai-tools"],
@@ -545,9 +556,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                 parent_request = task_inference_request(requests, CODEX, task.prompt)
                 assert_served(recorder, parent_request, main)
                 for decision in decisions:
-                    assert canonical_model(decision["requested_model"]).startswith("system.ai."), (
-                        decision
-                    )
+                    assert decision["requested_model"].startswith("system.ai."), decision
                     routes = [
                         request
                         for request in requests
@@ -584,6 +593,37 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                     "the completed native usage command with the custom main model",
                 )
                 reports = completed_codex_usage_reports(session, usage_records)
+                # Preserve the real pricing inputs and accounting before an assertion or
+                # terminal cleanup removes the launch's temporary price cache.
+                exchanges = []
+                for request in recorder.requests_after(checkpoint):
+                    if request.path.startswith("/api/2.1/unity-catalog/model-services/") or (
+                        request.path == "/api/ai-gateway/v2/endpoint-rates:batchGet"
+                    ):
+                        response = recorder.response_for(request)
+                        exchanges.append(
+                            {
+                                "path": request.path,
+                                "request": request.payload if request.body else None,
+                                "status": response.status_code,
+                                "response": response.payload,
+                            }
+                        )
+                session.record(
+                    "custom-main-savings-accounting.json",
+                    {
+                        "reports": reports,
+                        "exchanges": exchanges,
+                        "usage": {
+                            str(path.relative_to(session.home)): json.loads(path.read_text())
+                            for path in (session.home / ".ucode/codex-savings").glob("*/*.json")
+                        },
+                        "prices": {
+                            str(path.relative_to(launch_tmp)): json.loads(path.read_text())
+                            for path in launch_tmp.glob("ug-session-env-*/model-prices-*.json")
+                        },
+                    },
+                )
                 for report in reports:
                     assert re.search(r"Actual estimated cost:\s+<?\$[\d,]+\.\d{4,6}", report)
                     assert re.search(r"Baseline estimated cost:\s+<?\$[\d,]+\.\d{4,6}", report)
@@ -613,6 +653,10 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                 session.env.pop("SMART_ROUTER_CONFIG_VERSION", None)
             else:
                 session.env["SMART_ROUTER_CONFIG_VERSION"] = previous
+            if previous_tmp is None:
+                session.env.pop("TMPDIR", None)
+            else:
+                session.env["TMPDIR"] = previous_tmp
 
 
 def _assert_saved_provider_routing(session, recorder, checkpoint, agent, provider, task):

@@ -3097,6 +3097,8 @@ the unmanaged workspace's normal catalog, Codex 0.171.0 pin and existing time li
 The earlier CUJ3 catalog rejected Kimi before inference and could not exercise pricing.
 Live custom-main savings remain unverified until CUJ7 passes; custom-child billing
 has component coverage only. Workspace configuration and the routing recipe stay unchanged.
+The journey saves service routing metadata, actual price responses and isolated usage/price
+snapshots before report assertions, including an unavailable-estimate failure.
 The journey records startup validation and fails on
 an unsupported list before submitting a model task. Further component coverage includes
 stalled-accounting/controls forwarding, native raw-event subscriptions, colliding

@@ -23,14 +23,17 @@ Claude discovery aliases must be enabled;
 Kimi, GPT Luna and Gemini use `anthropic-aigw-<8-character SHA-256 prefix>-<service FQN>`.
 
 Twelve independently configured model cases cover picker discovery, default launches, and explicit models.
-The isolated Smart Routing usage class in `test_cuj4_smart_routing.py` adds a delegated file task on the existing custom
-services, followed by `$smart-router usage`. It requires completed native parent/child
-turns, paired gateway responses and a priced report, retaining the native color capture.
-It does not change workspace configuration or create model services.
-It requires the gateway to accept the custom-service model list for routing and saves
-the startup validation response before any inference. An unsupported list fails the
-journey without submitting the task. This prerequisite failed in run `48402670420`;
-that run does not establish live custom-service savings coverage.
+The Smart Routing usage case in `test_cuj7_model_discovery.py` selects the existing custom
+`ug_e2e.models.gpt_luna` service as its main model and delegates a file task through the
+hosted routing catalog, then invokes `$smart-router usage`. It requires completed native
+parent/child turns, paired gateway responses and a priced report, retaining the native
+color capture. It does not change workspace configuration or create model services.
+It retains service routing metadata, price responses and isolated usage/price snapshots
+before checking the report, including when the estimate is unavailable.
+The case records startup validation before inference and rejects unsupported routing
+candidates. An earlier custom-child catalog attempt failed this prerequisite in run
+`48402670420`; it does not establish live custom-child savings coverage. Custom-child
+billing remains covered by component tests.
 Picker cases dismiss the menu without changing selection, then complete a task on the default.
 Separate cases cover bare `ug`, `ug claude`, and `ug codex` TUI first tasks and Claude print/Codex
 exec defaults. Each additional compatible model gets its own headless task case.
@@ -49,15 +52,16 @@ only that field in the next native attempt and end with a non-empty HTTP 200. Th
 inspect recorded traffic without modifying or replaying requests.
 Retries match system context and session metadata to exclude concurrent parent traffic.
 
-The test classes select the CUJ3 workspace, `https://dbc-bbdd5508-648e.cloud.databricks.com`.
-The routed usage case has its own class-scoped session so its routing evidence cannot leak into
-unrouted cases. The shared `cuj` fixture supplies its authenticated SDK client and isolated local session;
+The catalog test classes select the CUJ3 workspace, `https://dbc-bbdd5508-648e.cloud.databricks.com`.
+The routed usage case uses CUJ7's unmanaged workspace,
+`https://dbc-14e376e8-6541.cloud.databricks.com`, with fresh local launch evidence.
+The shared `cuj` fixture supplies an authenticated SDK client and isolated local session;
 workspace configuration remains read-only. Each case cleans up with public `ug revert` before
 the next case configures, including after failures. Set `UG_CUJ_SP_CLIENT_ID` and
 `UG_CUJ_SP_CLIENT_SECRET` before a live run.
 
 CI discovers each test file and runs it on its own runner. The usage case shares
-CUJ4's existing Codex 0.171.0 lane and time limits; catalog tests retain the requested
+CUJ7's existing Codex 0.171.0 lane and time limits; catalog tests retain the requested
 version (0.156.0 by default).
 No catalog-specific workspace secret is needed. Locally,
 install ug, both agents, and the Databricks CLI on a clean POSIX host, then run:

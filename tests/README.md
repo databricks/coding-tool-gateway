@@ -3079,6 +3079,8 @@ does not price unknown cache-write TTLs, and an external destination with a
 hosted-looking name remains unpriced.
 CUJ7 adds a native routed task and `$smart-router usage` with a custom main-model baseline
 and hosted children. Its current live result must be checked separately from component tests.
+The journey saves service routing metadata, actual price responses and the session's
+usage and price snapshots before checking the report, so an unavailable estimate is diagnosable.
 Collector tests join their background worker before fixture teardown releases the shared locks.
 
 `$smart-router usage` has component coverage through the native `ug_smart_router`
