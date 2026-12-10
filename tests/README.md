@@ -36,6 +36,11 @@ changed routing inputs once before prompt/compaction orchestration resumes; prom
 Failed status authentication waits for startup, routing, or explicit on to retry. Label-only edits and
 cache hits avoid authentication and validation requests. Startup
 auth/cache failures suppress orchestration until successful validation and still permit retries.
+Prompt/compaction regressions check immediate persisted suspension after profile edits and
+restoration from a cached supported profile, preserving explicit off without routing I/O.
+Malformed model/header container cases keep off and disabled context available through recovery.
+Native event cases verify recovered selections reach `agent.spawn` only after controls recover,
+including refusal when routing remains disabled or explicit off supersedes recovery.
 The delayed-HTTP case reuses the request recorder to correlate prompt, offered models,
 HTTP 200 response and decision identity; its upstream is controlled, not a live gateway.
 

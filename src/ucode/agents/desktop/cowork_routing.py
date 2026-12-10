@@ -94,22 +94,27 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
 
 
 def _profile_routing_fields(profile: dict, *, require_models: bool = True) -> dict:
+    entries = profile.get("inferenceModels", [])
+    headers = profile.get("inferenceCustomHeaders")
+    if headers is None:
+        headers = {}
+    if not isinstance(entries, list) or not isinstance(headers, dict):
+        entries, headers = [], {}
     models = list(
         dict.fromkeys(
             model
-            for entry in profile.get("inferenceModels", [])
+            for entry in entries
             if isinstance(entry, dict) and isinstance(model := entry.get("name"), str) and model
         )
     )
     if require_models and not models:
         raise RuntimeError("Cowork routing needs at least one model in the Desktop profile.")
     models = routing.capped_route_models(models)
-    headers = profile.get("inferenceCustomHeaders") or {}
     return {
         "models": models,
         "model_display_names": {
             entry["name"]: label
-            for entry in profile.get("inferenceModels", [])
+            for entry in entries
             if isinstance(entry, dict)
             and entry.get("name") in models
             and isinstance(label := entry.get("labelOverride"), str)
@@ -216,6 +221,10 @@ def _orchestrator_output(payload: dict, config: dict, controls_config: dict | No
     else:
         path = _validation_path(config, payload)
         verdict = config_io.read_json_safe(path) if path is not None else {}
+        if verdict.get("routing_disabled") is False:
+            _restore_session_controls(config, payload, controls_config)
+        else:
+            _suspend_session_controls(config, payload, controls_config)
         if _enabled(config, payload, controls_config) and verdict.get("routing_disabled") is False:
             active = orchestrator.active_context(
                 "claude", role_plugin=PLUGIN_NAME, note=ORCHESTRATOR_NOTE

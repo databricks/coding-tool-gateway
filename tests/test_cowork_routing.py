@@ -358,6 +358,10 @@ def test_profile_edit_revalidates_before_next_orchestration(
         forbid_routing_io(prompt_only)
         pending = cowork_routing.run_hook(event, session.config_path, WORKSPACE)
     assert pending["hookSpecificOutput"]["additionalContext"] == orchestrator.DISABLED_CONTEXT
+    assert (
+        json.loads(session.controls.read_text())[cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR]
+        == "0"
+    )
     refreshed = cowork_routing.run_hook(session.control, session.config_path, WORKSPACE)
     assert refreshed["enabled"] is True
     result = cowork_routing.run_hook(event, session.config_path, WORKSPACE)
@@ -389,6 +393,73 @@ def test_label_edit_reuses_validation(enabled_live_profile, monkeypatch):
         WORKSPACE,
     )
     assert "Smart Router Orchestrator is on" in result["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize("event", ["UserPromptSubmit", "SessionStart"])
+def test_cached_profile_recovery_restores_controls_before_active_context(empty_live_profile, event):
+    session = empty_live_profile
+    payload = {"hook_event_name": event, "session_id": "session", "source": "compact"}
+    suspended = cowork_routing.run_hook(payload, session.config_path, WORKSPACE)
+    assert suspended["hookSpecificOutput"]["additionalContext"] == orchestrator.DISABLED_CONTEXT
+    assert (
+        json.loads(session.controls.read_text())[cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR]
+        == "0"
+    )
+
+    session.profile_path.write_text(json.dumps(session.profile))
+    recovered = cowork_routing.run_hook(payload, session.config_path, WORKSPACE)
+    assert "Smart Router Orchestrator is on" in recovered["hookSpecificOutput"]["additionalContext"]
+    assert (
+        json.loads(session.controls.read_text())[cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR]
+        == "1"
+    )
+
+    cowork_routing.run_hook({**session.control, "action": "off"}, session.config_path, WORKSPACE)
+    disabled = cowork_routing.run_hook(payload, session.config_path, WORKSPACE)
+    assert disabled["hookSpecificOutput"]["additionalContext"] == orchestrator.DISABLED_CONTEXT
+    assert (
+        json.loads(session.controls.read_text())[cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR]
+        == "0"
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"inferenceModels": None},
+        {"inferenceModels": {"name": SONNET}},
+        {"inferenceCustomHeaders": ["invalid"]},
+    ],
+    ids=["null-models", "object-models", "array-headers"],
+)
+def test_malformed_live_profile_preserves_off_and_disabled_context(
+    enabled_live_profile, monkeypatch, change
+):
+    session = enabled_live_profile
+    session.profile_path.write_text(json.dumps({**session.profile, **change}))
+    forbid_routing_io(monkeypatch)
+    off = cowork_routing.run_hook(
+        {**session.control, "action": "off"}, session.config_path, WORKSPACE
+    )
+    assert off["enabled"] is False
+    assert Path(off["controls_path"]) == session.controls
+    assert (
+        json.loads(session.controls.read_text())[cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR]
+        == "0"
+    )
+    for event in ("UserPromptSubmit", "SessionStart"):
+        output = cowork_routing.run_hook(
+            {"hook_event_name": event, "session_id": "session", "source": "compact"},
+            session.config_path,
+            WORKSPACE,
+        )
+        assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.DISABLED_CONTEXT
+    assert cowork_routing.run_hook(spawn(), session.config_path, WORKSPACE) == {}
+
+    session.profile_path.write_text(json.dumps(session.profile))
+    assert (
+        cowork_routing.run_hook(session.control, session.config_path, WORKSPACE)["enabled"] is False
+    )
 
 
 def test_profile_refresh_auth_failure_remains_disabled_until_retry(

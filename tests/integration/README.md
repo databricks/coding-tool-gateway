@@ -28,6 +28,10 @@ Its component configure journey generates the actual plugin and checks retained 
 MCP/skill refresh failures. Runtime host/selector/profile mismatches must stop before auth.
 Startup failures keep orchestration disabled until validation succeeds, without caching a
 permanent failure. Native-host cases cover readable alias labels with unchanged spawn IDs.
+Component regressions also check cached context/control synchronization and malformed-profile
+off/recovery without authentication; these do not establish a new live Desktop run.
+Native event cases check the model actually forwarded to spawn after recovered routing and
+preserve explicit off; controlled hook replies are not live Desktop recovery evidence.
 The macOS card assertion waits for asynchronous rendering while retaining per-child card counts;
 configure component fixtures do not depend on a globally installed `ug` executable.
 The existing HTTP recorder now pairs routing requests/responses in the delayed-upstream

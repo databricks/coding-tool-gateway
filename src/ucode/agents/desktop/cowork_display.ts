@@ -14,7 +14,7 @@ const headerLabel = (original: string, decision: Decision): string => {
 };
 
 type RoutingState = {
-  enabled?: boolean;
+  enabled?: boolean; controlVersion: number;
   decisions: Map<string, Decision>; attempted: Set<string>;
   guards: Map<string, string>; origins: Map<string, {route_origin: string; display_guard: string}>;
 };
@@ -33,9 +33,11 @@ async function logs($: any, decision?: string) {
   return {text};
 }
 async function controls($: any, state: RoutingState, applied: Set<string>, action = 'status') {
+  const controlVersion = ++state.controlVersion;
   const result = await hook($, {hook_event_name: 'NativeControl', action});
   const response = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
   if (typeof response?.enabled !== 'boolean') throw new Error('Controls unavailable');
+  if (action === 'status' && controlVersion !== state.controlVersion) return response;
   state.enabled = response.enabled;
   if (typeof response.controls_path === 'string') {
     await $.env.set('UCODE_SESSION_ENV_FILE', response.controls_path);
@@ -45,7 +47,7 @@ async function controls($: any, state: RoutingState, applied: Set<string>, actio
   if (!response.enabled) for (const id of state.decisions.keys()) if (!applied.has(id)) state.decisions.delete(id);
   return response;
 }
-async function route($: any, state: RoutingState, tool: string, id: string, input: Record<string, any>, agentId?: string, origin = 'tool-call') {
+async function route($: any, state: RoutingState, applied: Set<string>, tool: string, id: string, input: Record<string, any>, agentId?: string, origin = 'tool-call') {
   const {decisions, attempted} = state;
   if (attempted.has(id)) return decisions.get(id);
   if (input.resume || input.subagent_type === 'fork') return;
@@ -56,9 +58,12 @@ async function route($: any, state: RoutingState, tool: string, id: string, inpu
       hook_event_name: 'NativeRoute', agent_id: agentId, tool_name: tool,
       tool_use_id: id, tool_input: input, display: {phase: 'selected', ...state.origins.get(id)},
     });
-    if (state.enabled === false) return;
     const decision = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
     if (typeof decision?.model !== 'string' || !decision.model || typeof decision.rationale !== 'string') return;
+    if (state.enabled === false) {
+      await controls($, state, applied);
+      if (state.enabled === false) return;
+    }
     const record: Decision = {...decision, title: clean(typeof input.prompt === 'string' ? input.prompt : 'Subagent task', 80)};
     decisions.set(id, record);
     return record;
@@ -75,7 +80,7 @@ export function register(on: On): void {
   const callLabels = new Set<string>();
   const headers = new Map<string, string>();
   const launches = new Map<string, {model?: string; agentId?: string; deny?: string}>();
-  const state = {decisions, attempted, guards, origins};
+  const state = {controlVersion: 0, decisions, attempted, guards, origins};
 
   on('session.start', async ($, event, next) => {
     try {
@@ -125,7 +130,7 @@ export function register(on: On): void {
           const input = JSON.parse(call.json);
           if (!input || typeof input !== 'object' || Array.isArray(input)) return;
           inputs.set(index, input);
-          await route($, state, call.tool, call.id, input, event.agentId, 'stream');
+          await route($, state, applied, call.tool, call.id, input, event.agentId, 'stream');
         } catch { /* Invalid arguments remain native validation's responsibility. */ }
       }));
       const written = new Set<number>();
@@ -165,7 +170,7 @@ export function register(on: On): void {
     if (tool_use_id) {
       if (typeof input.description === 'string' && (input.description.startsWith('Smart Router · Selected: ')
         || input.description === headers.get(tool_use_id))) callLabels.add(tool_use_id);
-      await route($, state, tool, tool_use_id, input, agentId);
+      await route($, state, applied, tool, tool_use_id, input, agentId);
     }
     const result = await next(event);
     const decision = decisions.get(tool_use_id);

@@ -386,12 +386,17 @@ models or provider headers are revalidated by the native main-turn status hook b
 resumes; label-only edits reuse validation. Prompt/compaction hooks never authenticate, and a failed
 status authentication waits for startup, routing, or explicit on to retry. Restart Desktop after
 changing its profile so the picker and hooks use the same configuration.
+After a child-routing retry succeeds, native controls refresh before applying the recovered
+model selection; a task that remains off keeps its original child model.
 Session controls keep the generated plugin identity across those edits, so an explicit session off
-survives. A profile with no models temporarily suspends requested routing without authentication.
+survives. A profile with no models or malformed model/header containers temporarily suspends
+requested routing without authentication. Off remains available while these fields are malformed.
 Native recipe attribution remains off until models return and validation succeeds; routing then
 recovers automatically unless explicitly turned off. Inherited workspace preferences remain inherited.
 Repeated empty-profile hooks do not rewrite
-controls. Off responds, and on is refused while the profile is empty.
+controls. Off responds, and on is refused while the profile is empty. Prompt and compaction
+synchronize the effective controls flag with cached validation before returning context;
+cached recovery does not undo an explicit off.
 Rejected refreshed validation writes off to that same controls path.
 
 As with the CLI's default `subagent_orch_savings_v0_blind_subagent_model` version, enabling routing also turns on Smart Router
