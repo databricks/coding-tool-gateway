@@ -183,7 +183,7 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
         "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
-        "aliasDirectory": str(Path.home() / ".claude" / "commands" / "ug"),
+        "skillPluginDirectory": "",
         "startupValidation": "1",
     }
     # Taking the baseline must not alter the caller's launch environment.
@@ -211,14 +211,14 @@ def test_launch_options_preserve_empty_and_absent_values():
         "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
-        "aliasDirectory": str(Path.home() / ".claude" / "commands" / "ug"),
+        "skillPluginDirectory": "",
         "startupValidation": "1",
     }
 
 
-def test_launch_options_use_custom_claude_config_directory(tmp_path):
+def test_native_plugin_directory_is_supplied_by_launch(tmp_path):
     options = v2._claude_mod_launch_options({"CLAUDE_CONFIG_DIR": str(tmp_path)})
-    assert options["aliasDirectory"] == str(tmp_path / "commands/ug")
+    assert options["skillPluginDirectory"] == ""
 
 
 @pytest.mark.parametrize("version", [None, "", "unknown_v99", *config._VERSIONS])

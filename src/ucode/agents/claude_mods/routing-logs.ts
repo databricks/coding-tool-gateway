@@ -1,10 +1,10 @@
 import type { EngineInterface, On, PluginOptions } from 'claude-code';
 import { parseRoutingExplanation, type RoutingExplanation } from './subagent-routing.ts';
-import { aliasPath, markedAlias, SMART_ROUTER_CMDS } from './skill-commands.ts';
+import { pluginSkillPath, pluginSkill, SMART_ROUTER_CMDS } from './skill-commands.ts';
 
 // Claude 2.1.290 follows engine calls only within the same module.
 function ownedCommand($: EngineInterface, name: string, directory: string, cache: Map<string, Promise<boolean>>): Promise<boolean> {
-  const path = aliasPath(name, directory);
+  const path = pluginSkillPath(name, directory);
   if (typeof path === 'boolean') return Promise.resolve(path);
   if (!cache.has(name)) cache.set(name, readOwnedCommand($, name, path));
   return cache.get(name)!;
@@ -13,7 +13,7 @@ function ownedCommand($: EngineInterface, name: string, directory: string, cache
 async function readOwnedCommand($: EngineInterface, name: string, path: string): Promise<boolean> {
   try {
     const stat = await $.fs.stat(path);
-    return stat.kind === 'file' && !stat.isLink && markedAlias(name, await $.fs.read(path));
+    return stat.kind === 'file' && !stat.isLink && pluginSkill(name, await $.fs.read(path));
   } catch { return false; }
 }
 
@@ -413,7 +413,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
   });
 
   on('command.run', { command: SMART_ROUTER_CMDS }, async ($, e, next) => {
-    if (!await ownedCommand($, e.command, options.aliasDirectory as string, ownership)) return next(e);
+    if (!await ownedCommand($, e.command, options.skillPluginDirectory as string, ownership)) return next(e);
     if (e.args.trim() !== 'logs') return next(e);
     if (!launchedEnabled) return { text: 'Smart Router was not enabled for this session.' };
     detailRequest++;

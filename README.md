@@ -963,15 +963,12 @@ prompt. Explicit routing requests still require a supported version and direct p
 
 `SMART_ROUTER_NAME` still selects the router independently of the preset.
 
-In Claude, `/ug:smart-router on|off|logs|usage` aliases `/smart-router` with the same
-arguments, validation and feedback. In Codex, `$ug:smart-router on|off|logs|usage`
-aliases `$smart-router`, including `logs --id <ID>`. Both Codex names use the same
-native tool and explicit-command feedback gate. Auto sessions continue to use
-`/model` to control routing.
-
-UG leaves conflicting user alias files unchanged and skips their aliases. The
-canonical skills and other eligible skills still install; UG does not intercept
-foreign namespaced commands.
+Unity Gateway bundles its skills in a native plugin named `ug`. The hosts supply
+the plugin namespace: `/ug:smart-router on|off|logs|usage` in Claude and
+`$ug:smart-router on|off|logs|usage` in Codex, including `logs --id <ID>`. Skill
+names stay unqualified inside the plugin. Standalone `/smart-router` and
+`$smart-router` commands remain available with the same validation and feedback.
+Auto sessions continue to use `/model` to control routing.
 
 Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_auto_savings_v0`, `subagent_auto_v0`, `subagent_orch_v0`,
 `subagent_orch_v1`, `subagent_orch_v2`, `subagent_orch_v0_blind_subagent_model`,
@@ -980,9 +977,9 @@ Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_aut
 `first_prompt_and_subagent_orch_v0_router_policies_v1`, and
 `subagent_orch_savings_v0_blind_subagent_model` versions also activate
 the bundled `smart-router-orchestrator` skill.
-Those sessions also install `/ug:smart-router-orchestrator` in Claude and
-`$ug:smart-router-orchestrator` in Codex as aliases for the workflow. They do not
-change routing; use the Smart Router controls above for that.
+Those sessions also include `smart-router-orchestrator` in the `ug` plugin, exposed
+as `/ug:smart-router-orchestrator` in Claude and `$ug:smart-router-orchestrator` in
+Codex. The workflow follows the session’s routing controls.
 `--enable-smart-routing` and workspace smart routing
 select `subagent_orch_savings_v0_blind_subagent_model`, which installs both skills for Claude and Codex. An explicit
 Claude-only version still leaves Codex unrouted. For example:

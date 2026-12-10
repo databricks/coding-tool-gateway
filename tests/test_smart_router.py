@@ -29,11 +29,23 @@ def test_claude_session_installs_and_removes_in_custom_config(tmp_path, monkeypa
     v2._prepare_smart_router_session(AGENT_CLAUDE, directory=tmp_path)
     for skill in (skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL):
         assert (custom / "skills" / skill / "SKILL.md").is_file()
-        assert (custom / "commands/ug" / f"{skill}.md").is_file()
+        assert not (custom / "commands/ug" / f"{skill}.md").exists()
     v2.remove_smart_router_session_skills(AGENT_CLAUDE)
     for skill in (skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL):
         assert not (custom / "skills" / skill).exists()
         assert not (custom / "commands/ug" / f"{skill}.md").exists()
+
+
+def test_codex_session_keeps_standalone_skills_in_active_home(tmp_path, monkeypatch):
+    custom = tmp_path / "codex-config"
+    monkeypatch.setenv("CODEX_HOME", str(custom))
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+    v2._prepare_smart_router_session(AGENT_CODEX, directory=tmp_path)
+    for name in (skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL):
+        assert (custom / "skills" / name / "SKILL.md").is_file()
+    v2.remove_smart_router_session_skills(AGENT_CODEX)
+    assert not (custom / "skills/smart-router").exists()
+    assert not (custom / "skills/smart-router-orchestrator").exists()
 
 
 @pytest.mark.parametrize(
@@ -136,16 +148,16 @@ def test_smart_routed_session_installs_skill(tmp_path, monkeypatch, agent):
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 @pytest.mark.parametrize("enabled", [False, True])
-def test_orchestrator_alias_follows_session_opt_in(tmp_path, monkeypatch, agent, enabled):
+def test_orchestrator_standalone_follows_session_opt_in(tmp_path, monkeypatch, agent, enabled):
     monkeypatch.setenv(
         "SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0" if enabled else "subagent_only_v0"
     )
     v2._prepare_smart_router_session(agent, directory=tmp_path)
     home = config_io.APP_DIR.parent
     alias = home / (
-        ".claude/commands/ug/smart-router-orchestrator.md"
+        ".claude/skills/smart-router-orchestrator/SKILL.md"
         if agent == AGENT_CLAUDE
-        else ".codex/skills/ug-smart-router-orchestrator/SKILL.md"
+        else ".codex/skills/smart-router-orchestrator/SKILL.md"
     )
     assert alias.is_file() is enabled
     v2.remove_smart_router_session_skills(agent)

@@ -700,7 +700,7 @@ def test_foreign_namespaced_command_reaches_native_instructions(
         native_binary,
         root,
         env,
-        options={"aliasDirectory": str(command.parent)},
+        bundled_skills=False,
         auto_picker=auto_picker,
     ) as session:
         before = session.observe()["environment"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"]

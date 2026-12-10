@@ -33,9 +33,9 @@ const OPTIONS = {
 const START = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 
 for (const skill of ['smart-router', 'smart-router-orchestrator']) for (const owned of [false, true]) {
-  test(`Auto ${owned ? 'hides and blocks owned' : 'preserves foreign'} ug:${skill}`, { options: { ...OPTIONS, aliasDirectory: '/aliases' } }, async ($, on) => {
+  test(`Auto ${owned ? 'hides and blocks owned' : 'preserves foreign'} ug:${skill}`, { options: { ...OPTIONS, skillPluginDirectory: '/aliases' } }, async ($, on) => {
     let reads = 0;
-    let text = owned ? `---\nug-owner: ${skill}\n---\n` : 'foreign command';
+    let text = owned ? `---\nname: ${skill}\n---\n` : 'foreign command';
     on('fs.stat', () => ({ value: { kind: 'file', isLink: false, size: 1, mtimeMs: 0 } }));
     on('fs.read', () => { reads++; return { value: text }; });
     on('command.describe', (_, e) => ({ description: e.description, isHidden: e.isHidden }));
@@ -43,7 +43,7 @@ for (const skill of ['smart-router', 'smart-router-orchestrator']) for (const ow
     const command = `ug:${skill}`;
     const described = await $.command.describe({ command, description: 'native', isHidden: false });
     expect(described.isHidden).toBe(owned);
-    text = owned ? 'foreign command' : `---\nug-owner: ${skill}\n---\n`;
+    text = owned ? 'foreign command' : `---\nname: ${skill}\n---\n`;
     const prompt = await $.skill.prompt({ skill: command });
     expect(prompt.text).toBe(owned ? 'Routing is controlled only by the user selecting Auto in /model. Do not change routing controls through a skill.' : 'native skill');
     await $.command.describe({ command, description: 'native', isHidden: false });

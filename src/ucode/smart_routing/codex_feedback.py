@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 
 from websockets.exceptions import ConnectionClosed
 
-from ucode import skills
+from ucode import skill_plugins
 from ucode.config_io import atomic_write_json
 from ucode.constants import (
     AGENT_CODEX,
@@ -33,32 +33,6 @@ from ucode.smart_routing.session_env import (
 )
 
 TOOL_NAME = "ug_smart_router"
-
-
-def _installed_router_alias() -> bool:
-    codex_home = (
-        Path(os.environ["CODEX_HOME"]) if os.environ.get("CODEX_HOME") else Path.home() / ".codex"
-    )
-    alias = codex_home / skills._alias_path(SMART_ROUTER_SKILL, AGENT_CODEX).relative_to(".codex")
-    try:
-        if alias.parent.is_symlink() or not skills._owned_alias(
-            alias, AGENT_CODEX, SMART_ROUTER_SKILL
-        ):
-            return False
-        source = skills.skill_entrypoint(skills._skills_source() / SMART_ROUTER_SKILL, AGENT_CODEX)
-        expected = source.read_text(encoding="utf-8").replace(
-            f"name: {SMART_ROUTER_SKILL}\n", f"name: {SMART_ROUTER_CMDS[1]}\n", 1
-        )
-        actual = alias.read_text(encoding="utf-8")
-        # Require the installer's real frontmatter rather than interpreting arbitrary YAML.
-        return (
-            expected.startswith(f"---\nname: {SMART_ROUTER_CMDS[1]}\n")
-            and "\n---\n" in expected
-            and actual.split("\n---\n", 1)[0] == expected.split("\n---\n", 1)[0]
-            and "\n---\n" in actual
-        )
-    except (OSError, UnicodeError):
-        return False
 
 
 class ThreadOwnership(Enum):
@@ -255,7 +229,7 @@ class CodexSmartRouter:
                     len(inputs) == 1
                     and len(texts) == 1
                     and texts[0] == f"${SMART_ROUTER_CMDS[1]} off"
-                    and _installed_router_alias()
+                    and skill_plugins.installed_codex_skill(SMART_ROUTER_SKILL)
                 )
                 if (
                     (selected_skill or text_only_alias)

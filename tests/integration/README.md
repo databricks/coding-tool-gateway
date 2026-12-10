@@ -1,11 +1,10 @@
 # Integration tests
 
-Codex Smart Router toggle journeys require both `smart-router` and `ug-smart-router`
-skill directories (plus `smart-router-orchestrator` and `ug-smart-router-orchestrator`
-when orchestration is enabled), then verify routing
-controls and completed native toggle results. The off journey uses `$smart-router`; the
-back-on journey uses `$ug:smart-router` for off and on.
-Claude toggle journeys check the orchestrator command alias when orchestration is enabled.
+Smart Router skills are available both standalone and in the native `ug` plugin.
+The Codex off journey uses `$smart-router`; the back-on journey uses
+`$ug:smart-router` for off and on, preserving completion, routing controls and
+correlated native-tool/validation assertions. Claude's plugin is loaded alongside
+the routing mod and preserves the existing connector plugin.
 
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
 loaded from the workflow revision. The integration container installs the CLI in its image

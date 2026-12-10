@@ -28,7 +28,7 @@ import {
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
-import { aliasPath, markedAlias, SMART_ROUTER_CMDS, SMART_ROUTER_ORCHESTRATOR_CMDS } from './skill-commands.ts';
+import { pluginSkillPath, pluginSkill, SMART_ROUTER_CMDS, SMART_ROUTER_ORCHESTRATOR_CMDS } from './skill-commands.ts';
 import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 import {
@@ -53,7 +53,7 @@ const MODEL_COMMAND_ECHO = /^(<command-name>\/model<\/command-name>\s*<command-m
 
 // Claude 2.1.290 follows engine calls only within the same module.
 function ownedCommand($: EngineInterface, name: string, directory: string, cache: Map<string, Promise<boolean>>): Promise<boolean> {
-  const path = aliasPath(name, directory);
+  const path = pluginSkillPath(name, directory);
   if (typeof path === 'boolean') return Promise.resolve(path);
   if (!cache.has(name)) cache.set(name, readOwnedCommand($, name, path));
   return cache.get(name)!;
@@ -62,7 +62,7 @@ function ownedCommand($: EngineInterface, name: string, directory: string, cache
 async function readOwnedCommand($: EngineInterface, name: string, path: string): Promise<boolean> {
   try {
     const stat = await $.fs.stat(path);
-    return stat.kind === 'file' && !stat.isLink && markedAlias(name, await $.fs.read(path));
+    return stat.kind === 'file' && !stat.isLink && pluginSkill(name, await $.fs.read(path));
   } catch { return false; }
 }
 
@@ -1161,9 +1161,9 @@ export function register(on: On, options: PluginOptions): void {
       return result;
     });
     on('command.describe', { command: ['auto', ...SMART_ROUTER_CMDS, ...SMART_ROUTER_ORCHESTRATOR_CMDS] }, async ($, e, next) =>
-      next(await ownedCommand($, e.command, options.aliasDirectory as string, ownership) ? { ...e, isHidden: true } : e));
+      next(await ownedCommand($, e.command, options.skillPluginDirectory as string, ownership) ? { ...e, isHidden: true } : e));
     on('skill.prompt', { skill: [...SMART_ROUTER_CMDS, ...SMART_ROUTER_ORCHESTRATOR_CMDS] }, async ($, e, next) =>
-      await ownedCommand($, e.skill, options.aliasDirectory as string, ownership)
+      await ownedCommand($, e.skill, options.skillPluginDirectory as string, ownership)
         ? ({ text: 'Routing is controlled only by the user selecting Auto in /model. Do not change routing controls through a skill.' }) : next(e));
     // The native confirmation also fires when Auto was already selected. A model
     // change hook alone misses that first-use/reselection case. Defer the next
@@ -1394,7 +1394,7 @@ export function register(on: On, options: PluginOptions): void {
   // The installed smart-router skill already supplies the slash command.
   registerRoutingLogs(on, options, launchedEnabled, Boolean(auto && (options.validateCommand as string[] | undefined)?.length), ownership);
   on('command.run', {command: SMART_ROUTER_CMDS}, async ($, e, next) => {
-    if (!await ownedCommand($, e.command, options.aliasDirectory as string, ownership)) return next(e);
+    if (!await ownedCommand($, e.command, options.skillPluginDirectory as string, ownership)) return next(e);
     const command = parseSmartRouterCommand(e.args);
     if (auto) return { text: 'Choose Auto in /model to enable Smart Routing, or choose a model to turn it off. Use /model auto to customize the main agent model.' };
     if (!command) return {text: 'Usage: /smart-router on|off|logs|usage'};
@@ -1409,9 +1409,9 @@ export function register(on: On, options: PluginOptions): void {
     }
     return next(e);
   });
-  registerIsaacFeedback(on, feedback, options.isaacExecutable as string, options.isaacFeedbackDirectory as string, options.aliasDirectory as string, ownership);
+  registerIsaacFeedback(on, feedback, options.isaacExecutable as string, options.isaacFeedbackDirectory as string, options.skillPluginDirectory as string, ownership);
   on('command.run', {command: SMART_ROUTER_CMDS}, async ($, e, next) => {
-    if (!await ownedCommand($, e.command, options.aliasDirectory as string, ownership)) return next(e);
+    if (!await ownedCommand($, e.command, options.skillPluginDirectory as string, ownership)) return next(e);
     const action = parseSmartRouterCommand(e.args)?.action;
     const validateCommand = options.validateCommand as string[] | undefined;
     let enabled = action === 'on';
@@ -2187,7 +2187,7 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
   // Handle usage before the routing controls, including when savings is disabled.
   // Claude's native /usage command remains unchanged.
   on('command.run', { command: SMART_ROUTER_CMDS }, async ($, e, next) => {
-    if (!await ownedCommand($, e.command, options.aliasDirectory as string, ownership)) return next(e);
+    if (!await ownedCommand($, e.command, options.skillPluginDirectory as string, ownership)) return next(e);
     if (e.args.trim().toLowerCase() !== 'usage') return next(e);
     if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') {
       return { text: 'Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.' };

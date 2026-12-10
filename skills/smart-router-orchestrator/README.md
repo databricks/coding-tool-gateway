@@ -18,9 +18,10 @@ version 0.171.0 or newer.
 The existing `ENABLE_SMART_ROUTER_ORCHESTRATOR=1` opt-in remains supported when
 `SMART_ROUTER_CONFIG_VERSION` is unset; `subagent_only_v0` explicitly leaves orchestration off.
 Otherwise the feature is off; routing alone installs only `smart-router`.
-Eligible sessions also install the workflow alias `/ug:smart-router-orchestrator`
-in Claude and `$ug:smart-router-orchestrator` in Codex. These aliases do not turn
-orchestration or routing on or off.
+Eligible sessions include this skill in the native `ug` plugin. Claude exposes it
+as `/ug:smart-router-orchestrator` and Codex as `$ug:smart-router-orchestrator`,
+while its frontmatter retains `name: smart-router-orchestrator`. The workflow
+follows the session’s routing controls.
 
 ## Codex owner-contract delivery
 

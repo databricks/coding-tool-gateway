@@ -1735,6 +1735,22 @@ class TestV2Launch:
                 plugin_dir = Path(argv[argv.index("--plugin-dir") + 1])
                 captured["plugin_dir"] = plugin_dir
                 captured["plugin_models"] = _plugin_agent_models(plugin_dir)
+                bundled_plugin = plugin_dir.parent / "ug"
+                assert (
+                    json.loads((bundled_plugin / ".claude-plugin/plugin.json").read_text())["name"]
+                    == "ug"
+                )
+                names = (
+                    ["smart-router", "smart-router-orchestrator"]
+                    if auto_picker
+                    else ["smart-router"]
+                )
+                for name in names:
+                    assert (
+                        (bundled_plugin / "skills" / name / "SKILL.md")
+                        .read_text()
+                        .startswith(f"---\nname: {name}\n")
+                    )
                 assert json.loads((plugin_dir / "hooks/hooks.json").read_text()) == {
                     "modules": ["./register.ts"]
                 }
@@ -1797,6 +1813,7 @@ class TestV2Launch:
                 **v2.CLAUDE_SAVINGS_OPTION_DEFAULTS,
                 "logsCommand": ["/bin/ug", "smart-router-logs"],
                 "routeCommand": route_argv,
+                "skillPluginDirectory": str(captured["plugin_dir"].parent / "ug"),
                 **validate_command,
             }
         }
@@ -1823,7 +1840,7 @@ class TestV2Launch:
         assert captured["plugin_models"] == ({"sonnet"} if auto_picker else set())
         assert captured["argv"][3:5] == ["--model", "opus"]
         assert captured["argv"].count("--agents") == 1
-        assert captured["argv"].count("--plugin-dir") == 2
+        assert captured["argv"].count("--plugin-dir") == 3
         assert captured["argv"][-len(caller_args) :] == caller_args
         assert not captured["settings_path"].exists()
         assert not captured["plugin_dir"].exists()
@@ -3390,13 +3407,15 @@ class TestInstalledSkillYield:
         )
         assert _context(_prompt_payload(transcript)) == _todays_context()
 
-    @pytest.mark.parametrize("name", ["smart-router", "smart-router-orchestrator"])
+    @pytest.mark.parametrize(
+        "name", ["another-plugin:smart-router", "another-plugin:smart-router-orchestrator"]
+    )
     def test_foreign_namespaced_skill_supersedes_orchestrator(self, skill_session, name):
         command = skill_session / "home/.claude/commands/ug" / f"{name}.md"
         command.parent.mkdir(parents=True, exist_ok=True)
         command.write_text("User command")
         transcript = _write_lines(
-            skill_session / "t.jsonl", _invoked_skills((f"ug:{name}", f"userSettings:ug:{name}"))
+            skill_session / "t.jsonl", _invoked_skills((name, f"plugin:{name}"))
         )
         assert _context(_prompt_payload(transcript)) == _skill_context()
 

@@ -11,9 +11,9 @@ const pane = {
 const command = { command: 'smart-router', args: 'logs' };
 const now = Date.now() / 1000;
 
-test('the owned namespaced command opens routing logs', { options: { ...options, aliasDirectory: '/aliases' } }, async ($, on) => {
+test('the owned namespaced command opens routing logs', { options: { ...options, skillPluginDirectory: '/aliases' } }, async ($, on) => {
   on('fs.stat', () => ({ value: { kind: 'file', isLink: false, size: 1, mtimeMs: 0 } }));
-  on('fs.read', () => ({ value: '---\nug-owner: smart-router\n---\n' }));
+  on('fs.read', () => ({ value: '---\nname: smart-router\n---\n' }));
   on('session.id', () => ({ value: 'session-one' }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: '{"v":1,"decisions":[]}' } }));
   on('ui.open', () => ({ value: { isPlaced: true } }));

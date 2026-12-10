@@ -1,10 +1,10 @@
 import type { EngineInterface, On } from 'claude-code';
 import { envBool, SMART_ROUTER_OFF_REPLY } from './constants.ts';
-import { aliasPath, markedAlias, SMART_ROUTER_CMDS } from './skill-commands.ts';
+import { pluginSkillPath, pluginSkill, SMART_ROUTER_CMDS } from './skill-commands.ts';
 
 // Claude 2.1.290 follows engine calls only within the same module.
 function ownedCommand($: EngineInterface, name: string, directory: string, cache: Map<string, Promise<boolean>>): Promise<boolean> {
-  const path = aliasPath(name, directory);
+  const path = pluginSkillPath(name, directory);
   if (typeof path === 'boolean') return Promise.resolve(path);
   if (!cache.has(name)) cache.set(name, readOwnedCommand($, name, path));
   return cache.get(name)!;
@@ -13,7 +13,7 @@ function ownedCommand($: EngineInterface, name: string, directory: string, cache
 async function readOwnedCommand($: EngineInterface, name: string, path: string): Promise<boolean> {
   try {
     const stat = await $.fs.stat(path);
-    return stat.kind === 'file' && !stat.isLink && markedAlias(name, await $.fs.read(path));
+    return stat.kind === 'file' && !stat.isLink && pluginSkill(name, await $.fs.read(path));
   } catch { return false; }
 }
 
@@ -227,7 +227,7 @@ async function openRoutingOff(
 }
 
 export function registerIsaacFeedback(
-  on: On, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string, aliasDirectory: string, ownership: Map<string, Promise<boolean>>,
+  on: On, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string, skillPluginDirectory: string, ownership: Map<string, Promise<boolean>>,
 ): void {
   on('session.append', {door:'command'}, ($, e, next) => {
     // Keep the engine-bound callback in this module for the native mod compiler.
@@ -300,7 +300,7 @@ export function registerIsaacFeedback(
   });
 
   on('command.run', {command: SMART_ROUTER_CMDS}, async ($, e, next) => {
-    if (!await ownedCommand($, e.command, aliasDirectory, ownership)) return next(e);
+    if (!await ownedCommand($, e.command, skillPluginDirectory, ownership)) return next(e);
     const command = parseSmartRouterCommand(e.args);
     if (command?.action !== 'off') return next(e);
     if (!offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING')) || (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni')) {

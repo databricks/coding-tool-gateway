@@ -43,7 +43,7 @@ function engine(on: On) {
   on('session.id', () => ({ value: 'session-one' }));
   on('fs.stat', () => ({ value: { kind: 'file', isLink: false, size: 1, mtimeMs: 0 } }));
   on('fs.read', ($, e) => {
-    if (e.path === '/aliases/smart-router.md') return { value: '---\nug-owner: smart-router\n---\n' };
+    if (e.path === '/aliases/skills/smart-router/SKILL.md') return { value: '---\nname: smart-router\n---\n' };
     if (e.path === '/session/env.validation.json') state.reads += 1;
     const value = files[e.path];
     if (value === undefined) throw new Error('pending');
@@ -244,7 +244,7 @@ for (const disabled of [true, false]) {
 }
 
 const VALIDATE_COMMAND = ['/bin/ug', 'validate'];
-const TOGGLE_VALIDATED = { ...ROUTED, aliasDirectory: '/aliases', validateCommand: VALIDATE_COMMAND, logsCommand: ['/bin/ug', 'smart-router-logs'] };
+const TOGGLE_VALIDATED = { ...ROUTED, skillPluginDirectory: '/aliases', validateCommand: VALIDATE_COMMAND, logsCommand: ['/bin/ug', 'smart-router-logs'] };
 const UNSUPPORTED_VERDICT = JSON.stringify({ ...FAILED, validation_failed: undefined, validation_failure_reason: undefined });
 const toggleCases = [
   { name: 'an unsupported list on toggle on keeps routing off and warns', options: TOGGLE_VALIDATED, stdout: UNSUPPORTED_VERDICT, routed: false, warning: UNSUPPORTED_MODEL_LIST_WARNING, recorded: true },

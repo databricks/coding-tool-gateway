@@ -21,6 +21,8 @@ WS = "https://example.databricks.com"
 
 @pytest.fixture(autouse=True)
 def native_catalog(monkeypatch, tmp_path):
+    # Native installation has its own isolated plugin tests.
+    monkeypatch.setattr(v2, "prepare_codex_plugin", lambda *_args, **_kwargs: None)
     prepare = codex_catalog.prepare_codex_catalog
     monkeypatch.setattr(v2, "codex_managed_config_path", lambda: tmp_path / "managed.toml")
     monkeypatch.setattr(

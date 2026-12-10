@@ -6,7 +6,7 @@ import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
 
 const CALLER_BODY = '{"caller_field":"keep"}';
 const ROUTED = {
-  aliasDirectory: '/aliases',
+  skillPluginDirectory: '/aliases',
   ENABLE_SMART_ROUTING_V2: '0',
   ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
   ENABLE_SMART_ROUTER_ORCHESTRATOR: '1',
@@ -37,7 +37,7 @@ function setup(on: On, { launched = true } = {}) {
   return { env, writes };
 }
 
-function aliasFile(on: On, text = '---\nug-owner: smart-router\n---\n', isLink = false) {
+function aliasFile(on: On, text = '---\nname: smart-router\n---\n', isLink = false) {
   on('fs.stat', () => ({ value: { kind: 'file', isLink, size: 1, mtimeMs: 0 } }));
   on('fs.read', () => ({ value: text }));
 }
@@ -61,7 +61,7 @@ test('alias ownership stays consistent within a session and resets on clear', { 
   const { env } = setup(on);
   env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
   env.UCODE_SESSION_ENV_FILE = '/session/env.json';
-  let content = '---\nug-owner: smart-router\n---\n';
+  let content = '---\nname: smart-router\n---\n';
   let reads = 0;
   on('fs.stat', () => ({ value: { kind: 'file', isLink: false, size: 1, mtimeMs: 0 } }));
   on('fs.read', () => { reads++; return { value: content }; });
@@ -79,7 +79,7 @@ test('alias ownership stays consistent within a session and resets on clear', { 
   expect(reads).toBe(2);
 });
 
-for (const [text, isLink] of [['---\nug-owner: smart-router\n---\n', true], ['---\nug-owner: smart-router\n---\n\ufffd', false]] as const) {
+for (const [text, isLink] of [['---\nname: smart-router\n---\n', true], ['---\nname: smart-router\n---\n\ufffd', false]] as const) {
   test(`an ${isLink ? 'aliased link' : 'undecodable alias'} remains native`, { options: ROUTED }, async ($, on) => {
     setup(on);
     aliasFile(on, text, isLink);
@@ -134,7 +134,7 @@ test('an Auto flag without a launch picker leaves model and effort commands nati
 for (const command of ['smart-router', 'ug:smart-router']) {
   test(`${command}: a toggle moves the flags and never the protected body`, { options: ROUTED }, async ($, on) => {
     const { env, writes } = setup(on);
-    aliasFile(on, command === 'ug:smart-router' ? '---\r\nug-owner: smart-router\r\n---\r\n' : undefined);
+    aliasFile(on, command === 'ug:smart-router' ? '---\r\nname: smart-router\r\n---\r\n' : undefined);
     // A routed launch supplies the session controls the toggle must also reach.
     env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
     env.UCODE_SESSION_ENV_FILE = '/session/env.json';

@@ -1,25 +1,14 @@
 # Test suites and user journeys
 
-`native_claude/mod_tests/register.test.ts` checks both `/smart-router` and
-`/ug:smart-router` for on/off routing and orchestration flags, inactive launches,
-argument validation, and the Isaac feedback gate. These are native component checks.
-`test_skills.py` covers alias installation, reinstallation, cleanup, and preservation
-of user commands. The native `test_smart_router_namespaced_command_toggles_without_inference`
-journey submits the installed alias and verifies both controls with zero model turns.
-Codex skill lifecycle tests cover the `ug:smart-router` name, instruction refresh,
-and cleanup. Shared Codex TUI toggle journeys require the canonical skill and alias
-directories before checking routing controls and completed native tool results. The
-back-on journey invokes `$ug:smart-router` for both toggles; the off journey uses `$smart-router`.
-Orchestrator alias lifecycle checks cover both agents, including user-file preservation;
-Claude installed-skill checks exempt the alias from competing-workflow detection.
-`test_smart_router_feedback.py` checks both names against the same
-explicit-command gate, including quoted commands, extra reasons, and natural-language refusals.
-Codex 0.171 text-only alias coverage also requires a matching owned installed resource,
-checks the active config root, and preserves feedback, same-turn and single-use guards.
-Alias regressions also cover foreign-command passthrough (including Claude Auto),
-undecodable user files, marker-based refresh, and namespaced validation/logs/usage dispatch.
-The native installer journey uses a custom `CLAUDE_CONFIG_DIR` directly; Auto hook
-cases cover owned and foreign names, shared ownership caching, and session reset.
+`native_claude/mod_tests/register.test.ts` covers the standalone and native `ug`
+plugin command names, including routing flags, argument validation and feedback.
+`test_skills.py` verifies native manifests, unqualified skill frontmatter, full
+bundle resources, refresh and safe cleanup of legacy synthetic aliases. The
+native Claude process journey loads `ug` through `--plugin-dir` and toggles with
+zero model turns. Native Auto hook tests cover the plugin's workflow commands.
+`test_smart_router_feedback.py` checks explicit Codex off authorization, feedback
+and same-turn/single-use guards. The existing Codex back-on integration journey
+uses `$ug:smart-router`; the off journey retains `$smart-router` compatibility.
 
 Host test workflows use `.github/actions/setup-test-tools` to select Node, uv, and the
 Databricks CLI with explicit inputs. Integration jobs load it from the workflow revision;

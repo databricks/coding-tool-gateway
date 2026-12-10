@@ -1,6 +1,7 @@
 """Codex off collection with a controlled Isaac subprocess boundary."""
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -10,7 +11,7 @@ from uuid import uuid4
 import pytest
 from typer.testing import CliRunner
 
-from ucode import cli, skills
+from ucode import cli, config_io, skill_plugins, skills
 from ucode.constants import AGENT_CODEX, SMART_ROUTER_SKILL, SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
 from ucode.smart_routing.codex_feedback import (
@@ -1008,6 +1009,25 @@ def test_native_off_requires_explicit_skill_command_in_current_turn(
         assert "Use $smart-router off" in response["contentItems"][0]["text"]
 
 
+def _install_native_router(tmp_path, monkeypatch, codex_home=None):
+    app = tmp_path / "app"
+    monkeypatch.setattr(config_io, "APP_DIR", app)
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    home = codex_home or tmp_path / ".codex"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    root = app / "codex-skill-marketplace"
+    plugin = root / "plugins/ug"
+    skills.write_plugin_content(plugin, AGENT_CODEX, [SMART_ROUTER_SKILL])
+    cache = home / "plugins/cache" / skill_plugins.CODEX_MARKETPLACE_NAME / "ug/1.0.0"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(plugin, cache)
+    (home / "config.toml").write_text(
+        f'[marketplaces.{skill_plugins.CODEX_MARKETPLACE_NAME}]\nsource_type = "local"\n'
+        f'source = "{root}"\n[plugins."{skill_plugins.CODEX_PLUGIN_ID}"]\nenabled = true\n'
+    )
+    return cache / "skills/smart-router/SKILL.md"
+
+
 @pytest.mark.parametrize(
     "alias_state",
     [
@@ -1018,6 +1038,9 @@ def test_native_off_requires_explicit_skill_command_in_current_turn(
         "directory_link",
         "undecodable",
         "bad_frontmatter",
+        "disabled",
+        "foreign_marketplace",
+        "bad_plugin_identity",
     ],
 )
 @pytest.mark.parametrize("custom_root", [False, True])
@@ -1030,16 +1053,10 @@ def test_native_text_only_alias_requires_owned_installed_resource(
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "0")
     native_router = CodexSmartRouter(controls)
     native_router.threads[SESSION_ID] = ThreadOwnership.ROOT
-    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
-    home = tmp_path / "custom" if custom_root else tmp_path
-    if custom_root:
-        skills.install_skill(SMART_ROUTER_SKILL, AGENT_CODEX, tmp_path)
-    skills.install_skill(SMART_ROUTER_SKILL, AGENT_CODEX, home)
-    if custom_root:
-        monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
-    alias = home / ".codex/skills/ug-smart-router/SKILL.md"
+    home = tmp_path / "custom" if custom_root else tmp_path / ".codex"
+    alias = _install_native_router(tmp_path, monkeypatch, home)
     if alias_state == "foreign":
-        alias.write_text("---\nname: ug:smart-router\n---\nuser command\n")
+        alias.write_text("---\nname: smart-router\n---\nuser command\n")
     elif alias_state == "missing":
         alias.unlink()
     elif alias_state == "file_link":
@@ -1054,7 +1071,16 @@ def test_native_text_only_alias_requires_owned_installed_resource(
     elif alias_state == "undecodable":
         alias.write_bytes(b"\xff")
     elif alias_state == "bad_frontmatter":
-        alias.write_text(alias.read_text().replace("name: ug:smart-router", "name: wrong"))
+        alias.write_text(alias.read_text().replace("name: smart-router", "name: wrong"))
+    elif alias_state == "disabled":
+        config = home / "config.toml"
+        config.write_text(config.read_text().replace("enabled = true", "enabled = false"))
+    elif alias_state == "foreign_marketplace":
+        config = home / "config.toml"
+        config.write_text(config.read_text().replace("codex-skill-marketplace", "foreign"))
+    elif alias_state == "bad_plugin_identity":
+        manifest = alias.parents[2] / ".codex-plugin/plugin.json"
+        manifest.write_text(manifest.read_text().replace('"name": "ug"', '"name": "foreign"'))
 
     native_router.off_turns.clear()
     native_router.before_tui(
@@ -1106,8 +1132,7 @@ def test_native_unselected_alias_fallback_rejects_other_inputs(
     import asyncio
 
     controls, run, upload, _ = inline_feedback
-    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
-    skills.install_skill(SMART_ROUTER_SKILL, AGENT_CODEX, tmp_path)
+    _install_native_router(tmp_path, monkeypatch)
     native_router.off_turns.clear()
     inputs = [{"type": "text", "text": text, "text_elements": []}]
     if other_skill:
@@ -1133,8 +1158,7 @@ def test_native_text_only_fallback_rejects_different_explicit_skill(
     import asyncio
 
     controls, run, upload, _ = inline_feedback
-    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
-    skills.install_skill(SMART_ROUTER_SKILL, AGENT_CODEX, tmp_path)
+    _install_native_router(tmp_path, monkeypatch)
     native_router.off_turns.clear()
     native_router.before_tui(
         {
@@ -1168,8 +1192,7 @@ def test_native_text_only_alias_keeps_feedback_gate(
     from unittest.mock import AsyncMock
 
     controls, run, upload, _ = inline_feedback
-    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
-    skills.install_skill(SMART_ROUTER_SKILL, AGENT_CODEX, tmp_path)
+    _install_native_router(tmp_path, monkeypatch)
     native_router.off_turns.clear()
     native_router.before_tui(
         {

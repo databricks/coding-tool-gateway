@@ -215,13 +215,6 @@ def _toggle_with_skill(
     expected_skills = (
         ["smart-router", "smart-router-orchestrator"] if orchestration_enabled else ["smart-router"]
     )
-    if agent == "codex":
-        expected_skills.append("ug-smart-router")
-        if orchestration_enabled:
-            expected_skills.append("ug-smart-router-orchestrator")
-    else:
-        alias = session.home / ".claude/commands/ug/smart-router-orchestrator.md"
-        assert alias.is_file() is orchestration_enabled
     assert installed_skills == expected_skills, installed_skills
 
     state = "on" if enabled else "off"

@@ -10,11 +10,13 @@ from contextlib import suppress
 from importlib.metadata import distribution
 from pathlib import Path
 
+from ucode.config_io import write_json_file
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
     SMART_ROUTER_ORCHESTRATOR_SKILL,
     SMART_ROUTER_SKILL,
+    UG_PLUGIN_NAME,
     UG_SKILL_PREFIX,
 )
 
@@ -79,6 +81,28 @@ def skill_entrypoint(skill_dir: Path, agent: str) -> Path:
     return entrypoint if entrypoint.is_file() else skill_dir / "SKILL.md"
 
 
+def write_plugin_content(plugin_dir: Path, agent: str, skill_names: list[str]) -> None:
+    """Write unmodified bundled skills with the native plugin identity."""
+    if agent not in _SKILL_ROOTS:
+        raise ValueError(f"Unsupported skill agent: {agent!r}")
+    _remove_skill_path(plugin_dir / "skills")
+    for name in skill_names:
+        _validate_skill_name(name)
+        source = _skills_source() / name
+        entrypoint = skill_entrypoint(source, agent)
+        if not entrypoint.is_file() or _bundle_digest(source, entrypoint=entrypoint) is None:
+            raise RuntimeError(f"Unity Gateway's `{name}` skill resource is invalid.")
+        destination = plugin_dir / "skills" / name
+        _remove_skill_path(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source, destination)
+        shutil.copy2(entrypoint, destination / "SKILL.md")
+    manifest = {"name": UG_PLUGIN_NAME, "version": "1.0.0"}
+    if agent == AGENT_CODEX:
+        manifest["skills"] = "./skills/"
+    write_json_file(plugin_dir / f".{agent}-plugin" / "plugin.json", manifest)
+
+
 def _remove_skill_path(destination: Path) -> bool:
     """Remove an existing skill path so an install is an exact replacement."""
     if destination.is_symlink() or destination.is_file():
@@ -119,12 +143,17 @@ def _bundle_digest(skill_dir: Path, *, entrypoint: Path | None = None) -> str | 
 
 
 def install_skill(
-    skill_name: str, agent: str, home: Path | None = None, *, claude_config_dir: Path | None = None
+    skill_name: str,
+    agent: str,
+    home: Path | None = None,
+    *,
+    claude_config_dir: Path | None = None,
+    codex_config_dir: Path | None = None,
 ) -> Path:
     """Install one skill for an agent, replacing only a changed bundle."""
     _validate_skill_name(skill_name)
     try:
-        root = _SKILL_ROOTS[agent]
+        _SKILL_ROOTS[agent]
     except KeyError:
         raise ValueError(f"Unsupported skill agent: {agent!r}") from None
     source = _skills_source() / skill_name
@@ -137,29 +166,21 @@ def install_skill(
 
     base = Path.home() if home is None else home
     claude_root = _claude_root(home, claude_config_dir)
-    destination = (claude_root / "skills" if agent == AGENT_CLAUDE else base / root) / skill_name
+    codex_root = codex_config_dir or (
+        Path(os.environ["CODEX_HOME"])
+        if home is None and os.environ.get("CODEX_HOME")
+        else base / ".codex"
+    )
+    destination = (
+        claude_root / "skills" if agent == AGENT_CLAUDE else codex_root / "skills"
+    ) / skill_name
     if _bundle_digest(destination) != source_digest:
         _remove_skill_path(destination)
         shutil.copytree(source, destination)
         shutil.copy2(entrypoint, destination / "SKILL.md")
     if agent == AGENT_CLAUDE:
         _remove_legacy_claude_skill(skill_name, base, claude_root)
-    if skill_name in _ALIASED_SKILLS:
-        alias = _alias_location(skill_name, agent, base, claude_root)
-        if (alias.exists() or alias.is_symlink()) and not _owned_alias(alias, agent, skill_name):
-            return destination
-        text = _claude_alias_text(skill_name)
-        if agent == AGENT_CODEX:
-            text = entrypoint.read_text(encoding="utf-8").replace(
-                f"name: {skill_name}\n",
-                f"name: {UG_SKILL_PREFIX}{skill_name}\n",
-                1,
-            ).replace(
-                "read `SKILL.codex.md` from the skill directory",
-                "read `SKILL.md` from the skill directory",
-            ) + _alias_marker(skill_name)
-        alias.parent.mkdir(parents=True, exist_ok=True)
-        alias.write_text(text, encoding="utf-8")
+    _remove_alias(skill_name, agent, base, claude_root)
     return destination
 
 
@@ -208,18 +229,30 @@ def _remove_legacy_claude_skill(skill_name: str, base: Path, claude_root: Path) 
 
 
 def uninstall_agent_skill(
-    skill_name: str, agent: str, home: Path | None = None, *, claude_config_dir: Path | None = None
+    skill_name: str,
+    agent: str,
+    home: Path | None = None,
+    *,
+    claude_config_dir: Path | None = None,
+    codex_config_dir: Path | None = None,
 ) -> bool:
     """Remove one skill from a single agent's directory, leaving other agents alone."""
     _validate_skill_name(skill_name)
     try:
-        root = _SKILL_ROOTS[agent]
+        _SKILL_ROOTS[agent]
     except KeyError:
         raise ValueError(f"Unsupported skill agent: {agent!r}") from None
 
     base = Path.home() if home is None else home
     claude_root = _claude_root(home, claude_config_dir)
-    destination = (claude_root / "skills" if agent == AGENT_CLAUDE else base / root) / skill_name
+    codex_root = codex_config_dir or (
+        Path(os.environ["CODEX_HOME"])
+        if home is None and os.environ.get("CODEX_HOME")
+        else base / ".codex"
+    )
+    destination = (
+        claude_root / "skills" if agent == AGENT_CLAUDE else codex_root / "skills"
+    ) / skill_name
     removed = _remove_skill_path(destination)
     removed = _remove_alias(skill_name, agent, base, claude_root) is not None or removed
     if agent == AGENT_CLAUDE:
@@ -228,16 +261,26 @@ def uninstall_agent_skill(
 
 
 def uninstall_skill(
-    skill_name: str, home: Path | None = None, *, claude_config_dir: Path | None = None
+    skill_name: str,
+    home: Path | None = None,
+    *,
+    claude_config_dir: Path | None = None,
+    codex_config_dir: Path | None = None,
 ) -> list[Path]:
     """Remove one skill from current and legacy global skill directories."""
     _validate_skill_name(skill_name)
 
     base = Path.home() if home is None else home
     claude_root = _claude_root(home, claude_config_dir)
+    codex_root = codex_config_dir or (
+        Path(os.environ["CODEX_HOME"])
+        if home is None and os.environ.get("CODEX_HOME")
+        else base / ".codex"
+    )
     roots = (
         claude_root / "skills",
-        *(base / root for root in (_SKILL_ROOTS[AGENT_CODEX], *_LEGACY_SKILL_ROOTS)),
+        codex_root / "skills",
+        *(base / root for root in _LEGACY_SKILL_ROOTS),
     )
 
     removed: list[Path] = []

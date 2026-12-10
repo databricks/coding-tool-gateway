@@ -1,7 +1,7 @@
 """Tests for skills shipped with Unity Gateway."""
 
+import json
 import shlex
-import shutil
 from pathlib import Path
 
 import pytest
@@ -27,6 +27,23 @@ def bundled_skill(tmp_path, monkeypatch):
     skill = _write_skill(source, skills.SMART_ROUTER_SKILL)
     monkeypatch.setattr(skills, "_skills_source", lambda: source)
     return skill, tmp_path / "home"
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_native_plugin_keeps_skill_frontmatter_and_resources(tmp_path, monkeypatch, agent):
+    source = tmp_path / "source"
+    skill = _write_skill(source, "future-skill", "---\nname: future-skill\n---\nshared\n")
+    selected = "---\nname: future-skill\n---\nharness instructions\n"
+    (skill / f"SKILL.{agent}.md").write_text(selected)
+    monkeypatch.setattr(skills, "_skills_source", lambda: source)
+    plugin = tmp_path / "plugin"
+
+    skills.write_plugin_content(plugin, agent, ["future-skill"])
+
+    manifest = json.loads((plugin / f".{agent}-plugin/plugin.json").read_text())
+    assert manifest["name"] == "ug"
+    assert (plugin / "skills/future-skill/SKILL.md").read_text() == selected
+    assert (plugin / "skills/future-skill/references/details.md").read_text() == "details"
 
 
 @pytest.mark.parametrize(
@@ -65,7 +82,7 @@ def test_reinstall_replaces_changed_bundle_and_skips_unchanged_bundle(
 
     assert installed.joinpath("SKILL.md").read_text() == "version two"
     assert not installed.joinpath("stale.txt").exists()
-    assert set(installed.parent.iterdir()) == {installed, installed.parent / "ug-smart-router"}
+    assert set(installed.parent.iterdir()) == {installed}
 
     def fail_copy(*_args, **_kwargs):
         pytest.fail("unchanged skills should not be replaced")
@@ -134,8 +151,6 @@ def test_uninstalls_one_skill_from_agent_roots(bundled_skill):
     assert removed == [
         home / ".claude/skills/smart-router",
         home / ".codex/skills/smart-router",
-        home / ".claude/commands/ug/smart-router.md",
-        home / ".codex/skills/ug-smart-router/SKILL.md",
     ]
     assert all(not path.exists() for path in removed)
     assert home.joinpath(".codex/skills/second-skill/SKILL.md").is_file()
@@ -186,16 +201,12 @@ def test_codex_discovery_completion_requires_coverage_and_validation(tmp_path, m
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_smart_router_command_alias_follows_claude_skill_lifecycle(bundled_skill, agent):
+def test_standalone_install_does_not_create_synthetic_aliases(bundled_skill, agent):
     _, home = bundled_skill
-    command = home / ".claude/commands/ug/smart-router.md"
-    skills.install_skill(skills.SMART_ROUTER_SKILL, agent, home)
-    assert command.is_file() is (agent == AGENT_CLAUDE)
-    if agent == AGENT_CLAUDE:
-        assert "$ARGUMENTS" in command.read_text()
-        skills.install_skill(skills.SMART_ROUTER_SKILL, agent, home)
+    installed = skills.install_skill(skills.SMART_ROUTER_SKILL, agent, home)
+    assert (installed / "SKILL.md").is_file()
+    assert not (home / skills._alias_path(skills.SMART_ROUTER_SKILL, agent)).exists()
     assert skills.uninstall_agent_skill(skills.SMART_ROUTER_SKILL, agent, home)
-    assert not command.exists()
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
@@ -227,54 +238,34 @@ def test_smart_router_alias_preserves_an_existing_user_command(
     assert target.read_text() == "User instructions"
 
 
-def test_codex_smart_router_alias_copies_current_instructions_and_cleans_up(bundled_skill):
-    source, home = bundled_skill
-    source.joinpath("SKILL.md").write_text("---\nname: smart-router\n---\nFirst version")
-    skills.install_skill(skills.SMART_ROUTER_SKILL, AGENT_CODEX, home)
-    alias = home / ".codex/skills/ug-smart-router/SKILL.md"
-    assert "name: ug:smart-router" in alias.read_text()
-    assert "First version" in alias.read_text()
-    source.joinpath("SKILL.md").write_text("---\nname: smart-router\n---\nUpdated version")
-    skills.install_skill(skills.SMART_ROUTER_SKILL, AGENT_CODEX, home)
-    assert "Updated version" in alias.read_text()
-    assert "First version" not in alias.read_text()
-    assert skills.uninstall_agent_skill(skills.SMART_ROUTER_SKILL, AGENT_CODEX, home)
-    assert not alias.exists()
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_native_plugin_refresh_keeps_original_name_and_removes_ineligible_skills(
+    tmp_path, monkeypatch, agent
+):
+    source = tmp_path / "source"
+    for name in (skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL):
+        _write_skill(source, name, f"---\nname: {name}\n---\nFirst version")
+    monkeypatch.setattr(skills, "_skills_source", lambda: source)
+    plugin = tmp_path / "plugin"
+    skills.write_plugin_content(
+        plugin, agent, [skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL]
+    )
+    (source / "smart-router/SKILL.md").write_text("---\nname: smart-router\n---\nUpdated version")
+    skills.write_plugin_content(plugin, agent, [skills.SMART_ROUTER_SKILL])
+    assert (
+        plugin / "skills/smart-router/SKILL.md"
+    ).read_text() == "---\nname: smart-router\n---\nUpdated version"
+    assert not (plugin / "skills/smart-router-orchestrator").exists()
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-@pytest.mark.parametrize("global_cleanup", [False, True])
-def test_orchestrator_alias_refresh_and_cleanup(tmp_path, monkeypatch, agent, global_cleanup):
-    source = tmp_path / "source"
-    source.mkdir()
-    skill_name = skills.SMART_ROUTER_ORCHESTRATOR_SKILL
-    shutil.copytree(Path(__file__).parents[1] / "skills" / skill_name, source / skill_name)
-    monkeypatch.setattr(skills, "_skills_source", lambda: source)
-    home = tmp_path / "home"
-    alias = home / (
-        ".claude/commands/ug/smart-router-orchestrator.md"
-        if agent == AGENT_CLAUDE
-        else ".codex/skills/ug-smart-router-orchestrator/SKILL.md"
-    )
-    skills.install_skill(skill_name, agent, home)
-    if agent == AGENT_CLAUDE:
-        assert "Use the smart-router-orchestrator skill" in alias.read_text()
-        assert "$ARGUMENTS" in alias.read_text()
-    else:
-        assert "name: ug:smart-router-orchestrator\n" in alias.read_text()
-        assert "read `SKILL.md` from the skill directory" in alias.read_text()
-        entrypoint = source / skill_name / "SKILL.codex.md"
-        entrypoint.write_text(entrypoint.read_text() + "\nUpdated workflow.\n")
-    skills.install_skill(skill_name, agent, home)
-    if agent == AGENT_CODEX:
-        assert "Updated workflow." in alias.read_text()
-    if global_cleanup:
-        assert alias in skills.uninstall_skill(skill_name, home)
-    else:
-        assert skills.uninstall_agent_skill(skill_name, agent, home)
-    assert not alias.exists()
-    if agent == AGENT_CODEX:
-        assert not alias.parent.exists()
+def test_native_orchestrator_bundle_has_self_read_resource(tmp_path, monkeypatch, agent):
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    name = skills.SMART_ROUTER_ORCHESTRATOR_SKILL
+    skills.write_plugin_content(tmp_path, agent, [name])
+    skill = tmp_path / "skills" / name
+    assert (skill / "SKILL.md").read_bytes() == (skill / f"SKILL.{agent}.md").read_bytes()
+    assert (skill / "SKILL.md").read_text().startswith(f"---\nname: {name}\n")
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
@@ -293,22 +284,20 @@ def test_non_utf8_alias_is_preserved_on_install_and_removal(
     assert alias.read_bytes() == b"\xffuser content"
 
 
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 @pytest.mark.parametrize(
     "skill_name", [skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL]
 )
-def test_claude_legacy_alias_is_migrated_and_marked_alias_refreshes(
-    tmp_path, monkeypatch, skill_name
-):
+def test_legacy_synthetic_alias_is_removed_during_install(tmp_path, monkeypatch, agent, skill_name):
     monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
-    alias = tmp_path / skills._alias_path(skill_name, AGENT_CLAUDE)
+    alias = tmp_path / skills._alias_path(skill_name, agent)
     alias.parent.mkdir(parents=True)
-    alias.write_text(skills._claude_alias_text(skill_name, legacy=True))
-    skills.install_skill(skill_name, AGENT_CLAUDE, tmp_path)
-    assert alias.read_text().startswith(f"---\nug-owner: {skill_name}\n")
-    alias.write_text(f"---\nug-owner: {skill_name}\n---\nOlder generated content\n")
-    skills.install_skill(skill_name, AGENT_CLAUDE, tmp_path)
-    assert "Older generated content" not in alias.read_text()
-    assert skills.uninstall_agent_skill(skill_name, AGENT_CLAUDE, tmp_path)
+    alias.write_text(
+        skills._claude_alias_text(skill_name)
+        if agent == AGENT_CLAUDE
+        else f"---\nname: ug:{skill_name}\n---\n" + skills._alias_marker(skill_name)
+    )
+    skills.install_skill(skill_name, agent, tmp_path)
     assert not alias.exists()
 
 
@@ -317,6 +306,7 @@ def test_orchestrator_alias_cleanup_preserves_other_files(tmp_path, monkeypatch)
     skill_name = skills.SMART_ROUTER_ORCHESTRATOR_SKILL
     skills.install_skill(skill_name, AGENT_CODEX, tmp_path)
     directory = tmp_path / ".codex/skills/ug-smart-router-orchestrator"
+    directory.mkdir(parents=True, exist_ok=True)
     other = directory / "user.txt"
     other.write_text("keep")
     skills.uninstall_agent_skill(skill_name, AGENT_CODEX, tmp_path)
@@ -337,10 +327,10 @@ def test_claude_custom_config_installs_and_removes_both_files(
     installed = skills.install_skill(skill_name, AGENT_CLAUDE)
     alias = custom / "commands/ug" / f"{skill_name}.md"
     assert installed == custom / "skills" / skill_name
-    assert (installed / "SKILL.md").is_file() and alias.is_file()
+    assert (installed / "SKILL.md").is_file() and not alias.exists()
     assert not (tmp_path / ".claude" / "skills" / skill_name).exists()
     if global_cleanup:
-        assert alias in skills.uninstall_skill(skill_name)
+        assert installed in skills.uninstall_skill(skill_name)
     else:
         assert skills.uninstall_agent_skill(skill_name, AGENT_CLAUDE)
     assert not installed.exists() and not alias.exists()
@@ -368,6 +358,8 @@ def test_custom_claude_root_cleans_legacy_ug_paths_without_touching_user_files(
     skills.install_skill(skill_name, AGENT_CLAUDE, home, claude_config_dir=custom)
     legacy = skills.install_skill(skill_name, AGENT_CLAUDE, home)
     alias = home / ".claude/commands/ug" / f"{skill_name}.md"
+    alias.parent.mkdir(parents=True, exist_ok=True)
+    alias.write_text(skills._claude_alias_text(skill_name))
     other = home / ".claude/skills/user-skill/SKILL.md"
     other.parent.mkdir(parents=True)
     other.write_text("keep user skill")
@@ -390,7 +382,7 @@ def test_custom_claude_root_cleans_legacy_ug_paths_without_touching_user_files(
     else:
         removed = skills.uninstall_skill(skill_name, home, claude_config_dir=custom)
         assert custom / "skills" / skill_name in removed
-        assert custom / "commands/ug" / f"{skill_name}.md" in removed
+        assert not (custom / "commands/ug" / f"{skill_name}.md").exists()
     assert not legacy.exists()
     assert other.read_text() == "keep user skill"
     assert target.read_text() == "keep user command"
@@ -411,7 +403,7 @@ def test_custom_claude_root_matching_legacy_symlink_keeps_installed_skill(tmp_pa
         skills.SMART_ROUTER_SKILL, AGENT_CLAUDE, home, claude_config_dir=custom
     )
     assert (installed / "SKILL.md").is_file()
-    assert (custom / "commands/ug/smart-router.md").is_file()
+    assert not (custom / "commands/ug/smart-router.md").exists()
 
 
 def test_custom_root_does_not_clean_unrelated_skill_name(bundled_skill):
@@ -430,6 +422,7 @@ def test_custom_alias_conflict_still_cleans_legacy_skill(tmp_path, monkeypatch, 
     home, custom = tmp_path / "home", tmp_path / "custom"
     skills.install_skill(skill_name, AGENT_CLAUDE, home, claude_config_dir=custom)
     custom_alias = custom / "commands/ug" / f"{skill_name}.md"
+    custom_alias.parent.mkdir(parents=True, exist_ok=True)
     custom_alias.write_text("user command")
     legacy = skills.install_skill(skill_name, AGENT_CLAUDE, home)
     skills.install_skill(skill_name, AGENT_CLAUDE, home, claude_config_dir=custom)
@@ -440,16 +433,14 @@ def test_custom_alias_conflict_still_cleans_legacy_skill(tmp_path, monkeypatch, 
 @pytest.mark.parametrize(
     "skill_name", [skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL]
 )
-def test_bundled_skill_frontmatter_and_codex_alias_rewrite(tmp_path, monkeypatch, skill_name):
+def test_bundled_frontmatter_is_not_rewritten_for_native_namespace(
+    tmp_path, monkeypatch, skill_name
+):
     source = Path(__file__).parents[1] / "skills"
     monkeypatch.setattr(skills, "_skills_source", lambda: source)
-    for agent in (AGENT_CLAUDE, AGENT_CODEX):
-        entrypoint = skills.skill_entrypoint(source / skill_name, agent)
-        assert entrypoint.read_text().startswith(f"---\nname: {skill_name}\n")
-    skills.install_skill(skill_name, AGENT_CODEX, tmp_path)
-    alias = tmp_path / ".codex/skills" / f"ug-{skill_name}" / "SKILL.md"
-    text = alias.read_text()
-    assert text.startswith(f"---\nname: ug:{skill_name}\n")
-    if skill_name == skills.SMART_ROUTER_ORCHESTRATOR_SKILL:
-        assert "read `SKILL.md` from the skill directory" in text
-        assert (alias.parent / "SKILL.md").is_file()
+    skills.write_plugin_content(tmp_path, AGENT_CODEX, [skill_name])
+    installed = tmp_path / "skills" / skill_name
+    assert (installed / "SKILL.md").read_bytes() == skills.skill_entrypoint(
+        source / skill_name, AGENT_CODEX
+    ).read_bytes()
+    assert (installed / "SKILL.md").read_text().startswith(f"---\nname: {skill_name}\n")

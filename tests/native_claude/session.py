@@ -9,6 +9,7 @@ import threading
 import time
 from pathlib import Path
 
+from ucode import skills
 from ucode.agents.claude import _enable_header_mod, managed_mod_files
 from ucode.constants import AGENT_CLAUDE
 from ucode.smart_routing.config import resolve_environment
@@ -45,6 +46,7 @@ class Session:
         managed_settings=None,
         extra_body='{"caller_field":"keep"}',
         plugin_root=None,
+        bundled_skills=True,
         tools=("Agent",),
     ):
         assert not {"env", "pluginConfigs"}.intersection(launch_settings or {}), (
@@ -72,6 +74,13 @@ class Session:
                 shutil.copyfile(
                     Path(__file__).parents[2] / "skills/smart-router/SKILL.md", skill / "SKILL.md"
                 )
+        self.skill_plugin = root / "ug"
+        if bundled_skills:
+            skills.write_plugin_content(
+                self.skill_plugin,
+                AGENT_CLAUDE,
+                [skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL],
+            )
         if user_settings is not None:
             (root / "config").mkdir(exist_ok=True)
             (root / "config/settings.json").write_text(json.dumps(user_settings))
@@ -79,6 +88,7 @@ class Session:
             **_claude_mod_launch_options(env),
             **(options or {}),
             "routeCommand": list(route_command),
+            "skillPluginDirectory": str(self.skill_plugin) if bundled_skills else "",
         }
         if auto_picker is not None:
             options["autoPicker"] = json.dumps(auto_picker)
@@ -163,6 +173,7 @@ class Session:
                 ",".join(tools),
                 "--plugin-dir",
                 str(self.plugin),
+                *(["--plugin-dir", str(self.skill_plugin)] if bundled_skills else []),
             ],
             cwd=root,
             env=process_env,
