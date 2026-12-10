@@ -4767,11 +4767,9 @@ def _launch_options(
     user_pinned_model: str | None,
     provider: str | None,
     launch_model: str | None = None,
-    claude_web_search_recovery: Callable[[dict], dict] | None = None,
 ) -> LaunchOptions:
     return LaunchOptions(
         launch_model=launch_model,
-        claude_web_search_recovery=claude_web_search_recovery,
         # Pinned models for providers are resolved above through the provider-specific launch path.
         user_pinned_model=user_pinned_model if provider is None else None,
         launch_smart_routing=_routes_launch(
@@ -5496,44 +5494,24 @@ def _launch_tool(
             if not ok:
                 detail = _availability_failure_detail(tool, state)
                 raise RuntimeError(f"Codex is not available on this workspace.{detail}")
-        tool_config_kwargs = {
-            "provider": provider,
-            "provider_models": provider_models,
-            "picker_catalog": picker_catalog,
-            "relayed": relayed,
-            "route_root_model": route_root_model,
-            "custom_model": None,
-            "coding_agent_config_defaults": coding_agent_config_defaults,
-            "parent_schema": parent_schema,
-        }
         with (
             managed_files.managed_write_batch([TOOL_SPECS[tool]["display"]])
             if first_codex_launch
             else nullcontext()
         ):
-            state = configure_tool(tool, state, resolved_model, **tool_config_kwargs)
-        claude_web_search_recovery = None
-        if tool == AGENT_CLAUDE and not relayed and skip_web_search_model_discovery:
-
-            def recover_claude_web_search(launch_state: dict) -> dict:
-                state_with_search = launch_state.copy()
-                invocation_context = {}
-                for key in (
-                    "_claude_launch_provider",
-                    "_claude_launch_picker_models",
-                    "_claude_launch_default_model",
-                ):
-                    if key in state_with_search:
-                        invocation_context[key] = state_with_search.pop(key)
-                if not _fetch_and_save_web_search_model(state_with_search):
-                    return launch_state
-                recovered_state = configure_tool(
-                    tool, state_with_search, resolved_model, **tool_config_kwargs
-                )
-                recovered_state.update(invocation_context)
-                return recovered_state
-
-            claude_web_search_recovery = recover_claude_web_search
+            state = configure_tool(
+                tool,
+                state,
+                resolved_model,
+                provider=provider,
+                provider_models=provider_models,
+                picker_catalog=picker_catalog,
+                relayed=relayed,
+                route_root_model=route_root_model,
+                custom_model=None,
+                coding_agent_config_defaults=coding_agent_config_defaults,
+                parent_schema=parent_schema,
+            )
         if first_codex_launch:
             state["available_tools"] = list(set((state.get("available_tools") or []) + [tool]))
             save_state(state)
@@ -5622,7 +5600,6 @@ def _launch_tool(
             # the initial/fallback model and still participates in a routed session.
             user_pinned_model=model or forwarded_model,
             provider=provider,
-            claude_web_search_recovery=claude_web_search_recovery,
             # Copilot picks its start model from its own catalog; the admin's or budget pick leads.
             # session_model is set for claude only.
             launch_model=managed_model if tool == "copilot" else session_model,

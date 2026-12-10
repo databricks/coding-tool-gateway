@@ -1111,11 +1111,12 @@ in `../test_cli.py`. Loopback HTTP checks cover skip-discovery web-search overla
 discovery with process-cache reuse, and no listing for a skip-discovery Codex-only launch.
 Claude launch component checks also cover a cold server-side-search launch with managed defaults
 that probes without listing, followed by a warm launch that reuses saved verification after
-process caches are cleared; they also cover restoring the listing after a deny appears during
-catalog refresh and retaining the search-model lookup for relayed sessions. The refresh-time deny
-case uses the real configuration writer and captures launch settings while simulating the Claude
-CLI subprocess; model-services requests use loopback HTTP. Other launch cases fake configuration
-and launch at the CLI boundary.
+process caches are cleared; they also cover honoring a deny appearing during
+catalog refresh without another listing or configuration pass, and retaining the search-model lookup
+for relayed sessions. Mid-startup policy changes require restart to discover a missing fallback
+model. The refresh-time deny case uses the real initial configuration writer and captures final
+launch permissions while simulating the Claude CLI subprocess; model-services requests use
+loopback HTTP. Other launch cases fake configuration and launch at the CLI boundary.
 Controlled failure checks cover abandoning the listing after a failed probe and propagating
 listing exceptions without saving state. The `skip_preflight` checks remain separate. This
 suite does not assert live request overlap, probe/listing timing, cached verification, or

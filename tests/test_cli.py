@@ -13,7 +13,6 @@ import threading
 import time
 import tomllib
 import traceback
-from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
@@ -10672,7 +10671,7 @@ class TestWarmClaudeLaunchGatewayVerification:
         tmp_path,
         *,
         relayed=False,
-        exercise_refresh_time_native_deny_recovery=False,
+        exercise_refresh_time_native_deny=False,
         managed_defaults=False,
         run_second_launch=False,
     ):
@@ -10708,23 +10707,14 @@ class TestWarmClaudeLaunchGatewayVerification:
         real_subprocess_run = subprocess_cross_os.run
 
         def configure_tool(_tool, state, *_args, **_kwargs):
-            if exercise_refresh_time_native_deny_recovery:
+            if exercise_refresh_time_native_deny:
                 return real_configure_tool(_tool, state, *_args, **_kwargs)
             return state
 
         real_configure_tool = cli_mod.configure_tool
 
         def launch_agent(tool, state, args, *, options):
-            if exercise_refresh_time_native_deny_recovery:
-                recovery = options.claude_web_search_recovery
-                if recovery is not None:
-
-                    def capture_recovery(launch_state):
-                        recovered_state = recovery(launch_state)
-                        launched["recovered_state"] = recovered_state.copy()
-                        return recovered_state
-
-                    options = replace(options, claude_web_search_recovery=capture_recovery)
+            if exercise_refresh_time_native_deny:
                 return agents.launch(tool, state, args, options=options)
             return launch(tool, state, args, options=options)
 
@@ -10748,7 +10738,7 @@ class TestWarmClaudeLaunchGatewayVerification:
             launched["settings"] = json.loads(Path(settings_arg).read_text())
             launched["argv"] = argv
 
-        if exercise_refresh_time_native_deny_recovery:
+        if exercise_refresh_time_native_deny:
             real_which = cli_mod.claude_agent.shutil.which
 
             def find_test_executable(binary, *args, **kwargs):
@@ -10758,7 +10748,7 @@ class TestWarmClaudeLaunchGatewayVerification:
 
             monkeypatch.setattr(cli_mod.claude_agent.shutil, "which", find_test_executable)
 
-        if exercise_refresh_time_native_deny_recovery:
+        if exercise_refresh_time_native_deny:
 
             def refresh_catalog(*_args, **_kwargs):
                 policy.write_text(
@@ -10816,12 +10806,7 @@ class TestWarmClaudeLaunchGatewayVerification:
         monkeypatch.setattr(cli_mod, "configure_tool", configure_tool)
         monkeypatch.setattr(cli_mod, "launch_agent", launch_agent)
 
-        def reconcile_managed_mcp(state, *_args, **_kwargs):
-            if exercise_refresh_time_native_deny_recovery:
-                retry = {"key": "reconcile-key", "after": 123, "failures": 1}
-                cli_mod._save_mcp_retry(state, retry)
-
-        monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", reconcile_managed_mcp)
+        monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", lambda *_a, **_k: None)
         monkeypatch.setattr(cli_mod, "refresh_downloaded_skills_on_launch", lambda *_a, **_k: None)
         monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
 
@@ -10869,9 +10854,8 @@ class TestWarmClaudeLaunchGatewayVerification:
             == launched["first_state"]["gateway_verified"]
         )
         assert "web_search_model" not in launched["second_state"]
-        assert launch.call_args.kwargs["options"].claude_web_search_recovery is not None
 
-    def test_refresh_time_native_deny_recovers_through_writer_and_launch_settings(
+    def test_refresh_time_native_deny_keeps_final_permissions_without_discovery(
         self, gateways, monkeypatch, tmp_path
     ):
         gateway = gateways()
@@ -10880,28 +10864,14 @@ class TestWarmClaudeLaunchGatewayVerification:
             gateway,
             monkeypatch,
             tmp_path,
-            exercise_refresh_time_native_deny_recovery=True,
+            exercise_refresh_time_native_deny=True,
         )
 
         assert result.exit_code == 0, result.output
         assert len(gateway.probes()) == 1
-        assert len(gateway.requests) == 2
-        saved_state = state_mod.load_state()
-        assert saved_state["web_search_model"] == "system.ai.gpt-5"
-        assert saved_state[cli_mod.MANAGED_MCP_RETRY_KEY] == {
-            "key": "reconcile-key",
-            "after": 123,
-            "failures": 1,
-        }
-        assert "_claude_launch_provider" not in saved_state
-        assert launched["recovered_state"]["_claude_launch_provider"] == "main.default.provider"
-        assert (
-            json.loads(claude_config.read_text())["mcpServers"]["web_search"]["env"][
-                "UCODE_WEB_SEARCH_MODEL"
-            ]
-            == "system.ai.gpt-5"
-        )
-        assert "WebSearch" in launched["settings"]["permissions"]["deny"]
+        assert len(gateway.requests) == 1
+        assert "web_search_model" not in state_mod.load_state()
+        assert "web_search" not in json.loads(claude_config.read_text())["mcpServers"]
         assert "deniedMcpServers" not in launched["settings"]
 
     def test_relayed_launch_keeps_search_model_discovery(self, gateways, monkeypatch, tmp_path):
@@ -10914,7 +10884,6 @@ class TestWarmClaudeLaunchGatewayVerification:
         assert result.exit_code == 0, result.output
         assert len(gateway.probes()) == 1
         assert len(gateway.requests) == 2
-        assert launch.call_args.kwargs["options"].claude_web_search_recovery is None
 
     def test_second_claude_launch_makes_no_gateway_request(self, gateways, monkeypatch):
         gateway = gateways()

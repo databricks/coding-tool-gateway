@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -18,9 +17,6 @@ class LaunchOptions:
     user_pinned_model: str | None = None
     launch_model: str | None = None
     claude_gateway_catalog: AnthropicModelCatalog | None = field(
-        default=None, repr=False, compare=False
-    )
-    claude_web_search_recovery: Callable[[dict], dict] | None = field(
         default=None, repr=False, compare=False
     )
 
