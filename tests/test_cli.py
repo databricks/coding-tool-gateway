@@ -10752,6 +10752,16 @@ class TestWarmClaudeLaunchGatewayVerification:
             launched["settings"] = json.loads(Path(settings_arg).read_text())
             launched["argv"] = argv
 
+        if exercise_writer:
+            real_which = cli_mod.claude_agent.shutil.which
+
+            def find_test_executable(binary, *args, **kwargs):
+                if binary == "claude":
+                    return str(tmp_path / "claude.exe")
+                return real_which(binary, *args, **kwargs)
+
+            monkeypatch.setattr(cli_mod.claude_agent.shutil, "which", find_test_executable)
+
         if late_native_deny:
 
             def refresh_catalog(*_args, **_kwargs):
