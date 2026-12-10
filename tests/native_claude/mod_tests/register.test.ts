@@ -566,9 +566,8 @@ test('a removed installed-skill record restores the orchestrator advice', { opti
 });
 
 
-test('a turn UG routed to native work drops the orchestrator advice without touching the session flag', { options: ORCHESTRATED }, async ($, on) => {
-  const { env, writes } = setup(on);
-  env.UCODE_SESSION_ENV_FILE = '/controls/session-env.json';
+test('a turn UG routed to native work drops the orchestrator advice without touching the session flag', { options: { ...ORCHESTRATED, nativeTurnMarker: '/controls/orchestrator-turn-native' } }, async ($, on) => {
+  const { writes } = setup(on);
   let turn = '1';
   on('fs.read', ($, e) => (e.path === '/controls/orchestrator-turn-native' ? { value: turn } : { value: '{}' }));
   on('tool.describe', ($, e) => ({ description: e.description }));

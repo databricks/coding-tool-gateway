@@ -997,6 +997,31 @@ class TestFirstPromptHook:
         session_env.start_session(controls)
         for key, value in controls.items():
             monkeypatch.setenv(key, value)
+        # The launch's live rates: the cheap pick delegates against the priced root.
+        from decimal import Decimal
+
+        cache = tmp_path / "prices.json"
+        pricing.write_price_cache(
+            cache,
+            {
+                "claude-opus-5-5": pricing.ModelPrice(
+                    input=Decimal("4"),
+                    output=Decimal("20"),
+                    cache_read=Decimal("0.2"),
+                    cache_write_5m=Decimal("5"),
+                ),
+                "gpt-6-luna": pricing.ModelPrice(
+                    input=Decimal("0.5"),
+                    output=Decimal("2"),
+                    cache_read=Decimal("0.05"),
+                    cache_write_5m=Decimal("0.5"),
+                ),
+            },
+        )
+        monkeypatch.setenv(
+            SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "databricks-claude-opus-5-5"
+        )
+        monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
         monkeypatch.setattr(cli, "_router_hook_token", lambda *args, **kwargs: "t")
         monkeypatch.setattr(
             v2,
@@ -3395,9 +3420,31 @@ def _prompt_route(payload: dict, monkeypatch) -> dict | None:
     An active installed skill forces the native path, so the decision's output tells the
     two apart: the delegation instruction, or nothing at all.
     """
+    from decimal import Decimal
+
+    from ucode.smart_routing import pricing
+
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "databricks-claude-opus-5-5")
-    monkeypatch.delenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, raising=False)
+    cache = Path(payload["transcript_path"]).parent / "prices.json"
+    pricing.write_price_cache(
+        cache,
+        {
+            "claude-opus-5-5": pricing.ModelPrice(
+                input=Decimal("4"),
+                output=Decimal("20"),
+                cache_read=Decimal("0.2"),
+                cache_write_5m=Decimal("5"),
+            ),
+            "gpt-6-luna": pricing.ModelPrice(
+                input=Decimal("0.5"),
+                output=Decimal("2"),
+                cache_read=Decimal("0.05"),
+                cache_write_5m=Decimal("0.5"),
+            ),
+        },
+    )
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
     return orchestrator.prompt_route_output(payload, "system.ai.gpt-6-luna", "", agent=AGENT_CLAUDE)
 
 

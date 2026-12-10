@@ -49,6 +49,8 @@ from ucode.constants import (
     LOOPBACK_HOST,
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token
@@ -444,6 +446,13 @@ def _claude_mod_launch_options(
             if source.get(SESSION_ENV_VAR, "").strip()
             else ""
         ),
+        # A turn routed to plain native work is marked beside the session controls; the
+        # path is passed in because a Windows controls path has no slash to split on.
+        "nativeTurnMarker": (
+            str(orchestrator.native_turn_marker_path(session_env_path(source)))
+            if source.get(SESSION_ENV_VAR, "").strip()
+            else ""
+        ),
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
@@ -664,6 +673,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": "",
                     "title": "Installed skill record",
                     "description": "Sidecar path where the routing hooks record an installed skill",
+                },
+                "nativeTurnMarker": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Native turn marker",
+                    "description": "Sidecar path that marks a turn routed to plain native work",
                 },
                 "isaacExecutable": {
                     "type": "string",
@@ -1404,6 +1419,9 @@ def launch_claude(
                 mod_options["savings_statusline_receipt"] = str(
                     claude_statusline.receipt_path(session_path)
                 )
+            if savings_enabled() or orchestrator.feature_enabled(agent=AGENT_CLAUDE):
+                # The savings display prices this session's usage; the orchestrator's
+                # delegation gates read the same rates for its cost comparisons.
                 _start_savings_price_refresh(
                     state_workspace_key(state) or workspace,
                     token,
@@ -1411,11 +1429,6 @@ def launch_claude(
                     price_cache,
                     file_writes=file_writes,
                 )
-            try:
-                write_json_file(settings_path, settings)
-                _write_routed_claude_plugin(plugin_dir)
-            except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
-                raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
             start_model = routed_model or launch_model
             native_args = remaining[: remaining.index("--")] if "--" in remaining else remaining
             resuming = any(
@@ -1432,6 +1445,18 @@ def launch_claude(
             if auto_picker and start_model == AUTO_MODEL:
                 start_model = auto_config["model"]
             model_args = launch_model_args(remaining, start_model)
+            if orchestrator.feature_enabled(agent=AGENT_CLAUDE):
+                # The delegation gates compare children against the model this launch
+                # starts, at the live rates the refresh above writes for this workspace.
+                root_model = start_model or default_model
+                if root_model:
+                    env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = model_name(root_model)
+                env[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR] = str(price_cache)
+            try:
+                write_json_file(settings_path, settings)
+                _write_routed_claude_plugin(plugin_dir)
+            except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
+                raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
             argv = [
                 binary,
                 *source_args,
@@ -1665,6 +1690,25 @@ def launch_codex(
     overlay[f"shell_environment_policy.set.{SESSION_PYTHON_ENV_VAR}"] = os.environ[
         SESSION_PYTHON_ENV_VAR
     ]
+    if orchestrator.feature_enabled(agent=AGENT_CODEX):
+        # The delegation gates compare children against the model this launch starts,
+        # at the live rates the savings pricer refreshes for the same workspace. Codex
+        # hooks inherit this process env, so the two knobs ride out from here.
+        root_model = (
+            state.get("codex_default_model") if app_server_launch else start_model
+        ) or start_model
+        os.environ[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = str(root_model)
+        price_cache = pricing.price_cache_path(
+            session_env_path.parent, state_workspace_key(state) or workspace
+        )
+        os.environ[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR] = str(price_cache)
+        _start_savings_price_refresh(
+            state_workspace_key(state) or workspace,
+            token,
+            _savings_model_services([*available_models, root_model], {}),
+            price_cache,
+            file_writes=session_file_writes,
+        )
     statusline_config = codex_statusline.launch_config(session_env_path)
     config_io.deep_merge_dict(overlay, statusline_config)
     with (

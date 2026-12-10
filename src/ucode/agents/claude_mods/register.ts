@@ -250,11 +250,11 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
 
 // UG marks a turn it routed to plain native work beside the session
 // controls; the session's own orchestrator setting stays the user's.
-async function nativeOrchestratorTurn($: EngineInterface): Promise<boolean> {
-  const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
-  if (!sessionFile) return false;
+async function nativeOrchestratorTurn($: EngineInterface, options: PluginOptions): Promise<boolean> {
+  const markerPath = options.nativeTurnMarker as string | undefined;
+  if (!markerPath) return false;
   try {
-    return (await $.fs.read(sessionFile.replace(/[^/]*$/, 'orchestrator-turn-native'))).trim() === '1';
+    return (await $.fs.read(markerPath)).trim() === '1';
   } catch {
     return false;
   }
@@ -315,7 +315,7 @@ async function readOrchestratorState($: EngineInterface, options: PluginOptions,
   const current = snapshot ?? await readSessionEnvironment($);
   // An installed skill supersedes the orchestrator workflow, so its advice steps aside.
   return isRoutingEnabled(current) && current.ENABLE_SMART_ROUTER_ORCHESTRATOR === '1'
-    && !await installedSkillActive($, options) && !await nativeOrchestratorTurn($);
+    && !await installedSkillActive($, options) && !await nativeOrchestratorTurn($, options);
 }
 
 async function writeEnvironment($: EngineInterface, env: Environment): Promise<void> {

@@ -11,9 +11,9 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 from collections.abc import Iterator, Mapping
 from contextlib import suppress
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -157,18 +157,6 @@ def single_agent_registry() -> bool:
 # The current turn's path beside the session controls ("1" = native turn). The mod and
 # hooks read it; the session's orchestrator enable flag stays the user's alone.
 TURN_NATIVE_MARKER = "orchestrator-turn-native"
-
-
-_ORCHESTRATOR_DEFAULTS = Path(__file__).with_name("orchestrator_defaults.json")
-
-
-def _orchestrator_defaults() -> dict:
-    """Packaged orchestrator data (prices, speeds, root models), carried without launch environment."""
-    try:
-        defaults = json.loads(_ORCHESTRATOR_DEFAULTS.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
-        return {}
-    return defaults if isinstance(defaults, dict) else {}
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -535,6 +523,11 @@ def installed_skill_record_path(controls: Path) -> Path:
     return controls.with_suffix(_SKILL_STATE_SUFFIX)
 
 
+def native_turn_marker_path(controls: Path) -> Path:
+    """The sidecar that marks a turn routed to plain native work, beside the session controls."""
+    return controls.parent / TURN_NATIVE_MARKER
+
+
 def _session_transcript(session_id: object) -> str | None:
     """The main transcript Claude Code writes for a session, found by its id.
 
@@ -676,7 +669,7 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
     if path is None:
         return
     prompt = payload.get("prompt")
-    if not _orchestrating(agent):
+    if not orchestrating(agent):
         path.unlink(missing_ok=True)
         return
     if not isinstance(prompt, str) or not prompt.strip():
@@ -770,17 +763,17 @@ def prompt_route_output(payload: dict, model: str | None, rationale: str, *, age
         return None
     # Every prompt starts a clean turn, so stale delegate state never outlives a disable.
     _reset_turn(payload)
-    if not _orchestrating(agent):
+    if not orchestrating(agent):
         _write_turn_path(payload, agent, native=None)
         return None
     _remember_user_task(payload, agent=agent)
-    priced = _child_price_limit(agent)
-    root = _root_rate(agent)
-    child = priced[0](model) if priced is not None and model else None
+    root, prices = _orchestrator_context(agent)
+    root_cost = _blended(prices, root) if root else None
+    child = _blended(prices, model) if root_cost is not None and model else None
     skill = agent == AGENT_CLAUDE and (
         installed_skill_active(payload) or _prompt_invokes_installed_skill(payload)
     )
-    if skill or child is None or root is None or child >= root * PROMPT_ROUTE_MIN_SHARE:
+    if skill or child is None or root_cost is None or child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
         _mark_session(payload, "native")
         _write_turn_path(payload, agent, native=True)
         return None
@@ -802,14 +795,36 @@ def prompt_route_output(payload: dict, model: str | None, rationale: str, *, age
 
 
 def _reset_turn(payload: dict) -> None:
-    """Clear the previous turn's path, pinned pick, and owner count."""
+    """Clear the previous turn's path, pinned pick, and owner count.
+
+    Earlier prompts' claim files go too; the current prompt's claim stays until the
+    next prompt's reset, because a duplicate hook for this event may still arrive.
+    """
     for kind in ("delegated", "pick", "task"):
         path = _session_file(payload, kind)
         if path is not None:
             path.unlink(missing_ok=True)
+    try:
+        directory = session_env_path().parent
+    except RuntimeError:
+        return
+    session = payload.get("session_id")
+    if not isinstance(session, str) or not session:
+        return
+    suffix = hashlib.sha256(session.encode("utf-8")).hexdigest()[:32]
+    keep = None
+    digest = _prompt_claim_digest(payload)
+    if digest is not None:
+        keep = f"orchestrator-prompt-routed-{digest[:16]}-{suffix}"
+    try:
+        for claim in directory.glob(f"orchestrator-prompt-routed-*-{suffix}"):
+            if claim.name != keep:
+                claim.unlink(missing_ok=True)
+    except OSError:
+        return
 
 
-def _orchestrating(agent: str) -> bool:
+def orchestrating(agent: str) -> bool:
     """The session's current orchestrator setting, including the user's session controls.
 
     Every orchestrated path checks this, so a user who turns the orchestrator off gets no
@@ -826,7 +841,7 @@ def _orchestrating(agent: str) -> bool:
 
 def _delegating_turn(payload: dict, agent: str) -> bool:
     """This turn was routed to a delegated owner while the orchestrator is on."""
-    if not _orchestrating(agent):
+    if not orchestrating(agent):
         return False
     marker = _delegation_marker(payload)
     try:
@@ -841,10 +856,9 @@ def _delegating_turn(payload: dict, agent: str) -> bool:
 def _write_turn_path(payload: dict, agent: str, *, native: bool | None) -> None:
     """Record this turn's path for the mod and hooks; None clears it."""
     try:
-        directory = session_env_path().parent
+        marker = native_turn_marker_path(session_env_path())
     except RuntimeError:
         return
-    marker = directory / TURN_NATIVE_MARKER
     try:
         if native:
             marker.write_text("1", encoding="utf-8")
@@ -857,10 +871,22 @@ def _write_turn_path(payload: dict, agent: str, *, native: bool | None) -> None:
 def native_turn(agent: str) -> bool:
     """The current turn was routed to plain native work."""
     try:
-        marker = session_env_path().parent / TURN_NATIVE_MARKER
+        marker = native_turn_marker_path(session_env_path())
         return marker.read_text(encoding="utf-8").strip() == "1"
     except (OSError, RuntimeError, UnicodeError):
         return False
+
+
+def _prompt_claim_digest(payload: dict) -> str | None:
+    """The routing claim's identity: session, prompt, and the event's turn identity."""
+    session = payload.get("session_id")
+    prompt = payload.get("prompt")
+    if not isinstance(session, str) or not session or not isinstance(prompt, str):
+        return None
+    turn = _prompt_event_identity(payload)
+    if turn is None:
+        return None
+    return hashlib.sha256(f"{session}\0{turn}\0{prompt}".encode()).hexdigest()[:32]
 
 
 def prompt_route_claim(payload: dict, *, agent: str) -> bool:
@@ -871,32 +897,20 @@ def prompt_route_claim(payload: dict, *, agent: str) -> bool:
     size when the prompt arrives). A prompt submitted again is a new event: it routes again and
     starts a fresh turn. Without any turn identity every invocation routes.
     """
-    session = payload.get("session_id")
-    prompt = payload.get("prompt")
-    if not isinstance(session, str) or not session or not isinstance(prompt, str):
-        return False
-    turn = _prompt_event_identity(payload)
-    if turn is None:
-        _log_prompt_route(payload, claimed=True, claims=[])
+    digest = _prompt_claim_digest(payload)
+    if digest is None:
         return True
-    # Claimed on this host by session, prompt, and event, so duplicate hook registrations whose
-    # session controls differ still share it; the session-controls claim covers a shared temp dir.
-    digest = hashlib.sha256(f"{session}\0{turn}\0{prompt}".encode()).hexdigest()[:32]
-    claims = [Path(tempfile.gettempdir()) / f"ucode-orch-prompt-routed-{digest}"]
-    local = _session_file(payload, f"prompt-routed-{digest[:16]}")
-    if local is not None:
-        claims.append(local)
-    claimed = True
-    for path in claims:
-        try:
-            with path.open("x", encoding="utf-8") as handle:
-                handle.write(str(os.getpid()))
-        except FileExistsError:
-            claimed = False
-        except OSError:
-            continue
-    _log_prompt_route(payload, claimed=claimed, claims=claims)
-    return claimed
+    claim = _session_file(payload, f"prompt-routed-{digest[:16]}")
+    if claim is None:
+        return True
+    try:
+        with claim.open("x", encoding="utf-8") as handle:
+            handle.write(str(os.getpid()))
+    except FileExistsError:
+        return False
+    except OSError:
+        pass
+    return True
 
 
 def _prompt_event_identity(payload: dict) -> str | None:
@@ -912,30 +926,6 @@ def _prompt_event_identity(payload: dict) -> str | None:
         except OSError:
             return None
     return None
-
-
-def _log_prompt_route(payload: dict, *, claimed: bool, claims: list[Path]) -> None:
-    """Diagnostics for duplicate prompt-route hooks: one line per hook process."""
-    try:
-        controls = str(session_env_path())
-    except RuntimeError:
-        controls = ""
-    line = json.dumps(
-        {
-            "pid": os.getpid(),
-            "ppid": os.getppid(),
-            "session_id": payload.get("session_id"),
-            "session_controls": controls,
-            "claimed": claimed,
-            "claims": [str(path) for path in claims],
-        }
-    )
-    for directory in {path.parent for path in claims}:
-        try:
-            with (directory / "ucode-orch-prompt-route.jsonl").open("a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
-        except OSError:
-            continue
 
 
 def pinned_pick(payload: dict, *, agent: str) -> tuple[str, str] | None:
@@ -1021,19 +1011,34 @@ def blended_child_rate(price) -> Decimal | None:
     total = Decimal(0)
     for field, weight in _CHILD_MIX:
         rate = getattr(price, field)
+        if rate is None and field == "cache_write_5m":
+            # The endpoint-rates API publishes no cache-creation rate for some served
+            # models; those tokens bill at the input rate.
+            rate = price.input
         if rate is None:
             return None
         total += weight * rate
     return total
 
 
-# A cheap child must stream at least this multiple of the root's output speed.
-CHILD_MIN_ROOT_SPEEDUP = 1.3
+# Live rates arrive with float noise (0.1499995 for 0.15); a share exactly on a gate
+# line must compare cleanly, so each per-million price is rounded on read.
+_PRICE_QUANTUM = Decimal("0.000001")
+_PRICE_FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
 
 
-def _record_explorer_filter(
-    payload: dict, offered: list[str], fallback: bool, *, speed_fallback: bool = False
-) -> None:
+def _quantized_price(price):
+    return replace(
+        price,
+        **{
+            field: rate.quantize(_PRICE_QUANTUM)
+            for field in _PRICE_FIELDS
+            if isinstance(rate := getattr(price, field), Decimal)
+        },
+    )
+
+
+def _record_explorer_filter(payload: dict, offered: list[str], fallback: bool) -> None:
     try:
         path = session_env_path().parent / EXPLORER_FILTER_LOG
         with path.open("a", encoding="utf-8") as handle:
@@ -1044,7 +1049,6 @@ def _record_explorer_filter(
                         "tool_use_id": payload.get("tool_use_id"),
                         "offered": offered,
                         "fallback_full_menu": fallback,
-                        "speed_fallback_price_only": speed_fallback,
                     }
                 )
                 + "\n"
@@ -1084,104 +1088,48 @@ def _keeps_routed_model(payload: dict) -> bool:
 def explorer_route_models(payload: dict, models: list[str], *, agent: str) -> list[str]:
     """Offer an explorer spawn only models whose child run is cheap next to the root.
 
-    Cheap models measured slower than the root are also dropped. Owner and reviewer spawns, unknown
-    prices, and a filter that would leave nothing keep ``models``.
+    Owner and reviewer spawns, unknown prices, and a filter that would leave nothing keep
+    ``models``.
     """
     if not _is_explorer_spawn(payload) or _keeps_routed_model(payload):
         return models
     if not _delegating_turn(payload, agent):
         return models
-    priced = _child_price_limit(agent)
-    if priced is None:
+    root, prices = _orchestrator_context(agent)
+    root_cost = _blended(prices, root) if root else None
+    if not root or not prices or root_cost is None:
         return models
-    cost, limit = priced
-    cheaper = [model for model in models if (child := cost(model)) is not None and child <= limit]
-    if cheaper:
-        fast = _fast_enough(cheaper, agent)
-        if not fast:
-            _record_explorer_filter(payload, cheaper, fallback=False, speed_fallback=True)
-            return cheaper
-        cheaper = fast
+    limit = root_cost * EXPLORER_MAX_ROOT_SHARE
+    cheaper = [
+        model
+        for model in models
+        if (child := _blended(prices, model)) is not None and child <= limit
+    ]
     _record_explorer_filter(payload, cheaper or models, fallback=not cheaper)
     return cheaper or models
 
 
-def _fast_enough(models: list[str], agent: str) -> list[str]:
-    """Drop models measured slower than CHILD_MIN_ROOT_SPEEDUP x the root's tok/s.
+def _orchestrator_context(agent: str) -> tuple[str, dict]:
+    """(the session's root model, its live prices) the delegation gates compare against.
 
-    Speeds come from the packaged ``output_tps`` table; unmeasured models and an unmeasured root
-    keep every model.
+    The launcher names the root model and refreshes the price cache; without either,
+    every pick is unpriced and the turn stays on the session's own model.
     """
     from ucode.smart_routing import pricing
 
-    defaults = _orchestrator_defaults()
-    table = defaults.get("output_tps")
-    table = table if isinstance(table, dict) else {}
-    roots = defaults.get("root_models")
-    roots = roots if isinstance(roots, dict) else {}
     source = effective_environment(None, agent=agent)
-    root = source.get(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "").strip() or str(
-        roots.get(agent) or ""
-    )
-    root_tps = table.get(pricing.model_key(root)) if root else None
-    if not isinstance(root_tps, (int, float)):
-        return models
-    floor = root_tps * CHILD_MIN_ROOT_SPEEDUP
-    return [
-        model
-        for model in models
-        if not isinstance(tps := table.get(pricing.model_key(model)), (int, float)) or tps >= floor
-    ]
+    root = source.get(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "").strip()
+    cache = source.get(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, "").strip()
+    prices = pricing.read_price_cache(Path(cache)) if cache else {}
+    return root, {key: _quantized_price(price) for key, price in (prices or {}).items()}
 
 
-def _child_price_limit(agent: str):
-    """(blended child cost per model, the most a child may cost); None without root or prices."""
+def _blended(prices: dict, model: str):
+    """The model's blended child-mix rate, or None when its price is unknown."""
     from ucode.smart_routing import pricing
 
-    source = effective_environment(None, agent=agent)
-    defaults = _orchestrator_defaults()
-    roots = defaults.get("root_models")
-    roots = roots if isinstance(roots, dict) else {}
-    root = source.get(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "").strip() or str(
-        roots.get(agent) or ""
-    )
-    cache = source.get(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, "").strip()
-    if cache:
-        prices = pricing.read_price_cache(Path(cache))
-    else:
-        packaged = defaults.get("prices")
-        packaged = packaged if isinstance(packaged, dict) else {}
-        prices = {
-            key: price
-            for key, raw in packaged.items()
-            if isinstance(key, str) and (price := pricing.load_price(raw)) is not None
-        }
-    if not root or not prices:
-        return None
-
-    def cost(model: str):
-        price = prices.get(pricing.model_key(model))
-        return None if price is None else blended_child_rate(price)
-
-    root_cost = cost(root)
-    if root_cost is None:
-        return None
-    return cost, root_cost * EXPLORER_MAX_ROOT_SHARE
-
-
-def _root_rate(agent: str):
-    """The root model's blended child-mix rate, or None without root or prices."""
-    priced = _child_price_limit(agent)
-    if priced is None:
-        return None
-    cost, _ = priced
-    source = effective_environment(None, agent=agent)
-    roots = _orchestrator_defaults().get("root_models")
-    roots = roots if isinstance(roots, dict) else {}
-    root = source.get(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "").strip() or str(
-        roots.get(agent) or ""
-    )
-    return cost(root) if root else None
+    price = prices.get(pricing.model_key(model))
+    return None if price is None else blended_child_rate(price)
 
 
 def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
@@ -1192,10 +1140,10 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
         return None
     if not _delegating_turn(payload, agent):
         return None
-    priced = _child_price_limit(agent)
-    root = _root_rate(agent)
-    child = priced[0](model) if priced is not None else None
-    if child is None or root is None or child < root:
+    root, prices = _orchestrator_context(agent)
+    root_cost = _blended(prices, root) if root else None
+    child = _blended(prices, model) if root_cost is not None else None
+    if child is None or root_cost is None or child < root_cost:
         return None
     return SELECTIVE_DECLINE_REASON
 
@@ -1237,10 +1185,8 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         context = active_context(agent)
         if context is None:
             return None
-        if agent == AGENT_CLAUDE and (
-            installed_skill_active(payload)
-            or (event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload))
-        ):
+        if agent == AGENT_CLAUDE and installed_skill_active(payload):
+            # UserPromptSubmit returned earlier, so only the compact event reaches here.
             context = INSTALLED_SKILL_CONTEXT
         if agent == AGENT_CLAUDE:
             # Answer delivery concerns the output surface, so it applies under a skill too.

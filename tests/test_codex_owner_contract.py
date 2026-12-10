@@ -280,9 +280,36 @@ _CLAUDE_MENU = [
 
 
 def _priced_root(monkeypatch, agent: str) -> None:
+    """Point the gates at the launcher's root model and a live price cache for this session."""
+    from decimal import Decimal
+
+    from ucode.smart_routing import pricing
+
     root = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
     monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, root)
-    monkeypatch.delenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, raising=False)
+    cache = session_env.session_env_path().with_name("model-prices-test.json")
+    expensive = pricing.ModelPrice(
+        input=Decimal("4"),
+        output=Decimal("20"),
+        cache_read=Decimal("0.2"),
+        cache_write_5m=Decimal("5"),
+    )
+    cheap = pricing.ModelPrice(
+        input=Decimal("0.5"),
+        output=Decimal("2"),
+        cache_read=Decimal("0.05"),
+        cache_write_5m=Decimal("0.5"),
+    )
+    pricing.write_price_cache(
+        cache,
+        {
+            "claude-opus-5-5": expensive,
+            "gpt-6-2-sol": expensive,
+            "gpt-6-luna": cheap,
+            "glm-5-3-flash": cheap,
+        },
+    )
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
 
 
 @pytest.mark.parametrize(("agent", "field"), [(AGENT_CLAUDE, "prompt"), (AGENT_CODEX, "message")])
@@ -504,28 +531,86 @@ def test_spawns_are_never_refused_in_either_routing_path(monkeypatch):
         assert "deny" not in (res or {})
 
 
-@pytest.fixture(autouse=True)
-def _private_tempdir(monkeypatch, tmp_path):
-    import tempfile
+def test_live_price_noise_and_missing_cache_creation(monkeypatch):
+    """Rounded live rates keep an on-the-line pick excluded; absent cache creation bills as input."""
+    from decimal import Decimal
 
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
-    (tmp_path / "tmp").mkdir()
+    from ucode.smart_routing import pricing
+
+    _feature_on(monkeypatch)
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "databricks-claude-opus-5-5")
+    cache = session_env.session_env_path().with_name("model-prices-noise.json")
+    root = pricing.ModelPrice(
+        input=Decimal("4"),
+        output=Decimal("20"),
+        cache_read=Decimal("0.2"),
+        cache_write_5m=Decimal("5"),
+    )
+    # The live API reports 0.1499995 for a 0.15 rate; unrounded, this model's blend lands
+    # just under the 50% line and would hand off with no saving.
+    at_line = pricing.ModelPrice(
+        input=Decimal("2"),
+        output=Decimal("4.15"),
+        cache_read=Decimal("0.1499995"),
+        cache_write_5m=Decimal("5"),
+    )
+    # Some served models publish no cache-creation rate: those tokens bill at the input rate.
+    no_cache_creation = pricing.ModelPrice(
+        input=Decimal("0.5"),
+        output=Decimal("2"),
+        cache_read=Decimal("0.05"),
+        cache_write_5m=None,
+    )
+    pricing.write_price_cache(
+        cache,
+        {"claude-opus-5-5": root, "gpt-6-1-sol": at_line, "gpt-6-luna": no_cache_creation},
+    )
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
+    payload = _prompt_payload()
+    # Exactly half the session model's blended rate stays native.
+    assert (
+        orchestrator.prompt_route_output(payload, "system.ai.gpt-6-1-sol", "", agent=AGENT_CLAUDE)
+        is None
+    )
+    # A model the API cannot price for cache creation is still pickable.
+    output = orchestrator.prompt_route_output(
+        payload, "system.ai.gpt-6-luna", "", agent=AGENT_CLAUDE
+    )
+    assert (
+        output["hookSpecificOutput"]["additionalContext"]
+        == orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+    )
 
 
-def test_prompt_route_claim_is_shared_across_session_controls(monkeypatch, tmp_path):
+def test_gates_read_the_launcher_root_and_live_prices(monkeypatch):
+    """Unpriced picks stay native; the launcher's root and live cache drive the gates."""
+    _feature_on(monkeypatch)
+    payload = _prompt_payload()
+    luna = "system.ai.gpt-6-luna"
+    monkeypatch.delenv(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, raising=False)
+    monkeypatch.delenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, raising=False)
+    # No launcher root and no live prices: every pick is unpriced, so the turn stays native.
+    assert orchestrator.prompt_route_output(payload, luna, "", agent=AGENT_CLAUDE) is None
+    # The launcher's root plus the refresh's cache prices the pick under half the root.
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    output = orchestrator.prompt_route_output(payload, luna, "", agent=AGENT_CLAUDE)
+    assert (
+        output["hookSpecificOutput"]["additionalContext"]
+        == orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+    )
+
+
+def test_prompt_route_claim_is_shared_between_duplicate_hook_processes(monkeypatch, tmp_path):
     _feature_on(monkeypatch)
     transcript = tmp_path / "t.jsonl"
     transcript.write_text("{}\n", encoding="utf-8")
     event = {**_prompt_payload(), "transcript_path": str(transcript)}
     assert orchestrator.prompt_route_claim(event, agent=AGENT_CLAUDE) is True
-    # A second hook process with its own session controls still sees the host-wide claim.
-    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    # A duplicate hook registration for the same prompt event sees this process's claim.
     assert orchestrator.prompt_route_claim(event, agent=AGENT_CLAUDE) is False
-    import tempfile
-    from pathlib import Path
-
-    log = Path(tempfile.gettempdir()) / "ucode-orch-prompt-route.jsonl"
-    assert [line.count('"claimed": true') for line in log.read_text().splitlines()] == [1, 0]
+    # The claim lives beside the session controls, not in the shared temp directory.
+    claims = list(session_env.session_env_path().parent.glob("orchestrator-prompt-routed-*"))
+    assert len(claims) == 1
 
 
 def test_prompt_routing_yields_to_an_installed_skill_the_user_is_running(monkeypatch):
@@ -695,25 +780,20 @@ def test_briefs_are_never_refused_and_relay_losslessly(monkeypatch, agent, spawn
     assert "in full" in orchestrator.PROMPT_DELEGATE_CONTEXT[agent]
 
 
-@pytest.mark.parametrize(
-    ("agent", "kept"),
-    [
-        (AGENT_CLAUDE, ["system.ai.gpt-6-luna"]),
-        (AGENT_CODEX, ["system.ai.gpt-6-luna", "system.ai.glm-5-3-flash"]),
-    ],
-)
-def test_explorers_are_offered_only_cheap_fast_models(monkeypatch, agent, kept):
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_explorers_are_offered_only_cheap_models(monkeypatch, agent):
     _delegating_turn(monkeypatch, agent)
     explorer = {"session_id": "s1", "tool_input": {"agent_type": "explorer", "message": "find X"}}
-    # Opus streams 106 tok/s, so glm-5-3-flash (113) is below 1.3x; gpt-6-2-sol is 77.
+    # Luna and glm-5-3-flash blend under 20% of the session model; the pricier
+    # menu entries and any unpriced model drop out.
+    kept = ["system.ai.gpt-6-luna", "system.ai.glm-5-3-flash"]
     assert orchestrator.explorer_route_models(explorer, _CLAUDE_MENU, agent=agent) == kept
-    # A price-only set with nothing fast enough falls back to that set and logs it.
-    slow = ["system.ai.glm-5-3-flash"]
-    assert orchestrator.explorer_route_models(explorer, slow, agent=agent) == slow
-    if agent == AGENT_CLAUDE:
-        log = session_env.session_env_path().parent / orchestrator.EXPLORER_FILTER_LOG
-        last = log.read_text(encoding="utf-8").splitlines()[-1]
-        assert '"speed_fallback_price_only": true' in last
+    # A filter that would leave nothing keeps the full menu and logs the fallback.
+    unpriced = ["databricks-claude-opus-5-5"]
+    assert orchestrator.explorer_route_models(explorer, unpriced, agent=agent) == unpriced
+    log = session_env.session_env_path().parent / orchestrator.EXPLORER_FILTER_LOG
+    last = log.read_text(encoding="utf-8").splitlines()[-1]
+    assert '"fallback_full_menu": true' in last
     # Owners and reviewers keep the router's full menu.
     for role in ("worker", "reviewer"):
         spawn = {"session_id": "s1", "tool_input": {"agent_type": role, "message": "x"}}
@@ -731,8 +811,9 @@ def test_untyped_codex_spawns_route_and_expensive_reviews_run_natively(monkeypat
     assert orchestrator.hook_output(untyped, agent=AGENT_CODEX) is None
     reviewer = {"agent_type": "reviewer", "message": "review the PR"}
     payload = {"session_id": "s1", "tool_input": reviewer}
+    # A reviewer pick at the session model's own rate buys a second copy of the root.
     assert (
-        orchestrator.selective_decline(payload, "system.ai.gpt-6-1-sol", agent=AGENT_CODEX)
+        orchestrator.selective_decline(payload, "databricks-claude-opus-5-5", agent=AGENT_CODEX)
         == orchestrator.SELECTIVE_DECLINE_REASON
     )
     # The decline leaves the turn untouched: the root's work and any later spawn run ungated.
@@ -744,14 +825,15 @@ def test_untyped_codex_spawns_route_and_expensive_reviews_run_natively(monkeypat
     assert orchestrator.selective_decline(cheap, "system.ai.gpt-6-luna", agent=AGENT_CODEX) is None
     worker = {"session_id": "s1", "tool_input": {"agent_type": "worker", "message": "fix"}}
     assert (
-        orchestrator.selective_decline(worker, "system.ai.gpt-6-1-sol", agent=AGENT_CODEX) is None
+        orchestrator.selective_decline(worker, "databricks-claude-opus-5-5", agent=AGENT_CODEX)
+        is None
     )
     # Codex routing refuses the spawn the same way.
-    routed = {"hookSpecificOutput": {"updatedInput": {"model": "gpt-6-1-sol"}}}
+    routed = {"hookSpecificOutput": {"updatedInput": {"model": "databricks-claude-opus-5-5"}}}
     monkeypatch.setattr(routing, "route_spawn_tool", lambda *args, **kwargs: routed)
     spawn = {"session_id": "s1", "tool_name": "spawn_agent", "tool_input": reviewer}
     output = codex_routing.route_pre_tool_use(
-        spawn, workspace="https://w", token="t", available_models=["gpt-6-1-sol"]
+        spawn, workspace="https://w", token="t", available_models=["databricks-claude-opus-5-5"]
     )
     assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
 
