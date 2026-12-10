@@ -64,6 +64,26 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         return None
     if profile is None or state.get("custom_oauth"):
         raise RuntimeError("Configure a supported Unity Gateway Desktop profile before routing.")
+    return {
+        "version": 1,
+        "workspace": state["workspace"],
+        "workspace_id": state.get("workspace_id"),
+        "profile": state["profile"],
+        "use_pat": bool(state.get("use_pat")),
+        **_profile_routing_fields(profile),
+        "router_name": routing.configured_router_name(),
+        # Cowork hooks run under Desktop, not a ug launch, so the policy layer is
+        # captured here at configure time like router_name instead of read from
+        # the live env. The raw env read would miss a SMART_ROUTER_CONFIG_VERSION
+        # preset the configure flow never expanded, so resolve it here; a preset
+        # change needs a reconfigure to reach Desktop, as with router_name.
+        "policy_version": routing.configured_policy_version(
+            resolve_environment(agent=AGENT_CLAUDE)
+        ),
+    }
+
+
+def _profile_routing_fields(profile: dict) -> dict:
     models = list(
         dict.fromkeys(
             model
@@ -76,11 +96,6 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
     models = routing.capped_route_models(models)
     headers = profile.get("inferenceCustomHeaders") or {}
     return {
-        "version": 1,
-        "workspace": state["workspace"],
-        "workspace_id": state.get("workspace_id"),
-        "profile": state["profile"],
-        "use_pat": bool(state.get("use_pat")),
         "models": models,
         "model_display_names": {
             entry["name"]: label
@@ -90,15 +105,6 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
             and isinstance(label := entry.get("labelOverride"), str)
             and label.strip()
         },
-        "router_name": routing.configured_router_name(),
-        # Cowork hooks run under Desktop, not a ug launch, so the policy layer is
-        # captured here at configure time like router_name instead of read from
-        # the live env. The raw env read would miss a SMART_ROUTER_CONFIG_VERSION
-        # preset the configure flow never expanded, so resolve it here; a preset
-        # change needs a reconfigure to reach Desktop, as with router_name.
-        "policy_version": routing.configured_policy_version(
-            resolve_environment(agent=AGENT_CLAUDE)
-        ),
         "headers": {
             name: value
             for name, value in headers.items()
@@ -181,12 +187,12 @@ def _enabled(config: dict, payload: dict) -> bool:
     )
 
 
-def _orchestrator_output(payload: dict, config: dict) -> dict:
+def _orchestrator_output(payload: dict, config: dict, controls_config: dict) -> dict:
     """Honor saved controls and the session verdict without validating again."""
     context = orchestrator.DISABLED_CONTEXT
     path = _validation_path(config, payload)
     verdict = config_io.read_json_safe(path) if path is not None else {}
-    if _enabled(config, payload) and verdict.get("routing_disabled") is False:
+    if _enabled(controls_config, payload) and verdict.get("routing_disabled") is False:
         active = orchestrator.active_context(
             "claude", role_plugin=PLUGIN_NAME, note=ORCHESTRATOR_NOTE
         )
@@ -205,8 +211,8 @@ def session_controls_lock() -> AbstractContextManager[None]:
     return claude_config.locked(config_io.APP_DIR / "cowork-routing-sessions.lock")
 
 
-def _control_output(config: dict, payload: dict) -> dict:
-    path = _controls_path(config, payload)
+def _control_output(config: dict, payload: dict, controls_config: dict) -> dict:
+    path = _controls_path(controls_config, payload)
     if path is None or payload.get("agent_id"):
         return {}
     action = payload.get("action", "status")
@@ -219,7 +225,7 @@ def _control_output(config: dict, payload: dict) -> dict:
         validation = _validation_path(config, payload)
         if validation is not None:
             validation.unlink(missing_ok=True)
-        if not _validated(config, payload, token):
+        if not _validated(config, payload, token, controls_config):
             with session_controls_lock():
                 config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
             return {
@@ -232,7 +238,7 @@ def _control_output(config: dict, payload: dict) -> dict:
                 path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if action == "on" else "0"}
             )
             _prune_cache(path.parent)
-        enabled = _enabled(config, payload)
+        enabled = _enabled(controls_config, payload)
         verdict_path = _validation_path(config, payload)
         verdict = config_io.read_json_safe(verdict_path) if verdict_path else {}
         enabled = enabled and verdict.get("routing_disabled") is not True
@@ -269,7 +275,7 @@ def _validation_path(config: dict, payload: dict) -> Path | None:
     return directory / f"{key}.json"
 
 
-def _validated(config: dict, payload: dict, token: str) -> bool:
+def _validated(config: dict, payload: dict, token: str, controls_config: dict) -> bool:
     path = _validation_path(config, payload)
     if path is None:
         return False
@@ -286,7 +292,7 @@ def _validated(config: dict, payload: dict, token: str) -> bool:
         _prune_cache(path.parent)
         if verdict.get("routing_disabled"):
             session_log.append_route_validation(COWORK_HARNESS, payload["session_id"], verdict)
-            controls = _controls_path(config, payload)
+            controls = _controls_path(controls_config, payload)
             if controls is not None:
                 config_io.atomic_write_json(controls, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
     return verdict.get("routing_disabled") is False
@@ -336,17 +342,18 @@ def _selection_failure(reason: str | None) -> dict:
     return {"systemMessage": message}
 
 
-def hook_output(payload: object, config: dict) -> dict:
+def hook_output(payload: object, config: dict, controls_config: dict | None = None) -> dict:
     if not isinstance(payload, dict):
         return {}
+    controls_config = controls_config if controls_config is not None else config
     event = payload.get("hook_event_name")
     if event == "NativeControl":
-        return _control_output(config, payload)
+        return _control_output(config, payload, controls_config)
     compacted = event == "SessionStart" and payload.get("source") == "compact"
     # Before the routing check, so a session whose routing was turned off is told to stop.
     if not payload.get("agent_id") and (event == "UserPromptSubmit" or compacted):
-        return _orchestrator_output(payload, config)
-    if not _enabled(config, payload):
+        return _orchestrator_output(payload, config, controls_config)
+    if not _enabled(controls_config, payload):
         return {}
     if event == "NativeDisplay":
         session_log.append_cowork_display(payload)
@@ -358,7 +365,7 @@ def hook_output(payload: object, config: dict) -> dict:
     if config["use_pat"]:
         ensure_pat_bearer(config["profile"])
     token = get_databricks_token(config["workspace"], config["profile"])
-    if not _validated(config, payload, token):
+    if not _validated(config, payload, token, controls_config):
         return (
             {
                 "systemMessage": "Cowork Smart Routing could not validate this model list. Continuing with normal delegation."
@@ -413,7 +420,7 @@ def hook_output(payload: object, config: dict) -> dict:
         decision_fn=select_child_route,
         model_id_mapper=lambda model: model,
     )
-    if not _enabled(config, payload):
+    if not _enabled(controls_config, payload):
         return {}
     if route is None:
         return _selection_failure(selection_error)
@@ -458,9 +465,18 @@ def run_hook(payload: object, path: Path, workspace: str) -> dict:
         config = json.loads(path.read_text(encoding="utf-8"))
         if config.get("version") != 1 or config.get("workspace") != workspace:
             return {}
-        if active_gateway_profile(workspace, config.get("workspace_id")) is None:
+        profile = active_gateway_profile(workspace, config.get("workspace_id"))
+        if profile is None:
             return {}
-        return hook_output(payload, config)
+        if (
+            isinstance(payload, dict)
+            and payload.get("hook_event_name") == "NativeControl"
+            and payload.get("action") == "off"
+        ):
+            return hook_output(payload, config)
+        # Session controls retain the generated identity; validation follows current candidates.
+        current = {**config, **_profile_routing_fields(profile)}
+        return hook_output(payload, current, controls_config=config)
     except Exception as exc:  # noqa: BLE001 -- Routing hooks preserve normal delegation on failure.
         logging.getLogger(__name__).warning(
             "Cowork Smart Routing hook failed (%s). Continuing with normal delegation.",

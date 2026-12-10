@@ -113,6 +113,109 @@ class _Response:
         return False
 
 
+def test_hook_refreshes_profile_candidates_without_regenerating_plugin(
+    configured, tmp_path, monkeypatch
+):
+    config_path = tmp_path / "routing.json"
+    config_path.write_text(json.dumps(configured))
+    profile_path = desktop.claude_desktop_directory() / f"{desktop.PROFILE_ID}.json"
+    profile = json.loads(profile_path.read_text())
+    glm = "anthropic-aigw-77df06ea-system.ai.glm-5-3"
+    validations = []
+
+    def validate(workspace, token, options, **kwargs):
+        validations.append((options, kwargs.get("provider")))
+        return {"routing_disabled": False}
+
+    monkeypatch.setattr(route_validation, "validate", validate)
+    opener, _ = transport()
+    with monkeypatch.context() as upstream:
+        upstream.setattr(routing.urllib.request, "urlopen", opener)
+        assert cowork_routing.run_hook(spawn(), config_path, WORKSPACE)["model"] == SONNET
+
+    for models, headers, selected in (
+        ([SONNET, glm], {MODEL_PROVIDER_SERVICE_HEADER: "main.models.provider"}, glm),
+        ([SONNET], {}, SONNET),
+    ):
+        profile["inferenceModels"] = [
+            {"name": model, "labelOverride": f"Current {model}"} for model in models
+        ]
+        profile["inferenceCustomHeaders"] = headers
+        profile_path.write_text(json.dumps(profile))
+        opener, requests = transport(selected)
+        with monkeypatch.context() as upstream:
+            upstream.setattr(routing.urllib.request, "urlopen", opener)
+            result = cowork_routing.run_hook(spawn(), config_path, WORKSPACE)
+        assert result["model"] == selected
+        assert result["display_model"] == f"Current {selected}"
+        assert json.loads(requests[0][0].data)["route_options"] == [
+            {"model": model, "harness": "claude"} for model in models
+        ]
+        assert requests[0][0].get_header(MODEL_PROVIDER_SERVICE_HEADER.capitalize()) == headers.get(
+            MODEL_PROVIDER_SERVICE_HEADER
+        )
+
+    assert validations == [
+        ([(HAIKU, "claude"), (SONNET, "claude")], None),
+        ([(SONNET, "claude"), (glm, "claude")], "main.models.provider"),
+        ([(SONNET, "claude")], None),
+    ]
+    assert json.loads(config_path.read_text()) == configured
+    profile["inferenceModels"] = []
+    profile_path.write_text(json.dumps(profile))
+    monkeypatch.setattr(
+        cowork_routing,
+        "get_databricks_token",
+        lambda *args: pytest.fail("An empty profile must not route cached candidates"),
+    )
+    assert cowork_routing.run_hook(spawn(), config_path, WORKSPACE) == {}
+
+
+def test_profile_candidate_refresh_preserves_session_off(configured, tmp_path, monkeypatch):
+    config_path = tmp_path / "routing.json"
+    config_path.write_text(json.dumps(configured))
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+    off = cowork_routing.run_hook({**control, "action": "off"}, config_path, WORKSPACE)
+    profile_path = desktop.claude_desktop_directory() / f"{desktop.PROFILE_ID}.json"
+    profile = json.loads(profile_path.read_text())
+    profile["inferenceModels"] = [{"name": SONNET}]
+    profile_path.write_text(json.dumps(profile))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Session off must survive profile edits without authentication or routing")
+
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", unexpected)
+    monkeypatch.setattr(routing.urllib.request, "urlopen", unexpected)
+    status = cowork_routing.run_hook(control, config_path, WORKSPACE)
+    assert status["enabled"] is False
+    assert status["controls_path"] == off["controls_path"]
+    assert cowork_routing.run_hook(spawn(), config_path, WORKSPACE) == {}
+
+
+def test_status_uses_current_candidates_after_enabling(configured, tmp_path, monkeypatch):
+    config_path = tmp_path / "routing.json"
+    profile_path = desktop.claude_desktop_directory() / f"{desktop.PROFILE_ID}.json"
+    profile = json.loads(profile_path.read_text())
+    config_path.write_text(json.dumps(cowork_routing.configuration(state.load_state(), profile)))
+    monkeypatch.setattr(
+        route_validation, "validate", lambda *args, **kwargs: {"routing_disabled": True}
+    )
+    startup = {"hook_event_name": "SessionStart", "session_id": "session"}
+    assert "systemMessage" in cowork_routing.run_hook(startup, config_path, WORKSPACE)
+
+    profile["inferenceModels"] = [{"name": SONNET}]
+    profile_path.write_text(json.dumps(profile))
+    monkeypatch.setattr(
+        route_validation, "validate", lambda *args, **kwargs: {"routing_disabled": False}
+    )
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+    enabled = cowork_routing.run_hook({**control, "action": "on"}, config_path, WORKSPACE)
+    assert enabled["enabled"] is True
+    status = cowork_routing.run_hook(control, config_path, WORKSPACE)
+    assert status["enabled"] is True
+    assert status["controls_path"] == enabled["controls_path"]
+
+
 @pytest.mark.parametrize("tool", ["Agent", "Task"])
 @pytest.mark.parametrize("selected", [HAIKU, SONNET])
 def test_hook_routes_preserves_assignment_and_records_model(configured, selected, tool):
