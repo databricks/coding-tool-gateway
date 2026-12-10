@@ -10783,17 +10783,13 @@ class TestWarmClaudeLaunchGatewayVerification:
         managed = (
             {
                 "enabled_agents": {
-                    "claude": {
-                        "model_config": {"default_model": "system.ai.claude-opus-4-8"}
-                    }
+                    "claude": {"model_config": {"default_model": "system.ai.claude-opus-4-8"}}
                 }
             }
             if managed_defaults
             else None
         )
-        monkeypatch.setattr(
-            cli_mod, "_fetch_managed_config", lambda *_a, **_k: (managed, False)
-        )
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: (managed, False))
         monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *_a, **_k: None)
         monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda _tool: cli_mod.load_state())
         monkeypatch.setattr(
@@ -10860,9 +10856,10 @@ class TestWarmClaudeLaunchGatewayVerification:
         assert launched["second_requests"] == []
         assert "gateway_verified" in launched["first_state"]
         assert "web_search_model" not in launched["first_state"]
-        assert launched["second_state"]["gateway_verified"] == launched["first_state"][
-            "gateway_verified"
-        ]
+        assert (
+            launched["second_state"]["gateway_verified"]
+            == launched["first_state"]["gateway_verified"]
+        )
         assert "web_search_model" not in launched["second_state"]
         assert launch.call_args.kwargs["options"].claude_web_search_recovery is not None
 
