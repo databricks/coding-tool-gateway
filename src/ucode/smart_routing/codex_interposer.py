@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import json
 import threading
 import time
@@ -267,10 +268,12 @@ async def _handle_tui(
     auto_picker: bool = False,
     validate_model_list: ValidateModelList | None = None,
     startup_verdict: Future[dict] | None = None,
+    ws_token: str | None = None,
 ) -> None:
     path = getattr(getattr(tui, "request", None), "path", "/") or "/"
     uri = upstream_uri.rstrip("/") + path
     log(f"[CONN] TUI connected (path={path}); dialing app-server {uri}")
+    upstream_headers = {"Authorization": f"Bearer {ws_token}"} if ws_token else None
     route_decision: RouteDecisionFn | None = None
     if workspace is not None and token_provider is not None:
         # The first turn is the human's latest message; subagent spawns use `task`.
@@ -293,7 +296,7 @@ async def _handle_tui(
         switch_message_fn,
         record_user_instruction=record_user_instruction,
     )
-    async with connect(uri, max_size=None) as upstream:
+    async with connect(uri, max_size=None, additional_headers=upstream_headers) as upstream:
         savings = None
         native_raw_requests: set[str | int] = set()
         native_raw_threads: set[str] = set()
@@ -591,7 +594,19 @@ async def _serve(
     auto_picker: bool = False,
     validate_model_list: ValidateModelList | None = None,
     startup_verdict: Future[dict] | None = None,
+    ws_token: str | None = None,
 ):
+    # Browsers send Origin, so refusing it keeps web pages off the port; no token means no access.
+    expected = f"Bearer {ws_token}".encode() if ws_token else None
+
+    def authorize(connection, request):
+        if request.headers.get("Origin") is not None:
+            return connection.respond(403, "Browser requests are not served by Codex.\n")
+        supplied = (request.headers.get("Authorization") or "").encode()
+        if expected is None or not hmac.compare_digest(supplied, expected):
+            return connection.respond(401, "Codex interposer requires its session token.\n")
+        return None
+
     async def handler(tui):
         try:
             await _handle_tui(
@@ -609,11 +624,12 @@ async def _serve(
                 auto_picker,
                 validate_model_list,
                 startup_verdict,
+                ws_token=ws_token,
             )
         except Exception as exc:  # noqa: BLE001
             log(f"[ERR] session: {exc!r}")
 
-    server = await serve(handler, host, port, max_size=None)
+    server = await serve(handler, host, port, max_size=None, process_request=authorize)
     bound_port = server.sockets[0].getsockname()[1]
     log(f"[READY] ws://{host}:{bound_port} -> {upstream_uri} (switch -> {model!r})")
     return server
@@ -636,6 +652,7 @@ def start_interposer_thread(
     auto_picker: bool = False,
     validate_model_list: ValidateModelList | None = None,
     startup_verdict: Future[dict] | None = None,
+    ws_token: str | None = None,
 ) -> tuple[int, Callable[[], None]]:
     def log(message: str) -> None:
         if log_path is None:
@@ -671,6 +688,7 @@ def start_interposer_thread(
                     auto_picker,
                     validate_model_list,
                     startup_verdict,
+                    ws_token=ws_token,
                 )
             )
             holder["port"] = holder["server"].sockets[0].getsockname()[1]
