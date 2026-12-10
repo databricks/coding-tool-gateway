@@ -196,6 +196,11 @@ def add_codex_mcp_server(name: str, argv: list[str]) -> None:
             text=True,
             timeout=30,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Timed out adding MCP server '{name}' via codex CLI. "
+            "Check that `codex` responds, then retry."
+        ) from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
             f"Failed to add MCP server '{name}' via codex CLI: "
@@ -213,7 +218,10 @@ def remove_codex_mcp_server(name: str) -> bool:
             timeout=30,
         )
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"Timed out removing MCP server '{name}' via codex CLI.") from exc
+        raise RuntimeError(
+            f"Timed out removing MCP server '{name}' via codex CLI. "
+            "Check that `codex` responds, then retry."
+        ) from exc
 
     output = f"{result.stderr or ''}\n{result.stdout or ''}"
     if _is_missing_mcp_server_output(output):
@@ -267,6 +275,11 @@ def add_gemini_mcp_server(name: str, argv: list[str]) -> None:
             timeout=30,
             env=_gemini_cli_env(),
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Timed out adding MCP server '{name}' via gemini CLI. "
+            "Check that `gemini` responds, then retry."
+        ) from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
             f"Failed to add MCP server '{name}' via gemini CLI: "
@@ -285,7 +298,10 @@ def remove_gemini_mcp_server(name: str) -> bool:
             env=_gemini_cli_env(),
         )
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"Timed out removing MCP server '{name}' via gemini CLI.") from exc
+        raise RuntimeError(
+            f"Timed out removing MCP server '{name}' via gemini CLI. "
+            "Check that `gemini` responds, then retry."
+        ) from exc
 
     output = f"{result.stderr or ''}\n{result.stdout or ''}"
     if _is_missing_mcp_server_output(output):
