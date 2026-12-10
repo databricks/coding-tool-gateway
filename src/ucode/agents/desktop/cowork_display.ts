@@ -1,4 +1,5 @@
 import type { On } from 'claude-code';
+import { SMART_ROUTER_CMDS } from './constants.ts';
 
 type Decision = { model: string; display_model?: string; rationale: string; title: string };
 const clean = (value: string, limit: number): string => value
@@ -85,7 +86,7 @@ export function register(on: On): void {
     return next(event);
   });
 
-  on('command.run', {command: ['smart-router', 'ug:smart-router']}, async ($, event) => {
+  on('command.run', {command: SMART_ROUTER_CMDS}, async ($, event) => {
     const action = event.args.trim();
     const query = action.match(/^logs(?:\s+--id\s+([0-9a-f]{4,32}))?$/);
     if (query) {

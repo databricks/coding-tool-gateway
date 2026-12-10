@@ -10,6 +10,9 @@ AGENT_CODEX = "codex"
 AGENT_COPILOT = "copilot"
 AGENT_VSCODE = "vscode"
 COWORK_HARNESS = "cowork"
+UG_SKILL_PREFIX = "ug:"
+SMART_ROUTER_SKILL = "smart-router"
+SMART_ROUTER_CMDS = (SMART_ROUTER_SKILL, f"{UG_SKILL_PREFIX}{SMART_ROUTER_SKILL}")
 # The Gateway reports Claude route options under this harness name.
 ROUTER_HARNESS_CLAUDE_CODE = "claude_code"
 

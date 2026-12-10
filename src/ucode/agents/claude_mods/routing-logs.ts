@@ -1,5 +1,6 @@
 import type { EngineInterface, On, PluginOptions } from 'claude-code';
 import { parseRoutingExplanation, type RoutingExplanation } from './subagent-routing.ts';
+import { SMART_ROUTER_CMDS } from './constants.ts';
 
 export const ROUTING_LOGS_PANE = 'smart-router-logs';
 export const LOGS_COMMAND_TIMEOUT_MS = 10000;
@@ -396,7 +397,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
     return result;
   });
 
-  on('command.run', { command: ['smart-router', 'ug:smart-router'] }, async ($, e, next) => {
+  on('command.run', { command: SMART_ROUTER_CMDS }, async ($, e, next) => {
     if (e.args.trim() !== 'logs') return next(e);
     if (!launchedEnabled) return { text: 'Smart Router was not enabled for this session.' };
     detailRequest++;

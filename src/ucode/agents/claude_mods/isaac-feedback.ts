@@ -1,5 +1,5 @@
 import type { EngineInterface, On } from 'claude-code';
-import { envBool, SMART_ROUTER_OFF_REPLY } from './constants.ts';
+import { envBool, SMART_ROUTER_CMDS, SMART_ROUTER_OFF_REPLY } from './constants.ts';
 
 const FEEDBACK_PANE = 'smart-router-feedback';
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -283,7 +283,7 @@ export function registerIsaacFeedback(
     return { text: 'Could not open the feedback form. Retry /isaac-feedback in the Claude terminal.' };
   });
 
-  on('command.run', {command: ['smart-router', 'ug:smart-router']}, async ($, e, next) => {
+  on('command.run', {command: SMART_ROUTER_CMDS}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
     if (command?.action !== 'off') return next(e);
     if (!offFeedbackRequired(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'), await $.env.get('SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING')) || (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni')) {
