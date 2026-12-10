@@ -462,7 +462,7 @@ RELEASE_VALIDATION = "release-validation"
 
 
 @pytest.fixture
-def stallable_router():
+def stallable_router(metrics_recorder):
     """A loopback Smart Router whose validation responses can stall past the deadline.
 
     ``stalls["validations"]`` lists per-request stall modes for the next ``routes:validate``
@@ -527,9 +527,16 @@ def stallable_router():
     server.shutdown()
     for done in completions:
         done.wait(5)
-    # Let the released probes finish reading and record while this test's scope is still
-    # the active one, so their samples cannot land in a later test's recorder.
-    time.sleep(0.1)
+    # Wait until the released probes have recorded while this test's recorder is still
+    # the active one, so their samples cannot land in a later test's.
+    stable = 0
+    seen = -1
+    deadline = time.monotonic() + 5
+    while stable < 3 and time.monotonic() < deadline:
+        count = len(metrics_recorder.pending)
+        stable = stable + 1 if count == seen else 0
+        seen = count
+        time.sleep(0.1)
     server.server_close()
     thread.join()
 
@@ -629,7 +636,10 @@ def test_two_validation_timeouts_still_disable_the_session(
     assert duration > 350  # ms: both attempts' deadlines
     assert "http_status_code" not in labels
     errors = metric_observations(metrics_recorder, "ug_cli_error")
-    assert [labels["error_code"] for _, labels in errors] == ["timeout"]
+    # A deadline timeout belongs to the outer operation, as in the CLI path.
+    assert [(labels["operation"], labels["error_code"]) for _, labels in errors] == [
+        ("route_validation", "timeout")
+    ]
 
 
 def test_managed_validation_failure_keeps_the_http_level_error(

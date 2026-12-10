@@ -326,24 +326,21 @@ def _check_route_options(
 ) -> tuple[object, str | None, str | None]:
     if not retry_on_timeout:
         return _check_route_options_once(workspace, token, body, provider)
-    return _check_route_options_with_retry(
-        workspace, token, _validation_url(workspace), body, provider
-    )
+    return _check_route_options_with_retry(workspace, token, body, provider)
 
 
-@metrics.http_result
 def _check_route_options_with_retry(
     workspace: str,
     token: str,
-    url: str,
     body: dict[str, Any],
     provider: str | None,
 ) -> tuple[object, str | None, str | None]:
     """One bounded retry of a timed-out attempt, inside the caller's single measurement.
 
-    `http_result` reports the final attempt's failure once, as for an unmanaged attempt;
-    each attempt's own HTTP helper stays silent (`http_attempt`), like the model-services
-    page retry loop.
+    Each attempt's own HTTP helper stays silent (`http_attempt`), like the model-services
+    page retry loop. A final transport failure reports at the HTTP boundary exactly as an
+    unmanaged attempt's helper would; deadline and check failures belong to the outer
+    operation, which the CLI path also reports as `route_validation`.
     """
     payload, diagnostics, reason = _run_check_once(workspace, token, body, provider, attempt=1)
     if _failure_reason(payload, reason) == TIMED_OUT_FAILURE_REASON:
@@ -351,8 +348,10 @@ def _check_route_options_with_retry(
             metrics.HTTP_RETRY_COUNT, 1, api_operation="routes_validate", http_method="POST"
         )
         payload, diagnostics, reason = _run_check_once(workspace, token, body, provider, attempt=2)
+    if reason and reason not in (ROUTE_VALIDATION_TIMED_OUT, CHECK_FAILED_REASON):
+        metrics.failure("routes_validate", reason, continued_with_fallback=True)
     # The probes are measurement-isolated, so the final attempt's status labels this
-    # operation, from the final reason — like _http_send_json does for an unmanaged attempt.
+    # operation, from the final reason — mirroring _http_send_json's own labeling.
     if status := HTTP_STATUS_PATTERN.match(reason or ""):
         metrics.annotate(http_status_code=int(status.group(1)))
     elif reason is None:
