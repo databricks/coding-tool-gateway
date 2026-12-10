@@ -26,7 +26,7 @@ _TIMEOUT_SECONDS = 30
 _SERVICE_LOOKUP_SECONDS = 5
 _GPT_FALLBACK_EFFORTS = ("low", "medium", "high")
 _PRE_REASONING_GPT_PREFIXES = ("gpt-3", "gpt-4")
-_DEFAULT_CONTEXT_WINDOW = 32768
+_DEFAULT_CONTEXT_WINDOW = 200_000
 
 # Known hosted-model capabilities, following universe#2591694. These are not
 # universal non-GPT defaults: an arbitrary UC service need not support images,
@@ -112,11 +112,6 @@ def _fallback_metadata(
             max_context_window=1048576,
             default_reasoning_level=efforts[-1],
             supported_reasoning_levels=_reasoning_levels(efforts),
-        )
-    if key == "gemini-4-neon":
-        model.update(
-            context_window=1048576,
-            max_context_window=1048576,
         )
     model["description"] = f"{name} served on the Databricks Unity Gateway."
     model["display_name"] = model_picker_label(name)

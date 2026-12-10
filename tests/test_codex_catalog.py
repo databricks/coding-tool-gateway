@@ -118,7 +118,7 @@ def test_missing_gpt_uses_generic_compatibility_metadata(bundled, name):
     assert model["base_instructions"] == bundled[0]["base_instructions"]
     assert model["tool_mode"] is None
     assert model["input_modalities"] == ["text"]
-    assert model["context_window"] == 32768
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
     assert model["default_reasoning_level"] == "medium"
     assert model["supported_reasoning_levels"] == [
         {"effort": "low", "description": "Low reasoning"},
@@ -207,7 +207,7 @@ def test_destination_identity_overrides_misleading_gpt_service_name(bundled, tar
 
     assert model["slug"] == name
     assert model["default_reasoning_level"] == "none"
-    assert model["context_window"] == 32768
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
 
 
 @pytest.mark.parametrize("target", ["system.ai.databricks-gpt-6-astra", "databricks-gpt-6-astra"])
@@ -553,7 +553,7 @@ def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
     assert first["future_field"] == bundled[0]["future_field"]
     assert first["tool_mode"] is None
     assert first["input_modalities"] == ["text"]
-    assert first["context_window"] == first["max_context_window"] == 32768
+    assert first["context_window"] == first["max_context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
     assert first["default_reasoning_level"] == "none"
     assert first["supported_reasoning_levels"] == [
         {"effort": "none", "description": "Default model behavior"}
@@ -587,19 +587,28 @@ def test_known_hosted_capabilities(bundled, name, modalities, efforts):
     assert model["default_reasoning_level"] == efforts[-1]
 
 
-def test_neon_uses_catalog_window_without_changing_tool_capabilities(bundled):
-    model = catalog.build_codex_catalog(bundled, ["system.ai.gemini-4-neon"])["models"][0]
-    assert model["context_window"] == model["max_context_window"] == 1048576
-    assert model.get("auto_compact_token_limit") == bundled[0].get("auto_compact_token_limit")
+@pytest.mark.parametrize(
+    "name,effort",
+    [
+        ("system.ai.gemini-4-neon", "none"),
+        ("system.ai.gpt-oss-120b", "medium"),
+        ("main.team.custom", "none"),
+    ],
+)
+def test_fallback_uses_200k_window_without_changing_tool_capabilities(bundled, name, effort):
+    bundled[0]["auto_compact_token_limit"] = 175_000
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+    assert model["context_window"] == model["max_context_window"] == 200_000
+    assert model["auto_compact_token_limit"] == 175_000
     assert model["input_modalities"] == ["text"]
-    assert model["default_reasoning_level"] == "none"
+    assert model["default_reasoning_level"] == effort
     assert model["supports_search_tool"] is False
 
 
 def test_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bundled):
     model = catalog.build_codex_catalog(bundled, ["custom.schema.kimi-k3"])["models"][0]
     assert model["input_modalities"] == ["text"]
-    assert model["context_window"] == 32768
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
 
 
 def test_native_non_gpt_metadata_takes_precedence(bundled):

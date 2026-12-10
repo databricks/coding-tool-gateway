@@ -1,9 +1,5 @@
 # Integration tests
 
-Neon's 1,048,576-token Codex window has component coverage in
-`../test_codex_catalog.py`. This suite has no dedicated live Neon
-compaction-boundary journey.
-
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
 loaded from the workflow revision. The integration container installs the CLI in its image
 because host tools do not enter containers.
@@ -3191,3 +3187,8 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+The 200,000-token Codex fallback window has component coverage in
+`../test_codex_catalog.py` for Gemini, OSS, and custom model names. Native and known
+hosted-model windows retain their existing coverage. This suite has no dedicated live
+fallback compaction-boundary journey.

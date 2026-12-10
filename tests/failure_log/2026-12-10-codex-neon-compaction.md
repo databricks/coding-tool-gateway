@@ -1,9 +1,9 @@
 - date: 2026-12-10
-- test: `tests/test_codex_catalog.py::test_neon_uses_catalog_window_without_changing_tool_capabilities`
+- test: `tests/test_codex_catalog.py::test_fallback_uses_200k_window_without_changing_tool_capabilities`
 - kind: caught regression
-- PR: not published
+- PR: https://github.com/databricks/unity-gateway/pull/2272
 
-Neon inherited the generic 32,768-token catalog window. The regression failed with
-32768 instead of 1048576, matching first-turn compaction in a real Codex session.
-The metadata builder now uses Neon's catalogued input window without changing
-compaction tuning or other model and tool capabilities.
+Models without native or known hosted metadata inherited a 32,768-token catalog
+window, causing premature compaction in a real Neon session. The generic fallback
+now uses 200,000 tokens without changing reasoning or tool capabilities, and
+preserves explicit baseline compaction limits. Known model windows retain precedence.
