@@ -181,7 +181,7 @@ verification.
 
 ### Claude Code adapter
 
-Use native `Agent` (`Task` on older hosts) with `subagent_type="ug-smart-router:<role>"`.
+Use native `Agent` (`Task` on older hosts) with `subagent_type="ug:<role>"`.
 **Omit `model`**: role frontmatter selects the configured alias or full ID. Include
 role scope and task contract in `prompt`; run independent children in the
 background when supported. Use native result/wait tools and resume the same

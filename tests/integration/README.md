@@ -3,8 +3,8 @@
 Smart Router skills are available both standalone and in the native `ug` plugin.
 The Codex off journey uses `$smart-router`; the back-on journey uses
 `$ug:smart-router` for off and on, preserving completion, routing controls and
-correlated native-tool/validation assertions. Claude's plugin is loaded alongside
-the routing mod and preserves the existing connector plugin.
+correlated native-tool/validation assertions. Claude bundles the skills in its
+existing routing/agent plugin, named `ug`, and preserves the connector plugin.
 
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
 loaded from the workflow revision. The integration container installs the CLI in its image

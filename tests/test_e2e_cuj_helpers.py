@@ -395,7 +395,7 @@ def test_claude_waits_for_background_task_completion_before_exit(tmp_path, view)
     }
     for name in ("detail", "detail_running"):
         views[f"routed_{name}"] = views[name].replace(
-            "agent ›", "ug-smart-router:ucode-route-claude-haiku-4-5-83f7d1b2 ›"
+            "agent ›", "ug:ucode-route-claude-haiku-4-5-83f7d1b2 ›"
         )
     views["detail_transcript"] = views["routed_detail"].split("← to go back")[0]
     for name in ("completed", "mixed", "partial"):

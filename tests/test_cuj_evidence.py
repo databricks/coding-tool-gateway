@@ -279,7 +279,7 @@ def test_cuj4_band_hidden_ignores_the_hint_row_and_toggle_reply(state):
     assert not _smart_router_band_hidden(tui)
     # The hint row and the toggle's reply name the state but are not the band.
     tui.screen.display = [
-        f"  ug-smart-router: Smart Router is {state.lower()}",
+        f"  ug: Smart Router is {state.lower()}",
         f"  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents · smart router {state}",
     ]
     assert _smart_router_band_hidden(tui)
@@ -843,7 +843,7 @@ def test_cuj4_hint_row_requires_the_current_state(enabled):
     # The band and the toggle reply name the state but are not the hint row.
     tui.screen.display = [
         f"unity gateway smart router  {state}  — routing subagents    [-]",
-        f"  ug-smart-router: Smart Router is {state.lower()}",
+        f"  ug: Smart Router is {state.lower()}",
         f"  ⏵⏵ auto mode on (shift+tab to cycle) · smart router {other}",
     ]
     assert not _smart_router_hint_shown(tui, enabled=enabled)

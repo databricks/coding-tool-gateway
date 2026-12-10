@@ -24,6 +24,7 @@ from ucode.constants import (
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     SMART_ROUTER_CMDS,
     SMART_ROUTER_ORCHESTRATOR_CMDS,
+    UG_SKILL_PREFIX,
 )
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.hooks import sync_managed_hooks
@@ -77,7 +78,7 @@ _OWN_SKILL_NAMES = frozenset(
 )
 # The record also names the head bytes it scanned, so a replaced file is rescanned.
 _TRANSCRIPT_HEAD_BYTES = 4096
-_OWN_PLUGIN_PREFIX = "ug-smart-router:"
+_OWN_PLUGIN_PREFIX = UG_SKILL_PREFIX
 _SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _SKILL_STATE_SUFFIX = ".installed-skills.json"
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")

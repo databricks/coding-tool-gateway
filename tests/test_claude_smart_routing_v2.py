@@ -1735,7 +1735,7 @@ class TestV2Launch:
                 plugin_dir = Path(argv[argv.index("--plugin-dir") + 1])
                 captured["plugin_dir"] = plugin_dir
                 captured["plugin_models"] = _plugin_agent_models(plugin_dir)
-                bundled_plugin = plugin_dir.parent / "ug"
+                bundled_plugin = plugin_dir
                 assert (
                     json.loads((bundled_plugin / ".claude-plugin/plugin.json").read_text())["name"]
                     == "ug"
@@ -1813,7 +1813,7 @@ class TestV2Launch:
                 **v2.CLAUDE_SAVINGS_OPTION_DEFAULTS,
                 "logsCommand": ["/bin/ug", "smart-router-logs"],
                 "routeCommand": route_argv,
-                "skillPluginDirectory": str(captured["plugin_dir"].parent / "ug"),
+                "skillPluginDirectory": str(captured["plugin_dir"]),
                 **validate_command,
             }
         }
@@ -1840,7 +1840,7 @@ class TestV2Launch:
         assert captured["plugin_models"] == ({"sonnet"} if auto_picker else set())
         assert captured["argv"][3:5] == ["--model", "opus"]
         assert captured["argv"].count("--agents") == 1
-        assert captured["argv"].count("--plugin-dir") == 3
+        assert captured["argv"].count("--plugin-dir") == 2
         assert captured["argv"][-len(caller_args) :] == caller_args
         assert not captured["settings_path"].exists()
         assert not captured["plugin_dir"].exists()
@@ -2659,7 +2659,7 @@ class TestSubagentRouting:
         v2._write_routed_claude_plugin(plugin_dir, models)
 
         manifest = json.loads((plugin_dir / ".claude-plugin" / "plugin.json").read_text())
-        assert manifest["name"] == "ug-smart-router"
+        assert manifest["name"] == "ug"
         assert _plugin_agent_models(plugin_dir) == {
             "system.ai.claude-opus-4-8",
             "system.ai.glm-5-3",
@@ -3399,7 +3399,7 @@ class TestInstalledSkillYield:
         transcript = _write_lines(
             skill_session / "t.jsonl",
             _skill_call("smart-router-orchestrator"),
-            _skill_call("ug-smart-router:sonnet"),
+            _skill_call("ug:sonnet"),
             _invoked_skills(("smart-router", "userSettings:smart-router")),
             _invoked_skills(
                 ("ug:smart-router-orchestrator", "userSettings:ug:smart-router-orchestrator")
@@ -3473,7 +3473,7 @@ class TestInstalledSkillYield:
             "session_id": "s1",
             "cwd": str(skill_session),
             "transcript_path": str(transcript),
-            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+            "tool_input": {"subagent_type": "ug:sonnet", "prompt": "do it"},
         }
         output = v2.installed_skill_refusal(spawn, hook_output=True)
         assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -3509,7 +3509,7 @@ class TestInstalledSkillYield:
             "session_id": "s1",
             "cwd": str(skill_session),
             "transcript_path": str(transcript),
-            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+            "tool_input": {"subagent_type": "ug:sonnet", "prompt": "do it"},
         }
         assert v2.installed_skill_refusal(spawn, hook_output=True) is None
         assert (
@@ -3535,7 +3535,7 @@ class TestInstalledSkillYield:
             "session_id": "s1",
             "cwd": str(skill_session),
             "transcript_path": str(transcript),
-            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+            "tool_input": {"subagent_type": "ug:sonnet", "prompt": "do it"},
         }
         assert v2.installed_skill_refusal(spawn, hook_output=True) is None
         assert (
@@ -3870,7 +3870,7 @@ class TestInstalledSkillYield:
         spawn = {
             "session_id": "sess-1",
             "tool_name": "Agent",
-            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+            "tool_input": {"subagent_type": "ug:sonnet", "prompt": "do it"},
         }
         assert orchestrator.installed_skill_active(spawn) is False
         assert v2.installed_skill_refusal(spawn, hook_output=False) is None
@@ -3911,7 +3911,7 @@ class TestInstalledSkillYield:
         spawn = {
             "session_id": "sess-1",
             "tool_name": "Agent",
-            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+            "tool_input": {"subagent_type": "ug:sonnet", "prompt": "do it"},
         }
         assert v2.installed_skill_refusal(spawn, hook_output=False) == {
             "deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL

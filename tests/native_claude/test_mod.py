@@ -195,7 +195,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
             **_claude_mod_launch_options(env),
             **CLAUDE_SAVINGS_OPTION_DEFAULTS,
             **savings_options,
-            "skillPluginDirectory": str(a.skill_plugin),
+            "skillPluginDirectory": str(a.plugin),
             "autoPicker": "",
             "validateCommand": [],
         }
@@ -203,7 +203,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
         assert b.observe()["options"] == {
             **_claude_mod_launch_options({}),
             **CLAUDE_SAVINGS_OPTION_DEFAULTS,
-            "skillPluginDirectory": str(b.skill_plugin),
+            "skillPluginDirectory": str(b.plugin),
             "autoPicker": "",
             "validateCommand": [],
         }
@@ -1206,7 +1206,7 @@ print(json.dumps({"model": sys.argv[1], "rationale": "Synthetic route",
                 selected_model,
                 routed_type,
             ]
-            settings = {"pluginConfigs": {"ug-smart-router": {"options": options}}}
+            settings = {"pluginConfigs": {"ug": {"options": options}}}
             header_root = install_header_mod(root / "managed-mod")
             _enable_header_mod(settings, header_root)
             server.requests = []

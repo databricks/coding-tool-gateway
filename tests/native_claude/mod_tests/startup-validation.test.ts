@@ -20,7 +20,7 @@ const FAILED = {
 };
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 const abovePrompt = {
-  plugin: 'ug-smart-router', component: 'AbovePrompt', surface: 'terminal', props: {},
+  plugin: 'ug', component: 'AbovePrompt', surface: 'terminal', props: {},
 } as const;
 
 // The engine beneath the mod: a routed environment, the session-controls file Python owns,

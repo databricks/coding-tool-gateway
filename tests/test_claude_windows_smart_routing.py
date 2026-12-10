@@ -84,16 +84,10 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
             captured["plugin_dir"] = plugin_dir
             captured["settings"] = json.loads(settings_path.read_text())
             captured["plugin_models"] = _plugin_agent_models(plugin_dir)
-            skill_plugin_dir = next(
-                path_type(value)
-                for flag, value in zip(argv, argv[1:], strict=False)
-                if flag == "--plugin-dir" and path_type(value).name == "ug"
-            )
-            captured["skill_plugin_dir"] = skill_plugin_dir
             captured["skill_plugin_manifest"] = json.loads(
-                (skill_plugin_dir / ".claude-plugin" / "plugin.json").read_text()
+                (plugin_dir / ".claude-plugin" / "plugin.json").read_text()
             )
-            assert (skill_plugin_dir / "skills" / "smart-router" / "SKILL.md").is_file()
+            assert (plugin_dir / "skills" / "smart-router" / "SKILL.md").is_file()
 
         def wait(self):
             return 7
@@ -121,7 +115,7 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     ]
     settings = captured["settings"]
     assert captured["argv"][0] == str(native_binary)
-    assert captured["argv"].count("--plugin-dir") == 3
+    assert captured["argv"].count("--plugin-dir") == 2
     assert captured["skill_plugin_manifest"]["name"] == "ug"
     assert captured["argv"][-len(caller_args) :] == caller_args
     assert captured["plugin_models"] == set()
@@ -137,5 +131,4 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     assert settings["modelOverrides"] == {"claude-opus-4-8": "system.ai.claude-opus-4-8"}
     assert not captured["settings_path"].exists()
     assert not captured["plugin_dir"].exists()
-    assert not captured["skill_plugin_dir"].exists()
     assert json.loads(user_settings.read_text()) == {"model": "opus"}

@@ -74,13 +74,15 @@ class Session:
                 shutil.copyfile(
                     Path(__file__).parents[2] / "skills/smart-router/SKILL.md", skill / "SKILL.md"
                 )
-        self.skill_plugin = root / "ug"
         if bundled_skills:
+            manifest_path = self.plugin / ".claude-plugin" / "plugin.json"
+            manifest = json.loads(manifest_path.read_text())
             skills.write_plugin_content(
-                self.skill_plugin,
+                self.plugin,
                 AGENT_CLAUDE,
                 [skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL],
             )
+            manifest_path.write_text(json.dumps(manifest))
         if user_settings is not None:
             (root / "config").mkdir(exist_ok=True)
             (root / "config/settings.json").write_text(json.dumps(user_settings))
@@ -88,7 +90,7 @@ class Session:
             **_claude_mod_launch_options(env),
             **(options or {}),
             "routeCommand": list(route_command),
-            "skillPluginDirectory": str(self.skill_plugin) if bundled_skills else "",
+            "skillPluginDirectory": str(self.plugin) if bundled_skills else "",
         }
         if auto_picker is not None:
             options["autoPicker"] = json.dumps(auto_picker)
@@ -173,7 +175,6 @@ class Session:
                 ",".join(tools),
                 "--plugin-dir",
                 str(self.plugin),
-                *(["--plugin-dir", str(self.skill_plugin)] if bundled_skills else []),
             ],
             cwd=root,
             env=process_env,

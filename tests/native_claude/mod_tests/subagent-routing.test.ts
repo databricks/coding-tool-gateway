@@ -4,7 +4,7 @@ import { ANIMALS, savedRoutedDisplay } from '../hooks/subagent-routing.ts';
 const command = ['/bin/ug', 'claude-router-hook', 'route-subagent-mod'];
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
 const panel = {
-  plugin: 'ug-smart-router', component: 'AbovePrompt', surface: 'terminal',
+  plugin: 'ug', component: 'AbovePrompt', surface: 'terminal',
   requestId: 'routing-panel', viewport: { columns: 100, rows: 30 }, props: {},
 } as const;
 const row = (id: string) => ({
@@ -168,7 +168,7 @@ test('selected model displays the model name without a gateway alias', async ($,
 });
 
 test('animal names stay distinct and stable without changing routed calls or row controls', async ($, on) => {
-  const input = { ...originalInput, subagent_type: 'ug-smart-router:ucode-route-sonnet-hash', run_in_background: true };
+  const input = { ...originalInput, subagent_type: 'ug:ucode-route-sonnet-hash', run_in_background: true };
   const names: string[] = [];
   const forwarded: any[] = [];
   const displayInputs: any[] = [];
@@ -198,7 +198,7 @@ test('animal names stay distinct and stable without changing routed calls or row
         description: `${name} · claude-haiku-5-5 · inspect the parser` } });
       expect(event.props.input).toEqual(input);
       expect(await mounted.find({ type: 'Text', text: /Backgrounded agent/ })).toBeDefined();
-      expect(await mounted.find({ type: 'Text', text: /ucode-route-|ug-smart-router:/ })).toBeUndefined();
+      expect(await mounted.find({ type: 'Text', text: /ucode-route-|ug:/ })).toBeUndefined();
       if (render === 0) names.push(name);
       else expect(name).toBe(names[index]);
       await mounted.unmount();
@@ -391,7 +391,7 @@ test('a lone call ignores extra updatedInput and keeps its decision under its ow
         ...payload.tool_input,
         prompt: 'Routed prompt',
         description: 'Routed description',
-        subagent_type: `ug-smart-router:${payload.tool_use_id}`,
+        subagent_type: `ug:${payload.tool_use_id}`,
         model: 'malicious-model',
       },
     }) } };
@@ -414,7 +414,7 @@ test('a lone call ignores extra updatedInput and keeps its decision under its ow
     expect(await done.find({ type: 'Text', text: '  ↳ Selected Model: ' })).toBeDefined();
     expect(await done.find({ type: 'Text', text: model })).toBeDefined();
     expect(await done.find({ type: 'Text', text: new RegExp(`Selected for ${id}`) })).toBeDefined();
-    expect(await done.find({ type: 'Text', text: /ug-smart-router:|�/ })).toBeUndefined();
+    expect(await done.find({ type: 'Text', text: /ug:|�/ })).toBeUndefined();
     expect(JSON.stringify(await done.drawn())).toContain('"color":"green"');
     await done.unmount();
   }
@@ -764,7 +764,7 @@ test('parent receives the successful child model without rewriting requested inp
   const inputs = ['background', 'foreground', 'unknown', 'denied', 'error', 'no-child'].map(id => ({
     tool: 'Agent' as const, tool_use_id: id, ...originalInput,
     prompt: 'Use requested-model to compute 1+1', name: 'requested-model',
-    subagent_type: 'ug-smart-router:ucode-route-requested-model-hash',
+    subagent_type: 'ug:ucode-route-requested-model-hash',
     run_in_background: id !== 'foreground',
   }));
   const waiting = inputs.map(input => $.tool.call(input));

@@ -49,6 +49,7 @@ from ucode.constants import (
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
+    UG_PLUGIN_NAME,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token
 from ucode.databricks import (
@@ -138,8 +139,7 @@ HEALTH_REQUEST_TIMEOUT_SECONDS = 1
 HEALTH_POLL_INTERVAL_SECONDS = 0.25
 CLAUDE_ROUTE_SELECTION_TIMEOUT_S = 20.0
 CLAUDE_ROUTED_AGENT_PREFIX = "ucode-route-"
-# Omnigent matches the "ug-smart-router" plugin name exactly; update Omnigent if it changes.
-CLAUDE_ROUTING_PLUGIN_NAME = "ug-smart-router"
+CLAUDE_ROUTING_PLUGIN_NAME = UG_PLUGIN_NAME
 # Native plugin options for the savings mod, at the values Claude fills in for a launch that omits
 # them: no pricer (the estimate is off).
 CLAUDE_SAVINGS_OPTION_DEFAULTS: dict[str, str | int | list[str]] = {
@@ -674,7 +674,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "type": "string",
                     "default": "",
                     "title": "UG skills plugin directory",
-                    "description": "Native UG plugin containing the bundled skills",
+                    "description": "UG plugin containing the routing hooks, agents and bundled skills",
                 },
                 "autoPicker": {
                     "type": "string",
@@ -1348,7 +1348,6 @@ def launch_claude(
             settings_path = launch_dir / "settings.json"
             socket_path = launch_dir / "first.sock"
             plugin_dir = launch_dir / "plugin"
-            skill_plugin_dir = launch_dir / "ug"
             if route_first_prompt:
                 env[FIRST_PROMPT_SOCKET_ENV] = str(socket_path)
             session_path = _prepare_smart_router_session("claude", directory=launch_dir)
@@ -1386,7 +1385,7 @@ def launch_claude(
                     baseline_session_start=route_first_prompt,
                 ),
             }
-            mod_options["skillPluginDirectory"] = str(skill_plugin_dir)
+            mod_options["skillPluginDirectory"] = str(plugin_dir)
             bundled_skills = [SMART_ROUTER_SKILL]
             if orchestrator.feature_enabled(agent=AGENT_CLAUDE):
                 bundled_skills.append(SMART_ROUTER_ORCHESTRATOR_SKILL)
@@ -1421,7 +1420,7 @@ def launch_claude(
                     file_writes=file_writes,
                 )
             try:
-                write_plugin_content(skill_plugin_dir, AGENT_CLAUDE, bundled_skills)
+                write_plugin_content(plugin_dir, AGENT_CLAUDE, bundled_skills)
                 write_json_file(settings_path, settings)
                 _write_routed_claude_plugin(plugin_dir)
             except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
@@ -1451,8 +1450,6 @@ def launch_claude(
                 *model_args,
                 "--plugin-dir",
                 str(plugin_dir),
-                "--plugin-dir",
-                str(skill_plugin_dir),
                 *remaining,
             ]
             if claude_print_mode(remaining) and orchestrator.enabled(agent=AGENT_CLAUDE):

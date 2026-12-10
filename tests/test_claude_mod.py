@@ -98,7 +98,7 @@ def test_native_subagent_statusline_command(tmp_path):
 
     task = {
         "type": "local_agent",
-        "agentType": "ug-smart-router:ucode-route-sonnet-hash",
+        "agentType": "ug:ucode-route-sonnet-hash",
         "status": "running",
         "description": "Inspect parser",
         "label": "Reading files",

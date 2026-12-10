@@ -154,7 +154,7 @@ def _interactive(binary, root, api, *, model=ALIAS, startup=None, static=False):
     }
     settings = {
         "env": flags,
-        "pluginConfigs": {"ug-smart-router": {"options": options}},
+        "pluginConfigs": {"ug": {"options": options}},
         "modelOverrides": {ALIAS: MAIN, MANUAL_ALIAS: MANUAL},
         "availableModels": [ALIAS, MAIN, MANUAL, MANUAL_ALIAS],
         "modelPicker": {
@@ -529,7 +529,7 @@ def check_auto_validation_case(native_binary, tmp_path, case):
                 )
                 assert json.loads((probe / "fallback-request.json").read_text()) == {
                     "model": MAIN,
-                    "origin": {"kind": "plugin", "name": "ug-smart-router"},
+                    "origin": {"kind": "plugin", "name": "ug"},
                 }
                 assert FORM not in terminal.visible
                 assert not (root / "feedback-calls.jsonl").exists()
@@ -668,7 +668,7 @@ def check_auto_validation_case(native_binary, tmp_path, case):
             )
             receipts = _receipts(root)
             receipt = receipts[-1]
-            assert receipt["origin"] == {"kind": "plugin", "name": "ug-smart-router"}
+            assert receipt["origin"] == {"kind": "plugin", "name": "ug"}
             before_manual = len(receipts)
             terminal.submit(f"/model {MAIN}")
             _wait_model(terminal, root, MAIN, after=before_manual)

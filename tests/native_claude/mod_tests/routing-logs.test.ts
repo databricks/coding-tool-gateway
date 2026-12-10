@@ -5,7 +5,7 @@ import {
 
 const options = { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1', logsCommand: ['/bin/ug', 'smart-router-logs'] };
 const pane = {
-  plugin: 'ug-smart-router', component: 'Pane', requestId: 'smart-router-logs', surface: 'terminal',
+  plugin: 'ug', component: 'Pane', requestId: 'smart-router-logs', surface: 'terminal',
   props: { title: 'Smart Router logs', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
 } as const;
 const command = { command: 'smart-router', args: 'logs' };
@@ -873,7 +873,7 @@ test('turn completion and status cleanup do not wait for the open-pane reader', 
   const readerFinished = new Promise<void>(resolve => { signalReaderFinished = resolve; });
   let finished = false;
   const statusBand = {
-    plugin: 'ug-smart-router', component: 'AbovePrompt', surface: 'terminal', props: {},
+    plugin: 'ug', component: 'AbovePrompt', surface: 'terminal', props: {},
   } as const;
   on('session.id', () => ({ value: 'session-one' }));
   on('ui.render', { component: 'AbovePrompt' }, ($, e) => $.ui.resolve(e).Text({ children: ['theirs'] }));
@@ -930,7 +930,7 @@ test('unrouted launch declines logs and usage includes logs', { options: { ENABL
 
 test('a UG route agent type is not shown as the prompt label', { options }, async ($, on) => {
   const routed = JSON.stringify({ ...decision, decision: { ...decision.decision,
-    original: { model: null, subagent_type: 'ug-smart-router:ucode-route-claude-haiku-5-5-009ef3ad' } } });
+    original: { model: null, subagent_type: 'ug:ucode-route-claude-haiku-5-5-009ef3ad' } } });
   on('session.id', () => ({ value: 'session-one' }));
   on('ui.open', () => ({ value: { isPlaced: true } }));
   on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '',

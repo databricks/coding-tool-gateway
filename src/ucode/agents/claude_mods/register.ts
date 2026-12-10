@@ -28,7 +28,7 @@ import {
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
-import { pluginSkillPath, pluginSkill, SMART_ROUTER_CMDS, SMART_ROUTER_ORCHESTRATOR_CMDS } from './skill-commands.ts';
+import { UG_PLUGIN_NAME, pluginSkillPath, pluginSkill, SMART_ROUTER_CMDS, SMART_ROUTER_ORCHESTRATOR_CMDS } from './skill-commands.ts';
 import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 import {
@@ -1106,7 +1106,7 @@ export function register(on: On, options: PluginOptions): void {
         return {};
       }
       const internalCommand = internalModels.includes(e.args)
-        && (switchingAuto || (e.origin?.kind === 'plugin' && e.origin.name === 'ug-smart-router'));
+        && (switchingAuto || (e.origin?.kind === 'plugin' && e.origin.name === UG_PLUGIN_NAME));
       let entry: string | undefined;
       if (!internalCommand) {
         const retry = routingSync.verdict === 'failed';
@@ -1180,7 +1180,7 @@ export function register(on: On, options: PluginOptions): void {
       const keptOrAborted = keptModel || switchAborted;
       const selected = setModel || keptOrAborted ? await selectedModel($, auto) : undefined;
       const saving = autoSave && !e.agentId
-        && ((e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router') || (keptOrAborted && e.origin.kind === 'engine'))
+        && ((e.origin.kind === 'plugin' && e.origin.name === UG_PLUGIN_NAME) || (keptOrAborted && e.origin.kind === 'engine'))
         && ((setModel && selected === autoSave.model) || switchAborted || (keptModel && selected === autoSave.baseline))
         ? autoSave : undefined;
       if (saving) {
@@ -1191,7 +1191,7 @@ export function register(on: On, options: PluginOptions): void {
       const fallbackSwitch = setModel && e.origin.kind === 'engine' && routingSync.sessionActive
         && routingSync.fallbackCommand?.model === selected
         && routingSync.fallbackCommand.generation === routingSync.selectionGeneration;
-      const internalIndex = selected && (fallbackSwitch || (e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router'))
+      const internalIndex = selected && (fallbackSwitch || (e.origin.kind === 'plugin' && e.origin.name === UG_PLUGIN_NAME))
         ? internalModels.indexOf(selected) : -1;
       const internalSwitch = Boolean(saving) || internalIndex >= 0 || fallbackSwitch;
       if (!internalSwitch && (setModel || keptModel)) {
@@ -1245,7 +1245,7 @@ export function register(on: On, options: PluginOptions): void {
         ? publicAutoEcho : undefined;
       const echoArgs = pendingEcho?.args ?? 'Auto';
       const autoEcho = echo && (pendingEcho
-        || (e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router')
+        || (e.origin.kind === 'plugin' && e.origin.name === UG_PLUGIN_NAME)
         || (!e.agentId && e.origin.kind === 'engine' && autoSave?.model === echoModel))
         && auto.models.some((row) => row.autoModel === echoModel);
       if (pendingEcho) publicAutoEcho = undefined;

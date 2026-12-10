@@ -19,13 +19,13 @@ test('a router refusal denies the spawn without running it', async ($, on) => {
   on('ui.log', () => ({ value: undefined }));
   on('ui.render', () => ({ type: 'Text', props: {}, children: ['original Agent row'] }));
   on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
-  const answer = await $.tool.call({ tool: 'Agent', tool_use_id: 'call-refused', ...originalInput, subagent_type: 'ug-smart-router:sonnet' });
+  const answer = await $.tool.call({ tool: 'Agent', tool_use_id: 'call-refused', ...originalInput, subagent_type: 'ug:sonnet' });
   expect(answer).toEqual({ deny: reason });
   expect(calls.length).toBe(0);
 });
 
 test('a refusal recorded on the stream rewrite path still denies the spawn at tool.call', async ($, on) => {
-  const call = { prompt: 'Check the parser.', description: 'Check parser', subagent_type: 'ug-smart-router:sonnet' };
+  const call = { prompt: 'Check the parser.', description: 'Check parser', subagent_type: 'ug:sonnet' };
   let routerCalls = 0;
   let hostCalls = 0;
   on('session.id', () => ({ value: 'session-1' }));
@@ -52,12 +52,12 @@ test('a refusal without a tool_use_id still denies the spawn', async ($, on) => 
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ deny: reason }) } }));
   on('ui.log', () => ({ value: undefined }));
   on('tool.call', () => { hostCalls += 1; return { result: 'launched' }; });
-  expect(await $.tool.call({ tool: 'Agent', ...originalInput, subagent_type: 'ug-smart-router:sonnet' })).toEqual({ deny: reason });
+  expect(await $.tool.call({ tool: 'Agent', ...originalInput, subagent_type: 'ug:sonnet' })).toEqual({ deny: reason });
   expect(hostCalls).toBe(0);
 });
 
 test('an aborted turn drops its refusal, and the retried call is routed again', async ($, on) => {
-  const call = { prompt: 'Check the parser.', description: 'Check parser', subagent_type: 'ug-smart-router:sonnet' };
+  const call = { prompt: 'Check the parser.', description: 'Check parser', subagent_type: 'ug:sonnet' };
   let routerCalls = 0;
   let hostCalls = 0;
   on('session.id', () => ({ value: 'session-1' }));
@@ -81,7 +81,7 @@ test('an aborted turn drops its refusal, and the retried call is routed again', 
 });
 
 test('a repeated tool.call for a refused spawn stays refused', async ($, on) => {
-  const call = { prompt: 'Check the parser.', description: 'Check parser', subagent_type: 'ug-smart-router:sonnet' };
+  const call = { prompt: 'Check the parser.', description: 'Check parser', subagent_type: 'ug:sonnet' };
   let routerCalls = 0;
   let hostCalls = 0;
   on('session.id', () => ({ value: 'session-1' }));
@@ -95,7 +95,7 @@ test('a repeated tool.call for a refused spawn stays refused', async ($, on) => 
 });
 
 test('a child agent that aborts keeps its parent\'s pending refusal', async ($, on) => {
-  const call = { prompt: 'Check the parser.', description: 'Check parser', subagent_type: 'ug-smart-router:sonnet' };
+  const call = { prompt: 'Check the parser.', description: 'Check parser', subagent_type: 'ug:sonnet' };
   let routerCalls = 0;
   let hostCalls = 0;
   on('session.id', () => ({ value: 'session-1' }));
@@ -118,7 +118,7 @@ test('a child agent that aborts keeps its parent\'s pending refusal', async ($, 
 });
 
 test('a completed turn drops its refusals, and a later call with that id is routed again', async ($, on) => {
-  const call = { prompt: 'Check the parser.', description: 'Check parser', subagent_type: 'ug-smart-router:sonnet' };
+  const call = { prompt: 'Check the parser.', description: 'Check parser', subagent_type: 'ug:sonnet' };
   let routerCalls = 0;
   let hostCalls = 0;
   on('session.id', () => ({ value: 'session-1' }));

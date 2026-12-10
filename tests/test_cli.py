@@ -2403,7 +2403,7 @@ class TestSubcommandRouting:
         routed = {
             "model": "system.ai.claude-opus-4-8",
             "rationale": "A focused task",
-            "updatedInput": {"prompt": "fix it", "subagent_type": "ug-smart-router:routed"},
+            "updatedInput": {"prompt": "fix it", "subagent_type": "ug:routed"},
         }
         with patch(
             "ucode.cli.smart_routing_v2.route_claude_subagent", return_value=routed
@@ -13504,7 +13504,7 @@ def test_claude_hook_refuses_an_installed_skill_spawn_without_a_router_token(eve
         {
             "session_id": "s1",
             "tool_name": "Agent",
-            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+            "tool_input": {"subagent_type": "ug:sonnet", "prompt": "do it"},
         }
     )
     with (
@@ -13528,7 +13528,7 @@ def test_claude_hook_routes_when_the_orchestrator_is_off():
         {
             "session_id": "s1",
             "tool_name": "Agent",
-            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+            "tool_input": {"subagent_type": "ug:sonnet", "prompt": "do it"},
         }
     )
     with (

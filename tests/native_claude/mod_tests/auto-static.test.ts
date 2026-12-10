@@ -137,7 +137,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     env, writes, runs, opened, closed, toasts, store, commands, clock, chooser,
     async picker() {
       return $.ui.mount({
-        plugin:'ug-smart-router', component:'Pane', requestId:'auto-models', surface:'terminal',
+        plugin:'ug', component:'Pane', requestId:'auto-models', surface:'terminal',
         props:{title:'Auto mode: Choose your main model', isFocused:true, bodyColumns:80, placement:'inline', scroll:{offset:0,bodyRows:8}, view:{}},
       });
     },
@@ -384,7 +384,7 @@ async function hintTail($: any, on: On): Promise<() => Promise<unknown>> {
   });
   return async () => {
     tails.length = 0;
-    await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'PromptHint', props: { tail: '' } } as never);
+    await $.ui.mount({ plugin: 'ug', surface: 'terminal', component: 'PromptHint', props: { tail: '' } } as never);
     return tails.at(-1);
   };
 }

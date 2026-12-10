@@ -275,8 +275,8 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   });
   on('ui.render', { component: 'AbovePrompt' }, ($, e) => $.ui.resolve(e).Text({ children: ['theirs'] }));
   await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/session' });
-  const banner = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'AbovePrompt', props: {} });
-  const row = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'Pane', requestId: 'smart-routing-usage', props: {} });
+  const banner = await $.ui.mount({ plugin: 'ug', surface: 'terminal', component: 'AbovePrompt', props: {} });
+  const row = await $.ui.mount({ plugin: 'ug', surface: 'terminal', component: 'Pane', requestId: 'smart-routing-usage', props: {} });
   await clock.advance(1);
   expect(JSON.stringify(await banner.drawn())).not.toContain('$0.18');
   expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe(fixture.expectEstimate ?? true);
@@ -1589,7 +1589,7 @@ test('an ordinary prompt resumes the same session and retains its late request',
 test('renders without an estimate do not read savings controls', { options }, async ($, on) => {
   const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true, expectEstimate: false });
   const reads = state.savingsFlagReads;
-  const another = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'AbovePrompt', props: {} });
+  const another = await $.ui.mount({ plugin: 'ug', surface: 'terminal', component: 'AbovePrompt', props: {} });
   await clock.advance(1);
   expect(JSON.stringify(await another.drawn())).not.toContain('$0.18');
   expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
@@ -2005,7 +2005,7 @@ test('saving a static Auto model away and back retains the intervening switch', 
   for (const model of [autoModels[1].model, autoModels[0].model]) {
     await $.command.run({ command: 'auto', args: '' });
     const chooser = await $.ui.mount({
-      plugin: 'ug-smart-router', component: 'Pane', requestId: 'auto-models', surface: 'terminal',
+      plugin: 'ug', component: 'Pane', requestId: 'auto-models', surface: 'terminal',
       props: { title: 'Auto mode: Choose your main model', isFocused: true, bodyColumns: 80, placement: 'inline', scroll: { offset: 0, bodyRows: 8 }, view: {} },
     });
     const select = await chooser.find({ type: 'Select' });

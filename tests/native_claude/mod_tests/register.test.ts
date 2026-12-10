@@ -182,7 +182,7 @@ test('merging keeps other request metadata and rejects a non-object body', async
   }
 });
 
-const ABOVE_PROMPT = { plugin: 'ug-smart-router', surface: 'terminal', component: 'AbovePrompt', props: {} } as const;
+const ABOVE_PROMPT = { plugin: 'ug', surface: 'terminal', component: 'AbovePrompt', props: {} } as const;
 
 const hasBand = (tree: unknown): boolean => JSON.stringify(tree).includes('unity gateway smart router');
 
@@ -412,7 +412,7 @@ const CLI_OFF = ['/ug/python', '-m', 'ucode.cli', 'claude', '--disable-smart-rou
 const REASON = 'The routed model was too slow';
 const WITH_ISAAC = { ...ROUTED, isaacExecutable: '/isaac/bin/isaac', isaacFeedbackDirectory: '/isaac/feedback' };
 const FEEDBACK_PANE = {
-  plugin: 'ug-smart-router', surface: 'terminal', component: 'Pane', requestId: 'smart-router-feedback',
+  plugin: 'ug', surface: 'terminal', component: 'Pane', requestId: 'smart-router-feedback',
   props: { title: 'Turn Smart Router off', isFocused: true, bodyColumns: 56, placement: 'dock', scroll: { offset: 0, bodyRows: 6 }, view: {} },
 } as const;
 

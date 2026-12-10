@@ -218,7 +218,7 @@ def test_spawn_tool_detector_matches_agent_and_legacy_task(tool_name, expected):
     ("tool_input", "original_model", "original_subagent_type"),
     [
         ({"model": "sonnet", "subagent_type": "Explore"}, "sonnet", "Explore"),
-        ({"subagent_type": "ug-smart-router:sonnet"}, None, "ug-smart-router:sonnet"),
+        ({"subagent_type": "ug:sonnet"}, None, "ug:sonnet"),
         ({}, None, None),
         (None, None, None),
     ],

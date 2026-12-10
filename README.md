@@ -599,7 +599,8 @@ with `ug configure` to control installation.
 
 ## Claude Routing Plugin
 
-Smart routing passes generated agents through a per-launch `--plugin-dir`,
+Smart routing bundles its generated agents, hooks, and skills in one native `ug`
+plugin, passed through a per-launch `--plugin-dir`,
 alongside `--settings`, without persistent plugin registration. One temporary
 directory holds the settings, socket, and plugin and is removed when the launch
 finishes or fails. Existing hook configuration and disable/revert behavior are
