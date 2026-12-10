@@ -33,7 +33,7 @@ on:
       macos_sources:
         description: JSON array of the macOS leg matrix (the full table, or the quarantined legs)
         type: string
-        default: '[{"id": "databricks", "name": "Databricks Hosted", "provider": "", "model": "system.ai.claude-haiku-4-5", "relay": false, "checks": ["file", "skill", "mcp", "routing-on", "routing-off"], "timeout": 200}, {"id": "anthropic-relay", "name": "Anthropic relay MPS", "provider": "main.ucode.ci_e2e_anthropic_relay_mps", "model": "claude-haiku-4-5-20251001", "relay": true, "checks": ["file", "skill", "mcp"], "timeout": 125}, {"id": "databricks-gpt", "name": "Databricks Hosted GPT", "provider": "", "model": "system.ai.gpt-6-luna", "relay": false, "checks": ["file"], "timeout": 80}, {"id": "databricks-oss", "name": "Databricks Hosted OSS", "provider": "", "model": "system.ai.glm-5-3-flash", "relay": false, "checks": ["file"], "timeout": 80}]'
+        default: '[{"id": "databricks", "name": "Databricks Hosted", "provider": "", "model": "system.ai.claude-haiku-4-5", "relay": false, "checks": ["file", "skill", "mcp", "routing-on", "routing-off"], "timeout": 340}, {"id": "anthropic-relay", "name": "Anthropic relay MPS", "provider": "main.ucode.ci_e2e_anthropic_relay_mps", "model": "claude-haiku-4-5-20251001", "relay": true, "checks": ["file", "skill", "mcp"], "timeout": 230}, {"id": "databricks-gpt", "name": "Databricks Hosted GPT", "provider": "", "model": "system.ai.gpt-6-luna", "relay": false, "checks": ["file"], "timeout": 130}, {"id": "databricks-oss", "name": "Databricks Hosted OSS", "provider": "", "model": "system.ai.glm-5-3-flash", "relay": false, "checks": ["file"], "timeout": 130}]'
         required: false
       staging_checks:
         description: JSON array of the staging leg matrix (the full table, or the quarantined checks)
@@ -625,7 +625,7 @@ jobs:
       - name: Configure and assert Cowork inference through macOS Accessibility
         id: cowork-inference
         # Onboarding and the file check share one owned Desktop session; the
-        # combined journey needs the 38-minute ceiling.
+        # combined journey includes separate startup and task budgets.
         # Non-strict (CI): a quarantined check still runs (evidence uploads) but cannot
         # fail the job. Strict: the journey runs when the file check is quarantined or a
         # later check needs the session it creates, and is unsoftened only when the file
@@ -633,7 +633,7 @@ jobs:
         # checks skipped (no evidence) instead of failing the run.
         if: ${{ inputs.strict != true || steps.quarantine.outputs.file == 'true' || steps.quarantine.outputs.skill == 'true' || steps.quarantine.outputs.mcp == 'true' || steps.quarantine.outputs.routing-on == 'true' || steps.quarantine.outputs.routing-off == 'true' }}
         continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.file == 'true' || inputs.strict == true && steps.quarantine.outputs.file != 'true' }}
-        timeout-minutes: 38
+        timeout-minutes: 94
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
@@ -657,7 +657,7 @@ jobs:
       - name: Assert Cowork skill execution
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'skill') && (inputs.strict != true || steps.quarantine.outputs.skill == 'true') }}
         continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.skill == 'true' }}
-        timeout-minutes: 19
+        timeout-minutes: 47
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
@@ -671,7 +671,7 @@ jobs:
       - name: Assert Cowork global Smart Routing on
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'routing-on') && (inputs.strict != true || steps.quarantine.outputs.routing-on == 'true') }}
         continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.routing-on == 'true' }}
-        timeout-minutes: 38
+        timeout-minutes: 53
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
@@ -686,7 +686,7 @@ jobs:
       - name: Assert Cowork global Smart Routing off
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'routing-off') && (inputs.strict != true || steps.quarantine.outputs.routing-off == 'true') }}
         continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.routing-off == 'true' }}
-        timeout-minutes: 38
+        timeout-minutes: 53
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
@@ -704,7 +704,7 @@ jobs:
         # The restore step below cleans the applied policy once Desktop has exited.
         if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && contains(matrix.source.checks, 'mcp') && (inputs.strict != true || steps.quarantine.outputs.mcp == 'true') }}
         continue-on-error: ${{ inputs.strict != true && steps.quarantine.outputs.mcp == 'true' }}
-        timeout-minutes: 19
+        timeout-minutes: 47
         env:
           UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}

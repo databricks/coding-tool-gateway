@@ -4537,17 +4537,17 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         assert sources[source_id]["checks"] == checks
     inference = job.index("      - name: Configure and assert Cowork inference")
     # Every source folds the file check into its onboarding Desktop session, so
-    # the inference step always runs the combined journey on a 38-minute clock,
+    # the inference step always runs the combined journey with startup and task budgets,
     # and each source's job ceiling covers the sum of its own step ceilings.
-    check_ceilings = {"file": 19, "skill": 19, "mcp": 19, "routing-on": 38, "routing-off": 38}
+    check_ceilings = {"file": 19, "skill": 47, "mcp": 47, "routing-on": 53, "routing-off": 53}
     # Each source's job ceiling comes from its matrix entry (cowork.yml's input default).
     for source_id, checks in expected_checks.items():
         assert "file" in checks
-        assert sources[source_id]["timeout"] >= 38 + sum(check_ceilings[check] for check in checks)
+        assert sources[source_id]["timeout"] >= 94 + sum(check_ceilings[check] for check in checks)
     inference_step = job.split("      - name: Configure and assert Cowork inference", 1)[1].split(
         "      - name: ", 1
     )[0]
-    assert "timeout-minutes: 38" in inference_step
+    assert "timeout-minutes: 94" in inference_step
     assert "--capability inference-file\n" in inference_step
     assert "UG_COWORK_ROUTING_BOOTSTRAP" not in inference_step
     bootstrap = job.split("      - name: Configure routing bootstrap for this leg\n", 1)[1].split(
@@ -4578,7 +4578,7 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
             assert "macos-cowork-evidence/file/result.json" in step
         else:
             assert f"--capability {capability}\n" in step
-        assert "timeout-minutes: 19" in step
+        assert f"timeout-minutes: {check_ceilings[capability]}" in step
     for direction, capability in (("on", "routing-on"), ("off", "routing-off")):
         step = job.split(f"      - name: Assert Cowork global Smart Routing {direction}\n", 1)[
             1
@@ -4587,7 +4587,7 @@ def test_macos_cowork_matrix_keeps_inference_before_each_isolated_capability():
         assert f"contains(matrix.source.checks, '{capability}')" in step
         assert f"--capability {capability}\n" in step
         assert "UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6" in step
-        assert "timeout-minutes: 38" in step
+        assert f"timeout-minutes: {check_ceilings[capability]}" in step
     # The off check starts from routing enabled, as its standalone leg did.
     off = job.split("      - name: Assert Cowork global Smart Routing off\n", 1)[1]
     assert "cowork-smart-routing on\n" in off.split("      - name: ", 1)[0]
