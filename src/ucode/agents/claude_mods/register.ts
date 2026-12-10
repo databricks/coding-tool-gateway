@@ -21,9 +21,6 @@ import {
   DISABLE_ROUTING_FLAG,
   ENABLE_ROUTING_FLAG,
   envBool,
-  ownedCommand,
-  SMART_ROUTER_CMDS,
-  SMART_ROUTER_ORCHESTRATOR_CMDS,
   SMART_ROUTER_OFF_REPLY,
   SMART_ROUTER_ON_REPLY,
   OMNI_LAUNCH_MODE,
@@ -31,6 +28,7 @@ import {
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
+import { aliasPath, markedAlias, SMART_ROUTER_CMDS, SMART_ROUTER_ORCHESTRATOR_CMDS } from './skill-commands.ts';
 import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
 import { isRoutingEnabled } from './routing-state.ts';
 import {
@@ -52,6 +50,21 @@ const MODEL_SWITCH_CANCELLED = /^(?:Model switch cancelled(?:$|<)|Model switch t
 // Two instruction lines, eight visible options and the overflow count.
 const AUTO_MODELS_PANE = {id:'auto-models', title:AUTO_MAIN_TITLE, rows:11, closeOnEscape:true} as const;
 const MODEL_COMMAND_ECHO = /^(<command-name>\/model<\/command-name>\s*<command-message>model<\/command-message>\s*<command-args>)([^<]+)(<\/command-args>)$/;
+
+// Claude 2.1.290 follows engine calls only within the same module.
+function ownedCommand($: EngineInterface, name: string, directory: string, cache: Map<string, Promise<boolean>>): Promise<boolean> {
+  const path = aliasPath(name, directory);
+  if (typeof path === 'boolean') return Promise.resolve(path);
+  if (!cache.has(name)) cache.set(name, readOwnedCommand($, name, path));
+  return cache.get(name)!;
+}
+
+async function readOwnedCommand($: EngineInterface, name: string, path: string): Promise<boolean> {
+  try {
+    const stat = await $.fs.stat(path);
+    return stat.kind === 'file' && !stat.isLink && markedAlias(name, await $.fs.read(path));
+  } catch { return false; }
+}
 
 function sameOrigin(a: PromptOrigin, b: PromptOrigin): boolean {
   return a.kind === b.kind

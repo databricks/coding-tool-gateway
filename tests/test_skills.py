@@ -200,12 +200,18 @@ def test_smart_router_command_alias_follows_claude_skill_lifecycle(bundled_skill
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 @pytest.mark.parametrize("symlink", [False, True])
-def test_smart_router_alias_preserves_an_existing_user_command(bundled_skill, symlink, agent):
-    _, home = bundled_skill
+@pytest.mark.parametrize(
+    "skill_name", [skills.SMART_ROUTER_SKILL, skills.SMART_ROUTER_ORCHESTRATOR_SKILL]
+)
+def test_smart_router_alias_preserves_an_existing_user_command(
+    tmp_path, monkeypatch, symlink, agent, skill_name
+):
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
+    home = tmp_path / "home"
     command = home / (
-        ".claude/commands/ug/smart-router.md"
+        f".claude/commands/ug/{skill_name}.md"
         if agent == AGENT_CLAUDE
-        else ".codex/skills/ug-smart-router/SKILL.md"
+        else f".codex/skills/ug-{skill_name}/SKILL.md"
     )
     command.parent.mkdir(parents=True)
     target = home / "user-command.md"
@@ -214,9 +220,9 @@ def test_smart_router_alias_preserves_an_existing_user_command(bundled_skill, sy
         command.symlink_to(target)
     else:
         command.write_text("User instructions")
-    assert skills.install_skill(skills.SMART_ROUTER_SKILL, agent, home).is_dir()
-    skills.uninstall_agent_skill(skills.SMART_ROUTER_SKILL, agent, home)
-    skills.uninstall_skill(skills.SMART_ROUTER_SKILL, home)
+    assert skills.install_skill(skill_name, agent, home).is_dir()
+    skills.uninstall_agent_skill(skill_name, agent, home)
+    skills.uninstall_skill(skill_name, home)
     assert command.read_text() == "User instructions"
     assert target.read_text() == "User instructions"
 
@@ -269,28 +275,6 @@ def test_orchestrator_alias_refresh_and_cleanup(tmp_path, monkeypatch, agent, gl
     assert not alias.exists()
     if agent == AGENT_CODEX:
         assert not alias.parent.exists()
-
-
-@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-@pytest.mark.parametrize("symlink", [False, True])
-def test_orchestrator_alias_preserves_user_files(tmp_path, monkeypatch, agent, symlink):
-    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
-    home = tmp_path / "home"
-    alias = home / (
-        ".claude/commands/ug/smart-router-orchestrator.md"
-        if agent == AGENT_CLAUDE
-        else ".codex/skills/ug-smart-router-orchestrator/SKILL.md"
-    )
-    alias.parent.mkdir(parents=True)
-    target = tmp_path / "user.md"
-    target.write_text("User instructions")
-    if symlink:
-        alias.symlink_to(target)
-    else:
-        alias.write_text("User instructions")
-    assert skills.install_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, agent, home).is_dir()
-    skills.uninstall_skill(skills.SMART_ROUTER_ORCHESTRATOR_SKILL, home)
-    assert alias.read_text() == target.read_text() == "User instructions"
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])

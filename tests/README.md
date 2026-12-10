@@ -8,7 +8,8 @@ of user commands. The native `test_smart_router_namespaced_command_toggles_witho
 journey submits the installed alias and verifies both controls with zero model turns.
 Codex skill lifecycle tests cover the `ug:smart-router` name, instruction refresh,
 and cleanup. Shared Codex TUI toggle journeys require the canonical skill and alias
-directories before checking routing controls and completed native tool results.
+directories before checking routing controls and completed native tool results. The
+back-on journey invokes `$ug:smart-router` for both toggles; the off journey uses `$smart-router`.
 Orchestrator alias lifecycle checks cover both agents, including user-file preservation;
 Claude installed-skill checks exempt the alias from competing-workflow detection.
 `test_smart_router_feedback.py` checks both names against the same

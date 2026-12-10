@@ -788,6 +788,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
         "register.ts",
         "auto-model.ts",
         "constants.ts",
+        "skill-commands.ts",
         "extra-body.ts",
         "isaac-feedback.ts",
         "routing-state.ts",

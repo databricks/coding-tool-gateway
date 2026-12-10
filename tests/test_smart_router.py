@@ -20,11 +20,6 @@ from ucode.smart_routing import orchestrator, session_env, v2
 runner = CliRunner()
 
 
-def test_claude_alias_ownership_uses_effective_config_directory(tmp_path):
-    options = v2._claude_mod_launch_options({"CLAUDE_CONFIG_DIR": str(tmp_path)})
-    assert options["aliasDirectory"] == str(tmp_path / "commands/ug")
-
-
 def test_claude_session_installs_and_removes_in_custom_config(tmp_path, monkeypatch):
     custom = tmp_path / "custom"
     monkeypatch.delenv(session_env.SESSION_ENV_VAR, raising=False)

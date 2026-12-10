@@ -1,6 +1,21 @@
 import type { EngineInterface, On, PluginOptions } from 'claude-code';
 import { parseRoutingExplanation, type RoutingExplanation } from './subagent-routing.ts';
-import { ownedCommand, SMART_ROUTER_CMDS } from './constants.ts';
+import { aliasPath, markedAlias, SMART_ROUTER_CMDS } from './skill-commands.ts';
+
+// Claude 2.1.290 follows engine calls only within the same module.
+function ownedCommand($: EngineInterface, name: string, directory: string, cache: Map<string, Promise<boolean>>): Promise<boolean> {
+  const path = aliasPath(name, directory);
+  if (typeof path === 'boolean') return Promise.resolve(path);
+  if (!cache.has(name)) cache.set(name, readOwnedCommand($, name, path));
+  return cache.get(name)!;
+}
+
+async function readOwnedCommand($: EngineInterface, name: string, path: string): Promise<boolean> {
+  try {
+    const stat = await $.fs.stat(path);
+    return stat.kind === 'file' && !stat.isLink && markedAlias(name, await $.fs.read(path));
+  } catch { return false; }
+}
 
 export const ROUTING_LOGS_PANE = 'smart-router-logs';
 export const LOGS_COMMAND_TIMEOUT_MS = 10000;

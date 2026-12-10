@@ -24,6 +24,7 @@ def test_plugin_contains_mod_entry_point(tmp_path):
         "register.ts",
         "auto-model.ts",
         "constants.ts",
+        "skill-commands.ts",
         "extra-body.ts",
         "isaac-feedback.ts",
         "routing-logs.ts",

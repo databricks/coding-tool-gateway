@@ -3,7 +3,8 @@
 Codex Smart Router toggle journeys require both `smart-router` and `ug-smart-router`
 skill directories (plus `smart-router-orchestrator` and `ug-smart-router-orchestrator`
 when orchestration is enabled), then verify routing
-controls and completed native toggle results through the existing canonical commands.
+controls and completed native toggle results. The off journey uses `$smart-router`; the
+back-on journey uses `$ug:smart-router` for off and on.
 Claude toggle journeys check the orchestrator command alias when orchestration is enabled.
 
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,

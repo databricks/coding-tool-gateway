@@ -668,6 +668,10 @@ def test_smart_router_namespaced_command_toggles_without_inference(
             environment = session.observe()["environment"]
             assert environment["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == enabled
             assert environment["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == enabled
+        transcripts = list((root / "config/projects").glob("*/*.jsonl"))
+        assert transcripts
+        assert all("hooks module did not load" not in path.read_text() for path in transcripts)
+        assert not any("hooks module did not load" in line for line in session.errors)
 
 
 @pytest.mark.parametrize("name", ["smart-router", "smart-router-orchestrator"])

@@ -1,34 +1,9 @@
-import type { EngineInterface } from 'claude-code';
-
 export const RECIPE_FIELD = 'smart_router_recipe_name';
 export const DISABLED_RECIPE = 'DISABLED';
 // Matches `routing.ROUTER_NAME` in Python: the recipe when a launch carried none of its own.
 export const DEFAULT_RECIPE = 'stable';
 export const CLI_MODULE = 'ucode.cli';
 export const CLI_AGENT = 'claude';
-export const UG_SKILL_PREFIX = 'ug:';
-// Omnigent matches SMART_ROUTER_CMDS[0] exactly; keep the bare name first.
-export const SMART_ROUTER_CMDS = ['smart-router', `${UG_SKILL_PREFIX}smart-router`];
-export const SMART_ROUTER_ORCHESTRATOR_CMDS = ['smart-router-orchestrator', `${UG_SKILL_PREFIX}smart-router-orchestrator`];
-
-export function ownedCommand($: EngineInterface, name: string, directory: string, cache: Map<string, Promise<boolean>>): Promise<boolean> {
-  if (!cache.has(name)) cache.set(name, readOwnedCommand($, name, directory));
-  return cache.get(name)!;
-}
-
-async function readOwnedCommand($: EngineInterface, name: string, directory: string): Promise<boolean> {
-  if (!name.startsWith(UG_SKILL_PREFIX)) return true;
-  const skill = name.slice(UG_SKILL_PREFIX.length);
-  if (!directory || ![SMART_ROUTER_CMDS[0], SMART_ROUTER_ORCHESTRATOR_CMDS[0]].includes(skill)) return false;
-  const path = `${directory}/${skill}.md`;
-  try {
-    const stat = await $.fs.stat(path);
-    if (stat.kind !== 'file' || stat.isLink) return false;
-    const text = (await $.fs.read(path)).replace(/\r\n/g, '\n');
-    if (text.includes('\ufffd')) return false;
-    return text.startsWith(`---\nug-owner: ${skill}\n`);
-  } catch { return false; }
-}
 export const ENABLE_ROUTING_FLAG = '--enable-smart-routing';
 export const DISABLE_ROUTING_FLAG = '--disable-smart-routing';
 // Omnigent matches the "Smart Router is on" and "Smart Router is off" replies exactly; update Omnigent if either changes.

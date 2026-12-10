@@ -1,5 +1,21 @@
 import type { EngineInterface, On } from 'claude-code';
-import { envBool, ownedCommand, SMART_ROUTER_CMDS, SMART_ROUTER_OFF_REPLY } from './constants.ts';
+import { envBool, SMART_ROUTER_OFF_REPLY } from './constants.ts';
+import { aliasPath, markedAlias, SMART_ROUTER_CMDS } from './skill-commands.ts';
+
+// Claude 2.1.290 follows engine calls only within the same module.
+function ownedCommand($: EngineInterface, name: string, directory: string, cache: Map<string, Promise<boolean>>): Promise<boolean> {
+  const path = aliasPath(name, directory);
+  if (typeof path === 'boolean') return Promise.resolve(path);
+  if (!cache.has(name)) cache.set(name, readOwnedCommand($, name, path));
+  return cache.get(name)!;
+}
+
+async function readOwnedCommand($: EngineInterface, name: string, path: string): Promise<boolean> {
+  try {
+    const stat = await $.fs.stat(path);
+    return stat.kind === 'file' && !stat.isLink && markedAlias(name, await $.fs.read(path));
+  } catch { return false; }
+}
 
 const FEEDBACK_PANE = 'smart-router-feedback';
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;

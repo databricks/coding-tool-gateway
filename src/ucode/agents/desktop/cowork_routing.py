@@ -138,7 +138,8 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
         encoding="utf-8",
     )
     shutil.copyfile(
-        Path(__file__).parents[1] / "claude_mods/constants.ts", plugin_root / "hooks/constants.ts"
+        Path(__file__).parents[1] / "claude_mods/skill-commands.ts",
+        plugin_root / "hooks/skill-commands.ts",
     )
     config_io.atomic_write_json(
         plugin_root / "hooks/cowork-display.json",
