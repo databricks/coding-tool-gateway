@@ -223,6 +223,11 @@ With both flags, `--workspace` is the target UG saves and uses; `--profile` sele
 An existing profile must belong to the same host. Login preserves the profile's saved workspace;
 `--use-pat` also rejects a profile that specifies a different workspace ID.
 
+When a workspace publishes a coding agent config, `--agents` configures only the listed agents the
+admin enabled and warns about any that are not enabled; if none remain, it reconciles shared
+workspace settings and exits successfully without configuring agents. Without `--agents`, configure
+applies the config to every enabled agent.
+
 `--model-location <catalog>.<schema>` and `--provider <catalog>.<schema>.<name>` pick the model
 source without the interactive picker, so a script can configure it. `--model-location` applies to
 Claude Code, Codex, and Copilot (CLI, VS Code and app); `--provider` also applies to Gemini CLI. Either
@@ -477,9 +482,15 @@ Claude-only setup also discovers GPT models for its generated `web_search`
 server; installing or configuring Codex is not required. Search registration
 requires an available Responses-capable model. Automatic selection prefers
 `system.ai.gpt-6-luna`, then `system.ai.gpt-5-mini`, then the first discovered
-model. This applies to both regular and provider-mode setup. A saved search-model
-override takes precedence when resolving the model; provider-mode configuration
-refreshes that saved value from discovery.
+model. UG saves this automatic choice in `web_search_model`; it is not a persistent
+user override. `ug configure`, full-discovery launches, and provider-mode cache misses
+replace it when discovery selects a model. If discovery selects no model, UG keeps
+the saved value. Eligible warm launches reuse it through the seven-day gateway cache.
+
+Migration: older versions documented `web_search_model` as an override. If you
+set it by hand, the next `ug configure` or full-discovery launch that selects a
+model replaces it with UG's automatic choice. Empty or failed discovery that
+selects no replacement keeps the saved value.
 
 Claude's generated `web_search` server uses the same saved custom OAuth CLI
 profile as its harness, when configured. It stores the profile name, not an

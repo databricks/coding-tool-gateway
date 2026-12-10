@@ -1042,6 +1042,10 @@ def configure_shared_state(
             state["gemini_models"] = gemini_models
         if want_codex:
             state["codex_models"] = codex_models
+        if want_claude:
+            web_search_model = claude_agent.select_web_search_model(codex_models)
+            if web_search_model:
+                state["web_search_model"] = web_search_model
         if want_oss:
             state["oss_models"] = oss_models
         if want_copilot and copilot_models is not None:
@@ -1613,6 +1617,16 @@ PUBLISHED_AGENT_CONFIG_NOTE = (
 )
 
 
+def _partition_selected_tools(
+    selected_tools: list[str], available_tools: list[str]
+) -> tuple[list[str], list[str]]:
+    available = set(available_tools)
+    return (
+        [tool for tool in selected_tools if tool in available],
+        [tool for tool in selected_tools if tool not in available],
+    )
+
+
 def configure_workspace_command(
     tool: str | None = None,
     selected_tools: list[str] | None = None,
@@ -1701,19 +1715,46 @@ def _configure_workspace_command(
     state = states[0]
     save_state(state)
 
-    # A published managed config means the admin dictates the setup: apply it to every enabled agent
-    # now rather than prompting the developer to pick. Configure always reads fresh so it never
-    # applies a config the admin has since changed.
+    # A published managed config means the admin dictates the available agents: configure every
+    # enabled agent when `--agents` is omitted, or only the requested subset when `--agents` is set.
+    # Configure always reads fresh so it never applies a config the admin has since changed.
     managed, _ = _refresh_configured_policy(state, previous_workspace)
     refuse_user_scope_over_managed_config(state.get("workspace"), managed)
     managed_tools = managed_enabled_tools(managed) if managed is not None else []
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
+        if selected_tools is not None:
+            managed_tools, unavailable_tools = _partition_selected_tools(
+                selected_tools, managed_tools
+            )
+            if unavailable_tools:
+                displays = ", ".join(TOOL_SPECS[tool]["display"] for tool in unavailable_tools)
+                print_warning(
+                    f"Skipping agent(s) not enabled by the workspace's published configuration: "
+                    f"{displays}."
+                )
+            if not managed_tools:
+                if not is_dry_run():
+                    _configure_managed_mcp_servers(managed)
+                    _configure_managed_skills(managed)
+                    _restore_mcp_after_workspace_switch(previous_workspace, state)
+                print_note("No coding agents selected — nothing to configure.")
+                return 0
         refuse_user_scope_over_managed_files(managed_tools)
         managed_tools = _machine_wide_tools(managed_tools)
         if not managed_tools:
-            # The workspace enables only agents with per-user settings: nothing to write.
+            # Only agents with per-user settings remain: nothing to write.
             return 0
+        enabled_agents = managed.get("enabled_agents")
+        summary_managed = (
+            {
+                **managed,
+                "enabled_agents": {tool: enabled_agents[tool] for tool in managed_tools},
+            }
+            if isinstance(enabled_agents, dict)
+            and all(tool in enabled_agents for tool in managed_tools)
+            else managed
+        )
         configured_tools: list[str] = []
         failed_tools: list[str] = []
         failure_reasons: dict[str, str] = {}
@@ -1808,7 +1849,7 @@ def _configure_workspace_command(
                 _sync_claude_cowork_plugin(
                     state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
                 )
-        _summarize_managed_config(managed, configured_tools, registered_mcps)
+        _summarize_managed_config(summary_managed, configured_tools, registered_mcps)
         _fail_machine_wide_run(failed_tools)
         return 0
 
@@ -1834,16 +1875,15 @@ def _configure_workspace_command(
     if selected_tools is None:
         picked = prompt_for_tools([(t, _agent_label(t)) for t in available_on_workspace])
     else:
-        unavailable_tools = [
-            tool_name for tool_name in selected_tools if tool_name not in available_on_workspace
-        ]
+        picked, unavailable_tools = _partition_selected_tools(
+            selected_tools, available_on_workspace
+        )
         if unavailable_tools:
             _print_discovery_diagnostics(state)
             displays = ", ".join(
                 TOOL_SPECS[tool_name]["display"] for tool_name in unavailable_tools
             )
             print_warning(f"Skipping agent(s) not available on this workspace: {displays}.")
-        picked = [tool_name for tool_name in selected_tools if tool_name in available_on_workspace]
 
     if not picked:
         print_note("No coding agents selected — nothing to configure.")
