@@ -11,7 +11,7 @@ Nothing is remembered between cycles; all state is on GitHub. Per PR, one commen
 that `scan.py` reads and writes. Never edit it by hand.
 
 Opt-in only: a PR is in scope when it is open, not a draft, based on `main`, from a same-repo
-branch by a MEMBER or OWNER, and carries the `babysit` label. Removing the label stops the babysitter on that PR. The global stop is pausing
+branch or fork by a MEMBER or OWNER, and carries the `babysit` label. Removing the label stops the babysitter on that PR. The global stop is pausing
 or deleting the Omnigent scheduled task. No fixer sessions are spawned: you do the fixes
 yourself, one after another, inside this cycle.
 
@@ -83,10 +83,11 @@ also failing on main's latest run is pre-existing: one rerun to confirm, then es
 rerun up to 2 per head; anything else: one rerun, then a fix; a repeat failure with the same test
 ids as an earlier head, or a fixer's `pushed-red`, goes straight to a fix), no `/ug-review` on the
 head, review finished without `ready-to-approve`, no
-`Fork integration` status on the head, all green, then `update-branch` if the head is behind
+`Fork integration` status on the head (fork PRs only), all green, then `update-branch` if the head is behind
 `main`. A requested `/ug-review` or
 `/integration-test` counts as pending for 45 minutes. `/ug-review` and `/integration-test` wait until the `CI` workflow has started on the head (so
 request caps are not spent before CI runs); they are posted while it is still running, and only the final "ready" verdict waits for `test` and `e2e` to finish. `/integration-test` is
+only requested for fork PRs; same-repository PRs do not wait for its status. It is
 posted pinned to the head: `/integration-test <head sha>`. A PR
 you fix this cycle gets its commands from the fixer procedure after the push, not from the plan.
 

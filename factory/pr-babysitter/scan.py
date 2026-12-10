@@ -278,10 +278,8 @@ def decide(
         return _entry(pr, "skip", "needs-human")
     if pr["base"] != "main":
         return _entry(pr, "skip", "base is not main")
-    if pr["cross_repo"]:
-        return _entry(pr, "skip", "fork PR (babysitter only runs same-repo branches)")
     if pr["author_association"] not in TRUSTED_ASSOCIATIONS:
-        # /integration-test runs PR code with CI secrets; only members' own branches qualify.
+        # /integration-test runs PR code with CI secrets; restrict it to trusted authors.
         return _entry(pr, "skip", "author is not a MEMBER or OWNER")
     if pr.get("state_error"):
         return _entry(pr, "skip", f"{pr['state_error']}; fix or delete that comment")
@@ -476,32 +474,35 @@ def decide(
         return escalate(f"ug-review finished without ready-to-approve: {why}")
 
     # 7. fork integration on the final head
-    state = pr["fork_integration"]
-    integration_requests = requests("integration-test")
-    status_at = pr.get("fork_integration_at")
-    # A run that dies before its report job leaves the status pending forever.
-    stuck = (
-        state == "pending" and status_at is not None and now - status_at > caps.integration_stuck
-    )
-    if state is None or state in ("failure", "error") or stuck:
-        age = head_age()
-        if state is None and (age is None or age < caps.settle):
-            return out("wait", "head just pushed; letting it settle", record_seen=age is None)
-        if pending("integration-test"):
-            return out("wait", "integration test requested; waiting for its status")
-        if len(integration_requests) >= caps.integration_requests_per_sha:
-            return escalate(
-                f"Fork integration {state or 'missing'} on the head after "
-                f"{len(integration_requests)} requests"
-            )
-        return out(
-            "comment-integration-test",
-            "no Fork integration status on the head"
-            if state is None
-            else f"Fork integration {'stuck pending' if stuck else state}; retrying",
+    if pr["cross_repo"]:
+        state = pr["fork_integration"]
+        integration_requests = requests("integration-test")
+        status_at = pr.get("fork_integration_at")
+        # A run that dies before its report job leaves the status pending forever.
+        stuck = (
+            state == "pending"
+            and status_at is not None
+            and now - status_at > caps.integration_stuck
         )
-    if state == "pending":
-        return out("wait", "Fork integration running")
+        if state is None or state in ("failure", "error") or stuck:
+            age = head_age()
+            if state is None and (age is None or age < caps.settle):
+                return out("wait", "head just pushed; letting it settle", record_seen=age is None)
+            if pending("integration-test"):
+                return out("wait", "integration test requested; waiting for its status")
+            if len(integration_requests) >= caps.integration_requests_per_sha:
+                return escalate(
+                    f"Fork integration {state or 'missing'} on the head after "
+                    f"{len(integration_requests)} requests"
+                )
+            return out(
+                "comment-integration-test",
+                "no Fork integration status on the head"
+                if state is None
+                else f"Fork integration {'stuck pending' if stuck else state}; retrying",
+            )
+        if state == "pending":
+            return out("wait", "Fork integration running")
 
     # 8. everything green?
     if [t for t in pr["threads"] if not t["resolved"]]:
@@ -987,7 +988,7 @@ def apply_entry(repo: str, entry: dict, now: datetime, trusted: set[str]) -> lis
             number,
             f"PR babysitter picked this up, @{entry['author']}: it will fix merge conflicts (by "
             "merging `main`), address `/ug-review` comments, retry flaky CI, and re-request "
-            "`/ug-review` and `/integration-test` after pushes. Your own commits always win. "
+            "`/ug-review` after pushes (`/integration-test` only for forks). Your own commits always win. "
             f"Remove the `{LABEL_OPT_IN}` label to stop.",
         )
         done.append("ack")

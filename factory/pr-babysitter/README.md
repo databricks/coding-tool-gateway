@@ -2,9 +2,9 @@
 
 An opt-in factory skill that drives PRs to a merge-ready shape on `databricks/unity-gateway`:
 no merge conflicts, `test` and `e2e` green, `/ug-review` run on the current head with
-`ready-to-approve`, zero unresolved review threads, and a green `Fork integration` status from
-`/integration-test` on the head. It then hands off: the existing Approval Factory approves PRs
-that carry `ready-to-approve`. The babysitter does not ping code owners or enqueue merges.
+`ready-to-approve`, zero unresolved review threads, and, for fork PRs only, a green
+`Fork integration` status from `/integration-test` on the head. It then hands off: the existing
+Approval Factory approves PRs that carry `ready-to-approve`. The babysitter does not ping code owners or enqueue merges.
 
 Opt in by adding the `babysit` label to a (non-draft, base `main`) PR; remove it to stop.
 `babysit:needs-human` is added when the babysitter escalates and pauses it on that PR.
@@ -67,16 +67,17 @@ This directory is not packaged: the wheel contains only `src/ucode` and `skills/
 - A decline-only review fix (all threads resolved, nothing pushed) re-posts `/ug-review` once on
   the same head. A same-head re-run re-evaluates the label: `ug-review.yml` adds
   `ready-to-approve` on an approve recommendation and removes it otherwise.
-- Scope: same-repo branches by MEMBER or OWNER authors only. Fork PRs and other authors are
-  skipped, because `/integration-test` runs PR code with CI secrets and the babysitter re-posts
-  it on every new head.
+- Same-repository PRs never request `/integration-test` or wait for `Fork integration`,
+  regardless of any existing status or previous request.
+- Scope: same-repo branches and fork PRs by MEMBER or OWNER authors only. Other authors are
+  skipped because `/integration-test` runs fork PR code with CI secrets.
 - Trust: only comments by the identity running the cycle (`gh api user`) count as state, lock,
   or daily-summary comments; no login is hard-coded. A state comment that cannot be parsed
   makes that one PR skip (with the reason in the plan) instead of failing the scan.
 - Push time: a head's age is the earliest check start on it; if there are no checks yet, the
   first cycle to see the head records a `seen` event and waits. Commit dates are not used.
-- `/integration-test` is posted as `/integration-test <head sha>`, so a later push cannot get
-  a secret-bearing run on a commit the babysitter did not plan; the SHA is recorded in the
+- For fork PRs only, `/integration-test` is posted as `/integration-test <head sha>`, so a later
+  push cannot get a secret-bearing run on a commit the babysitter did not plan; the SHA is recorded in the
   state event.
 - The cycle lock is a compare-and-swap on a git ref. Its commit message holds the holder's
   token, holder, acquire time, heartbeat and expiry. Taking, renewing and releasing it each

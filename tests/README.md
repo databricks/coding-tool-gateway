@@ -1,5 +1,11 @@
 # Test suites and user journeys
 
+PR babysitter decision tests in [test_pr_babysitter_scan.py](test_pr_babysitter_scan.py) cover same-repository PRs
+proceeding without `/integration-test` or a `Fork integration` status, including pending,
+failed and capped previous requests. Fork PRs by MEMBER or OWNER authors are babysat and
+request integration on the current head, with retry, pending and request-cap coverage.
+These are offline checks; live GitHub actions are not covered.
+
 Host test workflows use `.github/actions/setup-test-tools` to select Node, uv, and the
 Databricks CLI with explicit inputs. Integration jobs load it from the workflow revision;
 container images install tools separately. Workflow contracts check pins, setup order,
