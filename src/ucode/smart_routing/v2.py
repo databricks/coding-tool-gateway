@@ -113,6 +113,8 @@ from ucode.smart_routing.session_env import (
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
     effective_environment,
+    mark_codex_app_server_session,
+    prune_stale_codex_app_server_sessions,
     session_env_path,
     start_session,
     validation_result_path,
@@ -1935,6 +1937,9 @@ def launch_codex(
             # The caller owns this app-server's address, model and clients, so run its
             # command as is.
             codex_first_prompt_util.write_routing_file(state, available_models)
+            if os.name != "nt":
+                prune_stale_codex_app_server_sessions()
+                mark_codex_app_server_session(session_env_path)
             exec_or_spawn([binary, *config_args, *tool_args])
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()
