@@ -388,6 +388,9 @@ def test_claude_explorer_spawns_route_with_the_unchanged_menu(monkeypatch):
         payload, workspace="https://w", token="t", available_models=models
     )
     assert route is not None and route["model"] == "databricks-glm-5-3-flash"
+    # The explorer menu is the launch menu unchanged, canonicalized as the launcher
+    # publishes it: the ids are written out so a filtered or reordered menu fails the
+    # assert instead of mirroring the helper.
     assert [model for model, _ in offered] == [
         "system.ai.claude-opus-5-5",
         "system.ai.claude-haiku-5-5",
@@ -437,3 +440,286 @@ def test_registers_roles_only_and_routes_the_model_at_spawn(monkeypatch, tmp_pat
             path.read_bytes()
             == (orchestrator.skill_directory() / "agents" / path.name).read_bytes()
         )
+# --- Prompt-time route (hook path) ---
+
+
+def _route_payload(session: str = "route-s1") -> dict:
+    return {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": session,
+        "prompt": "fix the parser",
+    }
+
+
+def _routed_session(monkeypatch, agent: str) -> None:
+    _feature_on(monkeypatch)
+    _priced_root(monkeypatch, agent)
+    # The delegate instruction's verbatim-brief promise needs the attach path on.
+    for name in (
+        "CLAUDE_CODE_AUTO_MODE_SERVER",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+        "DISABLE_TELEMETRY",
+        "DO_NOT_TRACK",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_a_cheap_pick_pins_the_owner_and_instructs_the_root_to_delegate(monkeypatch, agent):
+    _routed_session(monkeypatch, agent)
+    output = orchestrator.prompt_route_output(
+        _route_payload(), "databricks-glm-5-3-flash", "r", agent=agent
+    )
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert context.startswith("Smart Router: delegate this whole task now")
+    assert "attaches the task verbatim" in context
+    pick = orchestrator.pinned_pick(_route_payload(), agent=agent)
+    assert pick is not None and pick.model == "databricks-glm-5-3-flash"
+    assert orchestrator._delegating_turn(_route_payload(), agent)
+    assert not orchestrator.native_turn()
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_an_expensive_or_unpriced_pick_runs_the_turn_native(monkeypatch, agent):
+    _routed_session(monkeypatch, agent)
+    root = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
+    output = orchestrator.prompt_route_output(_route_payload("native-s1"), root, "r", agent=agent)
+    assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
+    assert orchestrator.native_turn()
+    assert orchestrator.pinned_pick(_route_payload("native-s1"), agent=agent) is None
+    assert not orchestrator._delegating_turn(_route_payload("native-s1"), agent)
+
+    # A failed price lookup is a native verdict too: no pick is ever compared against nothing.
+    monkeypatch.delenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR)
+    output = orchestrator.prompt_route_output(
+        _route_payload("native-s2"), "databricks-glm-5-3-flash", "r", agent=agent
+    )
+    assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
+    assert orchestrator.native_turn()
+
+
+def test_a_session_disabled_orchestrator_routes_no_prompt(monkeypatch):
+    _feature_on(monkeypatch)
+    orchestrator._write_turn_path(native=True)
+    session_env.set_session_environment({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "0"})
+    output = orchestrator.prompt_route_output(
+        _route_payload("off-s1"), "databricks-glm-5-3-flash", "r", agent=AGENT_CLAUDE
+    )
+    assert output is None
+    # A user-disabled session clears the stale turn state and pins nothing.
+    assert not orchestrator.native_turn()
+    assert orchestrator.pinned_pick(_route_payload("off-s1"), agent=AGENT_CLAUDE) is None
+
+
+def test_a_failed_pick_write_marks_the_turn_native(monkeypatch, tmp_path):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    real_session_file = orchestrator._session_file
+
+    def unwritable_pick(payload, kind):
+        if kind == "pick":
+            return tmp_path / "missing-parent" / "pick.json"
+        return real_session_file(payload, kind)
+
+    monkeypatch.setattr(orchestrator, "_session_file", unwritable_pick)
+    output = orchestrator.prompt_route_output(
+        _route_payload("fail-s1"), "databricks-glm-5-3-flash", "r", agent=AGENT_CLAUDE
+    )
+
+    # The pick is the delegate turn's keystone: without it the turn is native, not half-routed.
+    assert output is None
+    assert orchestrator.native_turn()
+    assert not orchestrator._delegating_turn(_route_payload("fail-s1"), AGENT_CLAUDE)
+
+
+@pytest.mark.parametrize(
+    "opt_out",
+    [
+        {"CLAUDE_CODE_AUTO_MODE_SERVER": "1"},
+        {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
+        {"DISABLE_TELEMETRY": "1"},
+        {"DO_NOT_TRACK": " yes "},
+    ],
+)
+def test_the_delegate_instruction_promises_only_an_attachable_brief(monkeypatch, opt_out):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    for name, value in opt_out.items():
+        monkeypatch.setenv(name, value)
+    output = orchestrator.prompt_route_output(
+        _route_payload("brief-s1"), "databricks-glm-5-3-flash", "r", agent=AGENT_CLAUDE
+    )
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert "attaches the task verbatim" not in context
+    assert "preserved in your own prompt" in context
+
+
+def test_a_claude_delegate_turn_fits_the_additional_context_limit(monkeypatch, tmp_path):
+    # The standing context alone already fills the cap, so the delegate turn carries the
+    # compact workflow; the instruction plus the delivery note must never push past it.
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    for name in (
+        "CLAUDE_CODE_AUTO_MODE_SERVER",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+        "DISABLE_TELEMETRY",
+        "DO_NOT_TRACK",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    marker = (
+        orchestrator.session_env_path().parent / orchestrator.claude_answer_delivery.CAPABILITY_FILE
+    )
+    marker.touch()
+    deep = tmp_path / ("d" * 120) / "skills" / "smart-router-orchestrator"
+    shipped = Path(__file__).parents[1] / "skills" / skills.SMART_ROUTER_ORCHESTRATOR_SKILL
+    deep.mkdir(parents=True)
+    (deep / "SKILL.claude.md").write_text(
+        (shipped / "SKILL.claude.md").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    monkeypatch.setattr(orchestrator, "skill_directory", lambda: deep)
+
+    output = orchestrator.prompt_route_output(
+        _route_payload("cap-s1"), "databricks-glm-5-3-flash", "r", agent=AGENT_CLAUDE
+    )
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE] in context
+    assert len(context) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    assert orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT - len(context) >= 200
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_compaction_inside_a_native_turn_redelivers_the_turn_instruction(monkeypatch, agent):
+    _feature_on(monkeypatch)
+    orchestrator._write_turn_path(native=True)
+    compact = {"hook_event_name": "SessionStart", "source": "compact", "session_id": "compact-s1"}
+
+    output = orchestrator.hook_output(compact, agent=agent)
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert orchestrator.NATIVE_TURN_INSTRUCTION in context
+    if agent == AGENT_CLAUDE:
+        # The replacement stays inside the cap Claude enforces on hook context.
+        assert orchestrator.COMPACT_WORKFLOW in context
+        assert len(context) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    else:
+        # Codex keeps the standing context; the instruction only supersedes delegation.
+        assert _delivered_skill() in context
+
+
+def _notice_prompt(tool_use_id: str) -> str:
+    return (
+        " <task-notification>\n"
+        f"<task-id>t1</task-id>\n"
+        f"<tool-use-id>{tool_use_id}</tool-use-id>\n"
+        "result\n"
+        "</task-notification>\n "
+    )
+
+
+def test_a_spawn_completion_notice_is_recognised_and_keeps_the_turn(monkeypatch):
+    _routed_session(monkeypatch, AGENT_CLAUDE)
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "notice-s1",
+        "prompt": _notice_prompt("toolu_1"),
+    }
+    spawned = orchestrator._session_file(payload, "spawned-tool-uses")
+    spawned.write_text("toolu_0 toolu_1", encoding="utf-8")
+
+    assert orchestrator.synthetic_prompt(payload) is True
+    # A notice for a spawn this session never routed, or plain user text, is a new prompt.
+    unknown = {**payload, "prompt": _notice_prompt("toolu_9")}
+    assert orchestrator.synthetic_prompt(unknown) is False
+    assert orchestrator.synthetic_prompt({**payload, "prompt": "fix the parser"}) is False
+    # The recognised notice makes no new route and keeps the current turn's pick.
+    orchestrator.prompt_route_output(
+        {"hook_event_name": "UserPromptSubmit", "session_id": "notice-s1", "prompt": "fix it"},
+        "databricks-glm-5-3-flash",
+        "r",
+        agent=AGENT_CLAUDE,
+    )
+    pick = orchestrator._session_file(payload, "pick")
+    assert pick is not None and pick.is_file()
+    output = orchestrator.prompt_route_output(
+        payload, "databricks-glm-5-3-flash", "r", agent=AGENT_CLAUDE
+    )
+    assert output is None
+    assert pick.is_file()
+
+
+def test_duplicate_prompt_hooks_claim_once_and_a_held_replay_reclaims(monkeypatch):
+    _feature_on(monkeypatch)
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "claim-s1",
+        "prompt": "fix the parser",
+        "turn_id": "turn-1",
+    }
+    assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE) is True
+    assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE) is False
+    orchestrator.allow_prompt_route_replay(payload)
+    assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE) is True
+    assert orchestrator.prompt_route_claim(payload, agent=AGENT_CLAUDE) is False
+    # Without event identity there is nothing to deduplicate on.
+    loose = {"hook_event_name": "UserPromptSubmit", "session_id": "claim-s1"}
+    assert orchestrator.prompt_route_claim(loose, agent=AGENT_CLAUDE) is True
+    assert orchestrator.prompt_route_claim(loose, agent=AGENT_CLAUDE) is True
+
+
+def test_reset_turn_clears_stale_claims_and_held_prompt_state(monkeypatch):
+    _feature_on(monkeypatch)
+    session = "reset-s1"
+    previous = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": session,
+        "prompt": "first request",
+        "turn_id": "turn-1",
+    }
+    current = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": session,
+        "prompt": "second request",
+        "turn_id": "turn-2",
+    }
+    controls = orchestrator.session_env_path().parent
+    suffix = hashlib.sha256(session.encode("utf-8")).hexdigest()[:32]
+    old = orchestrator._prompt_claim_digest(previous)[:16]
+    for name in (
+        f"orchestrator-prompt-routed-{old}-{suffix}",
+        f"orchestrator-prompt-held-{old}-{suffix}",
+        f"orchestrator-prompt-held-pick-{old}-{suffix}",
+    ):
+        (controls / name).write_text("x", encoding="utf-8")
+    orchestrator._mark_session(previous, "delegate")
+    pick = orchestrator._session_file(previous, "pick")
+    assert pick is not None
+    pick.write_text("{}", encoding="utf-8")
+
+    orchestrator.reset_turn(current)
+
+    for name in (
+        f"orchestrator-prompt-routed-{old}-{suffix}",
+        f"orchestrator-prompt-held-{old}-{suffix}",
+        f"orchestrator-prompt-held-pick-{old}-{suffix}",
+    ):
+        assert not (controls / name).exists()
+    assert not pick.exists()
+    assert not orchestrator._delegating_turn(previous, AGENT_CLAUDE)
+    # The current prompt's claim and held state survive its own reset: a duplicate hook
+    # for this event may still arrive, and a held replay reuses its recorded pick.
+    now = orchestrator._prompt_claim_digest(current)[:16]
+    for name in (
+        f"orchestrator-prompt-routed-{now}-{suffix}",
+        f"orchestrator-prompt-held-{now}-{suffix}",
+        f"orchestrator-prompt-held-pick-{now}-{suffix}",
+    ):
+        (controls / name).write_text("x", encoding="utf-8")
+    orchestrator.reset_turn(current)
+    for name in (
+        f"orchestrator-prompt-routed-{now}-{suffix}",
+        f"orchestrator-prompt-held-{now}-{suffix}",
+        f"orchestrator-prompt-held-pick-{now}-{suffix}",
+    ):
+        assert (controls / name).exists()

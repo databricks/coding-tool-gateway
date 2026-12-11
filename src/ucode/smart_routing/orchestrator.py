@@ -186,6 +186,36 @@ PROMPT_DELEGATE_CONTEXT = {
         "exists, then relay the owner's result to the user faithfully and in full."
     ),
 }
+# Server review never runs a rewritten brief unreviewed and telemetry opt-outs keep UG from
+# editing a spawn at all; under either, nothing attaches the request, so the delegation
+# instruction instead points the root at the full request preserved in its own prompt.
+PROMPT_FULL_BRIEF_CONTEXT = {
+    "claude": (
+        "Smart Router: delegate this whole task now. Your first action is one Agent call with "
+        "subagent_type ug-smart-router:reviewer for a code review, otherwise "
+        "ug-smart-router:worker. Smart Router has already picked the owner's model, and this "
+        "launch never edits a spawned brief, so write the owner's prompt yourself in full, "
+        "starting from the user's request preserved in your own prompt. Do not read files "
+        "first. When it returns, confirm any required output file exists, then relay the "
+        "owner's result to the user faithfully and in full."
+    ),
+    "codex": (
+        "Smart Router: delegate this whole task now. Your first action is one spawn_agent call "
+        'with agent_type "reviewer" for a code review, otherwise "worker". Smart Router has '
+        "already picked the owner's model, and this launch never edits a spawned brief, so "
+        "write the owner's message yourself in full, starting from the user's request "
+        "preserved in your own prompt. Do not read files first. When it returns, confirm any "
+        "required output file exists, then relay the owner's result to the user faithfully "
+        "and in full."
+    ),
+}
+# A native prompt verdict supersedes the standing delegation guidance for its turn only;
+# the standing owner contract stays so later turns brief owners as before.
+NATIVE_TURN_INSTRUCTION = (
+    "Smart Router routed this whole task to you directly for this turn: do all of the work "
+    "yourself in this session, and do not spawn or delegate any part of it. A later turn "
+    "routes again, so this supersedes the standing delegation workflow for this turn only."
+)
 # The root writes a short brief and relays the owner's result losslessly.
 TERSE_ROOT_GUIDANCE = """Terse root: on a turn Smart Router delegates, keep your own part of each child
 brief short; Smart Router attaches the user's request. When the owner returns, relay its result faithfully and in full, adding at most a
@@ -219,8 +249,9 @@ def single_agent_registry() -> bool:
     return feature_enabled(agent=AGENT_CLAUDE)
 
 
-# The current turn's path beside the session controls ("1" = native turn). The mod and
-# hooks read it; the session's orchestrator enable flag stays the user's alone.
+# The marker file carrying the current turn's path beside the session controls: "1" means
+# this turn runs as plain native work. The mod and hooks read it; the session's orchestrator
+# enable flag stays the user's alone.
 TURN_NATIVE_MARKER = "orchestrator-turn-native"
 
 
@@ -431,10 +462,10 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
     # description header already fill that budget, so the guidance rides only Codex's
     # standing context; a Claude root on a delegating turn gets the same rules
     # condensed in the routing hook's delegate instruction.
-    guidance = [THIN_ROOT_GUIDANCE, FAST_DISPATCH_GUIDANCE, REVIEW_ROLE_GUIDANCE]
-    if prompt_route_active(agent):
-        guidance += [VERBATIM_BRIEF_GUIDANCE, TERSE_ROOT_GUIDANCE]
     if agent == AGENT_CODEX:
+        guidance = [THIN_ROOT_GUIDANCE, FAST_DISPATCH_GUIDANCE, REVIEW_ROLE_GUIDANCE]
+        if prompt_route_active(agent):
+            guidance += [VERBATIM_BRIEF_GUIDANCE, TERSE_ROOT_GUIDANCE]
         for text in guidance:
             workflow = f"{workflow}\n\n{text}"
     description = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
@@ -1068,21 +1099,21 @@ def codex_child_prompt(payload: dict, *, agent: str) -> bool:
     return bool(payload.get("agent_id"))
 
 
-# On Codex the prompt-time route runs off the critical path. The UserPromptSubmit hook
-# writes this turn's pending marker and returns at once; a detached worker makes the routes:select
-# call and records the decision here. The root gets a delegate instruction as PreToolUse context on
-# its next tool call, and the spawn route hook waits for the decision before pinning.
+# The prompt-time route acts on this prompt's own decision. The prompt hook makes the
+# routes:select call (reusing the first-prompt hold's recorded pick on its replay), records
+# the decision synchronously here, and returns any turn instruction as this event's
+# additionalContext; the spawn route hook reads the pinned pick instead of re-routing.
 def prompt_route_output(
     payload: dict, model: str | None, rationale: str, *, agent: str, route_options=()
 ):
     """Act on this prompt's routing decision for the turn it answers.
 
     A pick at or above half the root's rate (or no pick) runs the turn as plain native: the turn
-    is marked native for the mod and hooks, and nothing is injected. A cheaper pick is pinned for
-    the turn's owner spawn and the root gets one short delegation instruction. Each new prompt
-    starts from a clean turn state, so an earlier turn's path, pin, or owner count never carries
-    over. The session's orchestrator setting is never written here; a user who turns the
-    orchestrator off gets no routing at all.
+    is marked native for the mod and hooks, and the root gets one short instruction to do the
+    work itself this turn. A cheaper pick is pinned for the turn's owner spawn and the root gets
+    one short delegation instruction. Each new prompt starts from a clean turn state, so an
+    earlier turn's path, pin, or owner count never carries over. The session's orchestrator
+    setting is never written here; a user who turns the orchestrator off gets no routing at all.
     """
     if not feature_enabled(agent=agent):
         return None
@@ -1094,7 +1125,7 @@ def prompt_route_output(
     # Every prompt starts a clean turn, so stale delegate state never outlives a disable.
     reset_turn(payload)
     if not _orchestrating(agent):
-        _write_turn_path(payload, agent, native=None)
+        _write_turn_path(native=False)
         return None
     _remember_user_task(payload, agent=agent)
     root, prices = _orchestrator_context(payload, agent)
@@ -1106,19 +1137,32 @@ def prompt_route_output(
     if skill or child is None or root_cost is None or child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
         # No delegated marker: the tool gate's guard only pays for a process start
         # on turns that actually carry the pinned owner.
-        _write_turn_path(payload, agent, native=True)
-        return None
-    # The turn's context carries the compact workflow with its bound owner contract, so
+        _write_turn_path(native=True)
+        if skill:
+            # The user's installed skill owns the session's spawns this turn.
+            return None
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": NATIVE_TURN_INSTRUCTION,
+            }
+        }
+    # The turn's context carries the workflow with its bound owner contract, so
     # the root can put the contract in every child brief without waiting for a compaction.
     workflow = active_context(agent)
     delivery = _answer_delivery_context() if agent == AGENT_CLAUDE else ""
     if workflow is None:
         # An unreadable or corrupt skill never activates a half-trusted workflow.
-        _write_turn_path(payload, agent, native=True)
+        _write_turn_path(native=True)
         return None
-    _write_turn_path(payload, agent, native=False)
+    if agent == AGENT_CLAUDE:
+        # Claude's standing context already fills CLAUDE_ADDITIONAL_CONTEXT_LIMIT, so a
+        # delegate turn carries the compact workflow instead: the instruction plus the
+        # delivery note must never push the hook output past that cap.
+        workflow = _compact_workflow_context()
     path = _session_file(payload, "pick")
     if path is None:
+        _write_turn_path(native=False)
         return None
     try:
         path.write_text(
@@ -1128,16 +1172,23 @@ def prompt_route_output(
             encoding="utf-8",
         )
     except OSError:
+        # The pinned pick is the delegate turn's keystone: without it the turn runs native.
+        _write_turn_path(native=True)
         return None
+    _write_turn_path(native=False)
     _mark_session(payload, "delegate")
+    instruction = (
+        PROMPT_DELEGATE_CONTEXT[agent]
+        if brief_attachment_available()
+        else PROMPT_FULL_BRIEF_CONTEXT[agent]
+    )
     return {
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": "\n\n".join(
                 part
                 for part in (
-                    PROMPT_DELEGATE_CONTEXT[agent]
-                    + (CODEX_ONE_OWNER_NOTE if agent == AGENT_CODEX else ""),
+                    instruction + (CODEX_ONE_OWNER_NOTE if agent == AGENT_CODEX else ""),
                     workflow,
                     delivery,
                 )
@@ -1145,6 +1196,41 @@ def prompt_route_output(
             ),
         }
     }
+
+
+def brief_attachment_available() -> bool:
+    """Whether the spawn path can attach the verbatim request to the owner's brief.
+
+    Server review must not run a rewritten brief unreviewed, and telemetry opt-outs keep
+    UG from editing a spawn at all; under either, the user's request stays preserved in
+    the root's own prompt and the root writes the full brief itself.
+    """
+    if os.environ.get("CLAUDE_CODE_AUTO_MODE_SERVER") == "1":
+        return False
+    if os.environ.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") or os.environ.get(
+        "DISABLE_TELEMETRY"
+    ):
+        return False
+    return (os.environ.get("DO_NOT_TRACK") or "").strip().lower() not in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _compact_workflow_context() -> str:
+    """The compact workflow with its file pointer, for deliveries that must fit Claude's cap."""
+    try:
+        directory = skill_directory()
+        entrypoint = skills.skill_entrypoint(directory, AGENT_CLAUDE)
+        pointer = (
+            f"Skill directory: {directory}. Full workflow file: {entrypoint.name} in that "
+            "directory."
+        )
+    except (OSError, ValueError):
+        return COMPACT_WORKFLOW
+    return f"{pointer}\n\n{COMPACT_WORKFLOW}"
 
 
 def _answer_delivery_context() -> str:
@@ -1157,8 +1243,9 @@ def _answer_delivery_context() -> str:
 def reset_turn(payload: dict) -> None:
     """Clear the previous turn's path, pinned pick, and owner count.
 
-    Earlier prompts' claim files go too; the current prompt's claim stays until the
-    next prompt's reset, because a duplicate hook for this event may still arrive.
+    Earlier prompts' claim files and held-prompt state go too; the current prompt's stay
+    until the next prompt's reset, because a duplicate hook for this event may still
+    arrive and a held first prompt's replay reuses its recorded pick.
     """
     for kind in ("delegated", "pick", "task"):
         path = _session_file(payload, kind)
@@ -1172,14 +1259,21 @@ def reset_turn(payload: dict) -> None:
     if not isinstance(session, str) or not session:
         return
     suffix = hashlib.sha256(session.encode("utf-8")).hexdigest()[:32]
-    keep = None
+    keeps: set[str] = set()
     digest = _prompt_claim_digest(payload)
     if digest is not None:
-        keep = f"orchestrator-prompt-routed-{digest[:16]}-{suffix}"
+        keeps = {
+            f"orchestrator-prompt-routed-{digest[:16]}-{suffix}",
+            f"orchestrator-prompt-held-{digest[:16]}-{suffix}",
+            f"orchestrator-prompt-held-pick-{digest[:16]}-{suffix}",
+        }
     try:
-        for claim in directory.glob(f"orchestrator-prompt-routed-*-{suffix}"):
-            if claim.name != keep:
-                claim.unlink(missing_ok=True)
+        # The held family covers the replay marker and the recorded pick; both are
+        # single-use, so only the current prompt's copies are worth keeping.
+        for family in ("orchestrator-prompt-routed", "orchestrator-prompt-held"):
+            for state in directory.glob(f"{family}-*-{suffix}"):
+                if state.name not in keeps:
+                    state.unlink(missing_ok=True)
     except OSError:
         return
 
@@ -1213,8 +1307,8 @@ def _delegating_turn(payload: dict, agent: str) -> bool:
     return isinstance(state, dict) and state.get("delegate") is True
 
 
-def _write_turn_path(payload: dict, agent: str, *, native: bool | None) -> None:
-    """Record this turn's path for the mod and hooks; None clears it."""
+def _write_turn_path(*, native: bool) -> None:
+    """Record this turn's path for the mod and hooks; False clears it."""
     try:
         directory = session_env_path().parent
     except RuntimeError:
@@ -1229,7 +1323,7 @@ def _write_turn_path(payload: dict, agent: str, *, native: bool | None) -> None:
         return
 
 
-def native_turn(agent: str) -> bool:
+def native_turn() -> bool:
     """The current turn was routed to plain native work."""
     try:
         marker = session_env_path().parent / TURN_NATIVE_MARKER
@@ -1739,14 +1833,16 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
     # texts are sent once.
     remind = False
     if enabled(agent=agent):
+        skill = agent == AGENT_CLAUDE and (
+            installed_skill_active(payload)
+            or (event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload))
+        )
         context = active_context(agent)
         if context is None:
             return None
         remind = True
         if agent == AGENT_CLAUDE:
-            if installed_skill_active(payload) or (
-                event == "UserPromptSubmit" and _prompt_invokes_installed_skill(payload)
-            ):
+            if skill:
                 context = INSTALLED_SKILL_CONTEXT
                 remind = False
             elif caller_agents_active(payload):
@@ -1759,13 +1855,23 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
                 remind = False
         if agent == AGENT_CLAUDE:
             # Answer delivery concerns the output surface, so it applies under a skill too.
-            marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
-            delivery = (
-                claude_answer_delivery.AVAILABLE_CONTEXT
-                if marker.is_file()
-                else claude_answer_delivery.UNAVAILABLE_CONTEXT
-            )
-            context = f"{delivery}\n\n{context}"
+            context = f"{_answer_delivery_context()}\n\n{context}"
+        if (
+            not skill
+            and event == "SessionStart"
+            and payload.get("source") == "compact"
+            and native_turn()
+        ):
+            # A compaction inside a native turn must not re-teach delegation: the turn-scoped
+            # instruction supersedes the standing guidance again, over the compact workflow
+            # on Claude, whose standing context already fills CLAUDE_ADDITIONAL_CONTEXT_LIMIT.
+            if agent == AGENT_CLAUDE:
+                context = (
+                    f"{_answer_delivery_context()}\n\n{NATIVE_TURN_INSTRUCTION}\n\n"
+                    f"{_compact_workflow_context()}"
+                )
+            else:
+                context = f"{context}\n\n{NATIVE_TURN_INSTRUCTION}"
     if agent == AGENT_CLAUDE:
         return claude_hook_output(payload, f"{note}{context}", remind=remind)
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
