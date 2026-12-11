@@ -12,6 +12,7 @@ from pathlib import Path
 from time import monotonic
 
 from ucode.codex_config import ModelVisibility
+from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS
 from ucode.databricks import (
     bare_model_name,
     custom_model_services,
@@ -31,14 +32,19 @@ _DEFAULT_CONTEXT_WINDOW = 32768
 
 # Known hosted-model capabilities, following universe#2591694. These are not
 # universal non-GPT defaults: an arbitrary UC service need not support images,
-# a million-token context, or the same reasoning efforts.
+# a million-token context, or the same reasoning efforts. The reasoning efforts
+# come from CODEX_HOSTED_MODEL_EFFORTS, which routing also resolves against.
+_HOSTED_MODALITIES = {
+    "glm-5-2": ["text"],
+    "glm-5-3": ["text"],
+    "glm-5-3-flash": ["text", "image"],
+    "kimi-k3": ["text", "image"],
+    "deepseek-v4-1-flash": ["text", "image"],
+    "deepseek-v4-1-flash-1017": ["text", "image"],
+}
 _HOSTED_CAPABILITIES = {
-    "glm-5-2": (["text"], ["high", "max"]),
-    "glm-5-3": (["text"], ["low", "high", "max"]),
-    "glm-5-3-flash": (["text", "image"], ["low", "high", "max"]),
-    "kimi-k3": (["text", "image"], ["low", "high", "max"]),
-    "deepseek-v4-1-flash": (["text", "image"], ["low", "high", "xhigh", "max"]),
-    "deepseek-v4-1-flash-1017": (["text", "image"], ["low", "high", "xhigh", "max"]),
+    key: (modalities, list(CODEX_HOSTED_MODEL_EFFORTS[key]))
+    for key, modalities in _HOSTED_MODALITIES.items()
 }
 _HOSTED_DEFAULTS = {
     "input_modalities": ["text"],

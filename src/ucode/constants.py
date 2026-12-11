@@ -23,6 +23,10 @@ ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR = "ENABLE_SMART_ROUTING_SAVINGS"
 ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR = "ENABLE_SMART_ROUTER_ORCHESTRATOR"
 ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR = "ENABLE_SMART_ROUTER_AUTO_MODE"
 ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR = "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI"
+# Opt-in for applying the router's per-route reasoning effort; off unless the
+# routed-effort config revision or an explicit flag enables it. Read directly at the
+# select_route choke point, so hooks and the in-process interposer both inherit it.
+ENABLE_SMART_ROUTING_EFFORT_ENV_VAR = "ENABLE_SMART_ROUTING_EFFORT"
 # Internal routing policy layer for routes:select, set only by the
 # SMART_ROUTER_CONFIG_VERSION preset resolver — never a user-facing knob.
 ROUTER_POLICIES_VERSION_ENV_VAR = "ROUTER_POLICIES_VERSION"
@@ -40,10 +44,22 @@ SMART_ROUTING_ENV_KEYS = (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ROUTER_POLICIES_VERSION_ENV_VAR,
 )
 
 MODEL_PROVIDER_SERVICE_HEADER = "Databricks-Model-Provider-Service"
+
+# Reasoning efforts hosted models accept, keyed like the Codex catalog's model keys
+# (see agents/codex_catalog.py). Models outside it keep Codex's native GPT levels.
+CODEX_HOSTED_MODEL_EFFORTS = {
+    "glm-5-2": ("high", "max"),
+    "glm-5-3": ("low", "high", "max"),
+    "glm-5-3-flash": ("low", "high", "max"),
+    "kimi-k3": ("low", "high", "max"),
+    "deepseek-v4-1-flash": ("low", "high", "xhigh", "max"),
+    "deepseek-v4-1-flash-1017": ("low", "high", "xhigh", "max"),
+}
 
 # Unity Gateway API types, as a model service lists them in `supported_api_types` and a Model
 # Provider Service target in `native_api_types`.

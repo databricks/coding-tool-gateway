@@ -16,7 +16,7 @@ import time
 import urllib.request
 from collections.abc import Callable, Mapping, MutableMapping
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NoReturn, TextIO
@@ -350,12 +350,18 @@ def _wait_for_app_server(port: int, timeout: float) -> bool:
     return False
 
 
-def _switch_message(model: str, reason: str) -> str:
-    return routing.format_switch_message(model, reason)
+def _claude_effort(effort: str | None) -> str | None:
+    """Claude's `max` needs the routed model's own level list, which the launch never
+    carries, so it falls back to the model's default; other levels pass through."""
+    return None if effort == "max" else effort
 
 
-def format_routing_notice(model: str, reason: str | None) -> str:
-    return routing.format_switch_message(model, reason or "")
+def _switch_message(model: str, reason: str, effort: str | None = None) -> str:
+    return routing.format_switch_message(model, reason, effort)
+
+
+def format_routing_notice(model: str, reason: str | None, effort: str | None = None) -> str:
+    return routing.format_switch_message(model, reason or "", effort)
 
 
 def _canonical_claude_model_id(model: str) -> str:
@@ -972,6 +978,12 @@ def route_claude_subagent(
     routing_ms = round((time.monotonic() - started) * 1000)
     if route is None:
         return None
+    route = replace(
+        route,
+        decision=replace(
+            route.decision, reasoning_effort=_claude_effort(route.decision.reasoning_effort)
+        ),
+    )
     if audit_decision:
         routing.write_decision_record(
             claude_routing.DECISIONS_PATH,
@@ -993,11 +1005,17 @@ def route_claude_subagent(
             **{key: value for key, value in route.tool_input.items() if key != "model"},
             "subagent_type": _routed_claude_agent_name(route.routed_model),
         }
+        if route.decision.reasoning_effort:
+            # Claude's Task/Agent input names the override `effort`; an explicit
+            # per-call effort was cleared from the decision in resolve_spawn_route.
+            updated_input["effort"] = route.decision.reasoning_effort
         agent_name = updated_input["subagent_type"]
         if orchestrator.enabled(agent=AGENT_CLAUDE):
             agent_name += " [orchestrator on]"
+        # The notice names no effort: Part 1 sends the level in the hook output only and
+        # no mod applies it on the spawn, so an applied-effort line would be untrue.
         routing_message = claude_routing.SUBAGENT_NOTICE_CONFIG.message(
-            route.decision,
+            replace(route.decision, reasoning_effort=None),
             route.routed_model,
             {**updated_input, "subagent_type": agent_name},
         )
@@ -1013,6 +1031,7 @@ def route_claude_subagent(
     output = {
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
+        **({"effort": route.decision.reasoning_effort} if route.decision.reasoning_effort else {}),
     }
     # The mod then reports the bare launch as differing from the selection.
     offered = [model for model, _ in route.decision.route_options]

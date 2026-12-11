@@ -227,6 +227,9 @@ def _toggle_with_skill(
 
     controls = list(Path(session.env["TMPDIR"]).glob("ug-session-env-*/env.json"))
     assert len(controls) == 1, controls
+    # The flag-style wholesale clear writes every registered routing control. The
+    # integration runner tests the installed binary, so this list is spelled out
+    # here rather than imported from the package it must not load.
     expected = (
         {}
         if enabled
@@ -237,7 +240,7 @@ def _toggle_with_skill(
             "ENABLE_SMART_ROUTING_SAVINGS": "0",
             "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
             "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "0",
-            # The flag-style wholesale clear includes the policy version key.
+            "ENABLE_SMART_ROUTING_EFFORT": "0",
             "ROUTER_POLICIES_VERSION": "0",
         }
     )
@@ -328,7 +331,10 @@ def test_smart_routing_claude_route_subagent_hook(
     output = json.loads(result.stdout)
     assert output["model"] in CLAUDE_MODELS, output
     assert isinstance(output["rationale"], str), output
-    assert set(output) == {"model", "rationale"}, output
+    # The router may add the per-route effort it picked; only levels Claude applies
+    # are valid, and the decision is complete without it.
+    assert output.get("effort") in (None, "high"), output
+    assert set(output) <= {"model", "rationale", "effort"}, output
 
     decisions_path = session.home / ".ucode" / "claude-smart-routing-decisions.jsonl"
     assert decisions_path.is_file(), f"hook wrote no routing decision record: {decisions_path}"
