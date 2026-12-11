@@ -632,7 +632,7 @@ export function register(on: On, options: PluginOptions): void {
   }
 
   on('session.start', async ($, e, next) => {
-    await $.env.set('UCODE_CLAUDE_ORCHESTRATOR_EPOCH', crypto.randomUUID());
+    await $.env.set('UCODE_CLAUDE_ORCHESTRATOR_EPOCH', crypto.randomUUID()).catch(() => undefined);
     routingSync.turnActive = false;
     routedDisplays.records.clear();
     try {
@@ -681,7 +681,7 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
-    if (e.reason === 'resume') await $.env.set('UCODE_CLAUDE_ORCHESTRATOR_EPOCH', crypto.randomUUID());
+    if (e.reason === 'resume') await $.env.set('UCODE_CLAUDE_ORCHESTRATOR_EPOCH', crypto.randomUUID()).catch(() => undefined);
     routingSync.sessionActive = false;
     routingSync.turnActive = false;
     routingSync.selectionGeneration++;
