@@ -450,6 +450,7 @@ def _claude_mod_launch_options(
             if source.get(SESSION_ENV_VAR, "").strip()
             and Path(source[SESSION_ENV_VAR]).is_file()
             and orchestrator.feature_enabled(source, agent=AGENT_CLAUDE)
+            and smart_routing_enabled(source, default=False, agent=AGENT_CLAUDE)
             else ""
         ),
         # The native mod cannot read the transcript, so it reads this record the hooks keep.
@@ -976,6 +977,7 @@ def route_claude_subagent(
         # Session controls decide: a user who turns the orchestrator off keeps this hook.
         return None
     payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)
+    owner_task_sha256 = orchestrator.owner_task_digest(payload)
     available_models = orchestrator.explorer_route_models(
         payload, available_models, agent=AGENT_CLAUDE
     )
@@ -1024,6 +1026,16 @@ def route_claude_subagent(
             decline = orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
             if decline:
                 return orchestrator.deny_output(decline) if hook_output else {"deny": decline}
+            tool_input = payload.get("tool_input")
+            if (
+                not hook_output
+                and isinstance(brief_input, dict)
+                and (selected := routing.explicit_spawn_model(brief_input.get("model")))
+                and isinstance(tool_input, dict)
+                and tool_input is not brief_input
+                and isinstance(tool_input.get("prompt"), str)
+            ):
+                return {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
         return None
     route = replace(
         route,
@@ -1033,7 +1045,11 @@ def route_claude_subagent(
     )
     decline = orchestrator.selective_decline(payload, route.routed_model, agent=AGENT_CLAUDE)
     if not decline:
-        orchestrator.record_owner_pick(payload, route.decision, agent=AGENT_CLAUDE)
+        pinned = orchestrator.record_owner_pick(
+            payload, route.decision, agent=AGENT_CLAUDE, task_sha256=owner_task_sha256
+        )
+        if pinned is not None and pinned.model != route.routed_model:
+            route = replace(route, decision=pinned, routed_model=pinned.model)
     if audit_decision:
         audit_task = (
             routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
@@ -1243,9 +1259,9 @@ def launch_claude(
         static_auto_model,
     )
 
+    managed_path = _managed_settings_path()
+    managed_auto = read_json_safe(managed_path) if managed_path is not None else {}
     if auto_picker:
-        managed_path = _managed_settings_path()
-        managed_auto = read_json_safe(managed_path) if managed_path is not None else {}
         denied_models = [
             entry
             for source in (settings, managed_auto)
@@ -1368,6 +1384,14 @@ def launch_claude(
     # The mod's routing command inherits Claude's settings env, not ug's process
     # env, so the preset's policy version must ride along for the hook to see it.
     env[ROUTER_POLICIES_VERSION_ENV_VAR] = routing.configured_policy_version()
+    managed_model_env = managed_auto.get("env")
+    managed_model_env = managed_model_env if isinstance(managed_model_env, dict) else {}
+    effective_model_env = {
+        key: value
+        for source in (os.environ, env, managed_model_env)
+        for key in _MAIN_MODEL_ENV_KEYS
+        if (value := source.get(key)) is not None
+    }
     if route_first_prompt:
         env[ENABLE_SMART_ROUTING_ENV_VAR] = "1"
     else:
@@ -1503,7 +1527,7 @@ def launch_claude(
                 )
                 env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = (
                     # A family alias prices as the model its default-model env names.
-                    resolve_picker_model_id(root_model, settings.get("env") or {})
+                    resolve_picker_model_id(root_model, effective_model_env)
                     if root_model and root_model != AUTO_MODEL
                     else ""
                 )
@@ -1524,7 +1548,7 @@ def launch_claude(
                             default_model,
                             orchestrator_root_model,
                         ],
-                        settings,
+                        {**settings, "env": effective_model_env},
                     ),
                     price_cache,
                     file_writes=file_writes,
@@ -1721,6 +1745,8 @@ def launch_codex(
         "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
     )
     session_env_path = _prepare_smart_router_session("codex")
+    if app_server_launch and os.name != "nt":
+        (session_env_path.parent / orchestrator.CODEX_APP_SERVER_NO_TASK_MARKER).touch(mode=0o600)
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
     auto_picker = (

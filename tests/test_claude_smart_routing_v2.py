@@ -4176,3 +4176,59 @@ def test_legacy_hook_leaves_single_registry_spawns_to_the_mod(monkeypatch, tmp_p
     assert calls == []
     # The mod path still routes the same spawn.
     assert v2.route_claude_subagent(payload, **kwargs)["model"] == "system.ai.claude-sonnet-5"
+
+
+def test_managed_family_target_overrides_private_root_in_price_refresh(tmp_path, monkeypatch):
+    managed = tmp_path / "managed.json"
+    managed.write_text(
+        json.dumps({"env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.managed-main"}})
+    )
+    monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
+    monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+    monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        v2,
+        "list_anthropic_model_catalog",
+        lambda *_args, **_kwargs: AnthropicModelCatalog(
+            model_ids=["system.ai.catalog"], model_id_to_display_name={}
+        ),
+    )
+    monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
+    monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["/bin/ug"])
+    refresh = Mock()
+    monkeypatch.setattr(v2, "_start_savings_price_refresh", refresh)
+    captured = {}
+
+    def launch(argv, **_kwargs):
+        path = Path(argv[argv.index("--settings") + 1])
+        captured.update(json.loads(path.read_text()))
+        return Mock(wait=lambda: 0)
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", launch)
+
+    with pytest.raises(SystemExit):
+        v2.launch_claude(
+            {"workspace": "https://example.com"},
+            [],
+            binary="claude",
+            user_settings_path=tmp_path / "settings.json",
+            launch_model="opus",
+            compose_settings=lambda args: (
+                {"env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.private-main"}},
+                list(args),
+            ),
+            launch_model_args=claude._launch_model_args,
+            model_name=claude._maybe_add_1m_suffix,
+        )
+
+    services = refresh.call_args.args[2]
+    assert "system.ai.managed-main" in services
+    assert "system.ai.private-main" not in services
+    assert (
+        captured["env"][v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] == "system.ai.managed-main"
+    )

@@ -151,16 +151,6 @@ UNPRICED_REVIEW_REASON = (
 )
 
 
-# The roles an orchestrated Claude session registers; the routing mod applies the
-# router's model to any of them at spawn, so no per-model agent definitions are registered.
-SINGLE_REGISTRY_ROLES = frozenset({"worker", "reviewer", "explorer", "researcher", "tester"})
-
-
-def single_agent_registry() -> bool:
-    """Skip per-model routed agent definitions for this Claude launch."""
-    return feature_enabled(agent=AGENT_CLAUDE)
-
-
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
     source = resolve_environment(env, agent=agent)
     return source.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) == "1"
@@ -890,6 +880,7 @@ def _delegation_marker(payload: dict) -> Path | None:
     return _session_file(payload, "delegated")
 
 
+CODEX_APP_SERVER_NO_TASK_MARKER = "orchestrator-codex-app-server"
 _ASSIGNMENT_FIELDS = ("prompt", "description", "message")
 
 
@@ -917,6 +908,15 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
     if path is None:
         return
     prompt = payload.get("prompt")
+    if agent == AGENT_CODEX:
+        try:
+            (session_env_path().parent / CODEX_APP_SERVER_NO_TASK_MARKER).stat()
+        except FileNotFoundError:
+            pass
+        except (OSError, RuntimeError):
+            return
+        else:
+            return
     if not _orchestrating(agent) or not isinstance(prompt, str) or not prompt.strip():
         with suppress(OSError):
             path.unlink(missing_ok=True)
@@ -1029,6 +1029,16 @@ def _delegating_turn(payload: dict, agent: str) -> bool:
     return isinstance(state, dict) and state.get("delegate") is True
 
 
+def owner_task_digest(payload: dict) -> str | None:
+    path = _session_file(payload, "task")
+    if path is None:
+        return None
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
 def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
     """The prompt-time pick an owner spawn uses instead of re-routing.
 
@@ -1054,6 +1064,17 @@ def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
         model = pick.get("model") if isinstance(pick, dict) else None
         if not isinstance(model, str) or not model:
             return None
+        if "task_sha256" in pick:
+            if pick["task_sha256"] != owner_task_digest(payload):
+                return None
+            task_path = _session_file(payload, "task")
+            if agent == AGENT_CLAUDE and (
+                task_path is None
+                or not _claude_request_matches(
+                    payload, task_path.read_text(encoding="utf-8").strip()
+                )
+            ):
+                return None
         options = pick.get("route_options")
         if options is None:
             options = []
@@ -1083,28 +1104,47 @@ def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
     )
 
 
-def record_owner_pick(payload: dict, decision: RoutingDecision, *, agent: str) -> None:
-    """Pin the first successfully routed UG owner in this turn."""
+def record_owner_pick(
+    payload: dict, decision: RoutingDecision, *, agent: str, task_sha256: str | None = None
+) -> RoutingDecision | None:
+    """Publish one complete owner pick without overwriting an earlier winner."""
     tool_input = payload.get("tool_input")
     if (
         not isinstance(tool_input, dict)
         or tool_input.get("subagent_type") != "ug-smart-router:worker"
+        or (agent == AGENT_CLAUDE and not task_sha256)
         or not _delegating_turn(payload, agent)
     ):
-        return
+        return None
     path = _session_file(payload, "pick")
-    if path is None or path.is_file():
-        return
-    with suppress(OSError, RuntimeError):
-        atomic_write_json(
-            path,
-            {
-                "model": decision.model,
-                "rationale": decision.rationale,
-                "route_options": decision.route_options,
-            },
-            create_parent=False,
-        )
+    if path is None or (task_sha256 is not None and task_sha256 != owner_task_digest(payload)):
+        return None
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False, encoding="utf-8"
+        ) as handle:
+            temporary = Path(handle.name)
+            json.dump(
+                {
+                    "model": decision.model,
+                    "rationale": decision.rationale,
+                    "route_options": decision.route_options,
+                    **({"task_sha256": task_sha256} if task_sha256 else {}),
+                },
+                handle,
+            )
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            return pinned_pick(payload, agent=agent)
+        return decision
+    except (OSError, RuntimeError, ValueError):
+        return None
+    finally:
+        if temporary is not None:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
 
 
 def _latest_full_claude_request(payload: dict) -> str | None:
@@ -1131,6 +1171,13 @@ def _latest_full_claude_request(payload: dict) -> str | None:
         if isinstance(text, str) and text:
             return text
     return None
+
+
+def _claude_request_matches(payload: dict, task: str) -> bool:
+    from ucode.smart_routing import claude_routing
+
+    normalized = claude_routing._classify_text(task)
+    return isinstance(normalized, str) and _latest_full_claude_request(payload) == normalized
 
 
 def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
@@ -1171,17 +1218,10 @@ def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
     note = tool_input[field].strip()
     if not task or task in note:
         return payload
-    from ucode.smart_routing import claude_routing, routing
+    from ucode.smart_routing import routing
 
-    if agent == AGENT_CLAUDE:
-        normalized = claude_routing._classify_text(task)
-        if not isinstance(normalized, str):
-            return payload
-        capped = routing.capped_user_instruction(normalized)
-        if claude_routing.latest_user_instruction(payload) != capped:
-            return payload
-        if capped != normalized and _latest_full_claude_request(payload) != normalized:
-            return payload
+    if agent == AGENT_CLAUDE and not _claude_request_matches(payload, task):
+        return payload
     if routing.plaintext_string(note) is None:
         # An encrypted assignment must reach the child exactly as addressed; prepending
         # the task would break the token match the child relies on.

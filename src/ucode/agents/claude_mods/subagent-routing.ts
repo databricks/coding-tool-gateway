@@ -420,6 +420,14 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
 const hasExplicitEffort = (input: Record<string, unknown>): boolean =>
   [input.effort, input.reasoning_effort].some(value => typeof value === 'string' && Boolean(value.trim()))
 
+function servingRootModel(selected: string, auto?: AutoPicker): string | null {
+  if (!selected) return null
+  if (!auto) return selected
+  const target = autoTarget(auto, selected)
+  if (target) return target
+  return selected.startsWith('ug-auto-') ? null : selected
+}
+
 // Route each call once without altering the input auto mode may have reviewed.
 async function routeCall($: any, e: any): Promise<string | undefined> {
   const { options, autoModels } = routing
@@ -428,7 +436,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   if (!command.length || e.subagent_type === 'fork' || e.resume) return
   let selected = ''
   try { selected = await $.session.model() } catch {}
-  const rootModel = selected ? (routing.auto ? autoTarget(routing.auto, selected) ?? (selected.startsWith('ug-auto-') ? null : selected) : selected) : null
+  const rootModel = servingRootModel(selected, routing.auto)
   if (autoModels && (
     !autoModels.some(model => matchesAutoModel(model, selected)) || !await $.routingEnabled()
   )) return
@@ -616,7 +624,8 @@ export const registerSubagentRouting = (
       discardBrief(record)
       return { deny: denied }
     }
-    const brief = record?.prompt && (await reviewableSpawn($)) ? routedBrief(record.prompt, e.prompt) : undefined
+    const brief = !routing.autoModels && record?.prompt && (await reviewableSpawn($))
+      ? routedBrief(record.prompt, e.prompt) : undefined
     if (!brief) discardBrief(record)
     let result
     try {
