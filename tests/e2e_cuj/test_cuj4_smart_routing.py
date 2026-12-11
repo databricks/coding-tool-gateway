@@ -39,6 +39,7 @@ from .helpers.evidence import (
     assert_inference_evidence,
     canonical_model,
     claude_file_task,
+    message_text,
     served_inference_request,
     task_inference_request,
 )
@@ -57,6 +58,89 @@ SMART_ROUTER_CONFIG_VERSIONS = (
     SUBAGENT_ORCH_V0,
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
 )
+
+
+def _named_claude_child_completion(sessions, existing, prompt, requested_model):
+    """Return the assignment only after this child hands back and the parent answers."""
+    for path, records in sessions.items():
+        if path in existing or is_child_session(CLAUDE, path, records):
+            continue
+        prompts = [
+            i
+            for i, row in enumerate(records)
+            if row.get("type") == "user"
+            and message_text(row.get("message", {}).get("content")) == prompt
+        ]
+        if not prompts:
+            continue
+        for row in records[prompts[-1] + 1 :]:
+            message = row.get("message", {})
+            content = message.get("content", []) if isinstance(message, dict) else []
+            if row.get("type") != "assistant" or not isinstance(content, list):
+                continue
+            for part in content:
+                if (
+                    not isinstance(part, dict)
+                    or part.get("type") != "tool_use"
+                    or part.get("name") != "Agent"
+                ):
+                    continue
+                tool_input = part.get("input")
+                if not isinstance(tool_input, dict):
+                    continue
+                selected = tool_input.get("model")
+                if not isinstance(selected, str) or requested_model not in selected.lower():
+                    continue
+                assignment = tool_input.get("prompt")
+                if not isinstance(assignment, str) or not assignment:
+                    continue
+                prefix = path.removesuffix(".jsonl") + "/subagents/agent-"
+                for child_path, child_records in sessions.items():
+                    if child_path in existing or not child_path.startswith(prefix):
+                        continue
+                    if not any(
+                        child.get("type") == "user"
+                        and message_text(child.get("message", {}).get("content")) == assignment
+                        for child in child_records
+                    ):
+                        continue
+                    if not any(
+                        re.search(r"(?i)(?<!\w)(?:2|two)(?!\w)", answer)
+                        for answer in assistant_answers(CLAUDE, child_records)
+                    ):
+                        continue
+                    child_id = Path(child_path).stem.removeprefix("agent-")
+                    for index, parent_row in enumerate(records[prompts[-1] + 1 :], prompts[-1] + 1):
+                        parent_message = parent_row.get("message", {})
+                        text = (
+                            parent_message.get("content")
+                            if isinstance(parent_message, dict)
+                            else None
+                        )
+                        origin = parent_row.get("origin", {})
+                        if (
+                            parent_row.get("type") != "user"
+                            or parent_row.get("isMeta") is not True
+                            or not isinstance(origin, dict)
+                            or origin.get("kind") != "peer"
+                            or origin.get("from") != child_id
+                            or not isinstance(text, str)
+                            or not re.search(r"(?i)(?<!\w)(?:2|two)(?!\w)", text)
+                        ):
+                            continue
+                        for final_row in records[index + 1 :]:
+                            message = final_row.get("message", {})
+                            if (
+                                final_row.get("type") == "assistant"
+                                and isinstance(message, dict)
+                                and message.get("stop_reason") in ("end_turn", "stop_sequence")
+                                and any(
+                                    re.search(r"(?i)(?<!\w)(?:2|two)(?!\w)", answer)
+                                    for answer in assistant_answers(CLAUDE, [final_row])
+                                )
+                            ):
+                                return assignment
+    return None
 
 
 def _smart_router_band_shown(tui, *, enabled, first_prompt):
@@ -1153,6 +1237,7 @@ class TestCujSmartRouting(BaseCujTest):
                 prompt += ' Use the Agent tool with subagent_type "general-purpose"; do not fork or resume.'
             checkpoint = recorder.checkpoint()
             recorder.prepare_launch()
+            existing_sessions = set(agent_sessions(session, agent))
 
             def named_child_served():
                 return any(
@@ -1166,12 +1251,27 @@ class TestCujSmartRouting(BaseCujTest):
                 tui.boot(timeout=150)
                 tui.submit(prompt)
                 if agent == CLAUDE:
-                    tui.wait_for(
-                        lambda text: (
-                            named_child_served() and "waiting for it to report back" not in text
-                        ),
-                        f"the {requested_model} child to report back",
+
+                    def completed_assignment():
+                        return _named_claude_child_completion(
+                            agent_sessions(session, agent),
+                            existing_sessions,
+                            prompt,
+                            requested_model,
+                        )
+
+                    tui.wait_until(
+                        completed_assignment,
+                        f"the {requested_model} child handback and parent answer",
                         timeout=300,
+                    )
+                    requests = recorder.requests_after(checkpoint)
+                    inference = task_inference_request(
+                        requests, agent, completed_assignment(), after=checkpoint
+                    )
+                    served = served_inference_request(recorder, requests, inference, agent)
+                    assert requested_model in str(served.payload.get("model", "")).lower(), (
+                        served.payload
                     )
                     tui.wait_for_background_tasks()
                 else:

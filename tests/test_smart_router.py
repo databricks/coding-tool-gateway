@@ -485,3 +485,94 @@ def test_router_hook_keeps_a_named_spawn_model_without_calling_the_router(agent,
     else:
         updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
         assert updated["model"] == "opus"
+
+
+def test_named_claude_completion_requires_child_handback_and_later_parent_answer():
+    from tests.e2e_cuj.test_cuj4_smart_routing import _named_claude_child_completion
+
+    prompt = "pls spawn a sonnet subagent to run 1+1"
+    assignment = "Compute 1+1 and return the result."
+    parent = "project/session.jsonl"
+    child = "project/session/subagents/agent-child1.jsonl"
+    parent_rows = [
+        {"type": "user", "message": {"content": prompt}},
+        {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Agent",
+                        "input": {"model": "sonnet", "prompt": assignment},
+                    }
+                ],
+            },
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "I am waiting for the child."}],
+            },
+        },
+    ]
+    child_rows = [
+        {"type": "user", "isSidechain": True, "message": {"content": assignment}},
+        {
+            "type": "assistant",
+            "isSidechain": True,
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "SubagentHandback",
+                        "id": "tool1",
+                        "input": {"message": "2"},
+                    }
+                ],
+            },
+        },
+    ]
+    sessions = {parent: parent_rows, child: child_rows}
+    assert _named_claude_child_completion(sessions, set(), prompt, "sonnet") is None
+    parent_rows.append(
+        {
+            "type": "user",
+            "isMeta": True,
+            "origin": {"kind": "peer", "from": "child1"},
+            "message": {
+                "content": '<agent-message from="child1">[Subagent hand-back] 2</agent-message>'
+            },
+        }
+    )
+    assert _named_claude_child_completion(sessions, set(), prompt, "sonnet") is None
+    parent_rows[-1]["origin"]["from"] = "other-child"
+    parent_rows.append(
+        {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "The result is 2."}],
+            },
+        }
+    )
+    assert _named_claude_child_completion(sessions, set(), prompt, "sonnet") is None
+    parent_rows[-2]["origin"]["from"] = "child1"
+    parent_rows[-1]["message"]["stop_reason"] = "tool_use"
+    assert _named_claude_child_completion(sessions, set(), prompt, "sonnet") is None
+    parent_rows.append(
+        {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "The result is 2."}],
+            },
+        }
+    )
+    assert _named_claude_child_completion(sessions, set(), prompt, "sonnet") == assignment
+    assert _named_claude_child_completion(sessions, {parent}, prompt, "sonnet") is None
+    assert _named_claude_child_completion(sessions, set(), prompt, "opus") is None
