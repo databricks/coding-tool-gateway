@@ -3951,10 +3951,34 @@ class TestCallerAgentYield:
         payload = _prompt_payload(
             transcript, prompt=f"Run the factory: {_CALLER_PLUGIN_AGENT} for each case."
         )
-        assert orchestrator._prompt_targets_caller_agent(payload) is True
+        assert _context(payload) == _caller_agents_context()
+        # A sentence-final period is punctuation, not part of the type name.
+        payload = _prompt_payload(
+            transcript, prompt=f"Run the factory with {_CALLER_PLUGIN_AGENT}."
+        )
         assert _context(payload) == _caller_agents_context()
 
     def test_builtin_and_ug_agent_spawns_keep_the_workflow(self, skill_session):
+        # The excluded types carry installed definitions, so the exclusions, not missing
+        # files, keep the workflow.
+        project = skill_session / ".claude" / "agents"
+        project.mkdir(parents=True)
+        for name in ("general-purpose", "Explore", "fork"):
+            (project / f"{name}.md").write_text(f"---\nname: {name}\n---\n# agent\n")
+        own = (
+            skill_session
+            / "home"
+            / ".claude"
+            / "plugins"
+            / "cache"
+            / "market"
+            / "ug-smart-router"
+            / "1.0.0"
+            / "agents"
+            / "worker.md"
+        )
+        own.parent.mkdir(parents=True)
+        own.write_text("---\nname: worker\n---\n# role\n")
         transcript = _write_lines(
             skill_session / "t.jsonl",
             _agent_call("general-purpose"),
@@ -4033,7 +4057,12 @@ class TestCallerAgentYield:
 
     def test_the_caller_agent_signal_stays_settled_across_prompts(self, skill_session):
         _install_plugin_agent(skill_session)
-        transcript = _write_lines(skill_session / "t.jsonl", _agent_call(_CALLER_PLUGIN_AGENT))
+        # The leading filler keeps the transcript's head bytes stable, so the appended line
+        # does not change its identity and the record's settled answer is what is read.
+        transcript = skill_session / "t.jsonl"
+        with transcript.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(_user_line("x" * 5000)) + "\n")
+            handle.write(json.dumps(_agent_call(_CALLER_PLUGIN_AGENT)) + "\n")
         payload = _prompt_payload(transcript)
         assert orchestrator.caller_agents_active(payload) is True
         with transcript.open("a", encoding="utf-8", newline="\n") as handle:

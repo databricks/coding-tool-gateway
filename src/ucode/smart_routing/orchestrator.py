@@ -376,6 +376,14 @@ def _caller_agent(name: object, cwd: str) -> bool:
         return False
     if name in _BUILTIN_AGENT_TYPES:
         return False
+    if _caller_agent_defined(name, cwd):
+        return True
+    # Sentence-final punctuation in free text: a name that genuinely ends in a dot keeps
+    # its exact match above, so only one trailing period is retried without it.
+    return name.endswith(".") and _caller_agent_defined(name[:-1], cwd)
+
+
+def _caller_agent_defined(name: str, cwd: str) -> bool:
     plugin, separator, agent = name.partition(":")
     try:
         if not separator:
@@ -614,8 +622,9 @@ def _session_identity(payload: Mapping[str, Any], transcript: str | None) -> str
 def _delegation_state(payload: Mapping[str, Any]) -> tuple[bool, bool]:
     """(installed skill, caller-defined agent) signals for this session's transcript.
 
-    Only bytes appended since the last call are read, and each reading stops once its signal
-    is found. A signal found on an earlier scan stays settled: the record's flags are merged
+    Only bytes appended since the last call are read; the scan stops once the
+    installed-skill signal is found. A signal found on an earlier scan stays settled: the
+    record's flags are merged
     in, so a later prompt with no new relevant bytes keeps the earlier answer. A record is
     trusted only while its transcript keeps the same identity, is no shorter than the
     scanned offset, and belongs to this session; otherwise the transcript is scanned from its
