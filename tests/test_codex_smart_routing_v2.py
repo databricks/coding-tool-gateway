@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -575,7 +576,7 @@ class TestLaunchCodex:
         assert "--profile myprof" in hook_override
         assert "--model system.ai.gpt-5-6-sol" in hook_override
         assert "--model system.ai.glm-5-2" in hook_override
-        config_values = processes[0].argv[3:-2:2]
+        config_values = processes[0].argv[3 : processes[0].argv.index("--ws-auth") : 2]
         config = tomllib.loads("\n".join(config_values))
         assert config["mcp_servers"]["other-server"] == {"command": "other-helper"}
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
@@ -610,10 +611,20 @@ class TestLaunchCodex:
         ]
         assert processes[0].kwargs["env"][v2.OAUTH_TOKEN_ENV_VAR] == "token-1"
         assert processes[0].kwargs["env"]["CODEX_HOME"] == str(tmp_path)
+        assert v2.CODEX_INTERPOSER_TOKEN_ENV_VAR not in processes[0].kwargs["env"]
+        interposer_token = interposer_args["kwargs"]["ws_token"]
+        assert processes[0].argv[processes[0].argv.index("--ws-auth") + 1] == "capability-token"
+        assert processes[0].argv[processes[0].argv.index("--ws-token-sha256") + 1] == (
+            hashlib.sha256(interposer_token.encode()).hexdigest()
+        )
+        assert interposer_token not in processes[0].argv
+        assert processes[1].kwargs["env"][v2.CODEX_INTERPOSER_TOKEN_ENV_VAR] == interposer_token
         tui_argv = processes[1].argv
         expected_tui_args = [
             "--remote",
             "ws://127.0.0.1:41002",
+            "--remote-auth-token-env",
+            v2.CODEX_INTERPOSER_TOKEN_ENV_VAR,
             *([] if model_args else ["--model", "gpt-start"]),
             "--search",
             *model_args,
@@ -821,6 +832,7 @@ class TestLaunchCodex:
             "ENABLE_SMART_ROUTING_SAVINGS": "0",
             "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
             "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1",
+            "ENABLE_SMART_ROUTING_EFFORT": "0",
             "SMART_ROUTER_NAME": "router-m8",
             "UCODE_SESSION_ENV_FILE": launched_env[0]["UCODE_SESSION_ENV_FILE"],
             "UG_HEADERS": "X-Request-Tags: automation",

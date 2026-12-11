@@ -1,5 +1,26 @@
 # Integration tests
 
+Headless inactivity-policy and savings-accounting component coverage is described
+in [the test index](../README.md). No live waiting-policy CI journey is claimed.
+
+The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
+then requires current-launch readiness before every actual test prompt. MCP tasks also
+wait for a current-launch `web_search` connection before preparing or opening the test task.
+The warm-up reply must finish before the first test starts; it does not count as test coverage.
+Recognized native startup failures permit five launch attempts within a 1,500-second budget;
+functional failures are never retried. Component coverage checks recovery, exhaustion,
+cleanup failures, stale readiness, MCP gate ordering and onboarding appearing after a
+transient task screen.
+Each macOS source keeps one Desktop/VM alive across its separately reported checks,
+with a readiness check before each task and at handoff. A completed task that fails its
+assertion keeps a healthy session available to later checks while preserving its own failure.
+Incomplete, missing, corrupt, dead or unhealthy saved state is stopped and replaced before the
+current independent check starts; an already-started functional task is never replayed.
+Follow-up commands must finish before the session counts as idle. Component cases cover those
+paths, MCP checkpoint handoff, cleanup after
+saved-state load failure and policy restoration only after confirmed shutdown. A real subprocess
+check verifies process identity with launch arguments. Native repeated-run validation is pending.
+
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
 loaded from the workflow revision. The integration container installs the CLI in its image
 because host tools do not enter containers.
@@ -28,6 +49,14 @@ Its component configure journey generates the actual plugin and checks retained 
 MCP/skill refresh failures. Runtime host/selector/profile mismatches must stop before auth.
 Startup failures keep orchestration disabled until validation succeeds, without caching a
 permanent failure. Native-host cases cover readable alias labels with unchanged spawn IDs.
+Profile-edit component coverage replaces generated candidates, labels and source headers
+from the active Desktop profile, validates changes before child selection, and preserves
+explicit off. Prompt/compaction hooks suppress stale orchestration without network calls.
+Empty, rejected and timed-out inventories stay off after profile restoration; explicit on
+or a new session can validate again. Automatic recovery is outside this change.
+Explicit on authentication failures leave persisted controls off for OAuth and PAT;
+child routing stays disabled until a later explicit on succeeds.
+These are controlled component/native-host checks; live Desktop/gateway verification is pending.
 The macOS card assertion waits for asynchronous rendering while retaining per-child card counts;
 configure component fixtures do not depend on a globally installed `ug` executable.
 The existing HTTP recorder now pairs routing requests/responses in the delayed-upstream
@@ -81,7 +110,11 @@ stale rejection and fresh pending/completed sessions, not a new native Desktop p
 
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
-same-task recovery refuses duplicate Recents titles. Component checks cover returning through
+follow-ups focus the original task, type or paste the input, then submit once with Return.
+Shared routing jobs install the plugin after native onboarding, then reopen Desktop
+before warming the VM so its command catalog includes the plugin. Component checks
+cover setup before VM work, cleanup on setup failure, and reuse across later checks.
+Same-task recovery refuses duplicate Recents titles. Component checks cover returning through
 Recents and failure before input if the original task is unavailable or ambiguous. An exact
 window/process matcher distinguishes kinds, covers bare and AX-annotated errors, and rejects
 unrelated errors. This does not establish fresh macOS UI coverage.
@@ -259,9 +292,19 @@ after reconfigure removes UG's ordinary discovery picker. Ordinary launches, oth
 an internal Auto flag alone, routing disabled, and print mode keep their existing catalog path.
 The live journey retains saved-model restart, successful inference, and no-router assertions.
 
-Comment-triggered `/integration-test` runs require authorization and a successful shared
-Security Scan for the same pinned PR commit before CI secrets are supplied. The gate verifies
-that the scan came from main's `workflow_run` producer for the matching CI request. The gate, runner
+Comment-triggered `/integration-test <sha>` runs require the full 40-character reviewed SHA
+to exactly match the current PR head, member authorization, and a successful shared
+Security Scan for the same pinned PR commit before CI secrets are supplied.
+For fork PRs, authorization also requires GitHub's repository `pushed_at` to precede the
+comment's `created_at`. A push to any fork branch, equal timestamps, missing or malformed
+times, and API failures refuse the run. Same-repo reruns do not use this repository-wide check.
+The timestamp cases run the real Bash with synthetic GitHub CLI responses.
+`../test_integration_secrets.py` checks that the fork caller passes only the integration
+suite's 13 used secret entries and that integration passes only four to Cowork. It also
+checks reusable-workflow declarations. This does not validate credential permissions or expiry.
+The scanner recognizes the forwarded Codex OAuth token name. Budget-secret checks keep
+runner-job environment assertions separate from reusable-workflow secret maps.
+The gate verifies that the scan came from main's `workflow_run` producer for the matching CI request. The gate, runner
 selection and failure-reporting component tests are documented in the [main test guide](../README.md).
 The guide also covers trusted PR authors' event-based polling bypass, which does not apply to comments.
 These checks do not exercise live GitHub comment delivery, event/API freshness or credentialed runs.
@@ -278,6 +321,8 @@ A forwarding recorder confirmed the full service ID, `medium` effort, and HTTP 2
 The opaque service was also tested with 50/50 GPT-6 Luna and GPT-6.1 Sol destinations; the shared
 catalog passed native validation and completed the same task with recorded `medium` requests.
 External services and provisioned endpoints have no new live coverage.
+Region- and provider-prefixed GPT destination and fallback metadata have component coverage only;
+the prefix normalization has not been validated through live inference.
 
 `../test_agent_codex.py::TestCodexManagedConfig` covers managed catalog backup and rollback with
 real backup/revert logic and temporary-file privileged writers: a second user's configure/revert,
@@ -1109,6 +1154,14 @@ Overlapping the model-service listing with the gateway probe, and the cached gat
 verification that lets warm launches skip that probe, are covered only by component tests
 in `../test_cli.py`. Loopback HTTP checks cover skip-discovery web-search overlap, ordinary
 discovery with process-cache reuse, and no listing for a skip-discovery Codex-only launch.
+Claude launch component checks also cover a cold server-side-search launch with managed defaults
+that probes without listing, followed by a warm launch that reuses saved verification after
+process caches are cleared. Relayed launch checks retain the search-model lookup and assert the
+selected model is saved to state. Model-services requests use loopback HTTP; configuration and
+launch are faked at the CLI boundary. These cases do not exercise policy changes during startup
+or fallback discovery after restart. Unchanged native-deny selection has component coverage in
+`../test_agent_claude.py::TestServerSideWebSearchOptIn`, including user/managed and project denies
+for normal and routed launches; this does not establish live policy behavior.
 Controlled failure checks cover abandoning the listing after a failed probe and propagating
 listing exceptions without saving state. The `skip_preflight` checks remain separate. This
 suite does not assert live request overlap, probe/listing timing, cached verification, or
@@ -1935,6 +1988,8 @@ MPS CUJs select preprovisioned services:
   CI supplies this environment variable from the repository secret `CODEX_OAUTH_TOKEN`.
   Renew the secret before it expires. The ChatGPT workspace IP allowlist must cover both the
   runner's login egress and the gateway's inference egress.
+- Copilot (relayed GitHub Copilot seat): `main.ucode.ci_e2e_copilot_seat_relay_mps` (a seat-relay
+  MPS that must exist on the e2e workspace), which also requires `COPILOT_SEAT_GITHUB_TOKEN`.
 - Codex and Copilot (OpenAI): `main.ucode.ci_openai_mps`, using its allowed `gpt-6-luna` model.
 - Antigravity CLI (Gemini Enterprise): `main.ucode.ci-gemini-mps`, using its `gemini-3.8-flash`
   target (`--antigravity-provider`, `--antigravity-provider-models`).
@@ -2600,10 +2655,12 @@ comment removes the label and reruns the gate; manually adding the label does no
 The separate comment-triggered `/ug-review` workflow runs the pinned Open Code Review
 action through the Databricks gateway's Anthropic route. Adding `ug-review` or `code-review` also
 requests review on in-repository PRs. Members can request reviews on any PR; GitHub-classified
-`CONTRIBUTOR`s can request them on their own PR. `/integration-test` uses the same policy
-and runs PR code with CI secrets, explicitly trusting prior contributors. First-time
-contributors still need a member. `../test_comment_command_authorization.py` covers the job
-conditions with synthetic events, including integration commands with or without a SHA,
+`CONTRIBUTOR`s can request them on their own PR. `/integration-test <sha>` requires a member
+or owner and the full 40-character reviewed head SHA because it runs PR code with CI secrets.
+`../test_comment_command_authorization.py` covers the job
+conditions with synthetic events, including bare and SHA-bearing commands whose syntax is
+then checked by the authorization step. `../test_integration_contract.py` executes that
+Bash step with synthetic GitHub CLI responses to check full-SHA approval and rejection,
 not live GitHub delivery or contributor classification.
 `../test_ug_review_bot.py` covers gateway authentication,
 OIDC-authenticated npm-proxy configuration and credential cleanup, and the workflow
@@ -3027,6 +3084,21 @@ Configure loading indicators: skill download component coverage verifies the sha
 starts before bundle requests and reports completed/total downloads. MCP and skill
 reconciliation behavior retains existing component coverage; terminal appearance is not an E2E claim.
 
+GitHub Copilot seat relay journeys carry the `copilot_seat` marker and run in their own non-blocking
+lane. They need `main.ucode.ci_e2e_copilot_seat_relay_mps`, a Model Provider Service that relays
+Copilot seats and must exist on the e2e workspace (override it with `--copilot-seat-provider`), and
+a GitHub token for an account with a Copilot seat (`COPILOT_SEAT_GITHUB_TOKEN`, a repository secret
+that the runner passes to Copilot CLI as `GH_TOKEN`). `test_ug_copilot_seat_relay.py` completes a
+headless task through the relay with a plain HTTP proxy named in the environment and shows nothing
+bound for ug's loopback relay reaches the proxy, and that neither the Databricks bearer nor the GitHub token lands in ug's or
+Copilot's files. `test_ug_copilot_vscode_seat_relay.py` configures a stand-in VS Code install and,
+on Linux, starts ug's runtime wrapper the way VS Code would, checking the bundled runtime's
+environment; the real `code.cmd` and `ug.exe` chain on Windows remains a manual check.
+`test_ug_copilot_plugin_isolation.py` (plain `copilot` marker) installs ug's desktop-app plugin into
+the Copilot home with the step configure runs once it finds the app, turns Copilot's experimental
+features on, and shows a `ug copilot` session still completes on its Databricks model while the
+plugin's extension records that it was not under the app. None of these drive the real desktop app,
+which needs a signed-in GitHub account.
 Native Windows global deployment validation (separate test branch):
 [run 42948740241](https://github.com/databricks/unity-gateway/actions/runs/42948740241)
 passed public configure/reconfigure, standard-user read/execute and write denial,

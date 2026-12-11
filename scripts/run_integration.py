@@ -92,6 +92,11 @@ VSCODE_SHA256 = {
         "1.147.0",
         "win32-x64-archive",
     ): "42d65f18009959964d7cff8ca6f33149a195d52c08622821c8c681a08469c26e",
+    ("1.148.0", "linux-x64"): "7acdaf01a1d7a27c55828156ec3fdbe75b8e0809070fecd10de022c4982a0f16",
+    (
+        "1.148.0",
+        "win32-x64-archive",
+    ): "56ee0e1f9bd36c55c84bfc435971c9a95802a80197f7cc13c009bf686187abc7",
 }
 ALL_AGENTS = (*AGENT_PACKAGES, *NATIVE_AGENT_BINARIES)
 WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD"
@@ -733,6 +738,11 @@ def arguments(
         help="Existing relayed (subscription-relay) Anthropic MPS for the hybrid-routing CUJ.",
     )
     parser.add_argument(
+        "--copilot-seat-provider",
+        default="main.ucode.ci_e2e_copilot_seat_relay_mps",
+        help="Existing Model Provider Service that relays GitHub Copilot seats, for the seat CUJs.",
+    )
+    parser.add_argument(
         "--claude-foundry-provider",
         default="main.ucode.ci_foundry_claude_mps",
         help="Existing Microsoft Foundry MPS serving Claude over Anthropic Messages.",
@@ -1108,6 +1118,7 @@ def main() -> int:
     second_bearer = os.environ.get("DATABRICKS_SECOND_BEARER", "").strip()
     oauth_token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
     codex_access_token = os.environ.get("CODEX_ACCESS_TOKEN", "").strip()
+    copilot_seat_github_token = os.environ.get("COPILOT_SEAT_GITHUB_TOKEN", "").strip()
     client_secrets = (os.environ.get("DATABRICKS_CLIENT_SECRET", ""),)
 
     def redact(value: str) -> str:
@@ -1118,6 +1129,7 @@ def main() -> int:
                 second_bearer,
                 oauth_token,
                 codex_access_token,
+                copilot_seat_github_token,
                 *client_secrets,
             ),
         )
@@ -1540,6 +1552,8 @@ def main() -> int:
                 "UG_INTEGRATION_CODEX_PROVIDER": args.codex_provider,
                 "UG_INTEGRATION_CODEX_RELAYED_PROVIDER": args.codex_relayed_provider,
                 "UG_INTEGRATION_CODEX_ACCESS_TOKEN": codex_access_token,
+                "UG_INTEGRATION_COPILOT_SEAT_PROVIDER": args.copilot_seat_provider,
+                "UG_INTEGRATION_COPILOT_SEAT_GITHUB_TOKEN": copilot_seat_github_token,
                 "UG_INTEGRATION_CODEX_CUSTOM_PROVIDER": args.codex_custom_provider,
                 "UG_INTEGRATION_CODEX_PROVIDER_MODEL": args.codex_provider_model,
                 "UG_INTEGRATION_CODEX_CUSTOM_PROVIDER_MODEL": args.codex_custom_provider_model,
