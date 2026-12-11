@@ -1,47 +1,90 @@
-# Run coding agents in Databricks Sandbox
+# Cloud Agents in Databricks Sandbox (preview)
 
-`ug cloud` runs the whole Claude or Codex process remotely while you use your local terminal.
-It uses your configured ug workspace, or an explicit `--profile` / `--workspace` before the agent.
-Requires a Sandbox-capable Databricks CLI, OpenSSH, and a Sandbox image with ug and the agent.
+`ug cloud` runs the whole Claude or Codex process in a Databricks Sandbox while you use your
+local terminal. It uses your configured ug workspace, or an explicit `--profile` or `--workspace`
+before the agent name. Local files and credentials are not uploaded.
+
+Requirements: Linux or macOS, OpenSSH, Databricks CLI 1.29.0 or newer, and a Sandbox image that
+provides `ug` and the agent on its PATH with the Sandbox's service-mounted Databricks credential.
+Windows and shared-host workspace selection are not supported yet.
+
+## Command boundary
+
+Options before the agent name belong to ug. Everything after the agent name, or after `--`, goes
+to the agent unchanged. Two flags therefore mean different things by position:
+
+- `--profile` before `claude` or `codex` selects the Databricks profile. After the agent name it
+  is the agent's own profile option.
+- `--resume` before the agent name is deprecated; use `ug cloud resume`. After the agent name it is
+  always the agent's native resume option.
+
+## Commands
 
 | Command | Behavior |
 |---|---|
 | `ug cloud claude` | Start a new Claude conversation in a new Sandbox; no session picker |
 | `ug cloud codex` | Start a new Codex conversation in a new Sandbox; no session picker |
-| `ug cloud --resume claude` | Resume the last Claude conversation in its retained Sandbox |
-| `ug cloud --resume codex` | Resume the latest Codex conversation in the last retained Sandbox |
-| `ug cloud --sandbox ID claude` | Start a new Claude conversation in an existing Sandbox |
+| `ug cloud --resume claude` | Resume the last Claude conversation in its retained Sandbox (deprecated spelling) |
+| `ug cloud --resume codex` | Resume the latest Codex conversation in the last retained Sandbox (deprecated spelling) |
+| `ug cloud --sandbox ID claude` | Start a new Claude conversation in an existing Sandbox (`--sandbox` is deprecated) |
 | `ug cloud claude -p "task"` | Run headlessly; delete the newly created Sandbox when finished |
 | `ug cloud codex exec "task"` | Run Codex headlessly with the same cleanup behavior |
-| `ug cloud --sandbox ID claude --resume UUID` | Resume an exact Claude conversation |
+| `ug cloud --sandbox ID claude --resume UUID` | Resume an exact Claude conversation in an existing Sandbox |
 | `ug cloud --sandbox ID codex resume --last` | Resume Codex in an existing Sandbox |
 | `ug cloud list` | List your Sandboxes |
-| `ug cloud ssh ID` | Open a remote shell |
+| `ug cloud ssh ID` | Open a remote shell (hidden alias) |
 | `ug cloud delete ID` | Delete with confirmation; add `--yes` for unattended cleanup |
 
-Cloud options go before `claude`/`codex`; native agent arguments go after it.
-Codex global options may precede its command, for example `ug cloud codex --model MODEL exec "task"`.
-Use `--directory /absolute/remote/path` to select a remote project. Local files are not uploaded.
+Use `--directory /absolute/remote/path` to select a remote project. Codex global options may
+precede its command, for example `ug cloud codex --model MODEL exec "task"`.
+
+## Lifecycle
 
 Interactive Sandboxes are retained. A plain launch always creates a new Sandbox and conversation.
-Pass `--resume` before the agent to reopen the last conversation directly, or `--sandbox ID`
-to start a new conversation in a specific environment. No session picker is shown. A missing
-previous Sandbox or conversation produces an error instead of silently creating a new one.
 Startup shows brief progress and the Sandbox ID; routine remote ug setup messages are hidden.
-Warnings and prompts remain visible. Resume/delete instructions print once, on exit.
-Claude uses an exact session ID for sessions created by this launcher; Codex currently uses `resume --last`. The cloud `--resume` shortcut is
-interactive-only and cannot be combined with `--sandbox` or native resume arguments.
+Warnings and prompts remain visible. Resume and delete instructions print once, on exit.
 
-New headless Sandboxes, including their files, are deleted after success or failure. Sandboxes
-explicitly selected with `--sandbox` are never auto-deleted. Save stdout/stderr locally or reuse a
-Sandbox when you need to retain files: automatic artifact/transcript export is not included.
+A Sandbox this run creates is deleted if anything fails before the agent takes over, including
+Ctrl-C and SIGTERM or SIGHUP. Each Sandbox is created with a unique name, so a create that times
+out is found by that name and deleted. A Sandbox selected with `--sandbox` is never deleted. Every
+retained Sandbox prints its ID with the exact shell and delete commands.
 
-The launcher uses the Sandbox's service-mounted credential and repairs missing ug auth configuration;
-it does not upload your credentials or ask you to complete remote browser login. Quota rejections
-stop with the service's configured limit. Terminal capabilities and initial dimensions are forwarded;
-native onboarding and trust prompts remain. Live resize, detached/background runs, disconnect
-survival, shared-host workspace routing and automatic project sync are outside this initial scope.
+New headless Sandboxes, including their files, are deleted after success or failure. Save
+stdout/stderr locally, or reuse a Sandbox, when you need to keep files; automatic artifact or
+transcript export is not included.
 
-See [implementation details](cloud-preview.md).
+## Resume
 
-[Watch the recorded CLI journeys](https://github.com/databricks/unity-gateway/pull/1689#recorded-cli-journeys).
+`ug cloud --resume` and `ug cloud resume` reopen the last conversation in the same
+workspace, profile and directory without a picker. Claude uses the exact session ID that this
+launcher created; Codex uses `resume --last`. A missing Sandbox or conversation is an error, never
+a silent new launch. Resume is interactive only and cannot be combined with `--sandbox` or
+native resume arguments.
+
+A forked Claude conversation (`--fork-session`) has its own ID that ug cannot read back. The saved
+shortcut keeps the earlier conversation rather than pointing at the wrong one, and the printed
+resume command uses `--continue` in that Sandbox.
+
+If onboarding ends before Claude writes a conversation, resume stops and suggests a new
+conversation in the same Sandbox.
+
+## Authentication
+
+The launcher uses the Sandbox's service-mounted credential and repairs ug's configuration only when
+the Sandbox has none. A Sandbox configured for another workspace, or for another profile on the same
+workspace, is left unchanged and the launch reports why. ug does not upload your credentials and does
+not start a remote browser login.
+
+SSH uses the Databricks CLI's own settings: its ProxyCommand reaches the Sandbox through workspace
+port forwarding, and its host-key checking stays strict. If the Sandbox's host key changes, the
+launch stops and explains how to proceed.
+
+## Terminal and limits
+
+Terminal type, color variables and initial dimensions are forwarded; credentials and other local
+environment variables are not. Native onboarding and trust prompts remain. Quota rejections stop
+with the service's configured limit. Debug output from the Databricks CLI is inspected in memory
+and never printed.
+
+Not in this preview: live resize, detached or background runs, disconnect survival, shared-host
+workspace routing, automatic project sync, and Windows.

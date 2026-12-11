@@ -3066,18 +3066,8 @@ reconciliation behavior retains existing component coverage; terminal appearance
 
 ## Cloud Sandbox launcher
 
-`tests/test_cloud.py` covers transport, quoting, auth repair, quota errors, cleanup, new-Sandbox default launches, and explicit `--resume` using component fixtures. Resume coverage includes scoped metadata, missing/deleted environments, incomplete onboarding, and conflicting/headless flags; it replaces the removed automatic picker contract. Live validation results and limits are summarized in [PR #1689](https://github.com/databricks/unity-gateway/pull/1689).
-
-Cloud startup component tests also cover compact status output, warning deduplication,
-visible errors/prompts, scoped resume hints printed only on exit, and preservation of the previous
-shortcut when SSH discovery fails. Live terminal coverage must separately verify the remote image
-adapter and native agent output.
-
-Codex cloud component coverage checks global options before `exec`, `e`, `review`,
-`resume` and `fork`, preserves the original arguments, and verifies non-PTY transport
-and cleanup only for newly created headless Sandboxes. Option values and prompt text
-are not treated as commands. Resume handles both `[]` and `null` empty CLI listings.
-These are component assertions; current live results are recorded separately in the PR.
+`ug cloud` component coverage lives in [tests/README.md](../README.md#cloud-sandbox-launcher).
+The opt-in live driver `tests/cloud_live.py` creates billable Sandboxes and is not part of this suite.
 
 GitHub Copilot seat relay journeys carry the `copilot_seat` marker and run in their own non-blocking
 lane. They need `main.ucode.ci_e2e_copilot_seat_relay_mps`, a Model Provider Service that relays

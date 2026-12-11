@@ -2992,21 +2992,6 @@ the live validate request that turning routing on sends (HTTP 200, `is_supported
 checks the live startup request for both agents. These component tests
 do not establish live Gateway or classifier compatibility.
 
-## Cloud Sandbox launcher
-
-`tests/test_cloud.py` covers transport, quoting, auth repair, quota errors, cleanup, new-Sandbox default launches, and explicit `--resume` using component fixtures. Resume coverage includes scoped metadata, missing/deleted environments, incomplete onboarding, and conflicting/headless flags; it replaces the removed automatic picker contract. Live validation results and limits are summarized in [PR #1689](https://github.com/databricks/unity-gateway/pull/1689).
-
-Cloud startup component tests also cover compact status output, warning deduplication,
-visible errors/prompts, scoped resume hints printed only on exit, and preservation of the previous
-shortcut when SSH discovery fails. Live terminal coverage must separately verify the remote image
-adapter and native agent output.
-
-Codex cloud component coverage checks global options before `exec`, `e`, `review`,
-`resume` and `fork`, preserves the original arguments, and verifies non-PTY transport
-and cleanup only for newly created headless Sandboxes. Option values and prompt text
-are not treated as commands. Resume handles both `[]` and `null` empty CLI listings.
-These are component assertions; current live results are recorded separately in the PR.
-
 `skip-security-scan` label has no effect. Gates poll every two minutes for up to 20 minutes
 (with a 25-minute job budget). Public API limits still
 fail closed; retry after the reported quota reset. A static scan does not replace human
@@ -3238,3 +3223,19 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+## Cloud Sandbox launcher
+
+`tests/test_cloud.py` is component coverage for `ug cloud` and does not establish live inference.
+It drives a fake Databricks CLI, OpenSSH argv and remote ug in-process. The transport test
+simulates OpenSSH joining argv with spaces and runs the remote command through a shell, so quoting
+of prompts with spaces, quotes, `$` and newlines is checked by behavior. Covered: lifecycle (headless
+Sandboxes created by a run are deleted on success, failure, Ctrl-C and SIGTERM/SIGHUP; reused
+Sandboxes are never deleted; interactive setup failures before handoff delete only what the run
+created); create timeouts reconciled by unique name; quota and redacted create errors; the Databricks
+CLI version gate; SSH settings from `ssh -G` (ProxyCommand, host-key alias and strict checking kept,
+host-key changes explained); remote auth repair limited to unconfigured Sandboxes; quiet remote
+startup and the compatibility path for older images; resume scope and pointers (forks do not
+overwrite them); normalized workspace comparisons in saved state and hints; and the option boundary
+around `--` and nested-launch flags. `tests/cloud_live.py` is the opt-in live driver. It is not run
+by the unit suite.
