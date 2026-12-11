@@ -1349,6 +1349,9 @@ def launch_claude(
             if route_first_prompt:
                 env[FIRST_PROMPT_SOCKET_ENV] = str(socket_path)
             session_path = _prepare_smart_router_session("claude", directory=launch_dir)
+            # Claude Code loads --plugin-dir plugins outside its cache; the hook reads the
+            # recorded roots to recognize their agents as caller-defined.
+            orchestrator.record_caller_plugin_roots(session_path, remaining)
             if auto_picker:
                 # Initialization is not a user-requested disable. Start OFF until
                 # the native session resolves its model (including resume).

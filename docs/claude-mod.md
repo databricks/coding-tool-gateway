@@ -201,6 +201,26 @@ While an installed skill is directing the session, the routing hooks record it b
 session controls, and `tool.describe` keeps the routing guidance without the orchestrator advice.
 In orchestrated sessions a spawn of a `ug-smart-router:<role>` agent is refused while that skill is active, with the reason "an installed skill is directing this session; use its own agents or general-purpose", and the spawn does not run. Routing-only sessions keep their routed spawns.
 
+When the session's transcript shows a spawn of an agent type the caller defined (a plugin,
+project or user agent such as `~/.claude/agents/<name>.md`, not `ug-smart-router:` roles and
+not Claude Code's built-ins), the same hooks deliver a short step-aside instead of the
+workflow:
+"The caller's own agent types direct this session; follow their delegation protocol." A
+submitted prompt that names a plugin-qualified type (`plugin:agent`) gets its own
+turn-scoped notice for that turn; a bare project or user agent name in a prompt is not
+matched. The mention is deliberately turn-only — a question or a pasted log names agent
+types too, so only a recorded spawn settles the step-aside for the session — and the
+notice says so. A plugin the launch loads through `--plugin-dir` lives outside Claude's
+plugin cache, so the launch records those roots beside the session controls and the
+lookups read them. The spawn signal is recorded in the same sidecar as the
+installed-skill one, spawns of `ug-smart-router:` agents are not refused for it,
+and subagent routing stays on. Unlike an installed-skill session, the Agent tool
+description keeps the orchestrator's delegation advice for such sessions: a caller-agent
+session has no competing built-in delegation rules to suppress, and the notice's
+precedence rule covers that advice. The orchestrator context also labels itself as Unity
+Gateway guidance, not the user's words, and defers to delegation instructions from the
+user, CLAUDE.md, a skill, a plugin agent or the prompt.
+
 In eligible Smart Router Orchestrator launches, `tool.describe` replaces the native
 Agent/Task delegation advice with the orchestrator's instructions. It changes only the
 description, preserving the native input schema and execution. The host's `Usage notes`
