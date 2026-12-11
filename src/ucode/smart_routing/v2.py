@@ -4,6 +4,8 @@ import hashlib
 import json
 import logging
 import os
+import re
+import secrets
 import shutil
 import signal
 import socket
@@ -13,8 +15,8 @@ import threading
 import time
 import urllib.request
 from collections.abc import Callable, Mapping, MutableMapping
-from contextlib import closing, suppress
-from dataclasses import dataclass, field
+from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NoReturn, TextIO
@@ -42,12 +44,16 @@ from ucode.constants import (
     AGENT_CODEX,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     LOOPBACK_HOST,
+    ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
+    TRUE_ENV_VALUES,
+    UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token
 from ucode.databricks import (
@@ -56,7 +62,6 @@ from ucode.databricks import (
     fetch_endpoint_rates,
     list_anthropic_model_catalog,
     list_anthropic_models,
-    map_claude_family_models,
     maybe_add_gpt_1m_suffix,
 )
 from ucode.launcher import exec_or_spawn
@@ -74,7 +79,10 @@ from ucode.skills import (
 )
 from ucode.smart_routing import (
     claude_routing,
+    claude_statusline,
+    codex_first_prompt_util,
     codex_routing,
+    codex_savings,
     codex_statusline,
     orchestrator,
     route_validation,
@@ -91,10 +99,11 @@ from ucode.smart_routing.claude_hooks import (
 )
 from ucode.smart_routing.codex_hooks import merge_pre_tool_use_hooks, routing_models
 from ucode.smart_routing.config import (
-    SUBAGENT_AUTO_V0,
+    CODEX_AUTO_VERSIONS,
     apply_config,
     apply_enabled_version,
     auto_mode_enabled,
+    first_prompt_routing_enabled,
     resolve_environment,
     selected_version,
 )
@@ -102,6 +111,8 @@ from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
+    effective_environment,
+    session_env_path,
     start_session,
     validation_result_path,
 )
@@ -127,6 +138,8 @@ CLAUDE_PTY_LOG = APP_DIR / "claude-v2-pty.log"
 APP_SERVER_READY_TIMEOUT_SECONDS = 30
 PROCESS_SHUTDOWN_TIMEOUT_SECONDS = 5
 OAUTH_TOKEN_ENV_VAR = "OAUTH_TOKEN"
+# The TUI reads the interposer's session token from this variable, keeping it off argv.
+CODEX_INTERPOSER_TOKEN_ENV_VAR = "UG_CODEX_INTERPOSER_TOKEN"
 HEALTH_REQUEST_TIMEOUT_SECONDS = 1
 HEALTH_POLL_INTERVAL_SECONDS = 0.25
 CLAUDE_ROUTE_SELECTION_TIMEOUT_S = 20.0
@@ -134,11 +147,12 @@ CLAUDE_ROUTED_AGENT_PREFIX = "ucode-route-"
 # Omnigent matches the "ug-smart-router" plugin name exactly; update Omnigent if it changes.
 CLAUDE_ROUTING_PLUGIN_NAME = "ug-smart-router"
 # Native plugin options for the savings mod, at the values Claude fills in for a launch that omits
-# them: no pricer (the estimate is off) and no orchestrator skill version to show.
-CLAUDE_SAVINGS_OPTION_DEFAULTS: dict[str, str | list[str]] = {
+# them: no pricer (the estimate is off).
+CLAUDE_SAVINGS_OPTION_DEFAULTS: dict[str, str | int | list[str]] = {
     "savings_pricer": [],
     "savings_usage_dir": "",
-    "orchestrator_version": "",
+    "savings_statusline_receipt": "",
+    "savings_publication_ttl_ms": claude_statusline.PUBLICATION_TTL_MS,
 }
 CLAUDE_ROUTED_AGENT_PROMPT = (
     "Complete the delegated task exactly as requested. Follow the parent agent's instructions and "
@@ -250,17 +264,6 @@ def smart_routing_enabled(
     return default
 
 
-def first_prompt_routing_enabled(
-    env: MutableMapping[str, str] | None = None, *, agent: str
-) -> bool:
-    """Whether the first prompt is routed. Subagent-only wins over the full V2 flag."""
-    source = resolve_environment(env, agent=agent)
-    return (
-        source.get(ENABLE_SMART_ROUTING_ENV_VAR) == "1"
-        and source.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) != "1"
-    )
-
-
 @dataclass(frozen=True)
 class RoutingDescription:
     """The agents a launch would route, as `ug smart-router-describe` prints them."""
@@ -352,12 +355,18 @@ def _wait_for_app_server(port: int, timeout: float) -> bool:
     return False
 
 
-def _switch_message(model: str, reason: str) -> str:
-    return routing.format_switch_message(model, reason)
+def _claude_effort(effort: str | None) -> str | None:
+    """Claude's `max` needs the routed model's own level list, which the launch never
+    carries, so it falls back to the model's default; other levels pass through."""
+    return None if effort == "max" else effort
 
 
-def format_routing_notice(model: str, reason: str | None) -> str:
-    return routing.format_switch_message(model, reason or "")
+def _switch_message(model: str, reason: str, effort: str | None = None) -> str:
+    return routing.format_switch_message(model, reason, effort)
+
+
+def format_routing_notice(model: str, reason: str | None, effort: str | None = None) -> str:
+    return routing.format_switch_message(model, reason or "", effort)
 
 
 def _canonical_claude_model_id(model: str) -> str:
@@ -440,22 +449,28 @@ def _claude_mod_launch_options(
             if orchestrator.enabled(source, agent=AGENT_CLAUDE)
             else ""
         ),
+        # The native mod cannot read the transcript, so it reads this record the hooks keep.
+        "installedSkillRecord": (
+            str(orchestrator.installed_skill_record_path(session_env_path(source)))
+            if source.get(SESSION_ENV_VAR, "").strip()
+            else ""
+        ),
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
     }
 
 
-def savings_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Whether a routed Claude launch explicitly enables the savings feature."""
-    source = resolve_environment(env, agent=AGENT_CLAUDE)
+def savings_enabled(env: Mapping[str, str] | None = None, *, agent: str = AGENT_CLAUDE) -> bool:
+    """Whether a routed launch explicitly enables the savings feature."""
+    source = resolve_environment(env, agent=agent)
     return source.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "1"
 
 
 def _claude_savings_launch_options(
     usage_dir: Path, *, price_cache: Path, baseline_session_start: bool
-) -> dict[str, str | list[str]]:
-    """The pricer, durable session directory, and active orchestrator skill version."""
+) -> dict[str, str | int | list[str]]:
+    """The pricer and durable session directory for the opt-in usage report."""
     options = dict(CLAUDE_SAVINGS_OPTION_DEFAULTS)
     if not savings_enabled():
         return options
@@ -465,8 +480,6 @@ def _claude_savings_launch_options(
         baseline_session_start=baseline_session_start,
     )
     options["savings_usage_dir"] = str(usage_dir)
-    if orchestrator.feature_enabled(agent=AGENT_CLAUDE):
-        options["orchestrator_version"] = orchestrator.skill_version(agent=AGENT_CLAUDE) or ""
     return options
 
 
@@ -478,6 +491,18 @@ _MAIN_MODEL_ENV_KEYS = (
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
 )
+
+
+def _savings_model_service(model: str) -> str | None:
+    """Resolve native model aliases to endpoint-rate service names."""
+    name = _unwrapped_claude_model_id(model.strip()).removesuffix("[1m]")
+    if re.match(r"(?:databricks-)?gpt-\d", name):
+        return "system.ai." + pricing.model_key(name)
+    if name.startswith("databricks-"):
+        return "system.ai." + name.removeprefix("databricks-")
+    if name.startswith("system.ai."):
+        return name
+    return name if len(name.split(".")) == 3 else None
 
 
 def _savings_model_services(models: list[str | None], settings: dict) -> list[str]:
@@ -493,9 +518,8 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     for model in candidates:
         if not isinstance(model, str) or not model:
             continue
-        name = _canonical_claude_model_id(_unwrapped_claude_model_id(model.strip()))
-        name = name.removesuffix("[1m]")
-        if name.startswith("system.ai."):
+        name = _savings_model_service(model)
+        if name and name.startswith("system.ai."):
             services.add(name)
     return sorted(services)
 
@@ -546,7 +570,7 @@ def _start_savings_price_refresh(
     price_cache: Path,
     file_writes: SessionFileWrites | None = None,
 ) -> None:
-    """Refresh prices off the launch path so a slow rates API never delays Claude's startup."""
+    """Refresh prices off the launch path so a slow rates API never delays agent startup."""
     try:
         threading.Thread(
             target=_refresh_savings_prices,
@@ -561,6 +585,62 @@ def _start_savings_price_refresh(
             continued_with_fallback=True,
             workspace=workspace,
         )
+
+
+@contextmanager
+def _codex_session_files(controls: Path, file_writes: SessionFileWrites):
+    """Retire session writers before removing launch controls and temporary catalogs.
+
+    These files also belong to savings-off launches; durable usage is stored elsewhere.
+    """
+    try:
+        yield
+    finally:
+        file_writes.close()
+        shutil.rmtree(controls.parent, ignore_errors=True)
+
+
+@contextmanager
+def _codex_savings_launch(
+    state: dict,
+    controls: Path,
+    token: str,
+    models: list[str],
+    *,
+    interactive: bool,
+    file_writes: SessionFileWrites,
+):
+    """Optional per-launch rates and accounting configuration for the native footer."""
+    if not interactive or not savings_enabled(agent=AGENT_CODEX):
+        yield
+        return
+    workspace = state_workspace_key(state) or state["workspace"]
+    price_cache = pricing.price_cache_path(controls.parent, workspace)
+    try:
+        (controls.parent / "savings-spawns").mkdir(exist_ok=True)
+        config_io.atomic_write_json(
+            codex_savings.config_path(controls),
+            {
+                "usage_directory": str(
+                    savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
+                ),
+                "price_cache": str(price_cache),
+                "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
+            },
+            create_parent=False,
+        )
+        services = {service for model in models if (service := _savings_model_service(model))}
+        _start_savings_price_refresh(
+            workspace, token, sorted(services), price_cache, file_writes=file_writes
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        metrics.failure(
+            metrics.SAVINGS_SETUP_OPERATION,
+            exc,
+            continued_with_fallback=True,
+            workspace=workspace,
+        )
+    yield
 
 
 def _claude_mod_launch_args(options: Mapping[str, object]) -> list[str]:
@@ -589,6 +669,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": "",
                     "title": "Orchestrator delegation instructions",
                     "description": "Agent tool guidance for an eligible orchestration launch",
+                },
+                "installedSkillRecord": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Installed skill record",
+                    "description": "Sidecar path where the routing hooks record an installed skill",
                 },
                 "isaacExecutable": {
                     "type": "string",
@@ -653,11 +739,17 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "title": "Savings usage directory",
                     "description": "Workspace directory for durable native-session token sums",
                 },
-                "orchestrator_version": {
+                "savings_statusline_receipt": {
                     "type": "string",
-                    "default": CLAUDE_SAVINGS_OPTION_DEFAULTS["orchestrator_version"],
-                    "title": "Orchestrator skill version",
-                    "description": "Smart Router Orchestrator skill version, when it is active",
+                    "default": CLAUDE_SAVINGS_OPTION_DEFAULTS["savings_statusline_receipt"],
+                    "title": "Savings status-line receipt",
+                    "description": "Launch-local acknowledgement from a compatible status line",
+                },
+                "savings_publication_ttl_ms": {
+                    "type": "number",
+                    "default": CLAUDE_SAVINGS_OPTION_DEFAULTS["savings_publication_ttl_ms"],
+                    "title": "Savings publication lifetime",
+                    "description": "Maximum estimate age accepted by the status-line reader, in milliseconds",
                 },
             },
         },
@@ -684,6 +776,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
     # These are imported by the entry point, so they ship beside it rather than as modules.
     for name in (
         "register.ts",
+        "background-wait.ts",
         "auto-model.ts",
         "constants.ts",
         "extra-body.ts",
@@ -710,11 +803,9 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
 
 
 def _claude_route_options(model_ids: list[str]) -> list[tuple[str, str]]:
-    models = _canonical_claude_models(model_ids)
-    if len(models) > routing.MAX_ROUTE_OPTIONS:
-        preferred = map_claude_family_models(models).values()
-        models = list(dict.fromkeys([*preferred, *models]))[: routing.MAX_ROUTE_OPTIONS]
-    return routing.route_options_for(models, "claude")
+    return routing.route_options_for(
+        routing.capped_route_models(_canonical_claude_models(model_ids)), "claude"
+    )
 
 
 def _request_claude_routing_decision(
@@ -724,21 +815,34 @@ def _request_claude_routing_decision(
     model_ids: list[str],
     provider: str | None = None,
     attribution_headers: Mapping[str, str] | None = None,
+    policy_version: str | None = None,
+    latest_user_instruction: str | None = None,
+    accept_subagent_effort: bool = False,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
     route_options = _claude_route_options(model_ids)
     if not route_options:
         return None, "Anthropic models endpoint returned no Claude models"
     if attribution_headers is None:
         attribution_headers = routing.attribution_headers("claude")
+    effort_enabled = accept_subagent_effort and (
+        effective_environment(agent=AGENT_CLAUDE)
+        .get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "")
+        .strip()
+        .lower()
+        in TRUE_ENV_VALUES
+    )
     return routing.select_route(
         workspace,
         token,
         prompt,
         route_options,
+        **({"accept_reasoning_effort": True} if effort_enabled else {}),
         router_name=routing.configured_router_name(),
         provider=provider,
         timeout=CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
         attribution_headers=attribution_headers,
+        policy_version=policy_version,
+        latest_user_instruction=latest_user_instruction,
     )
 
 
@@ -759,7 +863,14 @@ def _route_claude_prompt(
                 discovery_error or "Anthropic models endpoint returned no Claude models"
             )
     decision, error = _request_claude_routing_decision(
-        workspace, token, prompt, model_ids, state.get("_claude_launch_provider")
+        workspace,
+        token,
+        prompt,
+        model_ids,
+        state.get("_claude_launch_provider"),
+        # The first prompt is the human's latest message; subagent spawns read the transcript.
+        policy_version=routing.configured_policy_version(),
+        latest_user_instruction=prompt,
     )
     if decision is None:
         raise RuntimeError(error or "router returned no Claude model selection")
@@ -803,6 +914,40 @@ def validate_claude_model_list(
     )
 
 
+def installed_skill_refusal(payload: dict, *, hook_output: bool) -> dict | None:
+    """The refusal for a spawn of a UG routed agent that an installed skill directs, or None.
+
+    The native mod takes a refusal as its deny field; the PreToolUse hook as its decision.
+    """
+    if not _denied_by_installed_skill(payload):
+        return None
+    if not hook_output:
+        return {"deny": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": orchestrator.INSTALLED_SKILL_SPAWN_DENIAL,
+        }
+    }
+
+
+def _denied_by_installed_skill(payload: dict) -> bool:
+    """Whether a spawn names a UG routed agent while an installed skill directs the session."""
+    if not claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
+        return False
+    # With the orchestrator on, each spawn refreshes the record, so the native description
+    # follows a skill invoked earlier; only the UG-role check below decides the refusal.
+    # Only an orchestrated session has its delegation superseded; routing alone keeps its spawns.
+    installed = orchestrator.enabled(agent=AGENT_CLAUDE) and orchestrator.installed_skill_active(
+        payload
+    )
+    tool_input = payload.get("tool_input")
+    subagent = tool_input.get("subagent_type") if isinstance(tool_input, dict) else None
+    routed = isinstance(subagent, str) and subagent.startswith(f"{CLAUDE_ROUTING_PLUGIN_NAME}:")
+    return installed and routed
+
+
 def route_claude_subagent(
     payload: dict,
     *,
@@ -825,6 +970,11 @@ def route_claude_subagent(
         agent_id=payload.get("agent_id"),
         harness_headers=ug_headers(os.environ.get("ANTHROPIC_CUSTOM_HEADERS", "")),
     )
+    # The router's policy layer needs the human's latest message, never the spawn's
+    # task text; any transcript failure just leaves the field out. The transcript is
+    # only read when the policy layer is opted into.
+    policy_version = routing.configured_policy_version()
+    user_instruction = claude_routing.latest_user_instruction(payload) if policy_version else None
     route = routing.resolve_spawn_route(
         payload,
         is_spawn_agent=claude_routing.is_spawn_agent_tool,
@@ -835,12 +985,21 @@ def route_claude_subagent(
             available_models,
             provider,
             attribution_headers=attribution,
+            policy_version=policy_version,
+            latest_user_instruction=user_instruction,
+            accept_subagent_effort=True,
         ),
         model_id_mapper=lambda model: model,
     )
     routing_ms = round((time.monotonic() - started) * 1000)
     if route is None:
         return None
+    route = replace(
+        route,
+        decision=replace(
+            route.decision, reasoning_effort=_claude_effort(route.decision.reasoning_effort)
+        ),
+    )
     if audit_decision:
         routing.write_decision_record(
             claude_routing.DECISIONS_PATH,
@@ -865,8 +1024,9 @@ def route_claude_subagent(
         agent_name = updated_input["subagent_type"]
         if orchestrator.enabled(agent=AGENT_CLAUDE):
             agent_name += " [orchestrator on]"
+        # The routed effort is recorded but not applied to Claude spawns.
         routing_message = claude_routing.SUBAGENT_NOTICE_CONFIG.message(
-            route.decision,
+            replace(route.decision, reasoning_effort=None),
             route.routed_model,
             {**updated_input, "subagent_type": agent_name},
         )
@@ -879,10 +1039,16 @@ def route_claude_subagent(
                 "permissionDecisionReason": routing_message,
             },
         }
-    return {
+    output = {
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
+        **({"effort": route.decision.reasoning_effort} if route.decision.reasoning_effort else {}),
     }
+    # The mod then reports the bare launch as differing from the selection.
+    offered = [model for model, _ in route.decision.route_options]
+    if routing.launches_as_bare_twin(route.routed_model, offered):
+        output["requires_exact_launch"] = True
+    return output
 
 
 def _is_claude_target_model(value: object) -> bool:
@@ -966,6 +1132,7 @@ def launch_claude(
     model_name: Callable[[str], str],
     default_model: str | None = None,
     relayed: bool = False,
+    discovery_catalog: AnthropicModelCatalog | None = None,
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper."""
     from ucode.agents.args import has_explicit_model_arg
@@ -987,13 +1154,13 @@ def launch_claude(
     if picker_catalog is None:
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
-        catalog = list_anthropic_model_catalog(
+        catalog = discovery_catalog or list_anthropic_model_catalog(
             workspace, token, provider=state.get("_claude_launch_provider")
         )
     else:
         catalog = picker_catalog
     if not catalog.model_ids:
-        raise RuntimeError(
+        raise ClaudeRoutingSetupError(
             catalog.error_msg or "Anthropic models endpoint returned no Claude models"
         )
     model_ids = catalog.model_ids
@@ -1136,6 +1303,9 @@ def launch_claude(
         "1" if orchestrator.feature_enabled(agent=AGENT_CLAUDE) else "0"
     )
     env[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] = "1" if savings_enabled() else "0"
+    # The mod's routing command inherits Claude's settings env, not ug's process
+    # env, so the preset's policy version must ride along for the hook to see it.
+    env[ROUTER_POLICIES_VERSION_ENV_VAR] = routing.configured_policy_version()
     if route_first_prompt:
         env[ENABLE_SMART_ROUTING_ENV_VAR] = "1"
     else:
@@ -1162,8 +1332,17 @@ def launch_claude(
             rationale=decision.rationale,
         )
 
-    auto_env_before = {key: os.environ.get(key) for key in AUTO_CUSTOM_MODEL_ENV_KEYS}
+    launch_env_before = {
+        key: os.environ.get(key)
+        for key in (
+            *AUTO_CUSTOM_MODEL_ENV_KEYS,
+            claude_statusline.ESTIMATE_ENV_VAR,
+            UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
+        )
+    }
     try:
+        # A settings env value would clear the mod's live estimate on each native /model save.
+        os.environ.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
         APP_DIR.mkdir(parents=True, exist_ok=True)
         with (
             TemporaryDirectory(prefix="claude-v2-", dir=APP_DIR) as directory,
@@ -1176,6 +1355,9 @@ def launch_claude(
             if route_first_prompt:
                 env[FIRST_PROMPT_SOCKET_ENV] = str(socket_path)
             session_path = _prepare_smart_router_session("claude", directory=launch_dir)
+            # Claude Code loads --plugin-dir plugins outside its cache; the hook reads the
+            # recorded roots to recognize their agents as caller-defined.
+            orchestrator.record_caller_plugin_roots(session_path, remaining)
             if auto_picker:
                 # Initialization is not a user-requested disable. Start OFF until
                 # the native session resolves its model (including resume).
@@ -1191,6 +1373,7 @@ def launch_claude(
                     provider=state.get("_claude_launch_provider"),
                 )
             env[SESSION_ENV_VAR] = str(session_path)
+            env.pop(claude_statusline.ESTIMATE_ENV_VAR, None)
             env["UCODE_AGENT_LABELS_DIR"] = str(APP_DIR / "claude-agent-labels")
             env[SESSION_PYTHON_ENV_VAR] = os.environ[SESSION_PYTHON_ENV_VAR]
             # Prices belong to this launch; native-session usage survives exit and resume.
@@ -1229,6 +1412,9 @@ def launch_claude(
                 "options"
             ] = mod_options
             if savings_enabled():
+                mod_options["savings_statusline_receipt"] = str(
+                    claude_statusline.receipt_path(session_path)
+                )
                 _start_savings_price_refresh(
                     state_workspace_key(state) or workspace,
                     token,
@@ -1284,6 +1470,9 @@ def launch_claude(
                 *remaining,
             ]
             if claude_print_mode(remaining) and orchestrator.enabled(agent=AGENT_CLAUDE):
+                # Orchestrated headless runs wait for background helpers by default;
+                # a caller-set value, including "0", keeps precedence.
+                os.environ.setdefault(UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR, "300000")
                 returncode = claude_answer_delivery.run(
                     argv, session_path=session_path, stdin_prompt=stdin_prompt
                 )
@@ -1315,8 +1504,10 @@ def launch_claude(
                     proc.send_signal(signal.SIGINT)
                     returncode = proc.wait()
     finally:
-        model_setting.restore()
-        restore_smart_routing_env(auto_env_before)
+        try:
+            model_setting.restore()
+        finally:
+            restore_smart_routing_env(launch_env_before)
     sys.exit(returncode)
 
 
@@ -1514,15 +1705,14 @@ def launch_codex(
         "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
     )
     session_env_path = _prepare_smart_router_session("codex")
-    auto_picker = selected_version() == SUBAGENT_AUTO_V0 and not app_server_launch
-    try:
-        if auto_picker and (has_explicit_model_arg(tool_args) or tool_args[:1] == ["resume"]):
-            from ucode.smart_routing.session_env import set_session_environment
-
-            set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
-    except (OSError, RuntimeError, ValueError) as exc:
-        print_warning(f"Could not initialize Codex Auto session routing: {exc}")
-        auto_picker = False
+    # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
+    # and orchestration stay on as the version set them.
+    auto_picker = (
+        selected_version() in CODEX_AUTO_VERSIONS
+        and not app_server_launch
+        and not has_explicit_model_arg(tool_args)
+        and tool_args[:1] != ["resume"]
+    )
     try:
         catalog_path = overlay.get("model_catalog_json") or custom_catalog_path()
         if catalog_path is not None:
@@ -1540,6 +1730,7 @@ def launch_codex(
             f"Could not enable plaintext Codex task routing: {exc} "
             "Encrypted subagent assignments will keep their requested model."
         )
+    session_file_writes = SessionFileWrites()
     startup_verdict = None
     # On POSIX an app-server launch execs Codex in place of ug, which ends the background check.
     if route_validation.is_route_validation_enabled(os.environ) and not (
@@ -1554,6 +1745,7 @@ def launch_codex(
             codex_routing.codex_route_options(available_models),
             router_name=routing.configured_router_name(),
             session_controls=session_env_path,
+            file_writes=session_file_writes,
             provider=state.get("_codex_launch_provider"),
             available_harness=AGENT_CODEX,
         )
@@ -1565,96 +1757,125 @@ def launch_codex(
     ]
     statusline_config = codex_statusline.launch_config(session_env_path)
     config_io.deep_merge_dict(overlay, statusline_config)
-    config_args = codex_config_args(overlay)
-    if app_server_launch:
-        # The caller owns this app-server's address, model and clients, so run its
-        # command as is.
-        exec_or_spawn([binary, *config_args, *tool_args])
-    first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
-    app_port = _free_port()
-    app_server_url = _loopback_websocket_url(app_port)
+    with (
+        _codex_session_files(session_env_path, session_file_writes),
+        _codex_savings_launch(
+            state,
+            session_env_path,
+            token,
+            [*available_models, start_model],
+            interactive=not app_server_launch,
+            file_writes=session_file_writes,
+        ),
+    ):
+        config_args = codex_config_args(overlay)
+        if app_server_launch:
+            # The caller owns this app-server's address, model and clients, so run its
+            # command as is.
+            codex_first_prompt_util.write_routing_file(state, available_models)
+            exec_or_spawn([binary, *config_args, *tool_args])
+        first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
+        app_port = _free_port()
+        app_server_url = _loopback_websocket_url(app_port)
+        # The app-server verifies only the digest; the interposer holds the token.
+        interposer_token = secrets.token_urlsafe(32)
 
-    # Codex-only, and pulls in `websockets`; keep it off the Claude launch path.
-    from ucode.smart_routing import codex_interposer
+        # Codex-only, and pulls in `websockets`; keep it off the Claude launch path.
+        from ucode.smart_routing import codex_interposer
 
-    # Preserve the user's normal CODEX_HOME (including MCP servers, skills, and
-    # preferences) and layer only ucode's gateway settings at CLI precedence.
-    metrics.agent_handoff()
-    app_server = subprocess_cross_os.popen(
-        [binary, "app-server", *config_args, "--listen", app_server_url],
-        env=os.environ.copy(),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    stop_interposer = None
-    try:
-        if not _wait_for_app_server(app_port, timeout=APP_SERVER_READY_TIMEOUT_SECONDS):
-            raise RuntimeError(
-                "Codex app-server did not become ready for smart routing; check workspace auth."
-            )
-        tui_port, stop_interposer = codex_interposer.start_interposer_thread(
-            LOOPBACK_HOST,
-            app_server_url,
-            available_models=available_models,
-            workspace=workspace if first_prompt else None,
-            token_provider=(lambda: launch_token(state, workspace)) if first_prompt else None,
-            switch_message_fn=format_routing_notice,
-            log_path=CODEX_INTERPOSER_LOG,
-            session_controls=session_env_path,
-            **({"auto_picker": True} if auto_picker else {}),
-            startup_verdict=startup_verdict,
-            validate_model_list=(
-                (
-                    lambda: codex_routing.validate_codex_model_list(
-                        workspace,
-                        launch_token(state, workspace),
-                        available_models,
-                        provider=state.get("_codex_launch_provider"),
-                    )
-                )
-                if route_validation.is_route_validation_enabled(os.environ)
-                else None
-            ),
-            **(
-                {"provider": state["_codex_launch_provider"]}
-                if state.get("_codex_launch_provider")
-                else {}
-            ),
-        )
-        tui_url = _loopback_websocket_url(tui_port)
-        provider_args = []
-        if os.name == "nt":
-            # Windows has no machine-wide Codex config for the remote TUI to inherit.
-            provider_args = codex_config_args(
-                {
-                    key: overlay[key]
-                    for key in ("model_provider", "model_providers")
-                    if key in overlay
-                }
-            )
-        tui = subprocess_cross_os.popen(
+        # Preserve the user's normal CODEX_HOME (including MCP servers, skills, and
+        # preferences) and layer only ucode's gateway settings at CLI precedence.
+        metrics.agent_handoff()
+        app_server = subprocess_cross_os.popen(
             [
                 binary,
-                *provider_args,
-                *codex_config_args(codex_statusline.tui_config(overlay)),
-                "--remote",
-                tui_url,
-                *tui_model_args,
-                *tool_args,
-            ]
+                "app-server",
+                *config_args,
+                "--ws-auth",
+                "capability-token",
+                "--ws-token-sha256",
+                hashlib.sha256(interposer_token.encode()).hexdigest(),
+                "--listen",
+                app_server_url,
+            ],
+            env=os.environ.copy(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
+        stop_interposer = None
         try:
-            returncode = tui.wait()
-        except KeyboardInterrupt:
-            tui.send_signal(signal.SIGINT)
-            returncode = tui.wait()
-    finally:
-        if stop_interposer is not None:
-            stop_interposer()
-        app_server.terminate()
-        try:
-            app_server.wait(timeout=PROCESS_SHUTDOWN_TIMEOUT_SECONDS)
-        except Exception:  # noqa: BLE001
-            app_server.kill()
-    sys.exit(returncode)
+            if not _wait_for_app_server(app_port, timeout=APP_SERVER_READY_TIMEOUT_SECONDS):
+                raise RuntimeError(
+                    "Codex app-server did not become ready for smart routing; check workspace auth."
+                )
+            tui_port, stop_interposer = codex_interposer.start_interposer_thread(
+                LOOPBACK_HOST,
+                app_server_url,
+                available_models=available_models,
+                workspace=workspace if first_prompt else None,
+                token_provider=(lambda: launch_token(state, workspace)) if first_prompt else None,
+                switch_message_fn=format_routing_notice,
+                log_path=CODEX_INTERPOSER_LOG,
+                session_controls=session_env_path,
+                **({"auto_picker": True} if auto_picker else {}),
+                startup_verdict=startup_verdict,
+                validate_model_list=(
+                    (
+                        lambda: codex_routing.validate_codex_model_list(
+                            workspace,
+                            launch_token(state, workspace),
+                            available_models,
+                            provider=state.get("_codex_launch_provider"),
+                        )
+                    )
+                    if route_validation.is_route_validation_enabled(os.environ)
+                    else None
+                ),
+                **(
+                    {"provider": state["_codex_launch_provider"]}
+                    if state.get("_codex_launch_provider")
+                    else {}
+                ),
+                ws_token=interposer_token,
+            )
+            tui_url = _loopback_websocket_url(tui_port)
+            provider_args = []
+            if os.name == "nt":
+                # Windows has no machine-wide Codex config for the remote TUI to inherit.
+                provider_args = codex_config_args(
+                    {
+                        key: overlay[key]
+                        for key in ("model_provider", "model_providers")
+                        if key in overlay
+                    }
+                )
+            model_args = [] if has_explicit_model_arg(tool_args) else ["--model", start_model]
+            tui = subprocess_cross_os.popen(
+                [
+                    binary,
+                    *provider_args,
+                    *codex_config_args(codex_statusline.tui_config(overlay)),
+                    "--remote",
+                    tui_url,
+                    "--remote-auth-token-env",
+                    CODEX_INTERPOSER_TOKEN_ENV_VAR,
+                    *model_args,
+                    *tool_args,
+                ],
+                env={**os.environ, CODEX_INTERPOSER_TOKEN_ENV_VAR: interposer_token},
+            )
+            try:
+                returncode = tui.wait()
+            except KeyboardInterrupt:
+                tui.send_signal(signal.SIGINT)
+                returncode = tui.wait()
+        finally:
+            if stop_interposer is not None:
+                stop_interposer()
+            app_server.terminate()
+            try:
+                app_server.wait(timeout=PROCESS_SHUTDOWN_TIMEOUT_SECONDS)
+            except Exception:  # noqa: BLE001
+                app_server.kill()
+        sys.exit(returncode)

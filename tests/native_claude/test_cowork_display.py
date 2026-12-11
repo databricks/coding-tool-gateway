@@ -52,7 +52,16 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
         return {"content": [{"type": "text", "text": text}], "usage": usage}
 
     replies = []
-    with messages_api(replies) as (base, requests):
+    routing_requests = []
+
+    def choose_route(request):
+        routing_requests.append(request)
+        return {
+            "route_selection": [{"route_option": {"model": selected, "harness": "claude"}}],
+            "rationale": "Small delegated assignment.",
+        }
+
+    with messages_api(replies, route=choose_route) as (base, requests):
         root = tmp_path / "session"
         plugin = tmp_path / "cowork"
         (plugin / ".claude-plugin").mkdir(parents=True)
@@ -117,11 +126,13 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                         "".join(session.errors),
                     )
                     assert result["num_turns"] == 0
+                    logs = session.send("/smart-router logs")
+                    assert logs["num_turns"] == 0
+                    assert selected in logs["result"]
                 assignment = {
                     "description": "Read the child assignment",
                     "prompt": "Reply with child done.",
                     "subagent_type": "general-purpose",
-                    "model": "haiku",
                     "run_in_background": False,
                 }
                 replies.extend(
@@ -143,8 +154,41 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                 )
                 result = session.send("Delegate to the child, then say parent done.")
                 assert result["result"] == "parent done", result
-                assert [request["model"] for request in requests[-3:]] == [parent, selected, parent]
+                child_model = selected if recipe == "task_v3" else parent
+                assert [request["model"] for request in requests[-3:]] == [
+                    parent,
+                    child_model,
+                    parent,
+                ]
                 expected_recipes.extend([recipe, recipe, recipe])
+                records = [
+                    json.loads(line)
+                    for path in (app / "smart-router/sessions").glob("cowork-*.jsonl")
+                    for line in path.read_text().splitlines()
+                    if json.loads(line).get("type") == "decision"
+                ]
+                assert len(records) == (2 if phase == 2 else 1)
+                assert records[-1]["selected_model"] == selected
+                assert records[-1]["tool_use_id"] == f"toolu_phase_{2 if phase == 2 else 0}"
+                count = len(requests)
+                for command in (
+                    "/smart-router logs",
+                    f"/smart-router logs --id {records[-1]['decision_id'][:8]}",
+                ):
+                    logs = session.send(command)
+                    assert logs["num_turns"] == 0
+                    assert records[-1]["decision_id"][:8] in logs["result"], (
+                        logs,
+                        "".join(session.errors),
+                    )
+                    assert selected in logs["result"]
+                    assert "Reply with child done" in logs["result"]
+                assert len(requests) == count
+
         assert len(requests) == len(replies)
+        assert len(routing_requests) == 2
+        assert all(
+            request["task"]["prompt"] == "Reply with child done." for request in routing_requests
+        )
         assert [request.get("smart_router_recipe_name") for request in requests] == expected_recipes
         assert all(request["caller_field"] == "keep" for request in requests)

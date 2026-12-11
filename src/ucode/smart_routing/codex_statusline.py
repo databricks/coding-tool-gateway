@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TextIO
 
+from ucode.smart_routing import codex_savings
 from ucode.smart_routing.session_env import (
     AUTO_MODEL,
     SESSION_ENV_VAR,
@@ -105,28 +107,64 @@ def _validation_pending(result: dict[str, Any] | None, result_path: Path) -> boo
     return age < VALIDATION_PENDING_SECONDS
 
 
-def _validation_indicator(path: Path, enabled: bool) -> dict:
+def _validation_indicator(path: Path, enabled: bool) -> tuple[dict, bool]:
+    """Return the routing indicator and whether its snapshot permits savings."""
     result = read_validation_result(path)
     if _validation_pending(result, validation_result_path(path)):
-        return _router_indicator(None)
+        return _router_indicator(None), False
     warning = validation_warning(result)
     shown = None if validation_dismissed_path(path).exists() else warning
     if warning is not None and result is not None and result.get("routing_disabled") is True:
-        return _router_indicator(
-            "ERROR", "yellow", [*([shown] if shown else []), LOGS_DETAILS_HINT]
+        return (
+            _router_indicator("ERROR", "yellow", [*([shown] if shown else []), LOGS_DETAILS_HINT]),
+            False,
         )
-    return _router_indicator("ON", "green") if enabled else _router_indicator("OFF")
+    indicator = _router_indicator("ON", "green") if enabled else _router_indicator("OFF")
+    return indicator, enabled and warning is None
+
+
+def _savings_indicator(controls: Path, thread_id: object) -> dict | None:
+    if codex_savings.enabled(controls) is not True:
+        return None
+    try:
+        estimate = json.loads(codex_savings.footer_path(controls).read_text(encoding="utf-8"))
+        if not isinstance(estimate, dict):
+            return None
+        expires = estimate.get("expires_at")
+        if (
+            estimate.get("thread_id") != thread_id
+            or not isinstance(expires, (int, float))
+            or not math.isfinite(expires)
+            or expires <= time.time()
+        ):
+            return None
+        segment = estimate["savings"]
+        if (
+            not isinstance(segment, dict)
+            or type(segment.get("saved")) is not bool
+            or not all(isinstance(segment.get(k), str) for k in ("amount", "percent"))
+        ):
+            return None
+        saving = segment["saved"]
+        label = "est. saved" if saving else "est. extra cost"
+        return _text(
+            f"{label} {segment['amount']} ({segment['percent']} vs main model)",
+            "green" if saving else "yellow",
+        )
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError):
+        return None
 
 
 def render(state: dict[str, Any]) -> dict:
     controls = os.environ.get(SESSION_ENV_VAR)
     enabled = False
+    savings_allowed = False
     try:
         if not controls:
             raise ValueError("No session controls")
         path = Path(controls)
         enabled = session_routing_enabled(path, retry=False)
-        indicator = _validation_indicator(path, enabled)
+        indicator, savings_allowed = _validation_indicator(path, enabled)
     except (OSError, UnicodeError, ValueError):
         indicator = _router_indicator("UNKNOWN")
 
@@ -148,6 +186,10 @@ def render(state: dict[str, Any]) -> dict:
     if model.get("reasoning_level") and not auto_active:
         model_name += " " + model["reasoning_level"]
     children = [indicator, _text(model_name, "status-model")]
+    if controls and savings_allowed:
+        estimate = _savings_indicator(Path(controls), thread.get("id"))
+        if estimate is not None:
+            children.insert(1, estimate)
     cwd = _object(thread.get("workspace")).get("cwd")
     if cwd:
         path = PureWindowsPath(cwd) if "\\" in cwd else PurePosixPath(cwd)

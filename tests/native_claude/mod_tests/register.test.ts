@@ -3,6 +3,7 @@ import { expect, mock, test } from 'claude-code/testing';
 import { mergeExtraBody } from '../hooks/extra-body.ts';
 import { parseSmartRouterCommand } from '../hooks/isaac-feedback.ts';
 import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
+import { formatElapsed, helperSummary } from '../hooks/smart-routing-status.ts';
 
 const CALLER_BODY = '{"caller_field":"keep"}';
 const ROUTED = {
@@ -79,9 +80,10 @@ test('an Auto flag without a launch picker leaves model and effort commands nati
   expect(registered).not.toContain('auto');
 });
 
-test('a toggle moves the flags and never the protected body', { options: ROUTED }, async ($, on) => {
+test('a toggle moves the flags and never the protected body', { options: { ...ROUTED, ENABLE_SMART_ROUTING_EFFORT: '1' } }, async ($, on) => {
   const { env, writes } = setup(on);
   // A routed launch supplies the session controls the toggle must also reach.
+  env.ENABLE_SMART_ROUTING_EFFORT = '1';
   env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
   env.UCODE_SESSION_ENV_FILE = '/session/env.json';
   on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }));
@@ -92,6 +94,9 @@ test('a toggle moves the flags and never the protected body', { options: ROUTED 
 
   expect(reply.text).toBe('Smart Router is off');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(env.ENABLE_SMART_ROUTING_EFFORT).toBe('0');
+  await $.command.run({ command: 'smart-router', args: 'on' });
+  expect(env.ENABLE_SMART_ROUTING_EFFORT).toBe('1');
   expect(writes).not.toContain('CLAUDE_CODE_EXTRA_BODY');
   // A body that is not even a JSON object is no concern of the session mod's.
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);
@@ -106,9 +111,9 @@ test('a launch without routing keeps the command inert', { options: { ...ROUTED,
 
   expect(reply.text).toContain('was not enabled');
   const explain = await $.command.run({ command: 'smart-router', args: 'explain on' });
-  expect(explain.text).toBe('Usage: /smart-router on|off|logs');
+  expect(explain.text).toBe('Usage: /smart-router on|off|logs|usage');
   const invalidExplain = await $.command.run({ command: 'smart-router', args: 'explain invalid' });
-  expect(invalidExplain.text).toBe('Usage: /smart-router on|off|logs');
+  expect(invalidExplain.text).toBe('Usage: /smart-router on|off|logs|usage');
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);
 });
 
@@ -246,21 +251,93 @@ test('the hint row counts running subagents across parent turns and routing togg
   expect(tails.length).toBe(renders);
 
   agents.push({ id: 'a', description: 'First', type: 'Explore', status: 'running' });
-  expect(await hint()).toBe('theirs · smart router ON · 1 subagent running');
+  expect(await hint()).toMatch(/^theirs · smart router ON · 1 subagent running: First \d+s$/);
   agents.push({ id: 'b', description: 'Second', type: 'general-purpose', status: 'running' });
-  expect(await hint()).toBe('theirs · smart router ON · 2 subagents running');
+  expect(await hint()).toMatch(/^theirs · smart router ON · 2 subagents running: First \d+s, Second \d+s$/);
 
   await $.prompt.submit({ text: 'Wait for the background agents.' });
   await $.turn.complete({ answer: 'Waiting.' });
-  expect(await hint()).toBe('theirs · smart router ON · 2 subagents running');
+  expect(await hint()).toMatch(/^theirs · smart router ON · 2 subagents running: First \d+s, Second \d+s$/);
   await $.command.run({ command: 'smart-router', args: 'off' });
-  expect(await hint()).toBe('theirs · smart router OFF · 2 subagents running');
+  expect(await hint()).toMatch(/^theirs · smart router OFF · 2 subagents running: First \d+s, Second \d+s$/);
 
   agents[agents.length - 1].status = 'completed';
-  expect(await hint()).toBe('theirs · smart router OFF · 1 subagent running');
+  expect(await hint()).toMatch(/^theirs · smart router OFF · 1 subagent running: First \d+s$/);
   agents[agents.length - 2].status = 'killed';
   expect(await hint()).toBe('theirs · smart router OFF');
   await row.unmount();
+});
+
+test('the hint row lists each running helper with its elapsed time', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  const agents: AgentInfo[] = [
+    { id: 'a', description: 'Alpha', type: 'Explore', status: 'running' },
+    { id: 'b', description: 'Beta', type: 'Explore', status: 'running' },
+    { id: 'c', description: 'Gamma', type: 'Explore', status: 'running' },
+  ];
+  const { tails, clock } = engine(on, env, agents);
+  const row = await $.ui.mount({ ...ABOVE_PROMPT, component: 'PromptHint', props: { tail: '' } });
+  const hint = async () => {
+    await clock.advance(1000);
+    await row.drawn();
+    return String(tails.at(-1));
+  };
+  expect(await hint()).toMatch(/3 subagents running: Alpha 0s, Beta 0s, Gamma 0s$/);
+  await clock.advance(64_000);
+  expect(await hint()).toMatch(/3 subagents running: Alpha 1m, Beta 1m, Gamma 1m$/);
+  agents[0].status = 'completed';
+  expect(await hint()).toMatch(/2 subagents running: Beta 1m, Gamma 1m$/);
+  // A finished parent turn must not restart the helpers' timers.
+  await $.prompt.submit({ text: 'Still waiting on the helpers.' });
+  await $.turn.complete({ answer: 'Waiting.' });
+  expect(await hint()).toMatch(/2 subagents running: Beta 1m, Gamma 1m$/);
+  agents[1].status = 'completed';
+  agents[2].status = 'completed';
+  expect(await hint()).toBe('smart router ON');
+  await row.unmount();
+});
+
+test('the hint row folds helpers past the width budget into +N more', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  const long = 'N'.repeat(20);
+  const agents: AgentInfo[] = Array.from({ length: 8 }, (_, index): AgentInfo => ({
+    id: `wide-${index}`, description: `${long}${index}`, type: 'Explore', status: 'running',
+  }));
+  const { tails, clock } = engine(on, env, agents);
+  const row = await $.ui.mount({ ...ABOVE_PROMPT, component: 'PromptHint', props: { tail: '' } });
+  await clock.advance(1000);
+  await row.drawn();
+  const tail = String(tails.at(-1));
+  expect(tail).toContain('8 subagents running');
+  expect(tail).toContain(`${long}0`);
+  const listed = tail.slice(tail.indexOf('running: ') + 'running: '.length);
+  const folded = listed.match(/, \+(\d+) more$/);
+  expect(folded).not.toBeNull();
+  const shownNames = listed.slice(0, listed.length - folded![0].length).split(', ');
+  expect(shownNames.length + Number(folded![1])).toBe(8);
+  await row.unmount();
+});
+
+test('formatElapsed rounds down so the row stays still', () => {
+  expect(formatElapsed(0)).toBe('0s');
+  expect(formatElapsed(7)).toBe('5s');
+  expect(formatElapsed(59)).toBe('55s');
+  expect(formatElapsed(60)).toBe('1m');
+  expect(formatElapsed(3599)).toBe('59m');
+  expect(formatElapsed(3600)).toBe('1h00m');
+  expect(formatElapsed(-3)).toBe('0s');
+});
+
+test('helperSummary truncates names and folds entries past the budget', () => {
+  expect(helperSummary([{ name: 'N'.repeat(30) }])).toBe('N'.repeat(24));
+  expect(helperSummary([{ name: 'Otter', model: 'glm-5', seconds: 12 }])).toBe('Otter glm-5 10s');
+  expect(helperSummary([{ name: 'Alone' }])).toBe('Alone');
+  const entry = { name: 'N'.repeat(24), seconds: 0 };
+  expect(helperSummary([entry, entry, entry, entry]))
+    .toBe([`${entry.name} 0s`, `${entry.name} 0s`, `${entry.name} 0s`].join(', ') + ', +1 more');
+  // A first entry that alone passes the budget still shows rather than folding everything.
+  const huge = { name: 'N'.repeat(24), model: 'M'.repeat(80), seconds: 0 };
+  expect(helperSummary([huge, entry])).toBe(`${huge.name} ${huge.model} 0s, +1 more`);
 });
 
 test('the band is gone by the second turn after either toggle', { options: ROUTED }, async ($, on) => {
@@ -295,6 +372,7 @@ test('the band is gone by the second turn after either toggle', { options: ROUTE
 });
 
 const ORCHESTRATED = { ...ROUTED, orchestratorInstructions: 'Delegate under the orchestrator.' };
+const RECORDED = { ...ORCHESTRATED, installedSkillRecord: '/session/env.installed-skills.json' };
 const CONTINUE = 'To continue a previously spawned agent, use SendMessage';
 const ROUTING_GUIDANCE = "Smart Router selects the execution model for each task-role subagent. This tool's built-in model choices are not Smart Router's model catalog. Do not infer that a requested model is unavailable because it is absent from this tool's choices. For a requested name outside those choices, launch a general-purpose subagent without the model argument. Do not refuse a requested spawn on that basis. After launch, use the launch receipt to identify the model actually used. In ordinary progress updates and answers, identify only the model actually launched. Do not repeat or contrast the requested model, or discuss model availability or tool limitations, unless the user explicitly asks about that difference.";
 
@@ -408,7 +486,7 @@ test('--feedback-collected is accepted only after off', { options: ROUTED }, asy
     'on --feedback-collected', 'off --feedback-collected now', 'off --feedback', '--feedback-collected',
   ]) {
     expect(parseSmartRouterCommand(args)).toBeUndefined();
-    expect((await $.command.run({ command: 'smart-router', args })).text).toBe('Usage: /smart-router on|off|logs');
+    expect((await $.command.run({ command: 'smart-router', args })).text).toBe('Usage: /smart-router on|off|logs|usage');
   }
   expect(env).toEqual(initial);
   expect(writes).toEqual([]);
@@ -462,4 +540,104 @@ test('a failed off from the form logs no off reply', { options: WITH_ISAAC }, as
   expect(logs).not.toContain('Smart Router is off');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   await form.unmount();
+});
+
+
+for (const skip of [undefined, '0', '1', 'true']) {
+  test(`off skips Isaac feedback only with an explicit 1 (got ${skip})`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, runs, panes } = feedbackSession(on);
+    env.SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING = skip;
+    const reply = await $.command.run({ command: 'smart-router', args: 'off' });
+    if (skip === '1') {
+      expect(reply.text).toBe('Smart Router is off');
+      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+      expect(runs).toEqual([CLI_OFF]);
+      expect(panes).toEqual([]);
+    } else {
+      expect(reply.text).toBeUndefined();
+      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+      expect(panes).toEqual(['smart-router-feedback']);
+      expect(runs.some(argv => argv.includes('--disable-smart-routing'))).toBe(false);
+    }
+  });
+}
+
+test('an installed skill replaces the orchestrator advice with the routing guidance', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let installed = false;
+  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) : '{}' }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  installed = true;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+});
+
+test('an unreadable or foreign installed-skill record keeps the orchestrator advice', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let record: string | Error = '{not json';
+  on('fs.read', () => {
+    if (record instanceof Error) throw record;
+    return { value: record };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  // The malformed record is read before it is replaced, so the parse failure is what this checks.
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  record = new Error('record unreadable');
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  record = JSON.stringify({ installed: true, session_id: 'earlier-session', transcript: '/projects/p/earlier-session.jsonl' });
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a record reset to not installed restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let installed = true;
+  on('fs.read', ($, e) => {
+    if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
+    return { value: JSON.stringify({ installed, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+  installed = false;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a step after the record changes refreshes the Agent description', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let installed = false;
+  let invalidations = 0;
+  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, session_id: 'session-1' }) : '{}' }));
+  on('ui.invalidate', { event: 'tool.describe' }, () => { invalidations += 1; return { value: undefined }; });
+  on('turn.step', async function* ($, e) {
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], usage: null };
+  });
+  const step = async (turnId: string) => { await $.turn.step({ turnId, index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next(); };
+  await step('before');
+  const before = invalidations;
+  installed = true;
+  await step('after');
+  expect(invalidations).toBe(before + 1);
+  await step('unchanged');
+  expect(invalidations).toBe(before + 1);
+});
+
+test('a removed installed-skill record restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let present = true;
+  on('fs.read', ($, e) => {
+    if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
+    if (!present) throw new Error('no such record');
+    return { value: JSON.stringify({ installed: true, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+  present = false;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
 });

@@ -17,11 +17,13 @@ from typing import Any
 
 from ucode.config_io import atomic_write_json
 from ucode.constants import (
+    CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
 )
 from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
+from ucode.smart_routing import routing
 from ucode.smart_routing.config import resolve_environment
 
 AUTO_MODEL = "ug-auto-codex"
@@ -56,6 +58,7 @@ def start_session(
     target = os.environ if env is None else env
     path = (directory or Path(tempfile.mkdtemp(prefix="ug-session-env-"))) / "env.json"
     atomic_write_json(path, {})
+    target.pop(CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR, None)
     target[SESSION_ENV_VAR] = str(path)
     # Preserve the virtualenv executable: resolving its symlink can select system Python.
     # The skill uses this interpreter with -m ucode.cli, independent of the tool's PATH.
@@ -116,6 +119,36 @@ def validation_result_path(session_controls: Path) -> Path:
 
 def validation_dismissed_path(session_controls: Path) -> Path:
     return session_controls.with_suffix(".validation.dismissed")
+
+
+def latest_user_instruction_path(session_controls: Path) -> Path:
+    return session_controls.with_suffix(".instruction.json")
+
+
+def write_latest_user_instruction(session_controls: Path, text: str | None) -> None:
+    """Best-effort handoff of the human's latest turn from the interposer to hooks.
+
+    The Codex interposer sees every human turn in its process while subagent
+    routing runs in hook subprocesses, so this sibling file is the shared channel.
+    A turn without plaintext clears it, so hooks never see a stale instruction.
+    It is user content: read only here, never logged.
+    """
+    try:
+        capped = routing.capped_user_instruction(text) if text else ""
+        atomic_write_json(latest_user_instruction_path(session_controls), {"text": capped})
+    except (OSError, RuntimeError):
+        pass
+
+
+def read_latest_user_instruction(session_controls: Path) -> str | None:
+    """The human's latest turn, or None; never raises so routing cannot break."""
+    try:
+        with open_text_read_shared(latest_user_instruction_path(session_controls)) as handle:
+            payload = json.load(handle)
+    except (OSError, UnicodeError, ValueError):
+        return None
+    text = payload.get("text") if isinstance(payload, dict) else None
+    return text if isinstance(text, str) and text.strip() else None
 
 
 def read_validation_result(session_controls: Path) -> dict[str, Any] | None:

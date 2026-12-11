@@ -27,7 +27,7 @@ from ucode.agents.claude import _enable_header_mod
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.databricks import AnthropicModelCatalog
-from ucode.smart_routing import config, orchestrator, savings, session_env
+from ucode.smart_routing import claude_statusline, config, orchestrator, savings, session_env
 from ucode.smart_routing.v2 import (
     CLAUDE_SAVINGS_OPTION_DEFAULTS,
     _claude_mod_launch_options,
@@ -45,7 +45,6 @@ def _savings_options(root: Path, *, first_prompt: bool = False) -> dict:
             baseline_session_start=first_prompt,
         ),
         "savings_usage_dir": str(root / "savings-usage"),
-        "orchestrator_version": "1.2.0",
     }
 
 
@@ -194,6 +193,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
     ):
         assert a.observe()["options"] == {
             **_claude_mod_launch_options(env),
+            **CLAUDE_SAVINGS_OPTION_DEFAULTS,
             **savings_options,
             "autoPicker": "",
             "validateCommand": [],
@@ -237,19 +237,18 @@ def test_savings_mod_resolves_the_starting_alias(native_binary, tmp_path, alias,
     expected_models = (model, model + "[1m]") if alias.endswith("[1m]") else (model,)
     assert recorded["start_model"] in expected_models
     assert isinstance(recorded["session_id"], str) and recorded["session_id"]
-    assert recorded == {
-        "version": 2,
-        "session_id": recorded["session_id"],
-        "start_model": recorded["start_model"],
-        "main_model": None,
-        "first_main_model": None,
-        "first_prompt_seen": False,
-        "user_switched": False,
-        "incomplete_usage": False,
-        "pending_steps": 0,
-        "routed_agents": [],
-        "entries": [],
-    }
+    # Check fresh-session accounting without rejecting additive snapshot metadata.
+    assert recorded["version"] == 2
+    assert recorded["main_model"] is None
+    assert recorded["first_main_model"] is None
+    assert recorded["first_prompt_seen"] is False
+    assert recorded["user_switched"] is False
+    assert recorded["incomplete_usage"] is False
+    assert recorded["pending_steps"] == 0
+    assert recorded["routed_agents"] == []
+    assert recorded["entries"] == []
+    assert recorded["requests"] == []
+    assert recorded["request_history_complete"] is True
 
 
 @pytest.mark.parametrize("routed", [False, True])
@@ -614,7 +613,10 @@ def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
     controls = session_env.start_session(env)
     try:
         with Session(native_binary, tmp_path / "routed", env) as session:
-            assert session.observe()["body"] == {
+            body = dict(session.observe()["body"])
+            # The launch-model report is on by default; its value is not this test's subject.
+            body.pop("default_model", None)
+            assert body == {
                 "caller_field": "keep",
                 "smart_router_recipe_name": "task_v3",
             }
@@ -625,7 +627,9 @@ def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
                 # A turn applies the managed mod's write before the next request, as it does
                 # for the header mod's variables.
                 session.send("Reply OK.", expect_error=True)
-                assert session.observe()["body"] == {
+                body = dict(session.observe()["body"])
+                body.pop("default_model", None)
+                assert body == {
                     "caller_field": "keep",
                     "smart_router_recipe_name": recipe,
                 }
@@ -635,14 +639,13 @@ def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
 
 @contextmanager
 def _gated_launch_model_session(binary, root, *, model=None, env=None):
-    """A routed session with the launch-model gate on. Inference fails without credentials,
+    """A routed session with the launch-model report on. Inference fails without credentials,
     so a caller that needs a turn first asserts its result event with expect_error."""
     with Session(
         binary,
         root,
         {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3", **(env or {})},
         model=model,
-        extra_process_env={"UG_CLAUDE_SEND_DEFAULT_MODEL": "1"},
     ) as session:
         yield session
 
@@ -677,7 +680,7 @@ def test_default_model_follows_a_pinned_anthropic_model(native_binary, tmp_path)
 
 
 def test_default_model_reaches_the_gateway_request_body(native_binary, tmp_path):
-    """The gate does not just write the environment: the launch model rides the request body
+    """The report does not just write the environment: the launch model rides the request body
     the gateway receives, beside the recipe, and a `/model` switch does not rewrite it. Uses a
     plain session, matching the savings tests' messages_api recorder.
     """
@@ -692,7 +695,6 @@ def test_default_model_reaches_the_gateway_request_body(native_binary, tmp_path)
             tmp_path / "wire",
             {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
             api=api,
-            extra_process_env={"UG_CLAUDE_SEND_DEFAULT_MODEL": "1"},
         ) as session,
     ):
         assert session.send("Reply with ok.")["result"] == "ok"
@@ -925,6 +927,44 @@ def test_saved_custom_auto_alias_window_on_startup(
     assert f"**Model:** {alias}" in report
     tokens = next(line for line in report.splitlines() if line.startswith("**Tokens:**"))
     assert f" / {window} " in tokens, tokens
+
+
+def test_native_savings_reader_receipt_uses_the_native_clock(native_binary, tmp_path):
+    """The real reader's receipt must fall within the native clock's subprocess interval."""
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    script = """
+import json, os, time
+from ucode.smart_routing import claude_statusline as reader
+
+controls = reader.session_env_path(os.environ)
+os.environ[reader.ESTIMATE_ENV_VAR] = json.dumps({
+    'version': 1, 'session_id': 'reader-session', 'activation': 'reader-activation',
+    'receipt': str(reader.receipt_path(controls)), 'saved': True, 'compact': True,
+    'amount': '$0.05', 'expires_at': time.time() * 1000 + reader.PUBLICATION_TTL_MS,
+})
+print(reader.render({'session_id': 'reader-session'}), end='')
+"""
+    with Session(
+        native_binary,
+        tmp_path / "reader",
+        {
+            "UCODE_SESSION_ENV_FILE": str(controls),
+            "ENABLE_SMART_ROUTING_SAVINGS": "1",
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        },
+        route_command=[sys.executable, "-P", "-c", script],
+    ) as session:
+        observed = session.observe()
+    result = observed["route"]
+    assert result["exitCode"] == 0, result
+    assert "$0.05" in result["stdout"]
+    receipt = json.loads(claude_statusline.receipt_path(controls).read_text())
+    assert receipt["session_id"] == "reader-session"
+    assert receipt["activation"] == "reader-activation"
+    assert (
+        observed["clock"]["startedAt"] <= receipt["rendered_at"] <= observed["clock"]["finishedAt"]
+    )
 
 
 def test_native_process_inherits_settings_and_runs_python_cli(native_binary, tmp_path):
@@ -2018,3 +2058,28 @@ print(json.dumps({"model": sys.argv[1], "rationale": "Cache boundary proof",
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("mode", ["direct", "omni"])
+def test_off_skips_isaac_feedback_when_enabled(native_binary, tmp_path, mode):
+    """Scenario: Disable routing in real Claude with the feedback bypass set to 1.
+
+    Expected: Plain off disables persisted and live routing without asking for feedback.
+    """
+    env = {
+        "ENABLE_SMART_ROUTING_V2": "0",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+        "ISAAC_LAUNCH_MODE": mode,
+        "ISAAC_SMART_ROUTER_FEEDBACK": "1",
+        "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING": "1",
+        "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+    }
+    controls = session_env.start_session(env)
+    try:
+        with Session(native_binary, tmp_path / mode, env) as session:
+            result = session.send("/smart-router off")["result"]
+            assert "Smart Router is off" in result
+            assert json.loads(controls.read_text())["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
+            assert session.observe()["environment"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
+    finally:
+        shutil.rmtree(controls.parent)

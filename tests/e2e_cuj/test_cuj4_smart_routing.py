@@ -5,9 +5,12 @@ import json
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from tests.integration.utils.agents.codex import completed_smart_router_results
 from tests.integration.utils.evidence import (
     FileTask,
     agent_sessions,
@@ -16,14 +19,15 @@ from tests.integration.utils.evidence import (
     is_child_session,
     read_jsonl,
 )
-from ucode.smart_routing import routing
+from ucode.smart_routing import codex_first_prompt_util, routing
 from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
-    SUBAGENT_AUTO_V0,
-    SUBAGENT_AUTO_V0_CLAUDE_ONLY,
+    SUBAGENT_AUTO_SAVINGS_V0,
+    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
     SUBAGENT_ORCH_V0,
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
     SUBAGENT_ORCH_V0_CLAUDE_ONLY,
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
     resolve_environment,
     subagent_model_visible,
 )
@@ -36,6 +40,8 @@ from .helpers.evidence import (
     assert_inference_evidence,
     canonical_model,
     claude_file_task,
+    completed_turn,
+    message_text,
     served_inference_request,
     task_inference_request,
 )
@@ -54,6 +60,177 @@ SMART_ROUTER_CONFIG_VERSIONS = (
     SUBAGENT_ORCH_V0,
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
 )
+
+
+def _named_claude_child_completion(sessions, existing, prompt, requested_model):
+    """Return the assignment only after this child hands back and the parent answers."""
+    for path, records in sessions.items():
+        if path in existing or is_child_session(CLAUDE, path, records):
+            continue
+        prompts = [
+            i
+            for i, row in enumerate(records)
+            if row.get("type") == "user"
+            and message_text(row.get("message", {}).get("content")) == prompt
+        ]
+        if not prompts:
+            continue
+        for row in records[prompts[-1] + 1 :]:
+            message = row.get("message", {})
+            content = message.get("content", []) if isinstance(message, dict) else []
+            if row.get("type") != "assistant" or not isinstance(content, list):
+                continue
+            for part in content:
+                if (
+                    not isinstance(part, dict)
+                    or part.get("type") != "tool_use"
+                    or part.get("name") != "Agent"
+                ):
+                    continue
+                tool_input = part.get("input")
+                if not isinstance(tool_input, dict):
+                    continue
+                selected = tool_input.get("model")
+                if not isinstance(selected, str) or requested_model not in selected.lower():
+                    continue
+                assignment = tool_input.get("prompt")
+                if not isinstance(assignment, str) or not assignment:
+                    continue
+                prefix = path.removesuffix(".jsonl") + "/subagents/agent-"
+                for child_path, child_records in sessions.items():
+                    if child_path in existing or not child_path.startswith(prefix):
+                        continue
+                    if not any(
+                        child.get("type") == "user"
+                        and message_text(child.get("message", {}).get("content")) == assignment
+                        for child in child_records
+                    ):
+                        continue
+                    if not any(
+                        re.search(r"(?i)(?<!\w)(?:2|two)(?!\w)", answer)
+                        for answer in assistant_answers(CLAUDE, child_records)
+                    ):
+                        continue
+                    child_id = Path(child_path).stem.removeprefix("agent-")
+                    for index, parent_row in enumerate(records[prompts[-1] + 1 :], prompts[-1] + 1):
+                        parent_message = parent_row.get("message", {})
+                        text = (
+                            parent_message.get("content")
+                            if isinstance(parent_message, dict)
+                            else None
+                        )
+                        origin = parent_row.get("origin", {})
+                        if (
+                            parent_row.get("type") != "user"
+                            or parent_row.get("isMeta") is not True
+                            or not isinstance(origin, dict)
+                            or origin.get("kind") != "peer"
+                            or origin.get("from") != child_id
+                            or not isinstance(text, str)
+                            or not re.search(r"(?i)(?<!\w)(?:2|two)(?!\w)", text)
+                        ):
+                            continue
+                        for final_row in records[index + 1 :]:
+                            message = final_row.get("message", {})
+                            if (
+                                final_row.get("type") == "assistant"
+                                and isinstance(message, dict)
+                                and message.get("stop_reason") in ("end_turn", "stop_sequence")
+                                and any(
+                                    re.search(r"(?i)(?<!\w)(?:2|two)(?!\w)", answer)
+                                    for answer in assistant_answers(CLAUDE, [final_row])
+                                )
+                            ):
+                                return assignment
+    return None
+
+
+def _named_codex_child_completion(sessions, existing, prompt, requested_model):
+    """Return the named child's assignment after its and the parent's turns finish."""
+    task = SimpleNamespace(prompt=prompt, value="2")
+    for path, records in sessions.items():
+        if path in existing or is_child_session(CODEX, path, records):
+            continue
+        parent = completed_turn(CODEX, records, task)
+        if parent is None:
+            continue
+        events = [
+            (index, row.get("payload", {}).get("item", {}))
+            for index, row in enumerate(records)
+            if row.get("type") == "event_msg"
+            and row.get("payload", {}).get("type") == "item_completed"
+            and row.get("payload", {}).get("turn_id") == parent.turn_id
+            and isinstance(row.get("payload", {}).get("item"), dict)
+        ]
+        parent_finish = next(
+            index
+            for index, row in enumerate(records)
+            if row.get("type") == "event_msg"
+            and row.get("payload", {}).get("type") == "task_complete"
+            and row["payload"].get("turn_id") == parent.turn_id
+        )
+        for _, item in events:
+            if item.get("type") != "SubAgentActivity" or item.get("kind") != "started":
+                continue
+            model = item.get("model")
+            child_id = item.get("agent_thread_id")
+            child_path = item.get("agent_path")
+            if not isinstance(model, str) or requested_model not in model.lower():
+                continue
+            if not isinstance(child_id, str) or not isinstance(child_path, str):
+                continue
+            if not any(
+                index < parent_finish
+                and event.get("type") == "SubAgentActivity"
+                and event.get("kind") == "completed"
+                and event.get("agent_thread_id") == child_id
+                for index, event in events
+            ):
+                continue
+            for child_file, child_records in sessions.items():
+                if child_file in existing or not is_child_session(CODEX, child_file, child_records):
+                    continue
+                metadata = next(
+                    (
+                        row.get("payload", {})
+                        for row in child_records
+                        if row.get("type") == "session_meta"
+                    ),
+                    {},
+                )
+                if (
+                    metadata.get("id") != child_id
+                    or metadata.get("parent_thread_id") != parent.session_id
+                ):
+                    continue
+                if not any(
+                    re.search(r"(?i)(?<!\w)(?:2|two)(?!\w)", answer)
+                    for answer in assistant_answers(CODEX, child_records)
+                ):
+                    continue
+                for row in child_records:
+                    payload = row.get("payload", {})
+                    if (
+                        row.get("type") != "response_item"
+                        or payload.get("type") != "agent_message"
+                        or payload.get("recipient") != child_path
+                    ):
+                        continue
+                    for part in payload.get("content", []):
+                        if not isinstance(part, dict):
+                            continue
+                        text = part.get("text")
+                        if (
+                            part.get("type") == "input_text"
+                            and isinstance(text, str)
+                            and "\nPayload:\n" in text
+                        ):
+                            return text.split("\nPayload:\n", 1)[1]
+                        if part.get("type") == "encrypted_content" and part.get(
+                            "encrypted_content"
+                        ):
+                            return child_path.rsplit("/", 1)[-1]
+    return None
 
 
 def _smart_router_band_shown(tui, *, enabled, first_prompt):
@@ -78,11 +255,88 @@ def _smart_router_band_hidden(tui):
     return not any(re.match(pattern, line) for line in tui.screen.display)
 
 
+def _codex_savings_matches_selection(screen, *, model_changed):
+    """Require an estimate only when routing changed a model, below the current prompt."""
+    prompts = list(re.finditer(r"(?m)^\s*›[^\n]*\n", screen))
+    if not prompts:
+        return False
+    footer = screen[prompts[-1].end() :]
+    indicator = re.search(r"(?m)^\s*smart\s+router\s+ON\s*·\s*", footer)
+    if indicator is None:
+        return False
+    segment = footer[indicator.end() :]
+    if not model_changed:
+        return re.search(r"est\.\s+(?:saved|extra\s+cost)", segment) is None
+    return (
+        re.match(
+            r"est\.\s+(?:saved|extra\s+cost)\s+<?\$[\d,]+\.\d{2}"
+            r"\s+\(\d+%\s+vs\s+main\s+model\)",
+            segment,
+        )
+        is not None
+    )
+
+
+def _claude_usage_report_is_visible(screen, *, model_changed, routed_models):
+    """Require usage and request rows consistent with the observed routing decisions."""
+    docked = [line.partition("│")[2] for line in screen.splitlines() if "│" in line]
+    if any("Actual estimated cost:" in line for line in docked):
+        # Native Claude can place a full pane beside the conversation and prompt.
+        # Only the pane may supply the report's costs and routed model names.
+        screen = "\n".join(docked)
+    if re.search(r"(?m)^\s*❯", screen):
+        return False
+    patterns = (
+        r"Actual estimated cost:\s+<?\$[\d,]+\.\d{4}\b",
+        r"Baseline estimated cost:\s+<?\$[\d,]+\.\d{4}\b",
+        r"Smart Routing\s+Est\.\s+(?:saved|extra cost)\s+<?\$[\d,]+\.\d{2}\s+\(\d+%\)",
+        r"Open Claude's Usage screen",
+        r"Requests\s+\(completed responses; newest last\)",
+    )
+    if not all(re.search(pattern, screen) for pattern in patterns):
+        return False
+    if not model_changed and not re.search(
+        r"Smart Routing\s+Est\.\s+saved\s+\$0\.00\s+\(0%\)", screen
+    ):
+        return False
+    history = re.split(r"Requests\s+\(completed responses; newest last\)", screen, maxsplit=1)[1]
+    history = re.split(r"Usage\s+by\s+model", history, maxsplit=1)[0]
+    return all(model.removeprefix("system.ai.") in history.split() for model in routed_models)
+
+
+def _completed_codex_usage_reports(session, previous_records):
+    """Require new native tool results and the completed answer that displays them."""
+    reports = []
+    for path, records in agent_sessions(session, CODEX).items():
+        if is_child_session(CODEX, path, records):
+            continue
+        new_records = records[previous_records.get(path, 0) :]
+        turns = {}
+        for record in new_records:
+            if turn := record.get("payload", {}).get("turn_id"):
+                turns.setdefault(turn, []).append(record)
+        for turn_records in turns.values():
+            results = completed_smart_router_results(turn_records, "usage")
+            if not results:
+                continue
+            answers = assistant_answers(CODEX, turn_records)
+            if not answers:
+                return []
+            new_reports = [result.get("report") for result in results]
+            assert all(isinstance(report, str) and report.strip() for report in new_reports), (
+                results
+            )
+            assert answers[-1].strip() == f"```text\n{new_reports[-1]}\n```", answers[-1]
+            reports.extend(new_reports)
+    return reports
+
+
 @dataclass(frozen=True)
 class PresetFlags:
     subagent_routed: bool
     first_prompt_routed: bool
     orchestrator_enabled: bool
+    savings_enabled: bool
 
 
 def _preset_flags(version, agent):
@@ -95,6 +349,7 @@ def _preset_flags(version, agent):
         subagent_routed=subagent_routed,
         first_prompt_routed=v2_enabled and not subagent_only,
         orchestrator_enabled=env["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "1" and subagent_routed,
+        savings_enabled=env["ENABLE_SMART_ROUTING_SAVINGS"] == "1" and subagent_routed,
     )
 
 
@@ -105,6 +360,7 @@ def smart_router_preset(cuj, version):
     previous = session.env.get("SMART_ROUTER_CONFIG_VERSION")
     session.env["SMART_ROUTER_CONFIG_VERSION"] = version
     try:
+        session.forget_claude_auto_main_model()
         configs = _assert_published_config_matches_expectations(workspace.config())
         recorder.configure_session(session, ["configure", "--disable-databricks-ai-tools"])
         yield session, workspace, recorder, configs
@@ -268,7 +524,7 @@ class TestCujAutoModelPicker(BaseCujTest):
         After switching to a manual model, selecting Auto opens the main-model chooser again.
         The synthetic Auto ID never reaches gateway inference.
         """
-        with smart_router_preset(cuj, SUBAGENT_AUTO_V0) as (session, _, recorder, configs):
+        with smart_router_preset(cuj, SUBAGENT_AUTO_SAVINGS_V0) as (session, _, recorder, configs):
             default = configs[CODEX]["default_models"]["default_model"]
             alternate = next(
                 model for model in configs[CODEX]["models"]["model_services"] if model != default
@@ -372,7 +628,7 @@ class TestCujAutoModelPicker(BaseCujTest):
         Claude without a model override. The existing
         preset journey also exercises Auto main/subagent inference and routing decisions.
         """
-        with smart_router_preset(cuj, SUBAGENT_AUTO_V0_CLAUDE_ONLY) as (
+        with smart_router_preset(cuj, SUBAGENT_AUTO_SAVINGS_V0) as (
             session,
             workspace,
             recorder,
@@ -528,13 +784,19 @@ class TestCujAutoModelPicker(BaseCujTest):
                 check_main_model_turn(tui)
                 tui.exit_normally()
             assert MANAGED_PATHS[0].read_bytes() == managed_before
+            # Proves the reset the next preset (or a rerun) relies on finds Claude's saved choice.
+            assert session.forget_claude_auto_main_model() == 1
 
 
 class TestCujSmartRouting(BaseCujTest):
     WORKSPACE_URL = "https://dbc-1a9622fc-2e91.cloud.databricks.com/"
 
-    @pytest.mark.parametrize("agent", AGENTS)
-    @pytest.mark.parametrize("SMART_ROUTER_CONFIG_VERSION", SMART_ROUTER_CONFIG_VERSIONS)
+    @pytest.mark.parametrize(
+        "SMART_ROUTER_CONFIG_VERSION, agent",
+        [(version, agent) for version in SMART_ROUTER_CONFIG_VERSIONS for agent in AGENTS]
+        + [(SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, agent) for agent in AGENTS]
+        + [(SUBAGENT_AUTO_SAVINGS_V0, agent) for agent in AGENTS],
+    )
     def test_smart_router_preset_routes_first_prompt_then_explicit_native_subagent(
         self, cuj, agent, SMART_ROUTER_CONFIG_VERSION
     ):
@@ -552,7 +814,14 @@ class TestCujSmartRouting(BaseCujTest):
         notices or cards while the child runs or after it completes. For every Claude preset,
         /smart-router logs shows a nonempty session decision list, including when inline
         model details are hidden.
-        The agent exits cleanly after closing the logs pane.
+        Claude's savings presets open /smart-router usage before the first task with
+        an empty state and no inference. After the completed child and parent turns,
+        the pane shows numeric costs, savings and request history. Codex invokes
+        $smart-router usage through its native skill before and after the tasks, returning
+        the empty state and then a priced report that excludes the requesting turn.
+        Its Auto and blinded savings presets show a footer estimate when routing changed a model
+        and omit it when every routed response used the main model. Savings may be zero
+        or negative. The agent exits cleanly after closing its panes.
         """
         with smart_router_preset(cuj, SMART_ROUTER_CONFIG_VERSION) as (
             session,
@@ -581,6 +850,66 @@ class TestCujSmartRouting(BaseCujTest):
             )
             with Terminal(session, f"{SMART_ROUTER_CONFIG_VERSION}-{agent}", launch) as tui:
                 tui.boot(timeout=150)
+                if agent == CLAUDE and flags.savings_enabled:
+                    usage_checkpoint = recorder.checkpoint()
+                    tui.submit("/smart-router usage")
+                    tui.wait_for(
+                        lambda screen: (
+                            "No completed requests yet." in " ".join(screen.split())
+                            and "Open Claude's Usage screen" in screen
+                        ),
+                        "Smart Router usage before the first task",
+                        stable_for=0.5,
+                    )
+                    assert "Actual estimated cost:" not in tui.visible
+                    assert "Baseline estimated cost:" not in tui.visible
+                    session.record(
+                        f"{SMART_ROUTER_CONFIG_VERSION}-claude-savings-startup-ui.json",
+                        {
+                            "preset": SMART_ROUTER_CONFIG_VERSION,
+                            "terminal": {"rows": tui.screen.lines, "columns": tui.screen.columns},
+                            "transcript": "".join(tui.output),
+                            "screen": tui.visible,
+                        },
+                    )
+                    tui.send("\x1b", "close empty Smart Router usage")
+                    tui.wait_for(
+                        lambda screen: "Open Claude's Usage screen" not in screen,
+                        "the prompt after closing empty Smart Router usage",
+                    )
+                    assert not any(
+                        request.path == INFERENCE_PATHS[CLAUDE]
+                        for request in recorder.requests_after(usage_checkpoint)
+                    ), "The local usage command must not make a model request"
+                elif agent == CODEX and flags.savings_enabled:
+                    usage_records = {
+                        path: len(records)
+                        for path, records in agent_sessions(session, agent).items()
+                    }
+                    tui.submit("$smart-router usage")
+                    tui.wait_until(
+                        lambda: bool(_completed_codex_usage_reports(session, usage_records)),
+                        "the completed native Codex usage command before the first task",
+                    )
+                    reports = _completed_codex_usage_reports(session, usage_records)
+                    for report in reports:
+                        assert "No completed requests yet." in report
+                        assert "current command excluded" in report
+                        assert "$" not in report
+                    tui.wait_for(
+                        lambda screen: "No completed requests yet." in " ".join(screen.split()),
+                        "the empty Codex usage report",
+                    )
+                    session.record(
+                        f"{SMART_ROUTER_CONFIG_VERSION}-codex-savings-startup-ui.json",
+                        {
+                            "preset": SMART_ROUTER_CONFIG_VERSION,
+                            "reports": reports,
+                            "terminal": {"rows": tui.screen.lines, "columns": tui.screen.columns},
+                            "transcript": "".join(tui.output),
+                            "screen": tui.visible,
+                        },
+                    )
                 tui.submit(task.prompt)
                 tui.task(evidence, task)
                 requests = recorder.requests_after(checkpoint)
@@ -785,6 +1114,81 @@ class TestCujSmartRouting(BaseCujTest):
                         lambda screen: not re.search(routed_count, screen),
                         "the prompt after closing Smart Router logs",
                     )
+                if flags.savings_enabled:
+                    baseline = canonical_model(configs[agent]["default_models"]["default_model"])
+                    # Routing can keep the main model. The matched native child turns above
+                    # establish what actually ran; the prompt cannot guarantee a saving.
+                    routed_models = {canonical_model(d["requested_model"]) for d in decisions}
+                    model_changed = any(
+                        model != baseline
+                        for model in {canonical_model(expected_model), *routed_models}
+                    )
+                    if agent == CLAUDE:
+                        tui.submit("/smart-router usage")
+                        tui.wait_for(
+                            lambda screen: _claude_usage_report_is_visible(
+                                screen, model_changed=model_changed, routed_models=routed_models
+                            ),
+                            "Smart Router usage matching the routed models and unchanged cost",
+                            stable_for=0.5,
+                        )
+                    else:
+                        tui.wait_for(
+                            lambda screen: _codex_savings_matches_selection(
+                                screen, model_changed=model_changed
+                            ),
+                            "Codex savings footer matching the actual routed model selection",
+                            stable_for=0.5,
+                        )
+                        usage_records = {
+                            path: len(records)
+                            for path, records in agent_sessions(session, agent).items()
+                        }
+                        tui.submit("$smart-router usage")
+                        tui.wait_until(
+                            lambda: bool(_completed_codex_usage_reports(session, usage_records)),
+                            "the completed native Codex usage command after routed work",
+                        )
+                        for report in _completed_codex_usage_reports(session, usage_records):
+                            assert "current command excluded" in report
+                            assert re.search(r"Actual estimated cost:\s+<?\$[\d,]+\.\d{4}", report)
+                            assert re.search(
+                                r"Baseline estimated cost:\s+<?\$[\d,]+\.\d{4}", report
+                            )
+                            assert re.search(
+                                r"Est\. (?:saved|extra cost): <?\$[\d,]+\.\d{2} \(\d+%\)", report
+                            )
+                            assert "Requests (newest last)" in report
+                            model_usage = report.split("Usage by model\n", 1)[1]
+                            assert all(
+                                model.removeprefix("system.ai.") in model_usage
+                                for model in routed_models
+                            ), report
+                            if not model_changed:
+                                assert "Est. saved: $0.00 (0%)" in report
+                        tui.wait_for(
+                            lambda screen: "Actual estimated cost:" in screen,
+                            "the priced Codex usage report",
+                        )
+                    # Retain the native ANSI output before /exit clears the footer.
+                    session.record(
+                        f"{SMART_ROUTER_CONFIG_VERSION}-{agent}-savings-ui.json",
+                        {
+                            "preset": SMART_ROUTER_CONFIG_VERSION,
+                            "baseline_model": baseline,
+                            "routed_models": sorted(routed_models),
+                            "estimate_expected": agent == CLAUDE or model_changed,
+                            "terminal": {"rows": tui.screen.lines, "columns": tui.screen.columns},
+                            "transcript": "".join(tui.output),
+                            "screen": tui.visible,
+                        },
+                    )
+                    if agent == CLAUDE:
+                        tui.send("\x1b", "close Smart Router usage")
+                        tui.wait_for(
+                            lambda screen: "Open Claude's Usage screen" not in screen,
+                            "the prompt after closing Smart Router usage",
+                        )
                 tui.exit_normally()
 
     @pytest.mark.parametrize("SMART_ROUTER_CONFIG_VERSION", SMART_ROUTER_CONFIG_VERSIONS)
@@ -894,6 +1298,224 @@ class TestCujSmartRouting(BaseCujTest):
                 assert not any("isn't supported" in line for line in tui.screen.display)
                 tui.exit_normally()
             _assert_single_supported_validation(recorder, checkpoint, agent)
+
+    @pytest.mark.parametrize(
+        ("agent", "requested_model"),
+        # Each harness only offers its own model families on subagent routes, so the
+        # request can only be honored with a family that harness serves: sonnet for
+        # Claude (system.ai.claude-*), luna for Codex (system.ai.gpt-*).
+        [(CLAUDE, "sonnet"), (CODEX, "luna")],
+    )
+    def test_named_subagent_model_is_kept_and_not_routed(self, cuj, agent, requested_model):
+        """Scenario: under subagent_orch_v0_router_policies_v1, ask for a named-model subagent.
+
+        Expected: the leader names the requested model on the spawn, so the subagent keeps
+        it. The spawn makes no routes:select request, and the child's inference is served
+        on the named model family.
+        """
+        with smart_router_preset(cuj, SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1) as (
+            session,
+            workspace,
+            recorder,
+            configs,
+        ):
+            # The user's plain words: extra scaffolding (reply-exactly clauses,
+            # markers) makes the server's explicit-model classifier bail out.
+            prompt = f"pls spawn a {requested_model} subagent to run 1+1"
+            if agent == CLAUDE:
+                # Native forks inherit their model and deliberately bypass Smart Router.
+                prompt += ' Use the Agent tool with subagent_type "general-purpose"; do not fork or resume.'
+            checkpoint = recorder.checkpoint()
+            recorder.prepare_launch()
+            existing_sessions = set(agent_sessions(session, agent))
+
+            with Terminal(session, f"named-model-{requested_model}-{agent}", [agent]) as tui:
+                tui.boot(timeout=150)
+                tui.submit(prompt)
+                if agent == CLAUDE:
+
+                    def completed_assignment():
+                        return _named_claude_child_completion(
+                            agent_sessions(session, agent),
+                            existing_sessions,
+                            prompt,
+                            requested_model,
+                        )
+
+                    tui.wait_until(
+                        completed_assignment,
+                        f"the {requested_model} child handback and parent answer",
+                        timeout=300,
+                    )
+                    requests = recorder.requests_after(checkpoint)
+                    inference = task_inference_request(
+                        requests, agent, completed_assignment(), after=checkpoint
+                    )
+                    served = served_inference_request(recorder, requests, inference, agent)
+                    assert requested_model in str(served.payload.get("model", "")).lower(), (
+                        served.payload
+                    )
+                    tui.wait_for_background_tasks()
+                else:
+
+                    def completed_assignment():
+                        return _named_codex_child_completion(
+                            agent_sessions(session, agent),
+                            existing_sessions,
+                            prompt,
+                            requested_model,
+                        )
+
+                    tui.wait_until(
+                        completed_assignment,
+                        f"the {requested_model} child and parent to complete",
+                        timeout=300,
+                    )
+                    requests = recorder.requests_after(checkpoint)
+                    inference = task_inference_request(
+                        requests, agent, completed_assignment(), after=checkpoint
+                    )
+                    served = served_inference_request(recorder, requests, inference, agent)
+                    assert requested_model in str(served.payload.get("model", "")).lower(), (
+                        served.payload
+                    )
+                tui.exit_normally()
+
+            # A spawn that names a model is kept, so no routing request is made for it.
+            routes = [
+                request
+                for request in recorder.requests_after(checkpoint)
+                if request.path == ROUTING_PATH
+            ]
+            assert not routes, (agent, routes)
+
+    @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
+    def test_router_policies_preset_sends_the_user_instruction_for_an_unnamed_spawn(
+        self, cuj, agent
+    ):
+        """Scenario: under subagent_orch_v0_router_policies_v1, ask for a subagent that names no model.
+
+        Expected: the spawn is routed, and its routes:select request opts into the
+        router-policies-v1 policy layer and carries the human's prompt as
+        latest_user_instruction. The router's selection is served as the child's model.
+        """
+        with smart_router_preset(cuj, SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1) as (
+            session,
+            workspace,
+            recorder,
+            configs,
+        ):
+            prompt = "pls spawn a subagent to run 1+1"
+            if agent == CLAUDE:
+                prompt += ' Use the Agent tool with subagent_type "general-purpose"; do not fork or resume.'
+            checkpoint = recorder.checkpoint()
+            recorder.prepare_launch()
+
+            def spawn_route():
+                requests = recorder.requests_after(checkpoint)
+                return [request for request in requests if request.path == ROUTING_PATH]
+
+            def child_inference_served():
+                routes = spawn_route()
+                if not routes:
+                    return False
+                requests = recorder.requests_after(checkpoint)
+                try:
+                    inference = task_inference_request(
+                        requests,
+                        agent,
+                        routes[0].payload["task"]["prompt"],
+                        after=routes[0].sequence,
+                    )
+                    served_inference_request(recorder, requests, inference, agent)
+                except (AssertionError, LookupError):
+                    return False
+                return True
+
+            with Terminal(session, f"unnamed-policy-{agent}", [agent]) as tui:
+                tui.boot(timeout=150)
+                tui.submit(prompt)
+                tui.wait_until(spawn_route, "the unnamed subagent's routing decision", timeout=300)
+                if agent == CLAUDE:
+                    tui.wait_for(
+                        lambda text: (
+                            child_inference_served() and "waiting for it to report back" not in text
+                        ),
+                        "the routed child to report back",
+                        timeout=300,
+                    )
+                    tui.wait_for_background_tasks()
+                else:
+                    tui.wait_until(
+                        child_inference_served,
+                        "the routed child's inference",
+                        timeout=300,
+                    )
+                tui.exit_normally()
+
+            routes = spawn_route()
+            assert routes, (agent, recorder.requests_after(checkpoint))
+            smart_router = routes[0].payload["route_selector"]["config"]["smart_router"]
+            assert smart_router["policy_version"] == "router-policies-v1"
+            assert smart_router["latest_user_instruction"].strip() == prompt.strip()
+            response = recorder.response_for(routes[0])
+            assert response.status_code == 200
+            selections = response.payload["route_selection"]
+            assert len(selections) == 1
+            selected = canonical_model(selections[0]["route_option"]["model"])
+            requests = recorder.requests_after(checkpoint)
+            inference = task_inference_request(
+                requests,
+                agent,
+                routes[0].payload["task"]["prompt"],
+                after=routes[0].sequence,
+            )
+            inference = served_inference_request(recorder, requests, inference, agent)
+            assert canonical_model(inference.payload["model"]) == selected
+
+    @pytest.mark.parametrize("version", (FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0, SUBAGENT_ORCH_V0))
+    def test_codex_app_server_route_command_prints_the_routers_first_prompt_pick(
+        self, cuj, monkeypatch, version
+    ):
+        """Scenario: launch `ug codex app-server` with a routing file path, then run its command.
+
+        Expected: a preset that routes Codex's first prompt writes the file. Its command, run
+        with a prompt on stdin and only the file's env selecting the preset, sends one
+        routes:select request for that prompt with Codex route options and prints the router's
+        selection as the Codex model. A preset that leaves the first prompt unrouted writes no file.
+        """
+        with smart_router_preset(cuj, version) as (session, _, recorder, _):
+            routing_file = session.home / f"{version}-first-prompt-routing.json"
+            with monkeypatch.context() as patch:
+                patch.setitem(
+                    session.env, codex_first_prompt_util.ROUTING_FILE_ENV_VAR, str(routing_file)
+                )
+                session.app_server_handshake(
+                    ["app-server", "--listen", "stdio://"], name=f"first-prompt-route-{version}"
+                )
+            if not _preset_flags(version, CODEX).first_prompt_routed:
+                assert not routing_file.exists()
+                return
+            route = json.loads(routing_file.read_text())
+            task = FileTask(session)
+            checkpoint = recorder.checkpoint()
+            with monkeypatch.context() as patch:
+                # The client didn't launch ug, so only the file's env may select the preset.
+                patch.delitem(session.env, "SMART_ROUTER_CONFIG_VERSION")
+                for name, value in route["env"].items():
+                    patch.setitem(session.env, name, value)
+                printed = session.run(
+                    *route["command"][1:], binary=Path(route["command"][0]), input_text=task.prompt
+                ).stdout
+            [request] = [r for r in recorder.requests_after(checkpoint) if r.path == ROUTING_PATH]
+            assert request.payload["task"]["prompt"] == task.prompt
+            assert all(option["harness"] == CODEX for option in request.payload["route_options"])
+            response = recorder.response_for(request)
+            assert response.status_code == 200
+            [selection] = response.payload["route_selection"]
+            assert canonical_model(printed.strip()) == canonical_model(
+                selection["route_option"]["model"]
+            )
 
     @pytest.mark.parametrize("agent", AGENTS)
     def test_agent_completes_real_first_prompt_file_task_without_model_override(

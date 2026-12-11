@@ -70,7 +70,9 @@ def device(system_source, monkeypatch, tmp_path):
     state.auth = Mock(return_value="provisioning-secret")
     monkeypatch.setattr(mdm.databricks, "get_databricks_token", state.auth)
     monkeypatch.setattr(
-        managed_config, "fetch_managed_coding_agent_configs", lambda *a: ([state.manifest], None)
+        managed_config,
+        "fetch_managed_coding_agent_configs",
+        lambda *a, **_: ([state.manifest], None),
     )
     monkeypatch.setattr(
         setup,
@@ -97,24 +99,34 @@ def _snapshot(device):
     }
 
 
-@pytest.mark.parametrize("advertised_alias", [False, True])
-def test_mdm_preserves_static_custom_alias_selection(device, monkeypatch, advertised_alias):
-    custom = "main.models.custom"
-    alias = "anthropic-aigw-42886d28-main.models.custom"
+@pytest.mark.parametrize("alias_source", ["none", "workspace", "schema"])
+@pytest.mark.parametrize(
+    "custom", ["main.models.custom", "main.mcao.my_gpt_model_service", "main.mcao.claude_gpt"]
+)
+def test_mdm_preserves_static_custom_alias_selection(device, monkeypatch, alias_source, custom):
+    alias = f"anthropic-aigw-12345678-{custom.rsplit('.', 1)[0]}.other"
     device.manifest["enabled_agents"][0]["config"]["models"] = {
         "model_services": [custom, "system.ai.gpt-5"]
     }
-    monkeypatch.setattr(
-        setup,
-        "list_anthropic_model_catalog",
-        lambda *a, **kw: AnthropicModelCatalog([alias] if advertised_alias else [], {}),
-    )
+
+    def catalog(*args, parent_schema=None, **kwargs):
+        advertised = (alias_source == "workspace" and parent_schema is None) or (
+            alias_source == "schema" and parent_schema == custom.rsplit(".", 1)[0]
+        )
+        return AnthropicModelCatalog([alias] if advertised else [custom], {})
+
+    monkeypatch.setattr(setup, "list_anthropic_model_catalog", catalog)
 
     for _ in range(2):
         mdm.configure(WORKSPACE, "admin")
         policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
         assert json.loads(policy["inferenceModels"]) == [
-            {"name": alias if advertised_alias else custom, "labelOverride": custom},
+            {
+                "name": claude_desktop_model_id(custom, custom_services=True)
+                if alias_source != "none"
+                else custom,
+                "labelOverride": custom,
+            },
             {
                 "name": "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
                 "labelOverride": "GPT 5",
@@ -254,7 +266,7 @@ def test_provision_rejects_shared_host_selection_before_auth(device, workspace_k
 @pytest.mark.parametrize("reason", [None, "FEATURE_DISABLED: coding agent configs unavailable"])
 def test_provision_without_managed_config(device, monkeypatch, reason):
     monkeypatch.setattr(
-        managed_config, "fetch_managed_coding_agent_configs", lambda *a: ([], reason)
+        managed_config, "fetch_managed_coding_agent_configs", lambda *a, **_: ([], reason)
     )
     mdm.configure(WORKSPACE, "admin")
     policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
@@ -311,7 +323,7 @@ def test_failed_discovery_or_download_preserves_previous_deployment(device, monk
     device.skill += b"New version.\n"
     if failure == "fetch":
         monkeypatch.setattr(
-            managed_config, "fetch_managed_coding_agent_configs", lambda *a: (None, "denied")
+            managed_config, "fetch_managed_coding_agent_configs", lambda *a, **_: (None, "denied")
         )
     elif failure == "malformed_mcp":
         device.manifest["mcp_servers"]["names"].append("bad-name")

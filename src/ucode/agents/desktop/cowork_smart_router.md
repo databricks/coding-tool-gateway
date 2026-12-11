@@ -1,6 +1,6 @@
 ---
 name: smart-router
-description: Turn Smart Router and automatic orchestration on or off for this Cowork task.
+description: Control Smart Router and inspect routing decisions for this Cowork task.
 disable-model-invocation: true
 ---
 
@@ -13,3 +13,8 @@ explicitly requests a child. On restores routing and orchestration for subsequen
 If the native command is unavailable, explain that the plugin must be refreshed with
 `ug cowork-smart-routing on` and Claude Desktop restarted. Do not substitute Claude Code
 CLI controls or change workspace settings from this skill.
+
+Use `/smart-router logs` to view this task's routing decisions and failed model-list checks.
+Use `/smart-router logs --id <ID>` for one entry's model, prompt preview, timing and rationale.
+History remains available after `/smart-router off`. This reads local history without inference
+or authentication. Results use Markdown tables and detail fields in the conversation.

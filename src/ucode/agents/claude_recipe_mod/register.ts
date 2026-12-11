@@ -1,6 +1,6 @@
 import type { EngineInterface, On } from 'claude-code';
 import {
-  DEFAULT_MODEL_FIELD, DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD, envBool, isAutoModel,
+  DEFAULT_MODEL_FIELD, DEFAULT_RECIPE, DISABLED_RECIPE, RECIPE_FIELD, envDisabled, isAutoModel,
 } from './constants.ts';
 import { mergeExtraBody } from './extra-body.ts';
 import { isRoutingEnabled } from './routing-state.ts';
@@ -10,10 +10,11 @@ import { isRoutingEnabled } from './routing-state.ts';
 // so a `/smart-router` toggle reaches the next request. ug owns the recipe field and
 // `default_model`; every other field is preserved.
 // The launch model is read once, at session start — routing off included — and kept for
-// reloads, so neither a `/model` switch nor a plugin reload changes it.
+// reloads, so neither a `/model` switch nor a plugin reload changes it. Every ug launch
+// sends it; `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts out.
 interface LaunchModel { value?: string; read?: boolean; gate?: boolean }
 
-// One stable ring key — the store is a persistent per-plugin file — keeps the newest gated
+// One stable ring key — the store is a persistent per-plugin file — keeps the newest
 // sessions' snapshots without growing with sessions.
 const LAUNCH_MODEL_KEY = 'launch-model';
 const LAUNCH_MODEL_KEEP = 8;
@@ -102,7 +103,7 @@ async function apply(
   $: EngineInterface,
   launch: LaunchModel,
   flags?: Record<string, unknown> | null,
-  cowork = false,
+  recordDisabledRecipe = false,
 ): Promise<void> {
   if (flags === undefined) flags = await routingFlags($);
   const launchModel = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
@@ -125,13 +126,14 @@ async function apply(
   if (flags !== null && isRoutingEnabled(flags)) {
     const configured = await $.env.get('SMART_ROUTER_NAME');
     recipe = typeof configured === 'string' && configured.trim() ? configured : DEFAULT_RECIPE;
-  } else if (cowork) {
+  } else if (recordDisabledRecipe) {
+    // Explicit task controls record off even when a settings reload dropped the recipe field.
     recipe = DISABLED_RECIPE;
   } else if (flags !== null && RECIPE_FIELD in body) {
     recipe = DISABLED_RECIPE;
   }
-  // The model field: sent only by a gated launch that captured one, and dropped from any
-  // body ug manages that would keep a stale one instead.
+  // The model field: sent by a launch that captured one unless it opted out, and dropped
+  // from any body ug manages that would keep a stale one instead.
   const fields: Record<string, unknown> = {};
   if (recipe !== undefined && body[RECIPE_FIELD] !== recipe) fields[RECIPE_FIELD] = recipe;
   if (launch.gate && launch.value) {
@@ -183,24 +185,37 @@ export function register(on: On): void {
   on('session.start', async ($, e, next) => {
     // The gate is a launch property with no mid-session writer (unlike the routing flags),
     // so it is read once here, ahead of apply's early returns, together with the model.
-    launch.gate = envBool(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'));
+    // The report is on by default; only an explicit false value opts out.
+    launch.gate = !envDisabled(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'));
+    // Every start is a launch of its own — a resume or `/clear` re-enters here — so a
+    // previous capture never leaks into the new session. A settings reload keeps the id
+    // and picks the stored snapshot back up below.
+    launch.read = false;
+    launch.value = undefined;
     if (launch.gate) {
       try {
         // Keyed by session id so reloads preserve the first capture; '' records no model.
         const id = await $.session.id();
         const snapshots = launchSnapshots(await $.store.get(LAUNCH_MODEL_KEY));
         const saved = snapshots.find(snapshot => snapshot.id === id);
-        if (saved) {
+        // The marker names this launch's model, so it also updates a resume that kept
+        // the id; without one (a reload) the snapshot keeps the first capture.
+        const reported = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
+        if (typeof reported === 'string' && reported && !isAutoModel(reported)) {
+          launch.read = true;
+          launch.value = reported;
+        } else if (saved) {
           launch.read = true;
           launch.value = saved.model || undefined;
         } else {
           await captureLaunchModel($, launch);
-          // Read-modify-write is not atomic: two simultaneous starts can drop a snapshot,
-          // and that session then falls back to a plain capture on reload.
-          await $.store.set(LAUNCH_MODEL_KEY, JSON.stringify(
-            [{id, model: launch.value ?? ''}, ...snapshots].slice(0, LAUNCH_MODEL_KEEP),
-          ));
         }
+        // Read-modify-write is not atomic: two simultaneous starts can drop a snapshot,
+        // and that session then falls back to a plain capture on reload.
+        await $.store.set(LAUNCH_MODEL_KEY, JSON.stringify(
+          [{id, model: launch.value ?? ''}, ...snapshots.filter(snapshot => snapshot.id !== id)]
+            .slice(0, LAUNCH_MODEL_KEEP),
+        ));
       } catch {
         // A store that cannot answer still starts the session: capture plainly.
         await captureLaunchModel($, launch);

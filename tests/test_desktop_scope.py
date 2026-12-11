@@ -16,6 +16,7 @@ from tests.test_desktop_mdm import device as device
 from ucode import cli, config_io, managed_files, published_agent_config, workspace
 from ucode import state as state_store
 from ucode.agents.desktop import claude, cowork, mdm, setup
+from ucode.mcp import McpRevertResult
 
 
 @pytest.fixture
@@ -327,7 +328,7 @@ def test_plain_revert_cleans_available_scopes_and_retries_mdm(
     # Keep other agents' cleanup off host settings while checking they still run.
     restore = Mock(return_value=False)
     monkeypatch.setattr(cli, "restore_file", restore)
-    monkeypatch.setattr(cli, "revert_mcp_configs", lambda state: {})
+    monkeypatch.setattr(cli, "revert_mcp_configs", lambda state: McpRevertResult({}, False))
     monkeypatch.setattr(cli, "revert_legacy_shared_config", lambda: False)
     monkeypatch.setattr(cli.claude_agent, "revert_managed_settings", lambda: "unchanged")
     monkeypatch.setattr(cli.codex_agent, "revert_managed_config", lambda: "unchanged")

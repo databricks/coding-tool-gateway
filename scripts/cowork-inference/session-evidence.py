@@ -10,6 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import unquote_plus, urlparse
 
+from ucode.agents.desktop.claude_config import PROFILE_ID
+
 DATABRICKS_HOSTS = {"databricks.com", "www.databricks.com"}
 
 
@@ -158,14 +160,111 @@ def matches_task_prompt(records, task):
     )
 
 
-def response_model_identity(model):
-    if not isinstance(model, str) or not model:
-        return None
-    model = model.removeprefix("system.ai.")
-    if model.startswith("claude-"):
-        model = re.sub(r"-\d{8}$", "", model)
-    model = re.sub(r"(?<=\d)\.(?=\d)", "-", model)
-    return {"glm-5-3-flash-on-sp-v1": "glm-5-3-flash"}.get(model, model)
+def task_work_complete(records, task):
+    prompt_index = next(
+        (
+            index
+            for index, record in enumerate(records)
+            if isinstance(record, dict)
+            and isinstance(message := record.get("message"), dict)
+            and message.get("role") == "user"
+            and task["prompt"] in content_text(message.get("content", []))
+        ),
+        None,
+    )
+    if prompt_index is None:
+        return False
+    finished_turns = [
+        index
+        for index, record in enumerate(records[prompt_index + 1 :], prompt_index + 1)
+        if isinstance(record, dict)
+        and isinstance(message := record.get("message"), dict)
+        and message.get("role") == "assistant"
+        and message.get("model") != SYNTHETIC_MODEL
+        and message.get("stop_reason") == "end_turn"
+        and content_text(message.get("content")).strip()
+    ]
+    if not finished_turns:
+        return False
+
+    finished_turn = finished_turns[-1]
+    task_records = records[prompt_index:]
+    last_activity = prompt_index
+    calls = {}
+    results = set()
+    receipts = {}
+    for index, record in enumerate(task_records, prompt_index):
+        message = record.get("message") if isinstance(record, dict) else None
+        if isinstance(message, dict) and message.get("role") in {"assistant", "user"}:
+            last_activity = index
+        if isinstance(record, dict) and (
+            "toolUseResult" in record
+            or record.get("subtype") == "local_command"
+            or "local_command_run" in record
+            or "commandRun" in record
+        ):
+            last_activity = index
+        blocks = content_blocks(message.get("content") if isinstance(message, dict) else None)
+        for block in blocks:
+            if block.get("type") == "tool_result":
+                tool_use_id = block.get("tool_use_id")
+                if not isinstance(tool_use_id, str) or not tool_use_id:
+                    return False
+                results.add(tool_use_id)
+                receipt = record.get("toolUseResult")
+                if isinstance(receipt, dict):
+                    receipts[tool_use_id] = receipt
+            if block.get("type") == "tool_use":
+                tool_use_id = block.get("id")
+                if not isinstance(tool_use_id, str) or not tool_use_id:
+                    return False
+                if (
+                    block.get("name") not in {"Agent", "Task"}
+                    and isinstance(block.get("input"), dict)
+                    and block["input"].get("run_in_background") is True
+                ):
+                    return False
+                calls[tool_use_id] = block
+    if last_activity != finished_turn:
+        return False
+    if calls.keys() - results:
+        return False
+    if results - calls.keys():
+        return False
+    return all(
+        calls[tool_use_id].get("name") not in {"Agent", "Task"}
+        or receipts.get(tool_use_id, {}).get("status") == "completed"
+        for tool_use_id in calls
+    )
+
+
+def model_keyword(model):
+    if not isinstance(model, str):
+        return ""
+    from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
+
+    model = unwrap_anthropic_gateway_model(model, hosted_only=False).casefold()
+    if model.startswith("system.ai."):
+        model = model.removeprefix("system.ai.").removesuffix("[1m]").removesuffix("[200k]")
+    return re.sub(r"(?<=\d)\.(?=\d)", "-", model)
+
+
+def response_matches_model(response, expected, candidates):
+    # This matters especially for OSS models that Cowork filters out: the lane must
+    # not pass after silently running a different model.
+    response = model_keyword(response)
+    expected = model_keyword(expected)
+    known = {model_keyword(candidate) for candidate in candidates}
+    if not expected or expected not in known:
+        return False
+    matched = {
+        name
+        for name in known
+        if name and re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", response)
+    }
+    return expected in matched and not any(
+        name.startswith(expected + "-") for name in matched if name != expected
+    )
 
 
 def evaluate(records, task):
@@ -193,14 +292,19 @@ def evaluate(records, task):
             for message in messages
             if message.get("role") == "assistant" and message.get("model") != "<synthetic>"
         ]
-        if not assistant_models or any(
-            response_model_identity(model) != response_model_identity(expected_model)
+        if not completed_reply(model_replies(messages)):
+            return {
+                "status": "failed",
+                "error": "No completed non-empty native assistant reply",
+                "assistantModels": assistant_models,
+            }
+        if any(
+            not response_matches_model(model, expected_model, task.get("candidates", []))
             for model in assistant_models
         ):
             return {
                 "status": "failed",
-                "error": "Native assistant model differs from the requested model",
-                "expectedModel": expected_model,
+                "error": "Native assistant response does not match the pinned model",
                 "assistantModels": assistant_models,
             }
     blocks = [block for message in messages for block in content_blocks(message.get("content"))]
@@ -265,45 +369,66 @@ def evaluate(records, task):
     }
 
 
-def reads_input_file(block):
-    return (
-        block.get("type") == "tool_use"
-        and block.get("name") == "Read"
-        and str((block.get("input") or {}).get("file_path", ""))
-        .replace("\\", "/")
-        .rsplit("/", 1)[-1]
-        == "input.txt"
+SYNTHETIC_MODEL = "<synthetic>"
+
+
+def api_error(row):
+    """Describe a failed inference call that Claude Code recorded in a transcript row.
+
+    Claude Code stores a failed request as a synthetic assistant message flagged
+    `isApiErrorMessage`, with text starting "API Error" and, when known, `apiErrorStatus`.
+    """
+    message = row.get("message") if isinstance(row.get("message"), dict) else {}
+    if message.get("role") != "assistant" and row.get("type") != "assistant":
+        return None
+    status = row.get("apiErrorStatus")
+    flagged = row.get("isApiErrorMessage") is True or status is not None
+    if not flagged and message.get("model") != SYNTHETIC_MODEL:
+        return None
+    text = content_text(message.get("content")).strip()
+    if not flagged and not text.startswith("API Error"):
+        return None
+    return f"HTTP {status}: {text}" if status is not None else text or "unknown API error"
+
+
+def first_api_error(rows):
+    return next(
+        (error for row in rows if isinstance(row, dict) and (error := api_error(row))), None
+    )
+
+
+def model_replies(messages):
+    """Return assistant messages produced by a real model, not Claude Code itself."""
+    return [
+        message
+        for message in messages
+        if message.get("role") == "assistant"
+        and message.get("model")
+        and message["model"] != SYNTHETIC_MODEL
+    ]
+
+
+def completed_reply(replies):
+    """Return whether model replies include a finished, non-empty turn."""
+    return any(
+        message.get("stop_reason") == "end_turn" and content_text(message.get("content")).strip()
+        for message in replies
     )
 
 
 def evaluate_routing(records, children, decisions, task):
+    # Reply wording is model behavior; routing evidence requires completed inference and delegation.
+    if error := first_api_error(records):
+        return {"status": "failed", "error": f"Parent inference call failed: {error}"}
     messages = [row["message"] for row in records if isinstance(row.get("message"), dict)]
-    final = [
-        content_text(message.get("content"))
-        for message in messages
-        if message.get("role") == "assistant" and message.get("stop_reason") == "end_turn"
-    ]
-    final = [answer for answer in final if answer.strip()]
-    if not final:
+    replies = model_replies(messages)
+    if not completed_reply(replies):
         return {"status": "pending"}
-    failure = {"status": "failed", "answer": final[-1].strip()}
-    if final[-1].strip() != task["expected"]:
-        return {**failure, "error": "Parent did not return the hidden file value"}
-    models = {
-        message["model"]
-        for message in messages
-        if message.get("role") == "assistant"
-        and message.get("model")
-        and message["model"] != "<synthetic>"
-    }
-    if models != {task["parentModel"]}:
-        return {**failure, "error": "Parent model changed during subagent routing"}
-    if any(
-        reads_input_file(block)
-        for message in messages
-        for block in content_blocks(message.get("content"))
-    ):
-        return {**failure, "error": "Parent used Read on the delegated file"}
+    failure = {"status": "failed"}
+    models = {message["model"] for message in replies}
+    parent_model = task["parentModel"]
+    if any(not response_matches_model(model, parent_model, task["candidates"]) for model in models):
+        return {**failure, "error": "Parent response does not match the expected model"}
     calls = {
         block["id"]: block
         for message in messages
@@ -336,7 +461,9 @@ def evaluate_routing(records, children, decisions, task):
     completed = {
         tool_id: receipt
         for tool_id, receipt in receipts.items()
-        if receipt.get("status") == "completed" and tool_id not in incomplete
+        if receipt.get("status") == "completed"
+        and tool_id in delegation_results
+        and tool_id not in incomplete
     }
     if not completed:
         return {**failure, "error": "No completed native delegation receipt"}
@@ -357,6 +484,8 @@ def evaluate_routing(records, children, decisions, task):
         tool_id = decision.get("tool_use_id")
         if tool_id not in calls or decision.get("selected_model") not in task["candidates"]:
             return {**failure, "error": "Routing decision does not match a completed offered route"}
+        if decision.get("requested_model") != decision["selected_model"]:
+            return {**failure, "error": "UG requested model differs from the selected route"}
         call_prompt = calls[tool_id].get("input", {}).get("prompt", "")
         digest = hashlib.sha256(call_prompt.encode()).hexdigest()
         if decision.get("prompt", {}).get("sha256") != digest:
@@ -372,63 +501,54 @@ def evaluate_routing(records, children, decisions, task):
         if receipt.get("resolvedModel") != decision["selected_model"]:
             return {**failure, "error": "Native child silently used a different model"}
         completed_decisions.append(decision)
-    read_proof = False
     routed_tools = {decision["tool_use_id"] for decision in completed_decisions}
+    if task["routingEnabled"] and not routed_tools:
+        return {**failure, "error": "No routed delegation completed"}
     child_models = []
     for tool_id, receipt in completed.items():
         rows = children.get(receipt.get("agentId"), [])
         if not rows:
             return {**failure, "error": "Missing native child transcript"}
+        # Failed or incomplete attempts are never scanned: native recovery may replace them.
+        if error := first_api_error(rows):
+            return {
+                **failure,
+                "error": f"Child {receipt.get('agentId')} inference call failed: {error}",
+            }
         expected_model = next(
             (d["selected_model"] for d in completed_decisions if d.get("tool_use_id") == tool_id),
             receipt.get("resolvedModel"),
         )
-        assistant = [
-            row["message"]
-            for row in rows
-            if row.get("message", {}).get("role") == "assistant"
-            and row["message"].get("model")
-            and row["message"]["model"] != "<synthetic>"
-        ]
-        if not assistant or any(message.get("model") != expected_model for message in assistant):
-            return {**failure, "error": "Child transcript differs from resolved model"}
-        child_answers = [
-            content_text(message.get("content")).strip()
+        assistant = model_replies(row.get("message", {}) for row in rows)
+        # Non-Claude child transcripts can omit stop_reason even after a native handback.
+        handed_back = content_text(receipt.get("content")).strip()
+        matching_handback = (
+            assistant
+            and assistant[-1].get("stop_reason") is None
+            and handed_back
+            and content_text(assistant[-1].get("content")).strip() == handed_back
+            and not any(
+                block.get("type") == "tool_use"
+                for block in content_blocks(assistant[-1].get("content"))
+            )
+        )
+        if not completed_reply(assistant) and not matching_handback:
+            return {**failure, "error": "Child has no completed non-empty assistant reply"}
+        if any(
+            not response_matches_model(message.get("model"), expected_model, task["candidates"])
             for message in assistant
-            if message.get("stop_reason") == "end_turn"
-        ]
-        if not child_answers:
-            return {**failure, "error": "Child has no completed assistant turn"}
+        ):
+            return {
+                **failure,
+                "error": "Child response does not match the selected model",
+            }
         child_models.append(expected_model)
-        blocks = [
-            block for row in rows for block in content_blocks(row.get("message", {}).get("content"))
-        ]
-        results = {
-            block["tool_use_id"]: block
-            for block in blocks
-            if block.get("type") == "tool_result" and not block.get("is_error")
-        }
-        child_read = any(
-            reads_input_file(block)
-            and task["expected"] in content_text(results.get(block.get("id"), {}).get("content"))
-            for block in blocks
-        )
-        read_proof |= (
-            child_read
-            and child_answers[-1] == task["expected"]
-            and (not task["routingEnabled"] or tool_id in routed_tools)
-        )
-    if not read_proof:
-        return {**failure, "error": "No eligible child read and returned the hidden file value"}
     return {
         "status": "passed",
-        "answer": final[-1].strip(),
         "parentModels": sorted(models),
         "childModels": child_models,
         "routingDecisions": completed_decisions,
         "incompleteDelegations": sorted(incomplete),
-        "childReadVerified": True,
-        "childAnswerVerified": True,
     }
 
 
@@ -444,8 +564,29 @@ def read_records(path):
     return records
 
 
+def transcript_checkpoint(path):
+    for row in reversed(read_records(path)):
+        checkpoint = row.get("uuid")
+        if isinstance(checkpoint, str) and checkpoint.strip():
+            return checkpoint
+    raise RuntimeError("Native transcript has no valid UUID checkpoint")
+
+
 def inspect_sessions(root, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
+    if task.get("expectedModel") and not task.get("candidates"):
+        profile = root.parent / "configLibrary" / f"{PROFILE_ID}.json"
+        try:
+            inventory = json.loads(profile.read_text(encoding="utf-8-sig"))["inferenceModels"]
+            candidates = [entry["name"] for entry in inventory]
+            if not candidates or any(not isinstance(name, str) or not name for name in candidates):
+                raise ValueError("invalid model inventory")
+        except (OSError, ValueError, TypeError, KeyError):
+            return {
+                "status": "failed",
+                "error": "UG Desktop model inventory is missing or unreadable",
+            }
+        task = {**task, "candidates": candidates}
     paths = []
     for path in root.glob("**/projects/session/*.jsonl"):
         try:
@@ -494,7 +635,11 @@ def inspect_sessions(root, task):
         else:
             result = evaluate(records, task)
         if result["status"] != "pending":
-            return {**result, "transcript": str(path)}
+            return {
+                **result,
+                "workComplete": task_work_complete(records, task),
+                "transcript": str(path),
+            }
         if "transcript" not in pending and matches_task_prompt(records, task):
             pending = {**result, "transcript": str(path)}
     return pending

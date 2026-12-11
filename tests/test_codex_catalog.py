@@ -107,7 +107,7 @@ def test_only_selected_gpt_models_get_hidden_routing_aliases(bundled):
     assert "gpt-5.6-sol" not in {m["slug"] for m in models}
 
 
-@pytest.mark.parametrize("name", ["gpt-99", "system.ai.gpt-99", "databricks-gpt-99"])
+@pytest.mark.parametrize("name", ["gpt-99", "system.ai.gpt-99", "databricks-gpt-99", "eu/gpt-99"])
 def test_missing_gpt_uses_generic_compatibility_metadata(bundled, name):
     warnings = []
 
@@ -200,7 +200,7 @@ def test_custom_services_use_destination_metadata_and_keep_request_identity(bund
     assert bundled == original
 
 
-@pytest.mark.parametrize("target", ["gpt-4o", "unknown-deployment"])
+@pytest.mark.parametrize("target", ["gpt-4o", "unknown-deployment", "eu/unknown-deployment"])
 def test_destination_identity_overrides_misleading_gpt_service_name(bundled, target):
     name = "main.team.gpt-6-astra"
     model = catalog.build_codex_catalog(bundled, [name], model_ids={name: [target]})["models"][0]
@@ -210,7 +210,10 @@ def test_destination_identity_overrides_misleading_gpt_service_name(bundled, tar
     assert model["context_window"] == 32768
 
 
-@pytest.mark.parametrize("target", ["system.ai.databricks-gpt-6-astra", "databricks-gpt-6-astra"])
+@pytest.mark.parametrize(
+    "target",
+    ["system.ai.databricks-gpt-6-astra", "databricks-gpt-6-astra", "eu/gpt-6-astra"],
+)
 def test_destination_model_resource_uses_native_metadata(bundled, target):
     name = "main.team.opaque"
     models = catalog.build_codex_catalog(bundled, [name], model_ids={name: [target]})["models"]
@@ -221,14 +224,15 @@ def test_destination_model_resource_uses_native_metadata(bundled, target):
     assert models[0]["context_window"] == bundled[2]["context_window"]
 
 
-def test_multiple_destinations_with_same_model_use_native_metadata(monkeypatch, bundled):
+@pytest.mark.parametrize("target", ["gpt-6-astra", "eu/gpt-6-astra", "openai/gpt-6-astra"])
+def test_multiple_destinations_with_same_model_use_native_metadata(monkeypatch, bundled, target):
     service = {
         "config": {
             "routing": {
                 "destinations": [
                     {
                         "traffic_percentage": 50,
-                        "external_model_config": {"target": {"model": "gpt-6-astra"}},
+                        "external_model_config": {"target": {"model": target}},
                     },
                     {
                         "traffic_percentage": 50,
@@ -256,6 +260,24 @@ def test_multiple_destinations_with_same_model_use_native_metadata(monkeypatch, 
 
     assert result["models"][0]["slug"] == "main.team.opaque"
     assert result["models"][0]["base_instructions"] == bundled[2]["base_instructions"]
+
+
+@pytest.mark.parametrize("native_available", [True, False])
+def test_provider_prefixed_gpt_fallback_preserves_service_identity(bundled, native_available):
+    name = "main.team.opaque"
+    if native_available:
+        bundled.append({**bundled[1], "slug": "gpt-6.1-sol"})
+
+    model = catalog.build_codex_catalog(
+        bundled,
+        [name],
+        model_ids={name: ["gpt-6.1-sol", "openai/gpt-6.1-sol"]},
+    )["models"][0]
+
+    assert model["slug"] == name
+    expected_efforts = ["high"] if native_available else ["low", "medium", "high"]
+    assert [level["effort"] for level in model["supported_reasoning_levels"]] == expected_efforts
+    assert model["context_window"] == (bundled[1]["context_window"] if native_available else 32768)
 
 
 def test_mixed_destinations_use_only_shared_capabilities(bundled):
@@ -338,10 +360,11 @@ def test_mixed_reasoning_uses_shared_native_or_fallback_levels(
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == expected_efforts
 
 
-def test_mixed_destinations_without_shared_effort_fail_actionably(bundled):
+@pytest.mark.parametrize("target", ["gpt-4o", "eu/gpt-4o", "eu/unknown-deployment"])
+def test_mixed_destinations_without_shared_effort_fail_actionably(bundled, target):
     with pytest.raises(RuntimeError, match="no reasoning effort supported by every destination"):
         catalog.build_codex_catalog(
-            bundled, ["main.team.opaque"], model_ids={"main.team.opaque": ["gpt-6-astra", "gpt-4o"]}
+            bundled, ["main.team.opaque"], model_ids={"main.team.opaque": ["gpt-6-astra", target]}
         )
 
 
@@ -356,7 +379,8 @@ def test_mixed_destinations_without_shared_input_fail_actionably(bundled):
         )
 
 
-def test_mixed_primary_and_fallback_models_are_resolved(monkeypatch, bundled):
+@pytest.mark.parametrize("fallback", ["gpt-5.6-sol", "eu/gpt-5.6-sol", "openai/gpt-5.6-sol"])
+def test_mixed_primary_and_fallback_models_are_resolved(monkeypatch, bundled, fallback):
     def destination(model):
         return {"external_model_config": {"target": {"model": model}}}
 
@@ -364,7 +388,7 @@ def test_mixed_primary_and_fallback_models_are_resolved(monkeypatch, bundled):
         "config": {
             "routing": {
                 "destinations": [destination("gpt-6-astra")],
-                "fallback": {"destinations": [destination("gpt-5.6-sol")]},
+                "fallback": {"destinations": [destination(fallback)]},
                 "budget_fallbacks": [{"destination": destination("gpt-99")}],
             }
         }
@@ -392,6 +416,7 @@ def test_mixed_primary_and_fallback_models_are_resolved(monkeypatch, bundled):
 def test_prepare_catalog_resolves_custom_destinations_with_selected_credentials(
     monkeypatch, bundled
 ):
+    monkeypatch.setattr(catalog, "monotonic", lambda: 100.0)
     names = ["mlops_ont.models.codegen-gpt-6-luna", "main.team.opaque", "main.team.oss"]
     native = {**bundled[2], "slug": "gpt-6-luna", "default_reasoning_level": "high"}
     services = [
@@ -419,6 +444,8 @@ def test_prepare_catalog_resolves_custom_destinations_with_selected_credentials(
 
     monkeypatch.setattr(db_mod, "_http_get_json", get_json)
     monkeypatch.setattr(catalog, "_run_catalog_command", run)
+    # Keep deadline arithmetic exact rather than depending on the platform clock resolution.
+    monkeypatch.setattr(catalog, "monotonic", lambda: 1_000.0)
 
     result = catalog.prepare_codex_catalog(
         "/selected/codex", names + names[:1], workspace="https://selected", get_token=get_token

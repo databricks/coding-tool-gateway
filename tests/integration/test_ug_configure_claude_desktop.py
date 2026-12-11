@@ -266,7 +266,7 @@ def test_ug_configure_claude_desktop_custom_model(
     """Scenario: select a custom model location interactively on an unmanaged workspace.
 
     Expected: installed ug preserves the unrelated profile, exposes the service using the
-    same gateway discovery ID as Claude Code, labels it with its full entity name, and completes
+    numeric Desktop ID when aliases are advertised, labels it with its full entity name, and completes
     ordinary and streamed Messages inference using the generated profile and credential helper.
     Reconfigure without a source flag retains the profile and completes another inference;
     revert restores the previous selection. No Desktop GUI is launched.
@@ -307,11 +307,23 @@ def test_ug_configure_claude_desktop_custom_model(
     matching_models = [
         entry
         for entry in catalog.model_ids
-        if entry == claude_parent_model
+        if entry
+        in (claude_parent_model, claude_desktop_model_id(claude_parent_model, custom_services=True))
         or re.fullmatch(r"anthropic-aigw-[0-9a-fA-F]{7,8}-" + re.escape(claude_parent_model), entry)
     ]
     assert len(matching_models) == 1, catalog
-    model = matching_models[0]
+    advertised = matching_models[0]
+    aliases_supported = any(entry.startswith("anthropic-aigw-") for entry in catalog.model_ids)
+    if not aliases_supported:
+        workspace_catalog = fetch_anthropic_parent_catalog(workspace, token, "system.ai")
+        aliases_supported = any(
+            entry.startswith("anthropic-aigw-") for entry in workspace_catalog.model_ids
+        )
+    model = (
+        claude_desktop_model_id(claude_parent_model, custom_services=True)
+        if aliases_supported or advertised != claude_parent_model
+        else claude_parent_model
+    )
     assert {"name": model, "labelOverride": claude_parent_model} in profile["inferenceModels"]
     _assert_desktop_message(
         session, profile, model, {"Authorization": "Bearer " + token}, "desktop-custom-message.json"

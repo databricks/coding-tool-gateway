@@ -15,6 +15,8 @@ _CLAUDE_NATIVE_PICKER_LABELS = {
 _CLAUDE_DEFAULT_PICKER_ROW = re.compile(
     r"^Default(?: \(recommended\))?[ \t]+Use the default model\b"
 )
+# Claude marks the active row with a check mark between its name and description.
+_CLAUDE_AUTO_PICKER_ROW = re.compile(r"^Auto(?:[ \t]+✔)?[ \t]+Delivers frontier-model quality\b")
 _SYSTEM_AI_PREFIX = "system.ai."
 
 
@@ -26,7 +28,7 @@ def claude_discovery_model_id(model_id: str) -> str:
     return f"anthropic-aigw-{checksum}-{model_id}"
 
 
-def claude_desktop_model_id(model_id: str) -> str:
+def claude_desktop_model_id(model_id: str, *, custom_services: bool = False) -> str:
     """Independent wire contract so a product-encoder bug cannot validate itself."""
     supplied_id = model_id
     numeric = re.fullmatch(r"anthropic-aigw-([0-9]+(?:\.[0-9]+)*)(\[(?:1m|200k)\])?", model_id)
@@ -38,11 +40,21 @@ def claude_desktop_model_id(model_id: str) -> str:
             model_id = ".".join(
                 bytes(int(part[index : index + 3]) for index in range(0, len(part), 3)).decode()
                 for part in parts
-            ) + (numeric.group(2) or "")
+            )
+            if model_id.startswith(_SYSTEM_AI_PREFIX):
+                model_id += numeric.group(2) or ""
         except ValueError:
             return supplied_id
     if match := re.fullmatch(r"anthropic-aigw-[0-9a-fA-F]{7,8}-(.+)", model_id):
         model_id = match.group(1)
+    if (
+        custom_services
+        and not model_id.startswith(_SYSTEM_AI_PREFIX)
+        and len(model_id.split(".")) == 3
+    ):
+        return "anthropic-aigw-" + "".join(
+            "." if byte == 46 else f"{byte:03d}" for byte in model_id.encode()
+        )
     if not model_id.startswith(_SYSTEM_AI_PREFIX):
         return supplied_id
     name = re.split(r"\.(?!\d)", model_id)[-1].lower().removeprefix("databricks-")
@@ -136,15 +148,29 @@ def _picker_row_matches(label: str, model_id: str, display_name: str | None) -> 
     )
 
 
-def assert_picker_inventory(screen: str, agent: str, display_names: dict[str, str | None]) -> None:
-    """Require exactly one unambiguous numbered native row per expected model."""
+def assert_picker_inventory(
+    screen: str,
+    agent: str,
+    display_names: dict[str, str | None],
+    *,
+    auto_row: bool = False,
+) -> None:
+    """Require exactly one unambiguous numbered native row per expected model.
+
+    ``auto_row`` is for Claude launches with an explicit Auto preset, which add one Auto row to
+    the picker; it must then appear exactly once, and without it no Auto row may appear.
+    """
     assert agent in {"claude", "codex"}, agent
     assert display_names, "Expected a nonempty provider model inventory"
     rows = re.findall(r"(?m)^[ \t]*(?:[❯›>][ \t]*)?\d+[.)](?:[ \t]+([^\n]*))?$", screen)
     assert rows, f"No numbered {agent} picker rows:\n{screen}"
     observed: list[str] = []
+    auto_rows = 0
     for label in rows:
         if agent == "claude" and _CLAUDE_DEFAULT_PICKER_ROW.match(label):
+            continue
+        if auto_row and agent == "claude" and _CLAUDE_AUTO_PICKER_ROW.match(label):
+            auto_rows += 1
             continue
         matched = {
             model
@@ -157,6 +183,7 @@ def assert_picker_inventory(screen: str, agent: str, display_names: dict[str, st
         model = matched.pop()
         assert model not in observed, f"Duplicate {agent} picker model row: {model}"
         observed.append(model)
+    assert auto_rows == (1 if auto_row else 0), f"Expected {int(auto_row)} Auto row: {rows!r}"
     assert set(observed) == set(display_names), {
         "agent": agent,
         "expected": sorted(display_names),

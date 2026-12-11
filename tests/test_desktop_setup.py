@@ -21,6 +21,7 @@ from ucode.constants import (
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
 from ucode.databricks import AnthropicModelCatalog
+from ucode.mcp import McpRevertResult
 
 
 @pytest.fixture(params=["darwin", "win32", "linux"])
@@ -139,7 +140,11 @@ def test_static_custom_aliases_survive_reconfigure(desktop, monkeypatch, alias_s
         "profile": "chosen-profile",
         "claude_static_models": models,
     }
-    expected_custom = custom if alias_source == "unavailable" else alias
+    expected_custom = (
+        custom
+        if alias_source == "unavailable"
+        else "anthropic-aigw-109097105110.109111100101108115.099117115116111109"
+    )
     expected = [
         {"name": expected_custom, "labelOverride": custom},
         {
@@ -154,6 +159,99 @@ def test_static_custom_aliases_survive_reconfigure(desktop, monkeypatch, alias_s
         desktop_setup.configure_claude_desktop(state)
         assert configured_profile(desktop)["inferenceModels"] == expected
     assert state["claude_static_models"] == models
+
+
+@pytest.mark.parametrize("source", ["static", "schema"])
+def test_custom_service_names_are_encoded_only_for_desktop(desktop, monkeypatch, source):
+    models = [
+        "main.mcao.my_model_service",
+        "main.mcao.my_gpt_model_service",
+        "main.mcao.claude_gpt",
+        "main.mcao.my_gpt[1m]",
+    ]
+    expected = [
+        "anthropic-aigw-109097105110.109099097111.109121095109111100101108095115101114118105099101",
+        "anthropic-aigw-109097105110.109099097111.109121095103112116095109111100101108095115101114118105099101",
+        "anthropic-aigw-109097105110.109099097111.099108097117100101095103112116",
+        "anthropic-aigw-109097105110.109099097111.109121095103112116091049109093",
+    ]
+    advertised = "anthropic-aigw-42886d28-main.models.custom"
+    monkeypatch.setattr(
+        desktop_setup,
+        "list_anthropic_model_catalog",
+        lambda *args, **kwargs: AnthropicModelCatalog([*models, advertised], {}),
+    )
+    state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
+    if source == "static":
+        state["claude_static_models"] = models.copy()
+    else:
+        state["model_locations"] = {"claude": "main.mcao"}
+        expected.append("anthropic-aigw-109097105110.109111100101108115.099117115116111109")
+    for _ in range(2):
+        desktop_setup.configure_claude_desktop(state)
+        profile = configured_profile(desktop)
+        labels = models if source == "static" else [*models, "main.models.custom"]
+        assert profile["inferenceModels"] == [
+            {"name": wire, "labelOverride": label}
+            for wire, label in zip(expected, labels, strict=True)
+        ]
+        assert profile["modelDiscoveryEnabled"] is False
+    if source == "static":
+        assert state["claude_static_models"] == models
+
+
+@pytest.mark.parametrize("source", ["static", "schema"])
+@pytest.mark.parametrize("support", ["raw", "failed", "advertised", "schema_advertised"])
+@pytest.mark.parametrize(
+    ("model", "numeric"),
+    [
+        (
+            "main.mcao.my_gpt_model_service",
+            "anthropic-aigw-109097105110.109099097111.109121095103112116095109111100101108095115101114118105099101",
+        ),
+        (
+            "main.mcao.claude_gpt",
+            "anthropic-aigw-109097105110.109099097111.099108097117100101095103112116",
+        ),
+    ],
+    ids=["gpt-name", "claude-gpt-name"],
+)
+def test_custom_desktop_encoding_requires_workspace_alias_support(
+    desktop, monkeypatch, source, support, model, numeric
+):
+    def catalog(*args, parent_schema=None, **kwargs):
+        if parent_schema:
+            if support == "schema_advertised":
+                return AnthropicModelCatalog([model, "anthropic-aigw-12345678-main.mcao.other"], {})
+            return AnthropicModelCatalog([model], {})
+        if support == "advertised":
+            return AnthropicModelCatalog(["anthropic-aigw-73ea02b2-system.ai.glm-5-2"], {})
+        if support == "failed":
+            return AnthropicModelCatalog([], {}, error_msg="Discovery unavailable")
+        return AnthropicModelCatalog([model], {})
+
+    monkeypatch.setattr(desktop_setup, "list_anthropic_model_catalog", catalog)
+    state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
+    if source == "static":
+        state["claude_static_models"] = [model]
+    else:
+        state["model_locations"] = {"claude": "main.mcao"}
+    expected = [
+        {
+            "name": numeric if support in {"advertised", "schema_advertised"} else model,
+            "labelOverride": model,
+        }
+    ]
+    if source == "schema" and support == "schema_advertised":
+        expected.append(
+            {
+                "name": "anthropic-aigw-109097105110.109099097111.111116104101114",
+                "labelOverride": "main.mcao.other",
+            }
+        )
+    for _ in range(2):
+        desktop_setup.configure_claude_desktop(state)
+        assert configured_profile(desktop)["inferenceModels"] == expected
 
 
 @pytest.mark.parametrize("duplicate_labels", [False, True])
@@ -552,7 +650,7 @@ def test_reconfigure_repairs_otel_helper_execute_permission(desktop):
     assert helper.stat().st_mode & stat.S_IWUSR
 
 
-@pytest.mark.parametrize("source", ["discovery", "static"])
+@pytest.mark.parametrize("source", ["discovery", "static", "static_late_alias"])
 def test_configure_preserves_claude_names_and_model_order_and_duplicates(
     desktop, monkeypatch, source
 ):
@@ -568,9 +666,18 @@ def test_configure_preserves_claude_names_and_model_order_and_duplicates(
         "main.models.claudecode",
         "main.models.claude_haiku",
     ]
+    if source == "static_late_alias":
+        model_ids = ["main.a.claude_gpt", "main.b.custom", "main.a.claude_gpt"]
+
+        def catalog(*args, parent_schema=None, **kwargs):
+            if parent_schema == "main.b":
+                return AnthropicModelCatalog(["anthropic-aigw-fa8084dc-main.b.custom"], {})
+            return AnthropicModelCatalog([], {})
+
+        monkeypatch.setattr(desktop_setup, "list_anthropic_model_catalog", catalog)
     original_ids = list(model_ids)
     state = {"workspace": "https://workspace.example", "profile": "chosen-profile"}
-    if source == "static":
+    if source.startswith("static"):
         state["claude_static_models"] = model_ids
     else:
         monkeypatch.setattr(
@@ -582,7 +689,7 @@ def test_configure_preserves_claude_names_and_model_order_and_duplicates(
     desktop_setup.configure_claude_desktop(state)
 
     assert [model["name"] for model in configured_profile(desktop)["inferenceModels"]] == [
-        desktop_alias(model) for model in original_ids
+        desktop_alias(model, custom_services=True) for model in original_ids
     ]
     assert model_ids == original_ids
 
@@ -608,11 +715,12 @@ def test_custom_service_labels_use_entity_names(desktop, monkeypatch, source):
     desktop_setup.configure_claude_desktop(state)
 
     assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": model, "labelOverride": entity} for model, entity in services.items()
+        {"name": desktop_alias(entity, custom_services=True), "labelOverride": entity}
+        for entity in services.values()
     ]
 
 
-def test_static_custom_models_use_only_advertised_gateway_aliases(desktop, monkeypatch):
+def test_static_custom_models_use_alias_support_without_expanding_allowlist(desktop, monkeypatch):
     models = ["main.models.custom", "main.models.other", "main.models.claude_haiku"]
     alias = "anthropic-aigw-42886d28-main.models.custom"
     calls = []
@@ -634,9 +742,8 @@ def test_static_custom_models_use_only_advertised_gateway_aliases(desktop, monke
     desktop_setup.configure_claude_desktop(state)
 
     assert configured_profile(desktop)["inferenceModels"] == [
-        {"name": alias, "labelOverride": "main.models.custom"},
-        {"name": "main.models.other", "labelOverride": "main.models.other"},
-        {"name": "main.models.claude_haiku", "labelOverride": "main.models.claude_haiku"},
+        {"name": desktop_alias(model, custom_services=True), "labelOverride": model}
+        for model in models
     ]
     assert calls == [(None, None), (None, "main.models")]
     assert state["claude_static_models"] == models
@@ -716,7 +823,7 @@ def test_reconfigure_refreshes_existing_profile_without_deletion(desktop, capsys
     assert json.loads(metadata_path.read_text()) == original_metadata
     assert refreshed["inferenceModels"] == [
         {
-            "name": "main.models.claude-sonnet-5-desktop",
+            "name": desktop_alias("main.models.claude-sonnet-5-desktop", custom_services=True),
             "labelOverride": "main.models.claude-sonnet-5-desktop",
         }
     ]
@@ -952,8 +1059,8 @@ def test_system_ai_claude_ids_get_behaves_as_including_collided_labels(desktop, 
         {"name": sonnet_a, "labelOverride": sonnet_a, "behavesAs": "claude-sonnet-4-5"},
         {"name": sonnet_b, "labelOverride": sonnet_b, "behavesAs": "claude-sonnet-4-6"},
         {"name": aliased_opus, "labelOverride": "Claude Opus 4.7", "behavesAs": "claude-opus-4-7"},
-        {"name": bedrock, "labelOverride": bedrock},
-        {"name": custom, "labelOverride": custom},
+        {"name": desktop_alias(bedrock, custom_services=True), "labelOverride": bedrock},
+        {"name": desktop_alias(custom, custom_services=True), "labelOverride": custom},
     ]
 
 
@@ -1065,7 +1172,7 @@ def test_discovery_and_native_headers_use_same_source(desktop, monkeypatch, pare
             "component-token",
             {"provider": expected_provider, "parent_schema": parent},
         )
-    ]
+    ] + ([("https://workspace.example", "component-token", {})] if parent else [])
     headers = configured_profile(desktop)["inferenceCustomHeaders"]
     if parent:
         assert headers[MODEL_SERVICE_PARENT_SCHEMA_HEADER] == parent
@@ -1247,7 +1354,7 @@ def test_revert_failure_retains_workspace_state_and_allows_retry(desktop, monkey
     # Other agents' cleanup must not touch host configuration.
     monkeypatch.setattr(cli.copilot_agent, "COPILOT_CONFIG_DIR", claude_desktop.APP_DIR / "copilot")
     monkeypatch.setattr(cli, "restore_file", lambda *args: False)
-    monkeypatch.setattr(cli, "revert_mcp_configs", lambda state: {})
+    monkeypatch.setattr(cli, "revert_mcp_configs", lambda state: McpRevertResult({}, False))
     monkeypatch.setattr(cli, "revert_legacy_shared_config", lambda: False)
     monkeypatch.setattr(cli.claude_agent, "revert_managed_settings", lambda: "unchanged")
     monkeypatch.setattr(cli.codex_agent, "revert_managed_config", lambda: "unchanged")

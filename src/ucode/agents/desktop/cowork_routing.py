@@ -10,6 +10,7 @@ import shutil
 import sys
 import time
 from contextlib import AbstractContextManager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,8 @@ from ucode import claude_answer_delivery, config_io, metrics
 from ucode.agents.desktop import claude_config
 from ucode.agents.desktop.claude import active_gateway_profile
 from ucode.constants import (
+    AGENT_CLAUDE,
+    COWORK_HARNESS,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
@@ -31,6 +34,7 @@ from ucode.smart_routing import (
     routing,
     session_log,
 )
+from ucode.smart_routing.config import resolve_environment
 from ucode.state_file import read_state_file
 from ucode.workspace import state_workspace_key, workspace_id_args, workspace_key
 
@@ -45,7 +49,6 @@ PLUGIN_NAME = "ug"
 ROUTE_TIMEOUT_SECONDS = routing.REQUEST_TIMEOUT_S
 HOOK_TIMEOUT_SECONDS = 60
 MAX_VALIDATION_SESSIONS = 128
-_CLAUDE_MODEL = re.compile(r"\bclaude-", re.IGNORECASE)
 
 
 def is_enabled(state: dict) -> bool:
@@ -66,15 +69,12 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         dict.fromkeys(
             model
             for entry in profile.get("inferenceModels", [])
-            if isinstance(entry, dict)
-            and isinstance(model := entry.get("name"), str)
-            and _CLAUDE_MODEL.search(routing.unwrap_anthropic_gateway_model(model))
+            if isinstance(entry, dict) and isinstance(model := entry.get("name"), str) and model
         )
     )
-    if not models or len(models) > routing.MAX_ROUTE_OPTIONS:
-        raise RuntimeError(
-            f"Cowork routing needs 1–{routing.MAX_ROUTE_OPTIONS} Claude models in the Desktop profile."
-        )
+    if not models:
+        raise RuntimeError("Cowork routing needs at least one model in the Desktop profile.")
+    models = routing.capped_route_models(models)
     headers = profile.get("inferenceCustomHeaders") or {}
     return {
         "version": 1,
@@ -92,6 +92,14 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
             and label.strip()
         },
         "router_name": routing.configured_router_name(),
+        # Cowork hooks run under Desktop, not a ug launch, so the policy layer is
+        # captured here at configure time like router_name instead of read from
+        # the live env. The raw env read would miss a SMART_ROUTER_CONFIG_VERSION
+        # preset the configure flow never expanded, so resolve it here; a preset
+        # change needs a reconfigure to reach Desktop, as with router_name.
+        "policy_version": routing.configured_policy_version(
+            resolve_environment(agent=AGENT_CLAUDE)
+        ),
         "headers": {
             name: value
             for name, value in headers.items()
@@ -131,7 +139,18 @@ def write_plugin(plugin_root: Path, config: dict, hooks: dict | None) -> None:
         encoding="utf-8",
     )
     config_io.atomic_write_json(
-        plugin_root / "hooks/cowork-display.json", {"routeCommand": hook_argv(config["workspace"])}
+        plugin_root / "hooks/cowork-display.json",
+        {
+            "routeCommand": hook_argv(config["workspace"]),
+            "logsCommand": [
+                sys.executable,
+                "-m",
+                "ucode.cli",
+                "smart-router-logs",
+                "--harness",
+                COWORK_HARNESS,
+            ],
+        },
     )
     command = subprocess_cross_os.bash_command(hook_argv(config["workspace"]))
     command += f' --config "${{CLAUDE_PLUGIN_ROOT}}/{CONFIG_FILENAME}"'
@@ -267,7 +286,7 @@ def _validated(config: dict, payload: dict, token: str) -> bool:
         config_io.atomic_write_json(path, verdict)
         _prune_cache(path.parent)
         if verdict.get("routing_disabled"):
-            session_log.append_route_validation("cowork", payload["session_id"], verdict)
+            session_log.append_route_validation(COWORK_HARNESS, payload["session_id"], verdict)
             controls = _controls_path(config, payload)
             if controls is not None:
                 config_io.atomic_write_json(controls, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
@@ -355,7 +374,8 @@ def hook_output(payload: object, config: dict) -> dict:
                 "additionalContext": (
                     "Unity Gateway Smart Routing is enabled for fresh general-purpose "
                     "subagents. The parent model stays unchanged. Delegate normally; the "
-                    "routing hook selects a child model. Specialized and resumed agents "
+                    "routing hook selects a child model only for spawns that name no model, "
+                    "and keeps a model a spawn names. Specialized and resumed agents "
                     "keep their original behavior."
                 ),
             }
@@ -371,6 +391,7 @@ def hook_output(payload: object, config: dict) -> dict:
 
     def select_child_route(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         nonlocal selection_error
+        policy_version = config.get("policy_version")
         decision, selection_error = routing.select_route(
             config["workspace"],
             token,
@@ -380,6 +401,11 @@ def hook_output(payload: object, config: dict) -> dict:
             provider=_provider(config),
             timeout=ROUTE_TIMEOUT_SECONDS,
             attribution_headers=attribution,
+            # Cowork hook payloads carry the same session transcript_path as Claude Code.
+            policy_version=policy_version,
+            latest_user_instruction=(
+                claude_routing.latest_user_instruction(payload) if policy_version else None
+            ),
         )
         return decision, selection_error
 
@@ -393,16 +419,21 @@ def hook_output(payload: object, config: dict) -> dict:
         return {}
     if route is None:
         return _selection_failure(selection_error)
+    if route.decision.reasoning_effort is not None:
+        # Cowork rewrites only the spawn model, never the effort, so the record
+        # must not claim one the child never ran with.
+        route = replace(route, decision=replace(route.decision, reasoning_effort=None))
     display_model = (config.get("model_display_names") or {}).get(route.routed_model)
     display_model = display_model or routing.unwrap_anthropic_gateway_model(route.routed_model)
     session_log.append_decision(
-        "cowork",
+        COWORK_HARNESS,
         payload,
         route.task,
         route.decision,
         route.routed_model,
         routing_ms=round((time.monotonic() - started) * 1000),
         display_model=display_model,
+        candidate_display_names=config.get("model_display_names"),
     )
     session_log.append_cowork_display(payload)
     return {
@@ -419,6 +450,9 @@ def _eligible_spawn(payload: dict) -> bool:
     ):
         return False
     if tool_input.get("resume") or routing.spawn_assignment(tool_input) is None:
+        return False
+    # A caller-named model is an explicit choice; the shared router keeps it silently.
+    if routing.explicit_spawn_model(tool_input.get("model")) is not None:
         return False
     allowed = {
         "general-purpose",

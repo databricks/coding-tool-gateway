@@ -30,6 +30,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, cast
 
+from ucode import metrics
 from ucode.config_io import APP_DIR, is_dry_run
 from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os, system_cross_os
@@ -51,7 +52,7 @@ MANAGED_FINGERPRINT_VERSION = 1
 # Written by a managed run: `ug configure --global` on a workspace that publishes an agent
 # configuration. While it exists, the machine-wide files come from that published agent
 # configuration, and every other run leaves them alone.
-PUBLISHED_AGENT_CONFIG_MARKER_PATH = Path("/etc/unitygateway/agents-state.json")
+_POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH = Path("/etc/unitygateway/agents-state.json")
 CODEX_SYSTEM_REQUIREMENTS_PATH = Path("/etc/codex/requirements.toml")
 CODEX_SYSTEM_CONFIG_PATH = Path("/etc/codex/config.toml")
 _MISSING = object()
@@ -131,6 +132,17 @@ def unity_gateway_managed_settings_path() -> Path:
 
 UNITY_GATEWAY_MANAGED_SETTINGS_PATH = unity_gateway_managed_settings_path()
 
+
+def published_agent_config_marker_path() -> Path:
+    """The marker a managed run writes: root-owned on Linux/macOS, administrator-only under
+    ProgramData on Windows."""
+    if current_os() is OS.WINDOWS:
+        return system_cross_os.windows_program_data_dir() / "UnityGateway" / "agents-state.json"
+    return _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH
+
+
+PUBLISHED_AGENT_CONFIG_MARKER_PATH = published_agent_config_marker_path()
+
 _SUDO_REPLACE_TARGETS = {
     OS.LINUX: frozenset(
         {
@@ -138,7 +150,7 @@ _SUDO_REPLACE_TARGETS = {
             Path("/etc/codex/managed_config.toml"),
             Path("/etc/codex/ug-model-catalog.json"),
             _POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
-            PUBLISHED_AGENT_CONFIG_MARKER_PATH,
+            _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH,
             CODEX_SYSTEM_REQUIREMENTS_PATH,
             CODEX_SYSTEM_CONFIG_PATH,
             *(CLAUDE_HEADER_MOD_ROOTS[OS.LINUX] / name for name in CLAUDE_HEADER_MOD_FILES),
@@ -150,7 +162,7 @@ _SUDO_REPLACE_TARGETS = {
             Path("/etc/codex/managed_config.toml"),
             Path("/etc/codex/ug-model-catalog.json"),
             _POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
-            PUBLISHED_AGENT_CONFIG_MARKER_PATH,
+            _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH,
             CODEX_SYSTEM_REQUIREMENTS_PATH,
             CODEX_SYSTEM_CONFIG_PATH,
             CLAUDE_DESKTOP_POLICY_PATH,
@@ -209,21 +221,41 @@ def per_user_paths(paths: list[str]) -> list[str]:
 def published_agent_config_marker() -> dict | None:
     """The marker a managed run left on this machine, or None when it left none.
 
-    Only a root-owned regular file counts, so a developer can't create or forge one.
+    Only a root-owned (Linux/macOS) or administrator-owned (Windows) regular file counts,
+    so a developer can't create or forge one.
     """
-    if current_os() not in (OS.LINUX, OS.MACOS):
+    os_kind = current_os()
+    if os_kind not in MANAGED_FILES_SUPPORTED_OSES:
         return None
     try:
         info = PUBLISHED_AGENT_CONFIG_MARKER_PATH.lstat()
     except OSError:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    if os_kind is OS.WINDOWS:
+        from ucode.os_compatibility import windows_machine_paths
+
+        if not windows_machine_paths.is_admin_owned(PUBLISHED_AGENT_CONFIG_MARKER_PATH):
+            return None
+    elif info.st_uid != 0 or info.st_mode & 0o022:
         return None
     try:
         data = json.loads(PUBLISHED_AGENT_CONFIG_MARKER_PATH.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def published_agent_config_agent_state(marker: dict | None, agent: str) -> dict:
+    """Per-agent state dictionary from a published-agent-config marker, or ``{}``."""
+    if not isinstance(marker, dict):
+        return {}
+    agents = marker.get("agents")
+    if not isinstance(agents, dict):
+        return {}
+    entry = agents.get(agent)
+    return entry if isinstance(entry, dict) else {}
 
 
 def published_agent_config_used() -> bool:
@@ -234,9 +266,10 @@ def published_agent_config_used() -> bool:
 def managed_settings_skipped() -> bool:
     """Whether OS-managed settings are opted out via ``UG_SKIP_OS_SETTINGS`` or the ``user`` scope.
 
-    Set the variable to ``1``/``true``/``yes``/``on`` to make ucode neither read nor update the
+    Set the variable to ``1``/``true``/``yes``/``on`` to make ucode skip updating the
     root-owned managed files (Claude Code ``managed-settings.json``, Codex ``managed_config.toml``
-    or, on Windows, ``requirements.toml``).
+    or, on Windows, ``requirements.toml``). Read-only checks such as Claude's external
+    ``modelPicker`` still inspect an existing file because Claude Code always loads it.
     ucode then relies solely on its per-user settings, which is enough for a single-user setup that
     always launches through ``ug`` and never needs a bare ``claude``/``codex`` to reach the gateway.
     Skips the privileged ``sudo`` step entirely, so an interactive run is never prompted for a
@@ -266,13 +299,18 @@ def managed_files_supported() -> bool:
     return current_os() in MANAGED_FILES_SUPPORTED_OSES
 
 
+def claude_header_mod_install_root() -> Path | None:
+    """OS-specific path of ug's Claude managed mods, regardless of write opt-outs."""
+    if current_os() is OS.WINDOWS:
+        return _windows_claude_header_mod_root()
+    return CLAUDE_HEADER_MOD_ROOTS.get(current_os())
+
+
 def claude_header_mod_root() -> Path | None:
     """Where ug installs its Claude header mod, or ``None`` where it installs none."""
     if managed_settings_skipped():
         return None
-    if current_os() is OS.WINDOWS:
-        return _windows_claude_header_mod_root()
-    return CLAUDE_HEADER_MOD_ROOTS.get(current_os())
+    return claude_header_mod_install_root()
 
 
 def _windows_claude_header_mod_root() -> Path:
@@ -430,9 +468,24 @@ CODEX_REQUIREMENTS_FILE = "requirements.toml"
 
 
 def windows_codex_managed_settings_path() -> Path:
-    """Codex's machine-wide settings on Windows: ``requirements.toml``, its admin-enforced file that
-    outranks the user's config and ``-c``. Codex has no admin-only config layer there."""
+    """Codex's admin-enforced settings on Windows: ``requirements.toml``, which outranks the
+    user's config and ``-c``."""
     return system_cross_os.windows_program_data_dir() / "OpenAI" / "Codex" / CODEX_REQUIREMENTS_FILE
+
+
+def windows_codex_system_config_path() -> Path:
+    """Codex's machine-wide defaults on Windows: ``%ProgramData%\\OpenAI\\Codex\\config.toml``."""
+    return system_cross_os.windows_program_data_dir() / "OpenAI" / "Codex" / "config.toml"
+
+
+def codex_system_config_path() -> Path | None:
+    """Codex's machine-wide ``config.toml`` path on the current OS, if supported."""
+    os_kind = current_os()
+    if os_kind in (OS.LINUX, OS.MACOS):
+        return CODEX_SYSTEM_CONFIG_PATH
+    if os_kind is OS.WINDOWS:
+        return windows_codex_system_config_path()
+    return None
 
 
 def read_managed_file(path: Path) -> str | None:
@@ -1010,6 +1063,7 @@ def reconcile_managed_file(
     display: str,
     owned_paths: list[list[str]],
     parser: ManagedParser,
+    quiet: bool = False,
 ) -> str:
     """Back up, atomically write, and verify one OS-managed settings file.
 
@@ -1017,6 +1071,31 @@ def reconcile_managed_file(
     the last-applied snapshot used for drift-safe three-way restoration. A difference only in ug's
     User-Agent versions counts as unchanged (see ``mask_user_agent_versions``).
     """
+    return _reconcile_managed_file(
+        path,
+        desired_text,
+        tool=tool,
+        display=display,
+        owned_paths=owned_paths,
+        parser=parser,
+        dumper=None,
+        expected_current_text=None,
+        quiet=quiet,
+    )
+
+
+def _reconcile_managed_file(
+    path: Path,
+    desired_text: str,
+    *,
+    tool: str,
+    display: str,
+    owned_paths: list[list[str]],
+    parser: ManagedParser,
+    dumper: ManagedDumper | None,
+    expected_current_text: str | None,
+    quiet: bool,
+) -> str:
     if not managed_files_supported():
         print_warning(
             f"{display}: OS-managed settings aren't supported on this platform; skipped {path}."
@@ -1028,6 +1107,11 @@ def reconcile_managed_file(
             "Replace it with a regular file or contact your administrator."
         )
     current_text = read_managed_file(path)
+    if expected_current_text is not None and current_text != expected_current_text:
+        raise RuntimeError(
+            f"{display} managed settings changed while preparing the update at {path}. "
+            "Run the command again."
+        )
     if not managed_writes_allowed(repair_existing=current_text is not None) and not is_dry_run():
         if current_os() is not OS.WINDOWS:
             raise RuntimeError(
@@ -1054,6 +1138,24 @@ def reconcile_managed_file(
 
     created = current_text is None
     _ensure_backup(tool, path, current_text)
+    snapshot_text = desired_text
+    if dumper is not None and current_text is not None:
+        entry = _manifest_files(_load_manifest())[tool]
+        last_text = _snapshot_text(entry, "last_applied_file")
+        if last_text is not None:
+            last = parser(last_text)
+            before = {tuple(key): value for key, value in _leaf_paths(parser(current_text), [])}
+            desired = parser(desired_text)
+            after = {tuple(key): value for key, value in _leaf_paths(desired, [])}
+            # Retained external edits are not ug writes and must stay out of its revert snapshot.
+            for key in dict.fromkeys([*before, *after]):
+                if before.get(key, _MISSING) != after.get(key, _MISSING):
+                    if key in after:
+                        _set_path_value(last, list(key), after[key])
+                    else:
+                        _delete_path_value(last, list(key))
+            if not is_semantically_equal(last, desired):
+                snapshot_text = dumper(last)
     if _sudo_may_prompt():
         _print_managed_write_permission(display)
     if read_managed_file(path) != current_text:
@@ -1109,10 +1211,65 @@ def reconcile_managed_file(
             f"{display} managed settings changed concurrently at {path}. ucode will not overwrite "
             "the newer policy; run the command again or contact your administrator."
         )
-    _record_last_applied(tool, path, desired_text, owned_paths)
-    if not _managed_write_batch:
+    _record_last_applied(tool, path, snapshot_text, owned_paths)
+    if not _managed_write_batch and not quiet:
         print_success(f"Settings configured for {display}")
     return "created" if created else "written"
+
+
+def withdraw_ug_managed_paths(
+    tool: str,
+    path: Path,
+    paths: list[list[str]],
+    *,
+    display: str,
+    parser: ManagedParser,
+    dumper: ManagedDumper,
+    apply: bool,
+) -> bool:
+    """Withdraw unchanged settings introduced by ug, retaining its baseline for later revert."""
+    if not paths or not managed_files_supported():
+        return False
+    entry = _manifest_files(_load_manifest()).get(tool)
+    if (
+        not isinstance(entry, dict)
+        or entry.get("path") != str(path)
+        or not isinstance(entry.get("original_existed"), bool)
+        or not isinstance(entry.get("owned_paths"), list)
+    ):
+        return False
+    current_text = read_managed_file(path)
+    last_text = _snapshot_text(entry, "last_applied_file")
+    if current_text is None or last_text is None:
+        return False
+    current, last = parser(current_text), parser(last_text)
+    original_text = _original_text(entry)
+    if entry.get("original_existed") and original_text is None:
+        return False
+    original = parser(original_text) if original_text is not None else {}
+    owned = [owner for raw in entry.get("owned_paths", []) if (owner := _owned_path(raw))]
+    for key in paths:
+        if (
+            not any(key[: len(owner)] == owner for owner in owned)
+            or _path_value(original, key) is not _MISSING
+            or _path_value(current, key) != _path_value(last, key)
+        ):
+            return False
+    if not apply:
+        return True
+    desired = _three_way_revert(current, original, last, paths)
+    _reconcile_managed_file(
+        path,
+        dumper(desired),
+        tool=tool,
+        display=display,
+        owned_paths=paths,
+        parser=parser,
+        dumper=dumper,
+        expected_current_text=current_text,
+        quiet=False,
+    )
+    return True
 
 
 def revert_managed_file(
@@ -1395,8 +1552,8 @@ def _set_path_value(doc: dict, path: list[str], value: object) -> None:
     for key in path[:-1]:
         child = node.get(key)
         if not isinstance(child, dict):
-            child = {}
-            node[key] = child
+            node[key] = {}
+            child = node[key]
         node = child
     node[path[-1]] = deepcopy(value)
 
@@ -1538,6 +1695,7 @@ def apply_settings_passthrough(
     previous_leaves: list,
     snapshots: ManagedFileSnapshots,
     is_shared_list: Callable[[list[str]], bool] = lambda path: False,
+    restore_baseline: bool = True,
 ) -> dict:
     """Write ``passthrough``'s leaves into ``doc`` and withdraw ones the admin has since dropped.
 
@@ -1547,9 +1705,8 @@ def apply_settings_passthrough(
     entries survive.
 
     ``previous_leaves`` is the ``[path, value]`` list :meth:`SettingsPassthrough.record` saved last
-    time. A previously delivered scalar path the admin has dropped is withdrawn by the same three-way
-    rule ``ucode revert`` uses: only when the live value is still what ucode last wrote, restoring the
-    pre-ucode value if there was one, so a value someone edited by hand stays.
+    time. When ``restore_baseline`` is True, a dropped scalar path is withdrawn by the three-way
+    rule ``ucode revert`` uses; when False, dropped paths are deleted directly.
     """
     previous = _recorded_leaves(previous_leaves)
     applied = passthrough.paths
@@ -1561,6 +1718,16 @@ def apply_settings_passthrough(
         for path, value in previous
         if path not in shared_paths and _is_shared(path, value, is_shared_list)
     ]
+    stale = [path for path, _ in previous if path not in applied and path not in shared_paths]
+    if stale:
+        if restore_baseline:
+            if snapshots.last_applied_by_ug is not None:
+                doc = _three_way_revert(
+                    doc, snapshots.original_before_ug or {}, snapshots.last_applied_by_ug, stale
+                )
+        else:
+            for path in stale:
+                _delete_path_value(doc, path)
     for path, value in passthrough.leaves:
         if path not in shared_paths:
             _set_path_value(doc, path, value)
@@ -1570,12 +1737,6 @@ def apply_settings_passthrough(
             path,
             passthrough.items_at(path),
             withdrawn=withdrawn_list_items(path, passthrough, previous_leaves),
-        )
-
-    stale = [path for path, _ in previous if path not in applied and path not in shared_paths]
-    if stale and snapshots.last_applied_by_ug is not None:
-        doc = _three_way_revert(
-            doc, snapshots.original_before_ug or {}, snapshots.last_applied_by_ug, stale
         )
     return doc
 
@@ -1896,14 +2057,24 @@ def _privileged_remove(path: Path) -> None:
         _sudo_remove(path)
         return
     _validate_windows_target(path)
+    if not system_cross_os.is_admin():
+        raise PermissionError("administrator rights are required")
     path.unlink(missing_ok=True)
+
+
+def _windows_codex_targets() -> tuple[Path, ...]:
+    return (
+        windows_codex_managed_settings_path(),
+        windows_codex_system_config_path(),
+    )
 
 
 def _windows_managed_targets() -> tuple[Path, ...]:
     return (
         windows_claude_managed_settings_path(),
-        windows_codex_managed_settings_path(),
+        *_windows_codex_targets(),
         UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
+        PUBLISHED_AGENT_CONFIG_MARKER_PATH,
     )
 
 
@@ -1919,12 +2090,12 @@ def _validate_windows_target(path: Path) -> None:
         windows_machine_paths.validate(path)
     if path.is_symlink():
         raise RuntimeError(f"Refusing to replace symlinked managed settings: {path}")
-    if path == windows_codex_managed_settings_path():
+    if path in _windows_codex_targets():
         # Standard users can create folders under ProgramData; a linked one would redirect us.
         for folder in (path.parent, path.parent.parent):
             if folder.is_symlink() or folder.is_junction():
                 raise RuntimeError(f"Refusing to write managed settings through link {folder}")
-    elif path == UNITY_GATEWAY_MANAGED_SETTINGS_PATH:
+    elif path in (UNITY_GATEWAY_MANAGED_SETTINGS_PATH, PUBLISHED_AGENT_CONFIG_MARKER_PATH):
         if path.parent.is_symlink() or path.parent.is_junction():
             raise RuntimeError(f"Refusing to write managed settings through link {path.parent}")
 
@@ -1984,15 +2155,18 @@ def _windows_replace(path: Path, desired_text: str) -> None:
     if not system_cross_os.is_admin():
         raise PermissionError("administrator rights are required")
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path == windows_codex_managed_settings_path():
+    if path in _windows_codex_targets():
         _secure_windows_codex_folders(path)
-    elif path == UNITY_GATEWAY_MANAGED_SETTINGS_PATH:
+    elif path in (UNITY_GATEWAY_MANAGED_SETTINGS_PATH, PUBLISHED_AGENT_CONFIG_MARKER_PATH):
         _secure_windows_leaf_folder(path.parent)
     _validate_windows_target(path)  # a folder may have been created or swapped for a link meanwhile
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as tmp:
             tmp.write(desired_text)
+        if path == PUBLISHED_AGENT_CONFIG_MARKER_PATH:
+            # Ensure Administrators owns the marker even when GPO sets default owner to creator.
+            _run_windows_icacls(Path(tmp_name), "/setowner", _WINDOWS_ADMINISTRATORS_SID)
         os.replace(tmp_name, path)
     except BaseException:
         with suppress(FileNotFoundError):
@@ -2134,4 +2308,6 @@ def _sudo_command(*args: str) -> list[str]:
     when no terminal is available."""
     if _running_as_root():
         return list(args)
+    if _sudo_may_prompt() and not is_dry_run():
+        metrics.mark_interactive_wait()
     return [_SUDO, *([] if _sudo_may_prompt() else ["-n"]), *args]

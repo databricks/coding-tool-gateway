@@ -285,6 +285,7 @@ def test_codex_model_id_maps_uc_gpt_models_to_codex_slugs():
         "system.ai.gpt-5-6-luna": "gpt-5.6-luna",
         "system.ai.gpt-5-6-sol": "gpt-5.6-sol",
         "system.ai.gpt-5-6-terra": "gpt-5.6-terra",
+        "system.ai.gpt-6-1-sol": "gpt-6.1-sol",
     }
     assert {model: codex_routing.codex_model_id(model) for model in expected} == expected
     assert codex_routing.codex_model_id("system.ai.gpt-5-6-experimental") == "gpt-5.6-experimental"
@@ -390,7 +391,7 @@ def test_spawn_routes_on_plaintext_message_when_present(tmp_path, monkeypatch):
         "gAAAAABqqU8EOCRSZac8zPpmJqgyznI8gFYExjTbUKzfT9vq7EAz722mbQxTY2ctkVwoX69",
     ],
 )
-def test_spawn_without_plaintext_keeps_requested_model(tmp_path, monkeypatch, message):
+def test_spawn_without_plaintext_is_not_routed(tmp_path, monkeypatch, message):
     def unexpected_decision(*args, **kwargs):
         pytest.fail("Router must not receive a label or encrypted assignment")
 
@@ -403,7 +404,6 @@ def test_spawn_without_plaintext_keeps_requested_model(tmp_path, monkeypatch, me
             "task_name": "reviewer",
             "agent_name": "reviewer",
             "message": message,
-            "model": "requested-model",
         },
     }
     before = json.dumps(payload)
@@ -413,6 +413,38 @@ def test_spawn_without_plaintext_keeps_requested_model(tmp_path, monkeypatch, me
             workspace=WS,
             token="token",
             available_models=["requested-model"],
+            audit_decision=True,
+        )
+        is None
+    )
+    assert json.dumps(payload) == before
+    assert not decisions.exists()
+
+
+def test_spawn_with_named_model_keeps_the_callers_choice(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+
+    def unexpected_decision(*args, **kwargs):
+        pytest.fail("Router must not be consulted for a named model")
+
+    monkeypatch.setattr(codex_routing, "request_routing_decision", unexpected_decision)
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
+    payload = {
+        "tool_name": "collaborationspawn_agent",
+        "tool_input": {
+            "task_name": "reviewer",
+            "message": "Review this change.",
+            "model": "gpt-5.5",
+        },
+    }
+    before = json.dumps(payload)
+    assert (
+        codex_routing.route_pre_tool_use(
+            payload,
+            workspace=WS,
+            token="token",
+            available_models=["databricks-gpt-5-5"],
             audit_decision=True,
         )
         is None
@@ -531,7 +563,9 @@ def test_failed_subagent_routing_reports_reason_without_hook_response(monkeypatc
         available_models=["system.ai.gpt-5-6-sol"],
     )
     assert output is None
-    assert all(record.levelname == "DEBUG" for record in caplog.records)
+    assert any(
+        record.levelname == "WARNING" and "HTTP 400" in record.message for record in caplog.records
+    )
     assert "router returned HTTP 400: unsupported model" in caplog.text
     assert "private-bearer" not in caplog.text
     assert "Review the parser" not in caplog.text

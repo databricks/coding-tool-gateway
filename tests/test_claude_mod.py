@@ -23,6 +23,7 @@ def test_plugin_contains_mod_entry_point(tmp_path):
     # The entry point imports these, so they ship beside it unmodified.
     filenames = (
         "register.ts",
+        "background-wait.ts",
         "auto-model.ts",
         "constants.ts",
         "extra-body.ts",
@@ -69,19 +70,17 @@ def test_the_mods_timeout_reason_matches_route_validation():
 
 
 def test_the_mods_auto_alias_matches_claude_auto():
-    """The recipe mod skips UG's Auto picker aliases; the prefix must not drift from
-    ``claude_auto``."""
+    """The recipe mod skips UG's Auto picker aliases; the exported literals must not
+    drift from ``claude_auto``. ``isAutoModel`` is built from these constants, so
+    matching them alone does not depend on the function's formatting."""
     constants = (
         Path(v2.__file__).parents[1] / "agents" / "claude_mods" / "constants.ts"
     ).read_text(encoding="utf-8")
-    match = re.search(
-        r"export function isAutoModel\(model: string\): boolean \{\n"
-        r"  return model === '([^']+)' \|\| model\.startsWith\('([^']+)'\);",
-        constants,
-    )
-    assert match
-    assert match.group(1) == claude_auto.AUTO_MODEL
-    assert match.group(2) == claude_auto.AUTO_PREFIX
+    model = re.search(r"export const AUTO_MODEL = '([^']+)'", constants)
+    prefix = re.search(r"export const AUTO_MODEL_PREFIX = '([^']+)'", constants)
+    assert model and prefix
+    assert model.group(1) == claude_auto.AUTO_MODEL
+    assert prefix.group(1) == claude_auto.AUTO_PREFIX
 
 
 def test_native_subagent_statusline_command(tmp_path):
@@ -91,7 +90,7 @@ def test_native_subagent_statusline_command(tmp_path):
     names.mkdir()
     (names / "agent-child-a.json").write_text('{"session_id":"s1","name":"Otter"}')
     (names / "agent-child-b.json").write_text('{"session_id":"s1","name":"Lynx 2"}')
-    (names / "agent-other-session.json").write_text('{"session_id":"s2","name":"Fox"}')
+    (names / "agent-other-session.json").write_text('{"session_id":"s2","name":"Panda"}')
     (names / "agent-partial.json").write_text('{"session_id":')
     command = json.loads((plugin / "settings.json").read_text())["subagentStatusLine"]["command"]
     if sys.platform != "win32":
@@ -196,6 +195,7 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": "",
+        "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1",
@@ -213,6 +213,8 @@ def test_launch_options_preserve_empty_and_absent_values():
         "ENABLE_SMART_ROUTING_SAVINGS": "",
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "",
+        "ENABLE_SMART_ROUTING_EFFORT": "",
+        "ROUTER_POLICIES_VERSION": "",
         "unset": [
             key
             for key in SMART_ROUTING_ENV_KEYS
@@ -221,6 +223,7 @@ def test_launch_options_preserve_empty_and_absent_values():
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": "",
+        "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
         "startupValidation": "1",
@@ -239,6 +242,7 @@ def test_mod_auto_flag_is_derived_only_from_version(version):
         if version
         in (
             config.SUBAGENT_AUTO_V0,
+            config.SUBAGENT_AUTO_SAVINGS_V0,
             config.SUBAGENT_AUTO_V0_CLAUDE_ONLY,
             config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
         )

@@ -10,6 +10,7 @@ const options = {
   orchestratorInstructions: 'Delegate using Agent.',
   savings_pricer: ['/python', '-m', 'ucode.smart_routing.savings'],
   savings_usage_dir: '/session/usage',
+  savings_publication_ttl_ms: 3000,
   routeCommand: ['/router'],
   recipe: 'task_v3',
   unset: [],
@@ -60,6 +61,10 @@ test('a denied savings read preserves orchestration, startup and model requests'
 
 type SavedUsageFile = 'missing' | 'unreadable' | 'unreadable_metadata' | 'unknown_mtime' | 'malformed' | 'unsupported' | 'invalid_entry' | 'mismatched_session' | 'invalid_routed_agents';
 type SavingsFixture = {
+  interactive?: boolean;
+  expectEstimate?: boolean;
+  saved?: boolean;
+  validForMs?: number;
   incompleteUsage?: boolean;
   pendingSteps?: number;
   legacyBaseline?: boolean;
@@ -73,16 +78,24 @@ type SavingsFixture = {
   savedMainModel?: string;
   savedVersion?: 1 | 2;
   beforeUserSwitch?: boolean | 'missing';
+  usageSummary?: unknown;
+  nativeContext?: unknown;
+  nativeStartedAt?: unknown;
+  clockNow?: number;
+  denyNativeUsage?: boolean;
+  storedUsage?: Record<string, unknown>;
+  requestRows?: unknown[];
 };
 
-async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
+async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   const { incompleteUsage = false, pendingSteps = 0, legacyBaseline = false, legacyChild = false, legacySession = false, usageFile, invalidSavedUsage } = fixture;
   const state = {
+    prompts: [] as string[],
     controls: {} as Record<string, string>, failWrites: false, writes: 0, prices: 0,
-    usage: null as any, sessionId: 'session', usageReads: 0,
+    usage: null as any, sessionId: 'session', usageReads: 0, amount: '$0.18',
     denySavingsWrites: false, failControls: false, denyEnvironmentRead: false,
     denySavingsRead: false, denySessionPathRead: false, denySubagentRead: false,
-    denyRoutingWrites: false,
+    denyRoutingWrites: false, denyStatuslineWrites: false,
     startupVerdict: null as { routing_disabled: boolean; validation_failed?: boolean } | null,
     selectedModel: fixture.selectedModel ?? 'claude-opus-4-8',
     responseUsage: { input_tokens: 1, output_tokens: 1 } as any,
@@ -90,14 +103,20 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     writeBarrier: null as Promise<void> | null,
     stepBarrier: null as Promise<void> | null,
     stepStarted: null as (() => void) | null,
-    controlReads: 0, savingsFlagReads: 0, failModelRead: false, showEstimate: true, validForMs: 24 * 60 * 60 * 1000,
+    controlReads: 0, savingsFlagReads: 0, failModelRead: false, showEstimate: true, validForMs: fixture.validForMs ?? 24 * 60 * 60 * 1000,
     routeModel: null as string | null, routeExitCode: 0,
     stepError: null as Error | null, emitPartial: false, responseAnswer: 'done',
-    saved: true, requestModel: undefined as string | undefined,
+    saved: fixture.saved ?? true, requestModel: undefined as string | undefined,
+    logs: [] as string[], denyLogs: false,
+    openedPanes: 0, paneRows: 0, closedPanes: 0, denyPane: false, placePane: true,
+    denyPaneClose: false, denyNativeUsage: fixture.denyNativeUsage ?? false,
+    paneCloseBarrier: null as Promise<void> | null,
+    paneCloseStarted: null as (() => void) | null,
+    nativeStartedAt: fixture.nativeStartedAt,
   };
   const files = new Map<string, string>();
   const initialPath = `${options.savings_usage_dir}/session.json`;
-  const clock = mock.clock(on);
+  const clock = mock.clock(on, { now: fixture.clockNow ?? 0 });
   const env: Record<string, unknown> = { ...options, ...fixture.launchOptions, UCODE_SESSION_ENV_FILE: '/session/env.json', UCODE_SMART_ROUTER_PYTHON: '/python' };
   on('env.get', (_, e) => {
     if (state.denyEnvironmentRead && e.name === 'ENABLE_SMART_ROUTING_V2') return { deny: 'environment unavailable' };
@@ -108,6 +127,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     return { value: env[e.name] };
   });
   on('env.set', (_, e) => {
+    if (state.denyStatuslineWrites && e.name === 'UCODE_CLAUDE_SAVINGS') return { deny: 'status line unavailable' };
     if (state.denySavingsWrites && e.name === 'ENABLE_SMART_ROUTING_SAVINGS') return { deny: 'savings write denied' };
     if (state.denyRoutingWrites && e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY') return { deny: 'routing write denied' };
     env[e.name] = e.value;
@@ -151,12 +171,18 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
       routed: legacyChild ? undefined : true,
       usage: invalidSavedUsage ?? { input_tokens: usageFile === 'invalid_entry' ? 'unknown' : 100, output_tokens: 10 },
     }],
+    ...fixture.storedUsage,
   }) };
   });
   on('session.end', () => ({ sessionId: state.sessionId }));
   on('session.model', () => state.failModelRead
     ? { deny: 'model lookup unavailable' } : { value: state.selectedModel });
   on('session.id', () => ({ value: state.sessionId }));
+  on('session.usage', (_, e) => {
+    expect(e.breakdown).not.toBe('full');
+    return state.denyNativeUsage ? { deny: 'native usage unavailable' }
+      : { value: { startedAt: state.nativeStartedAt, context: fixture.nativeContext ?? { window: 200000, tokens: 0 } } as any };
+  });
   if (fixture.launchOptions?.autoPicker) {
     const auto = JSON.parse(String(fixture.launchOptions.autoPicker));
     const store: Record<string, unknown> = { [auto.storeKey]: fixture.savedMainModel };
@@ -167,23 +193,45 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
       if (e.command === 'model' && e.args) state.selectedModel = e.args;
       return { value: { ref: 1, text: '' } };
     });
-    on('session.usage', () => ({ value: { context: { window: 200000, tokens: 0 } } }));
     on('settings.read', () => ({ value: { modelOverrides: Object.fromEntries(auto.models.map((row: any) => [row.autoModel, row.model])) } }));
-    on('ui.open', () => ({ value: { isPlaced: true } }));
-    on('ui.close', () => ({ value: undefined }));
-    on('ui.render', { component: 'Pane' }, ($, e) => $.ui.resolve(e).Box({ children: [] }));
     on('ui.toast', () => ({ value: undefined }));
   }
+  on('ui.open', (_, e) => {
+    if (state.denyPane) return { deny: 'pane unavailable' };
+    if (e.id === 'smart-routing-usage') {
+      state.openedPanes++;
+      state.paneRows = e.rows ?? 0;
+    }
+    return { value: { isPlaced: state.placePane } };
+  });
+  on('ui.close', async (_, e) => {
+    if (e.id === 'smart-routing-usage') state.closedPanes++;
+    state.paneCloseStarted?.();
+    if (state.paneCloseBarrier) await state.paneCloseBarrier;
+    if (state.denyPaneClose) return { deny: 'pane close unavailable' };
+    return { value: undefined };
+  });
+  on('ui.render', { component: 'Pane' }, ($, e) => $.ui.resolve(e).Box({ children: [] }));
   on('tool.call', () => ({ result: 'ok' }));
   on('agent.spawn', (_, e) => ({ agentId: e.tool_use_id, model: e.model ?? e.parentModel }));
   on('fs.write', () => ({ value: undefined }));
-  on('ui.log', () => ({ value: undefined }));
+  on('ui.log', (_, e) => {
+    if (state.denyLogs) return { deny: 'logging unavailable' };
+    state.logs.push(e.text);
+    return { value: undefined };
+  });
   async function priceResult(usage: any) {
     state.prices += 1;
     if (state.priceBarrier) await state.priceBarrier;
     return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-      savings: state.showEstimate && usage.entries.length ? { saved: state.saved, amount: '$0.18', percent: '60%' } : null,
+      savings: state.showEstimate && usage.entries.length && !usage.pending_steps ? { saved: state.saved, amount: state.amount, percent: '60%' } : null,
       valid_for_ms: state.validForMs,
+      usage: fixture.usageSummary !== undefined ? fixture.usageSummary : {
+        actual: state.saved ? '0.12' : '0.48', baseline: '0.30',
+        models: [{ model: 'claude-sonnet-4-6', cost: state.saved ? '0.12' : '0.48',
+          tokens: { input: 100, output: 10, cache_read: 2000, cache_write_5m: 0, cache_write_1h: 5000 } }],
+        requests: fixture.requestRows ?? [], request_history_complete: usage.request_history_complete,
+      },
     }) } };
   }
   on('process.run', async (_, e) => {
@@ -211,7 +259,7 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
       : priceResult(state.usage);
   });
   on('session.start', () => ({ cwd: '/session' }));
-  on('prompt.submit', (_, e) => ({ text: e.text }));
+  on('prompt.submit', (_, e) => { state.prompts.push(e.text); return { text: e.text }; });
   on('turn.complete', () => ({ text: 'done' }));
   on('turn.step', async function* (_, e) {
     state.requestModel = e.model;
@@ -222,12 +270,641 @@ async function savingsRow($: any, on: On, fixture: SavingsFixture = {}) {
     return { turnId: e.turnId, index: e.index, answer: state.responseAnswer, toolUses: [], usage: state.responseUsage };
   });
   on('ui.render', { component: 'AbovePrompt' }, ($, e) => $.ui.resolve(e).Text({ children: ['theirs'] }));
-  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/session' });
-  const row = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'AbovePrompt', props: {} });
+  await $.session.start({ surface: 'terminal', isInteractive: fixture.interactive ?? true, cwd: '/session' });
+  const banner = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'AbovePrompt', props: {} });
+  const row = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'Pane', requestId: 'smart-routing-usage', props: {} });
   await clock.advance(1);
-  expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe(!incompleteUsage && !pendingSteps && !legacyBaseline && !legacyChild && !legacySession && usageFile === undefined && invalidSavedUsage === undefined && (fixture.usageAgeMs ?? 0) < 30 * 24 * 60 * 60 * 1000);
-  return { state, clock, row, env, files };
+  expect(JSON.stringify(await banner.drawn())).not.toContain('$0.18');
+  expect(JSON.stringify(await row.drawn()).includes('$0.18')).toBe(fixture.expectEstimate ?? true);
+  return { state, clock, row, banner, env, files };
 }
+
+const publicationOptions = {
+  ...options, savings_statusline_receipt: '/session/env.savings-rendered.json',
+  savings_publication_ttl_ms: 2500,
+};
+
+test('/smart-router usage opens before the first task and updates after it completes', { options }, async ($, on) => {
+  const { state, clock, row, env } = await savingsFixture($, on, {
+    usageFile: 'missing', expectEstimate: false,
+    clockNow: 1000, nativeStartedAt: 0,
+  });
+  const writes = state.writes;
+  const prices = state.prices;
+  const controls = JSON.stringify(env);
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  expect(state.openedPanes).toBe(1);
+  const empty = JSON.stringify(await row.drawn());
+  expect(empty).toContain('No completed requests yet');
+  expect(empty).toContain('Open Claude');
+  expect(empty).toContain('Session elapsed:');
+  expect(empty).not.toContain('$');
+  expect(state.writes).toBe(writes);
+  expect(state.prices).toBe(prices);
+  expect(JSON.stringify(env)).toBe(controls);
+
+  await $.prompt.submit({ text: 'first task' });
+  await $.turn.step({ turnId: 'first', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  const completed = JSON.stringify(await row.drawn());
+  expect(completed).toContain('Actual estimated cost:');
+  expect(completed).toContain('$0.18');
+  expect(completed).not.toContain('No completed requests yet');
+});
+
+test('/usage keeps the native view and arguments even when savings are available', { options }, async ($, on) => {
+  const native = { ref: 1, text: 'native usage', context: ['native context'] };
+  const calls: string[] = [];
+  on('command.run', { command: 'usage' }, (_, e) => { calls.push(e.args); return native; });
+  const { state, env } = await savingsFixture($, on);
+  const controls = JSON.stringify(env);
+  const writes = state.writes;
+  const prices = state.prices;
+  for (const args of ['', 'details']) {
+    expect(await $.command.run({ command: 'usage', args })).toEqual(native);
+  }
+  expect(calls).toEqual(['', 'details']);
+  expect(state.openedPanes).toBe(0);
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  expect(state.openedPanes).toBe(1);
+  expect(state.writes).toBe(writes);
+  expect(state.prices).toBe(prices);
+  expect(JSON.stringify(env)).toBe(controls);
+});
+
+test('/smart-router usage shows request prices, baselines, completion ages and signed sub-cent savings', { options }, async ($, on) => {
+  const { row, state } = await savingsFixture($, on, {
+    clockNow: 3_600_000,
+    requestRows: [
+      { at: 3000, model: 'glm-5-3-flash', baseline_model: 'claude-opus-4-8',
+        actual: '0.000118', baseline: '0.006', saved: '0.005882' },
+      { at: null, model: 'claude-opus-4-8', baseline_model: 'claude-sonnet-5',
+        actual: '0.305', baseline: '0.122', saved: '-0.183' },
+    ],
+  });
+  const prices = state.prices;
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  const tree = JSON.stringify(await row.drawn());
+  for (const text of ['Requests', 'Would cost', 'Actual', 'Saved', 'glm-5-3-flash',
+    'claude-sonnet-5', '10m ago', 'Unknown', '$0.000118', '$0.005882', '-$0.1830', 'yellow',
+    'their retained totals are included above']) expect(tree).toContain(text);
+  expect(state.prices).toBe(prices);
+});
+
+test('/smart-router usage keeps a full request log inside a bounded scrollable pane', { options }, async ($, on) => {
+  const requestRows = Array.from({ length: 200 }, (_, i) => ({
+    at: i, model: `served-model-${i}`, baseline_model: 'claude-opus-4-8',
+    actual: '0.001', baseline: '0.002', saved: '0.001',
+  }));
+  const { state, row } = await savingsFixture($, on, { requestRows });
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  expect(state.paneRows).toBeGreaterThan(0);
+  expect(state.paneRows).toBeLessThan(requestRows.length);
+  const tree = JSON.stringify(await row.drawn());
+  for (const request of requestRows) expect(tree).toContain(JSON.stringify(request.model));
+});
+
+test('request history stays bounded across resume without reducing totals, and clear isolates it', { options }, async ($, on) => {
+  const entry = { agent: 'child', baseline: 'claude-opus-4-8', served: 'claude-sonnet-4-6',
+    before_user_switch: true, routed: true, usage: { input_tokens: 1, output_tokens: 1 } };
+  const history = Array.from({ length: 200 }, (_, i) => ({ entry, at: i + 1 }));
+  // Async completion handlers can persist an older response after a newer one.
+  [history[0], history[1]] = [history[1], history[0]];
+  const { state, clock, files } = await savingsFixture($, on, {
+    clockNow: 201_000,
+    storedUsage: { requests: history, request_history_complete: true,
+      entries: [{ ...entry, usage: { input_tokens: 200, output_tokens: 200 } }] },
+  });
+  await $.turn.step({ turnId: 'new', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.requests.length).toBe(200);
+  expect(state.usage.requests[0].at).toBe(2);
+  expect(state.usage.requests[199].entry.agent).toBe('main');
+  expect(state.usage.request_history_complete).toBe(false);
+  expect(state.usage.entries.find((item: any) => item.agent === 'child').usage.output_tokens).toBe(200);
+  const saved = files.get(`${options.savings_usage_dir}/session.json`);
+  await $.session.end({ reason: 'resume', sessionId: state.sessionId });
+  await $.prompt.submit({ text: 'resume' });
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.requests).toEqual(JSON.parse(saved!).requests);
+  await $.session.end({ reason: 'clear', sessionId: state.sessionId });
+  state.sessionId = 'new-session';
+  await $.prompt.submit({ text: 'new task' });
+  await $.turn.step({ turnId: 'cleared', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.requests.length).toBe(1);
+  expect(state.usage.requests[0].entry.agent).toBe('main');
+  expect(state.usage.request_history_complete).toBe(true);
+});
+
+test('untimed requests cannot prevent new responses from entering the history', { options }, async ($, on) => {
+  const entry = { agent: 'child', baseline: 'claude-opus-4-8', served: 'claude-sonnet-4-6',
+    before_user_switch: true, routed: true, usage: { input_tokens: 1, output_tokens: 1 } };
+  const { state, clock } = await savingsFixture($, on, {
+    storedUsage: { requests: Array.from({ length: 200 }, () => ({ entry })), request_history_complete: true,
+      entries: [{ ...entry, usage: { input_tokens: 200, output_tokens: 200 } }] },
+  });
+  await $.turn.step({ turnId: 'new', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.requests.some((request: any) => request.entry.agent === 'main')).toBe(true);
+  expect(state.usage.requests.length).toBe(200);
+  expect(state.usage.request_history_complete).toBe(false);
+  expect(state.usage.entries.find((item: any) => item.agent === 'child').usage.output_tokens).toBe(200);
+});
+
+for (const saved of [true, false]) {
+  test(`/smart-router usage shows priced tokens and ${saved ? 'savings' : 'extra cost'} with access to native usage`, { options: publicationOptions }, async ($, on) => {
+    let nativeCalls = 0;
+    on('command.run', { command: 'usage' }, (_, e) => {
+      nativeCalls++;
+      expect(e.args).toBe('');
+      return { text: 'native usage' };
+    });
+    const { state, row } = await savingsFixture($, on, {
+      saved, launchOptions: publicationOptions,
+      nativeContext: { tokens: 12345, window: 200000, percent: 6 },
+    });
+    const prices = state.prices;
+    const writes = state.writes;
+    expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+    expect(state.openedPanes).toBe(1);
+    expect(nativeCalls).toBe(0);
+    expect(state.logs).toEqual([]);
+    const tree = JSON.stringify(await row.drawn());
+    expect(tree).toContain(saved ? 'Est. saved' : 'Est. extra cost');
+    expect(tree).toContain(saved ? 'green' : 'yellow');
+    expect(tree).toContain('$0.18 (60%)');
+    expect(tree).toContain(saved ? '$0.1200' : '$0.4800');
+    expect(tree).toContain(`Actual estimated cost:   ${saved ? '$0.1200' : '$0.4800'}`);
+    expect(tree).toContain('Baseline estimated cost: $0.3000');
+    expect(tree).toContain('12,345 / 200,000 tokens (6% used)');
+    expect(tree).toContain('claude-sonnet-4-6');
+    expect(tree).toContain('100 input, 10 output, 2,000 cache read, 5,000 cache write');
+    expect(state.prices).toBe(prices);
+    expect(state.writes).toBe(writes);
+    await row.press({ key: 'native-usage' });
+    expect(state.closedPanes).toBe(1);
+    expect(nativeCalls).toBe(1);
+    expect(state.openedPanes).toBe(1);
+  });
+}
+
+test('/smart-router usage reads elapsed time from native across resume and clear', { options }, async ($, on) => {
+  const { state, clock, row } = await savingsFixture($, on, {
+    clockNow: 10_000_000, nativeStartedAt: 6_277_000,
+  });
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  expect(JSON.stringify(await row.drawn())).toContain('Session elapsed: 1h 2m 3s (includes time away)');
+  await clock.advance(2000);
+  expect(JSON.stringify(await row.drawn())).toContain('Session elapsed: 1h 2m 5s (includes time away)');
+  await $.session.end({ reason: 'clear' });
+  state.sessionId = 'cleared-session';
+  state.nativeStartedAt = clock.now();
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/session' });
+  await clock.advance(1);
+  const cleared = JSON.stringify(await row.drawn());
+  expect(cleared).toContain('Session elapsed: 0s (includes time away)');
+  expect(cleared).not.toContain('Actual estimated cost:');
+  expect(cleared).not.toContain('Baseline estimated cost:');
+});
+
+for (const [label, nativeStartedAt] of [
+  ['missing', undefined], ['invalid', NaN], ['negative', -1], ['future', 20_000],
+] as const) {
+  test(`/smart-router usage omits ${label} native start time without losing cost or context`, { options }, async ($, on) => {
+    const { row } = await savingsFixture($, on, { clockNow: 10_000, nativeStartedAt });
+    const tree = JSON.stringify(await row.drawn());
+    expect(tree).not.toContain('Session elapsed:');
+    expect(tree).toContain('Actual estimated cost:   $0.1200');
+    expect(tree).toContain('Context:');
+  });
+}
+
+for (const nativeContext of [{ window: 200000 }, { tokens: -1, window: 200000 }, { tokens: 12345, window: 0 }]) {
+  test(`/smart-router usage omits unavailable native context: ${JSON.stringify(nativeContext)}`, { options }, async ($, on) => {
+    const { row } = await savingsFixture($, on, { nativeContext });
+    const tree = JSON.stringify(await row.drawn());
+    expect(tree).not.toContain('Context:');
+    expect(tree).toContain('$0.18 (60%)');
+  });
+}
+
+test('/smart-router usage keeps savings available when native usage is denied', { options }, async ($, on) => {
+  const { row } = await savingsFixture($, on, { denyNativeUsage: true });
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  const tree = JSON.stringify(await row.drawn());
+  expect(tree).not.toContain('Context:');
+  expect(tree).toContain('$0.18 (60%)');
+});
+
+// Each action reaches a distinct close path. A hidden prompt and an expired estimate
+// ensure a redraw or a fresh estimate cannot mask lost pane tracking.
+for (const action of ['native button', 'unavailable pane', 'unplaced pane', 'clear', 'routing toggle'] as const) {
+  test(`/smart-router usage observes routing off after a denied close and expired estimate: ${action}`, { options }, async ($, on) => {
+    let nativeCalls = 0;
+    on('command.run', { command: 'usage' }, () => { nativeCalls++; return { text: 'native usage' }; });
+    const { state, row, clock, banner } = await savingsFixture($, on, { validForMs: 5 });
+    if (action === 'unplaced pane') {
+      state.placePane = false;
+      state.denyPaneClose = true;
+      expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+    } else expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+    await banner.unmount();
+    state.denyPaneClose = true;
+    if (action === 'native button') await row.press({ key: 'native-usage' });
+    else if (action === 'unavailable pane') {
+      state.denyPane = true;
+      expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+    } else if (action === 'clear') {
+      await $.session.end({ reason: action, sessionId: state.sessionId });
+    } else if (action === 'routing toggle') {
+      state.controls = { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' };
+      await clock.advance(1000);
+      state.controls = {};
+      await clock.advance(1000);
+    }
+    expect(nativeCalls).toBe(action === 'native button' ? 1 : 0);
+    expect(state.closedPanes).toBeGreaterThan(0);
+    state.denyPaneClose = false;
+    const closedPanes = state.closedPanes;
+    const prices = state.prices;
+    const writes = state.writes;
+    await clock.advance(1000);
+    expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+    state.controls = { ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' };
+    await clock.advance(1000);
+    expect(state.closedPanes).toBeGreaterThan(closedPanes);
+    expect(JSON.stringify(await row.drawn())).not.toContain('Smart Routing');
+    expect(state.prices).toBe(prices);
+    expect(state.writes).toBe(writes);
+  });
+}
+
+for (const usageSummary of [null, { actual: '0.12', baseline: '0.30', models: [] }, {
+  actual: '0.12', baseline: '0.30', models: [{ model: 'claude-sonnet-4-6', cost: '0.12',
+    tokens: { input: -1, output: 10, cache_read: 0, cache_write_5m: 0, cache_write_1h: 0 } }],
+}]) {
+  test(`/smart-router usage reports unavailable details: ${JSON.stringify(usageSummary)}`, { options }, async ($, on) => {
+    const native = { text: 'native usage' };
+    on('command.run', { command: 'usage' }, () => native);
+    const { state, row } = await savingsFixture($, on, { usageSummary, expectEstimate: false });
+    expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+    expect(JSON.stringify(await row.drawn())).not.toContain('$');
+    expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
+    expect(state.openedPanes).toBe(1);
+  });
+}
+
+for (const fixture of [{ incompleteUsage: true, expectEstimate: false }, { usageFile: 'missing', expectEstimate: false }, { validForMs: 5 }] as const) {
+  test(`/smart-router usage rejects an unreliable estimate: ${JSON.stringify(fixture)}`, { options }, async ($, on) => {
+    const native = { ref: 1, text: 'native usage', context: ['native context'] };
+    on('command.run', { command: 'usage' }, () => native);
+    const { state, clock, row } = await savingsFixture($, on, fixture);
+    if ('validForMs' in fixture) await clock.advance(10);
+    expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+    expect(JSON.stringify(await row.drawn())).not.toContain('$');
+    expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
+    expect(state.openedPanes).toBe(1);
+    expect(state.logs).toEqual([]);
+  });
+}
+
+for (const condition of ['disabled savings', 'unreadable savings flag', 'denied pane', 'unplaced pane'] as const) {
+  test(`/smart-router usage leaves routing unchanged with ${condition}`, { options }, async ($, on) => {
+    let nativeCalls = 0;
+    const native = { ref: 1, text: 'native usage', context: ['native context'] };
+    on('command.run', { command: 'usage' }, () => { nativeCalls++; return native; });
+    const { state } = await savingsFixture($, on);
+    expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+    expect(state.openedPanes).toBe(1);
+    if (condition === 'disabled savings') state.controls.ENABLE_SMART_ROUTING_SAVINGS = '0';
+    if (condition === 'unreadable savings flag') state.denySavingsRead = true;
+    if (condition === 'denied pane') state.denyPane = true;
+    if (condition === 'unplaced pane') state.placePane = false;
+    const controls = JSON.stringify(state.controls);
+    const response = await $.command.run({ command: 'smart-router', args: 'usage' });
+    expect(response.text).toContain('Use /usage');
+    if (condition === 'denied pane' || condition === 'unplaced pane') {
+      expect(response.text).toContain('could not be opened');
+    }
+    expect(nativeCalls).toBe(0);
+    expect(JSON.stringify(state.controls)).toBe(controls);
+    expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
+    expect(nativeCalls).toBe(1);
+    expect(state.logs).toEqual([]);
+  });
+}
+
+test('/smart-router usage never waits for pending pricing or reports the previous session', { options }, async ($, on) => {
+  const native = { ref: 1, text: 'native usage', context: ['native context'] };
+  on('command.run', { command: 'usage' }, () => native);
+  const { state, clock, row } = await savingsFixture($, on);
+  let finishPricing!: () => void;
+  state.priceBarrier = new Promise<void>(resolve => { finishPricing = resolve; });
+  state.amount = '$0.25';
+  await $.prompt.submit({ text: 'next' });
+  await $.turn.step({ turnId: 'next', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  expect(JSON.stringify(await row.drawn())).not.toContain('$');
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  expect(JSON.stringify(await row.drawn())).not.toContain('$');
+  expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
+  expect(state.openedPanes).toBe(2);
+  finishPricing();
+  await clock.advance(1);
+  expect(JSON.stringify(await row.drawn())).toContain('$0.25');
+  expect(state.openedPanes).toBe(2);
+  await $.session.end({ reason: 'clear' });
+  expect(state.closedPanes).toBe(1);
+  state.sessionId = 'new-session';
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  expect(state.openedPanes).toBe(3);
+  const cleared = JSON.stringify(await row.drawn());
+  expect(cleared).toContain('No completed requests yet');
+  expect(cleared).not.toContain('$');
+});
+
+const disabledSavingsOptions = { ...options, ENABLE_SMART_ROUTING_SAVINGS: '0' };
+test('/smart-router usage stays opt-in when savings were not enabled at launch', { options: disabledSavingsOptions }, async ($, on) => {
+  const native = { text: 'native usage' };
+  on('command.run', { command: 'usage' }, () => native);
+  const { state } = await savingsFixture($, on, { launchOptions: disabledSavingsOptions, expectEstimate: false });
+  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+  expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
+  expect(state.openedPanes).toBe(0);
+  expect(state.logs).toEqual([]);
+});
+
+const disabledRoutingOptions = { ...options, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' };
+test('/smart-router usage leaves routing off even with savings enabled', { options: disabledRoutingOptions }, async ($, on) => {
+  const native = { text: 'native usage' };
+  on('command.run', { command: 'usage' }, (_, e) => {
+    expect(e.args).toBe('');
+    return native;
+  });
+  const { state, row } = await savingsFixture($, on, { launchOptions: disabledRoutingOptions, expectEstimate: false });
+  expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+  expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
+  expect(state.openedPanes).toBe(0);
+  expect(JSON.stringify(await row.drawn())).not.toContain('Smart Routing');
+  expect(state.prices).toBe(0);
+  expect(state.logs).toEqual([]);
+});
+
+for (const change of ['command', 'session controls', 'denied close', 'expired estimate'] as const) {
+  test(`/smart-router usage removes routing content after routing is disabled: ${change}`, { options }, async ($, on) => {
+    const native = { text: 'native usage' };
+    on('command.run', { command: 'usage' }, (_, e) => {
+      expect(e.args).toBe('');
+      return native;
+    });
+    const { state, row, clock, banner } = await savingsFixture($, on, {
+      validForMs: change === 'expired estimate' ? 5 : undefined,
+    });
+    expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+    expect(JSON.stringify(await row.drawn())).toContain('Smart Routing');
+    if (change === 'expired estimate') {
+      // A full-window Usage pane must not depend on the hidden prompt redrawing.
+      await banner.unmount();
+      await clock.advance(1000);
+      expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+    }
+    state.denyPaneClose = change === 'denied close';
+    const prices = state.prices;
+    const writes = state.writes;
+    if (change === 'command') {
+      await $.command.run({ command: 'smart-router', args: 'off' });
+    } else {
+      // Routing OFF wins even if the optional savings flag remains ON.
+      state.controls = { ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' };
+    }
+    await clock.advance(1000);
+    expect(state.closedPanes).toBeGreaterThan(0);
+    expect(JSON.stringify(await row.drawn())).not.toContain('Smart Routing');
+    expect((await $.command.run({ command: 'smart-router', args: 'usage' })).text).toContain('Use /usage');
+    expect(state.prices).toBe(prices);
+    expect(state.writes).toBe(writes);
+    expect(state.logs).toEqual([]);
+    if (change !== 'expired estimate') {
+      state.denyPaneClose = false;
+      if (change === 'command') await $.command.run({ command: 'smart-router', args: 'on' });
+      else state.controls = {};
+      await clock.advance(1000);
+      expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+      expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+    }
+  });
+}
+
+test('an inspection step stopped before inference preserves complete savings', { options }, async ($, on) => {
+  on('session.version', () => ({ value: { version: '2.1.325' } }));
+  on('agent.list', () => ({ value: [{ id: 'slow', description: 'slow', type: 'worker', status: 'running' }] }));
+  on('turn.start', (_, e) => ({ turnId: e.turnId }));
+  on('turn.abort', () => ({ value: undefined }));
+  const { state, clock } = await savingsFixture($, on, {
+    interactive: false, launchOptions: { UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS: '1000' },
+  });
+  await $.turn.complete({ answer: '', isAborted: false });
+  await clock.advance(3000);
+  expect(state.prompts.length).toBe(1);
+  const text = state.prompts[0];
+  try {
+    await $.session.append({
+      door: 'prompt', origin: { kind: 'plugin', name: 'ug-smart-router' }, uuid: 'inspection-prompt',
+      message: { type: 'user', content: [{ type: 'text', text }] },
+    });
+  } catch (error) {
+    // The native component harness has no transcript sink after the append hook.
+    if (!String(error).includes('no implementation for session.append')) throw error;
+  }
+  await $.turn.start({ turnId: 'inspection', text });
+  let requests = 0;
+  state.stepStarted = () => { requests++; };
+  for (let index = 0; index < 3; index++) {
+    await $.turn.step({ turnId: 'inspection', index, messageCount: index + 1, model: state.selectedModel }).next();
+  }
+  await $.turn.complete({ answer: '', isAborted: true });
+  await clock.advance(1);
+  expect(requests).toBe(2);
+  expect(state.usage.incomplete_usage).toBe(false);
+  expect(state.usage.pending_steps).toBe(0);
+  const entry = state.usage.entries.find((entry: any) => entry.agent === 'main');
+  expect(entry).toBeDefined();
+  const usage = entry.usage;
+  expect(usage.input_tokens).toBe(2);
+  expect(usage.output_tokens).toBe(2);
+});
+
+test('ordinary tool-loop steps save and price only at the turn boundary', { options }, async ($, on) => {
+  const { state, clock } = await savingsFixture($, on);
+  for (const turnId of ['first', 'second']) {
+    const writes = state.writes;
+    const prices = state.prices;
+    await $.prompt.submit({ text: turnId });
+    for (let index = 0; index < 3; index += 1) {
+      await $.turn.step({ turnId, index, messageCount: index + 1, model: state.selectedModel }).next();
+      await clock.advance(1);
+      expect(state.writes).toBe(writes);
+      expect(state.prices).toBe(prices);
+    }
+    await $.turn.complete({ answer: 'done', isAborted: false });
+    await clock.advance(1);
+    expect(state.writes).toBe(writes + 1);
+    expect(state.prices).toBe(prices + 1);
+    const mainUsage = state.usage.entries.find((entry: any) => entry.agent === 'main').usage;
+    expect(mainUsage.input_tokens).toBe(turnId === 'first' ? 3 : 6);
+    expect(mainUsage.output_tokens).toBe(mainUsage.input_tokens);
+  }
+});
+
+test('the web publication stays fresh without enabling a terminal amount', { options: publicationOptions }, async ($, on) => {
+  const { clock, banner, env, files, state } = await savingsFixture($, on, { launchOptions: publicationOptions });
+  const publication = () => JSON.parse(String(env.UCODE_CLAUDE_SAVINGS));
+  const first = publication();
+  expect(first.session_id).toBe('session');
+  expect(first.amount).toBe('$0.18');
+  expect(first.saved).toBe(true);
+  expect(first.compact).toBe(false);
+  expect(first.expires_at).toBeGreaterThan(clock.now());
+  expect(first.expires_at).toBeLessThanOrEqual(clock.now() + publicationOptions.savings_publication_ttl_ms);
+  await $.prompt.submit({ text: 'next' });
+  files.set(publicationOptions.savings_statusline_receipt, JSON.stringify({
+    session_id: first.session_id, activation: first.activation, rendered_at: clock.now(),
+  }));
+  await clock.advance(1000);
+  expect(publication().compact).toBe(false);
+  expect(publication().expires_at).toBeGreaterThan(first.expires_at);
+  expect(JSON.stringify(await banner.drawn())).not.toContain('$0.18');
+  state.denyStatuslineWrites = true;
+  const oldLease = publication().expires_at;
+  await clock.advance(4000);
+  expect(publication().expires_at).toBe(oldLease);
+  expect(oldLease).toBeLessThan(clock.now());
+  expect(JSON.stringify(await banner.drawn())).not.toContain('$0.18');
+});
+
+for (const visitOtherSession of [false, true]) {
+  test('resume gives the web publication a new activation' + (visitOtherSession ? ' after another session' : ''), { options: publicationOptions }, async ($, on) => {
+    const { state, clock, row, env, banner } = await savingsFixture($, on, { launchOptions: publicationOptions });
+    const previous = JSON.parse(String(env.UCODE_CLAUDE_SAVINGS));
+    await $.session.end({ reason: 'resume', sessionId: 'session' });
+    if (visitOtherSession) {
+      state.sessionId = 'other-session';
+      await $.prompt.submit({ text: 'other task' });
+      await $.session.end({ reason: 'resume', sessionId: state.sessionId });
+      state.sessionId = 'session';
+    }
+    await $.prompt.submit({ text: 'resume task' });
+    await $.turn.complete({ answer: 'done', isAborted: false });
+    await clock.advance(1);
+    expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+    const current = JSON.parse(String(env.UCODE_CLAUDE_SAVINGS));
+    expect(current.session_id).toBe(previous.session_id);
+    expect(current.activation).not.toBe(previous.activation);
+    expect(current.compact).toBe(false);
+    expect(JSON.stringify(await banner.drawn())).not.toContain('$0.18');
+  });
+}
+
+for (const timing of ['foreground', 'before completion', 'after completion']) {
+  const background = timing !== 'foreground';
+  test(background ? `background steps starting ${timing} refresh the savings report` : 'the savings report hides amounts across a long request', { options: publicationOptions }, async ($, on) => {
+    const { state, clock, row, env } = await savingsFixture($, on, { launchOptions: publicationOptions });
+    await $.command.run({ command: 'smart-router', args: 'usage' });
+    await $.prompt.submit({ text: 'next' });
+    await clock.advance(1000);
+    expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+    state.routeModel = 'claude-sonnet-4-6';
+    const child = background ? await spawnChild($, 'background-child', state.selectedModel) : undefined;
+    if (timing === 'after completion') {
+      await $.turn.complete({ answer: 'parent finished before the child request', isAborted: false });
+    }
+    let release!: () => void;
+    state.stepBarrier = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { state.stepStarted = resolve; });
+    const request = $.turn.step({ turnId: 'long-request', index: 0, messageCount: 1,
+      model: child ? state.routeModel : state.selectedModel,
+      ...(child ? { agentId: child.agentId } : {}),
+    }).next();
+    await started;
+    try {
+      for (let elapsed = 0; elapsed < 8000; elapsed += 2000) {
+        await clock.advance(2000);
+        expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+        if (elapsed === 2000 && timing !== 'after completion') {
+          // Another turn may finish and save while a background request is pending.
+          await $.turn.complete({ answer: 'other turn finished', isAborted: false });
+          await clock.advance(1);
+        }
+      }
+    } finally {
+      release();
+      await request;
+    }
+    // A background child can finish after the parent's last turn.complete.
+    if (!background) await $.turn.complete({ answer: 'done', isAborted: false });
+    await clock.advance(1);
+    expect(state.usage.pending_steps).toBe(0);
+    expect(state.usage.entries.find((entry: any) => entry.agent === (child ? child.agentId : 'main')).usage.output_tokens).toBe(1);
+    expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+    expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).amount).toBe('$0.18');
+    expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).pending).toBe(false);
+    if (child) {
+      state.stepBarrier = null;
+      // Native can make a main-thread side request after the user's turn is complete.
+      await $.turn.step({ turnId: 'post-turn-side-request', index: 0, messageCount: 2,
+        model: state.selectedModel,
+      }).next();
+      await clock.advance(1);
+      state.amount = '$0.27';
+      await $.turn.step({ turnId: 'long-request', index: 1, messageCount: 2,
+        model: state.routeModel, agentId: child.agentId,
+      }).next();
+      await clock.advance(1);
+      expect(state.usage.entries.find((entry: any) => entry.agent === child.agentId).usage.output_tokens).toBe(2);
+      expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).pending).toBe(false);
+      expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).amount).toBe('$0.27');
+    }
+    await clock.advance(6000);
+    expect(JSON.stringify(await row.drawn())).toContain(child ? '$0.27' : '$0.18');
+  });
+}
+
+test('off/on starts a new publication without reintroducing terminal savings', { options: publicationOptions }, async ($, on) => {
+  const { clock, banner, env } = await savingsFixture($, on, { launchOptions: publicationOptions });
+  const previous = JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).activation;
+  await $.command.run({ command: 'smart-router', args: 'off' });
+  await clock.advance(1);
+  expect(env.UCODE_CLAUDE_SAVINGS).toBeUndefined();
+  await $.command.run({ command: 'smart-router', args: 'on' });
+  await clock.advance(1);
+  const current = JSON.parse(String(env.UCODE_CLAUDE_SAVINGS));
+  expect(current.activation).not.toBe(previous);
+  expect(current.compact).toBe(false);
+  expect(JSON.stringify(await banner.drawn())).not.toContain('$0.18');
+  await $.command.run({ command: 'smart-router', args: 'on' });
+  await clock.advance(1);
+  expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).activation).toBe(current.activation);
+});
+
+test('clear removes a valid web publication', { options: publicationOptions }, async ($, on) => {
+  const { state, clock, env } = await savingsFixture($, on, { launchOptions: publicationOptions });
+  await $.prompt.submit({ text: 'next' });
+  await clock.advance(1000);
+  expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).amount).toBe('$0.18');
+  expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).compact).toBe(false);
+  await $.session.end({ reason: 'clear', sessionId: 'session' });
+  state.sessionId = 'new-session';
+  await clock.advance(1);
+  expect(env.UCODE_CLAUDE_SAVINGS).toBeUndefined();
+});
 
 async function spawnChild($: any, id: string, parent: string, model?: string) {
   await $.tool.call({
@@ -244,7 +921,7 @@ async function spawnChild($: any, id: string, parent: string, model?: string) {
 }
 
 test('saved off/on controls restore a mounted savings row only while its rates are valid', { options }, async ($, on) => {
-  const { state, clock, row } = await savingsRow($, on);
+  const { state, clock, row } = await savingsFixture($, on);
   state.controls = { ENABLE_SMART_ROUTING_SAVINGS: '0' };
   await clock.advance(1000);
   expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
@@ -276,7 +953,7 @@ test('saved off/on controls restore a mounted savings row only while its rates a
 });
 
 test('a delayed price result cannot display an estimate past its validity', { options }, async ($, on) => {
-  const { state, clock, row } = await savingsRow($, on);
+  const { state, clock, row } = await savingsFixture($, on);
   state.validForMs = 1000;
   let release!: () => void;
   state.priceBarrier = new Promise<void>(resolve => { release = resolve; });
@@ -294,7 +971,7 @@ test('a delayed price result cannot display an estimate past its validity', { op
 });
 
 test('a request model override keeps the selected main model and child baseline', { options }, async ($, on) => {
-  const { state, clock } = await savingsRow($, on);
+  const { state, clock } = await savingsFixture($, on);
   await $.turn.step({ turnId: 'turn', index: 0, messageCount: 1, model: 'claude-haiku-4-5' }).next();
   state.routeModel = 'claude-sonnet-4-6';
   await spawnChild($, 'child-2', state.selectedModel);
@@ -312,27 +989,34 @@ test('a request model override keeps the selected main model and child baseline'
   });
 });
 
-test('a failed usage write removes the stale estimate until a later write succeeds', { options }, async ($, on) => {
-  const { state, clock, row } = await savingsRow($, on);
+test('a failed usage write removes the stale estimate until a later write succeeds', { options: publicationOptions }, async ($, on) => {
+  const { state, clock, row, env, files } = await savingsFixture($, on, { launchOptions: publicationOptions });
   const priced = state.prices;
+  const writes = state.writes;
+  const usagePath = `${options.savings_usage_dir}/session.json`;
+  const savedUsage = files.get(usagePath);
   state.failWrites = true;
   await $.turn.step({ turnId: 'turn', index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
-  expect(state.writes).toBe(2);
+  expect(state.writes).toBeGreaterThan(writes);
+  expect(files.get(usagePath)).toBe(savedUsage);
   expect(state.prices).toBe(priced);
   expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+  expect(env.UCODE_CLAUDE_SAVINGS).toBeUndefined();
 
   state.failWrites = false;
   await $.turn.complete({ answer: 'retry', isAborted: false });
   await clock.advance(1);
   expect(state.prices).toBe(priced + 1);
+  expect(JSON.parse(files.get(usagePath)!).entries.find((entry: any) => entry.agent === 'main').usage.output_tokens).toBe(1);
   expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+  expect(JSON.parse(String(env.UCODE_CLAUDE_SAVINGS)).amount).toBe('$0.18');
 });
 
 
 test('a pending price cannot restore an estimate after a newer save fails', { options }, async ($, on) => {
-  const { state, clock, row } = await savingsRow($, on);
+  const { state, clock, row } = await savingsFixture($, on);
   let release!: () => void;
   state.priceBarrier = new Promise<void>(resolve => { release = resolve; });
   try {
@@ -358,7 +1042,7 @@ test('a pending price cannot restore an estimate after a newer save fails', { op
 });
 
 test('a background child observes a model switch before another parent request' , { options }, async ($, on) => {
-  const { state, clock } = await savingsRow($, on);
+  const { state, clock } = await savingsFixture($, on);
   state.routeModel = 'claude-haiku-4-5';
   await spawnChild($, 'background-child', state.selectedModel);
   state.selectedModel = 'claude-sonnet-4-6';
@@ -379,7 +1063,7 @@ test('a background child observes a model switch before another parent request' 
 
 for (const agentId of [undefined, 'background-child']) {
   test(`a failed model lookup after a switch hides ${agentId ? 'child' : 'main'} savings`, { options }, async ($, on) => {
-    const { state, clock, row } = await savingsRow($, on);
+    const { state, clock, row } = await savingsFixture($, on);
     state.routeModel = 'claude-haiku-4-5';
     if (agentId) await spawnChild($, agentId, state.selectedModel);
     state.selectedModel = 'claude-sonnet-4-6';
@@ -406,7 +1090,7 @@ for (const agentId of [undefined, 'background-child']) {
 }
 
 test('child steps retain a model switch while accounting is off', { options }, async ($, on) => {
-  const { state, clock } = await savingsRow($, on);
+  const { state, clock } = await savingsFixture($, on);
   state.controls = { ENABLE_SMART_ROUTING_SAVINGS: '0' };
   state.selectedModel = 'claude-sonnet-4-6';
   await $.turn.step({
@@ -427,7 +1111,7 @@ test('child steps retain a model switch while accounting is off', { options }, a
 for (const [label, usage] of [['missing', undefined], ['empty', {}]] as const) {
 for (const agentId of [undefined, 'child-without-usage']) {
   test(`${label} ${agentId ? 'child' : 'main'} usage keeps the estimate hidden after later flushes`, { options }, async ($, on) => {
-    const { state, clock, row } = await savingsRow($, on);
+    const { state, clock, row } = await savingsFixture($, on);
     state.responseUsage = usage;
     await $.turn.step({ turnId: 'missing', index: 0, messageCount: 1, model: 'claude-sonnet-4-6', agentId }).next();
     await clock.advance(1);
@@ -451,7 +1135,7 @@ for (const agentId of [undefined, 'child-without-usage']) {
 }
 
 test('an incomplete saved snapshot remains hidden after module initialization', { options }, async ($, on) => {
-  const { state, clock, row } = await savingsRow($, on, { incompleteUsage: true });
+  const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true, expectEstimate: false });
   await $.turn.step({ turnId: 'later', index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
@@ -460,7 +1144,7 @@ test('an incomplete saved snapshot remains hidden after module initialization', 
 });
 
 test('untracked missing usage does not invalidate an enabled estimate', { options }, async ($, on) => {
-  const { state, clock, row } = await savingsRow($, on);
+  const { state, clock, row } = await savingsFixture($, on);
   state.controls = { ENABLE_SMART_ROUTING_SAVINGS: '0' };
   state.responseUsage = undefined;
   await $.turn.step({ turnId: 'off', index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next();
@@ -472,7 +1156,7 @@ test('untracked missing usage does not invalidate an enabled estimate', { option
 });
 
 test('an in-flight price result cannot restore an estimate after missing usage', { options }, async ($, on) => {
-  const { state, clock, row } = await savingsRow($, on);
+  const { state, clock, row } = await savingsFixture($, on);
   let release!: () => void;
   state.priceBarrier = new Promise<void>(resolve => { release = resolve; });
   await $.turn.step({ turnId: 'priced', index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next();
@@ -493,7 +1177,7 @@ test('an in-flight price result cannot restore an estimate after missing usage',
 
 
 test('savings refresh stops without an estimate and restarts after pricing recovers', { options }, async ($, on) => {
-  const { state, clock, row } = await savingsRow($, on);
+  const { state, clock, row } = await savingsFixture($, on);
   state.showEstimate = false;
   await $.turn.step({ turnId: 'no-price', index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
@@ -514,7 +1198,7 @@ test('savings refresh stops without an estimate and restarts after pricing recov
 });
 
 test('session end cancels savings refresh', { options }, async ($, on) => {
-  const { state, clock } = await savingsRow($, on);
+  const { state, clock } = await savingsFixture($, on);
   await $.session.end({ reason: 'prompt_input_exit' });
   await clock.advance(1);
   const reads = state.controlReads;
@@ -523,7 +1207,7 @@ test('session end cancels savings refresh', { options }, async ($, on) => {
 });
 
 test('a saved off toggle during a request prevents later accounting', { options }, async ($, on) => {
-  const { state, clock } = await savingsRow($, on);
+  const { state, clock } = await savingsFixture($, on);
   let release!: () => void;
   const started = new Promise<void>(resolve => { state.stepStarted = resolve; });
   state.stepBarrier = new Promise<void>(resolve => { release = resolve; });
@@ -539,13 +1223,14 @@ test('a saved off toggle during a request prevents later accounting', { options 
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
   expect(state.usage.entries.some((entry: any) => entry.agent === 'off-child')).toBe(false);
+  expect(state.usage.requests.some((request: any) => request.entry.agent === 'off-child')).toBe(false);
   expect(state.usage.pending_steps).toBe(0);
   expect(state.usage.incomplete_usage).toBe(false);
 });
 
 for (const failed of [false, true]) {
   test('a ' + (failed ? 'failed' : 'empty') + ' route keeps pinned child usage without routing credit', { options }, async ($, on) => {
-    const { state, clock } = await savingsRow($, on);
+    const { state, clock } = await savingsFixture($, on);
     state.routeExitCode = failed ? 1 : 0;
     const child = await spawnChild($, 'pinned-child', state.selectedModel, 'claude-haiku-4-5');
     expect(child.model).toBe('claude-haiku-4-5');
@@ -563,7 +1248,7 @@ for (const failed of [false, true]) {
 }
 
 test('legacy child usage without routing attribution is retained and hides the estimate', { options }, async ($, on) => {
-  const { state, clock, row } = await savingsRow($, on, { legacyChild: true });
+  const { state, clock, row } = await savingsFixture($, on, { legacyChild: true, expectEstimate: false });
   await $.turn.step({ turnId: 'later', index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
@@ -575,7 +1260,7 @@ test('legacy child usage without routing attribution is retained and hides the e
 for (const agentId of [undefined, 'interrupted-child']) {
   for (const name of ['Error', 'AbortError']) {
     test(name + ' on a ' + (agentId ? 'child' : 'main') + ' step preserves the error and hides unknown usage', { options }, async ($, on) => {
-      const { state, clock, row } = await savingsRow($, on);
+      const { state, clock, row } = await savingsFixture($, on);
       state.stepError = new Error('Request interrupted');
       state.stepError.name = name;
       // Native converts a failed hook into a HooksError. Savings must preserve that failure.
@@ -611,7 +1296,7 @@ for (const agentId of [undefined, 'interrupted-child']) {
 }
 
 test('cancelling a streamed step without final usage hides the estimate', { options }, async ($, on) => {
-  const { state, clock, row } = await savingsRow($, on);
+  const { state, clock, row } = await savingsFixture($, on);
   state.emitPartial = true;
   const step = $.turn.step({ turnId: 'cancelled', index: 0, messageCount: 1, model: 'claude-opus-4-8' });
   expect((await step.next()).value).toEqual({ kind: 'text', index: 0, text: 'partial' });
@@ -624,7 +1309,7 @@ test('cancelling a streamed step without final usage hides the estimate', { opti
 
 for (const measured of [false, true]) {
   test('an empty aborted response with ' + (measured ? 'explicit zero' : 'absent') + ' usage preserves accounting uncertainty', { options }, async ($, on) => {
-    const { state, clock, row } = await savingsRow($, on);
+    const { state, clock, row } = await savingsFixture($, on);
     state.responseAnswer = '';
     state.responseUsage = measured ? { input_tokens: 0, output_tokens: 0 } : undefined;
     await $.turn.step({ turnId: 'aborted', index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next();
@@ -637,7 +1322,7 @@ for (const measured of [false, true]) {
 
 
 test('denied savings writes preserve native toggles and rollback', { options }, async ($, on) => {
-  const { state, env, clock, row } = await savingsRow($, on);
+  const { state, env, clock, row, banner } = await savingsFixture($, on);
   state.denySavingsWrites = true;
   const entries = JSON.stringify(state.usage.entries);
   for (const action of ['off', 'on']) {
@@ -649,7 +1334,7 @@ test('denied savings writes preserve native toggles and rollback', { options }, 
       state.controls = {};
       expect(env.ENABLE_SMART_ROUTING_SAVINGS).toBe('1');
       await clock.advance(1000);
-      const rendered = JSON.stringify(await row.drawn());
+      const rendered = JSON.stringify(await banner.drawn());
       expect(rendered).toContain(' OFF ');
       expect(rendered).not.toContain('$0.18');
       await $.turn.step({ turnId: 'off', index: 0, messageCount: 1, model: state.selectedModel }).next();
@@ -673,7 +1358,7 @@ test('an unreadable environment preserves orchestration and recorded usage', { o
     invalidations += 1;
     return { value: undefined };
   });
-  const { state, env, clock, row } = await savingsRow($, on);
+  const { state, env, clock, row } = await savingsFixture($, on);
   invalidations = 0;
   for (const denied of [true, false]) {
     state.denyEnvironmentRead = denied;
@@ -697,7 +1382,7 @@ test('an unreadable environment preserves orchestration and recorded usage', { o
 });
 
 test('known full routing preserves accounting when the subagent flag is unreadable', { options }, async ($, on) => {
-  const { state, env, clock } = await savingsRow($, on);
+  const { state, env, clock } = await savingsFixture($, on);
   env.ENABLE_SMART_ROUTING_V2 = '1';
   env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = '0';
   state.denySubagentRead = true;
@@ -710,8 +1395,27 @@ test('known full routing preserves accounting when the subagent flag is unreadab
 });
 
 for (const reason of ['clear', 'resume'] as const) {
+  test(reason + ' does not wait for a slow usage-pane close', { options }, async ($, on) => {
+    const { state, clock, row } = await savingsFixture($, on);
+    await $.command.run({ command: 'smart-router', args: 'usage' });
+    let release!: () => void;
+    state.paneCloseBarrier = new Promise<void>(resolve => { release = resolve; });
+    const closing = new Promise<void>(resolve => { state.paneCloseStarted = resolve; });
+    let ended = false;
+    const transition = $.session.end({ reason, sessionId: state.sessionId }).then(() => { ended = true; });
+    try {
+      await closing;
+      await clock.advance(1);
+      expect(ended).toBe(true);
+      expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+    } finally {
+      release();
+      await transition;
+    }
+  });
+
   test(reason + ' starts distinct session totals without old baselines or unknown usage', { options }, async ($, on) => {
-    const { state, clock, row } = await savingsRow($, on, { incompleteUsage: true });
+    const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true, expectEstimate: false });
     state.selectedModel = 'claude-sonnet-4-6';
     await $.turn.step({ turnId: 'old', index: 0, messageCount: 1, model: state.selectedModel }).next();
     await $.turn.complete({ answer: 'done', isAborted: false });
@@ -726,11 +1430,13 @@ for (const reason of ['clear', 'resume'] as const) {
     state.selectedModel = 'claude-haiku-4-5';
     await $.prompt.submit({ text: 'Next session task.' });
     await clock.advance(1);
-    expect(state.usage).toEqual({
+    const expected = {
       version: 2, session_id: 'new-session', start_model: state.selectedModel,
       main_model: null, first_main_model: null, first_prompt_seen: true,
       user_switched: false, incomplete_usage: false, pending_steps: 0, routed_agents: [], entries: [],
-    });
+      requests: [], request_history_complete: true,
+    };
+    for (const [field, value] of Object.entries(expected)) expect(state.usage[field]).toEqual(value);
     expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
     await $.turn.step({ turnId: 'new', index: 0, messageCount: 1, model: state.selectedModel }).next();
     await $.turn.complete({ answer: 'done', isAborted: false });
@@ -743,7 +1449,7 @@ for (const reason of ['clear', 'resume'] as const) {
 }
 
 test('process exit saves accepted usage after OFF without waiting for an optional price', { options }, async ($, on) => {
-  const { state, clock, files } = await savingsRow($, on);
+  const { state, clock, files } = await savingsFixture($, on);
   let release!: () => void;
   state.priceBarrier = new Promise<void>(resolve => { release = resolve; });
   await $.turn.step({ turnId: 'first', index: 0, messageCount: 1, model: state.selectedModel }).next();
@@ -772,7 +1478,7 @@ test('process exit saves accepted usage after OFF without waiting for an optiona
 });
 
 test('process exit records an admitted request that has not completed', { options }, async ($, on) => {
-  const { state, clock, files } = await savingsRow($, on);
+  const { state, clock, files } = await savingsFixture($, on);
   let release!: () => void;
   const started = new Promise<void>(resolve => { state.stepStarted = resolve; });
   state.stepBarrier = new Promise<void>(resolve => { release = resolve; });
@@ -794,7 +1500,7 @@ test('process exit records an admitted request that has not completed', { option
 });
 
 test('reloading the same identified session preserves totals and accounting uncertainty' , { options }, async ($, on) => {
-  const { state, clock, row } = await savingsRow($, on, { incompleteUsage: true });
+  const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true, expectEstimate: false });
   const saved = JSON.stringify(state.usage);
   await $.session.end({ reason: 'other' });
   await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/session' });
@@ -804,7 +1510,7 @@ test('reloading the same identified session preserves totals and accounting unce
 });
 
 test('unidentified legacy session totals remain retained but cannot claim an estimate', { options }, async ($, on) => {
-  const { state, row } = await savingsRow($, on, { legacySession: true });
+  const { state, row } = await savingsFixture($, on, { legacySession: true, expectEstimate: false });
   expect(state.usage.incomplete_usage).toBe(true);
   expect(state.usage.entries[0].usage.input_tokens).toBe(100);
   expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
@@ -812,7 +1518,7 @@ test('unidentified legacy session totals remain retained but cannot claim an est
 
 for (const metered of [true, false]) {
   test('an old ' + (metered ? 'metered' : 'unmetered') + ' request cannot alter a new session', { options }, async ($, on) => {
-    const { state, clock, files } = await savingsRow($, on);
+    const { state, clock, files } = await savingsFixture($, on);
     let release!: () => void;
     const started = new Promise<void>(resolve => { state.stepStarted = resolve; });
     state.stepBarrier = new Promise<void>(resolve => { release = resolve; });
@@ -844,7 +1550,7 @@ for (const metered of [true, false]) {
 for (const transition of ['clear', 'same-session resume', 'cross-session resume']) {
   for (const pending of ['price', 'save'] as const) {
     test(transition + ' retains both old updates while a ' + pending + ' is pending', { options }, async ($, on) => {
-      const { state, clock, row, files } = await savingsRow($, on);
+      const { state, clock, row, files } = await savingsFixture($, on);
       let release!: () => void;
       const barrier = new Promise<void>(resolve => { release = resolve; });
       if (pending === 'price') state.priceBarrier = barrier;
@@ -889,7 +1595,7 @@ for (const transition of ['clear', 'same-session resume', 'cross-session resume'
 }
 
 test('an ordinary prompt resumes the same session and retains its late request', { options }, async ($, on) => {
-  const { state, clock } = await savingsRow($, on);
+  const { state, clock } = await savingsFixture($, on);
   let release!: () => void;
   const started = new Promise<void>(resolve => { state.stepStarted = resolve; });
   state.stepBarrier = new Promise<void>(resolve => { release = resolve; });
@@ -916,7 +1622,7 @@ test('an ordinary prompt resumes the same session and retains its late request',
 });
 
 test('renders without an estimate do not read savings controls', { options }, async ($, on) => {
-  const { state, clock, row } = await savingsRow($, on, { incompleteUsage: true });
+  const { state, clock, row } = await savingsFixture($, on, { incompleteUsage: true, expectEstimate: false });
   const reads = state.savingsFlagReads;
   const another = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'AbovePrompt', props: {} });
   await clock.advance(1);
@@ -928,7 +1634,7 @@ test('renders without an estimate do not read savings controls', { options }, as
 
 for (const usageFile of ['unreadable', 'unreadable_metadata', 'unknown_mtime', 'malformed', 'unsupported', 'invalid_entry', 'mismatched_session', 'invalid_routed_agents'] as const) {
   test('an ' + usageFile + ' usage snapshot is retained while ordinary requests complete', { options }, async ($, on) => {
-    const { state, clock, row } = await savingsRow($, on, { usageFile });
+    const { state, clock, row } = await savingsFixture($, on, { usageFile, expectEstimate: false });
     await $.prompt.submit({ text: 'Continue this session.' });
     const result = await $.turn.step({ turnId: 'ordinary', index: 0, messageCount: 1, model: state.selectedModel }).next();
     expect(result.value.answer).toBe('done');
@@ -942,7 +1648,7 @@ for (const usageFile of ['unreadable', 'unreadable_metadata', 'unknown_mtime', '
 
 for (const restored of [{ pendingSteps: 1 }, { legacyBaseline: true }]) {
   test('restored ' + Object.keys(restored)[0] + ' retains counts but hides unknown accounting', { options }, async ($, on) => {
-    const { state, clock, row } = await savingsRow($, on, restored);
+    const { state, clock, row } = await savingsFixture($, on, { ...restored, expectEstimate: false });
     await $.turn.complete({ answer: 'done', isAborted: false });
     await clock.advance(1);
     expect(state.usage.version).toBe(2);
@@ -959,7 +1665,7 @@ for (const snapshot of [
   { version: 2, before: 'missing', expected: false },
 ] as const) {
   test(`v${snapshot.version} before-switch ${snapshot.before} survives a resume`, { options }, async ($, on) => {
-    const { state, clock } = await savingsRow($, on, {
+    const { state, clock } = await savingsFixture($, on, {
       savedVersion: snapshot.version, beforeUserSwitch: snapshot.before,
     });
     expect(state.usage.version).toBe(2);
@@ -974,11 +1680,14 @@ for (const snapshot of [
   });
 }
 
-for (const idleDays of [29, 40]) {
+for (const { idleDays, expectEstimate } of [
+  { idleDays: 29, expectEstimate: true },
+  { idleDays: 40, expectEstimate: false },
+]) {
   test(`a snapshot idle for ${idleDays} days restores only unexpired accounting`, { options }, async ($, on) => {
-    const expired = idleDays > 30;
-    const { state, clock } = await savingsRow($, on, {
-      usageAgeMs: idleDays * 24 * 60 * 60 * 1000, selectedModel: 'claude-sonnet-4-6',
+    const expired = !expectEstimate;
+    const { state, clock } = await savingsFixture($, on, {
+      usageAgeMs: idleDays * 24 * 60 * 60 * 1000, selectedModel: 'claude-sonnet-4-6', expectEstimate,
     });
     await $.prompt.submit({ text: 'Continue after an idle period.' });
     await $.turn.step({ turnId: 'after-idle', index: 0, messageCount: 1, model: state.selectedModel }).next();
@@ -994,7 +1703,7 @@ for (const idleDays of [29, 40]) {
 }
 
 test('a missing usage file starts fresh accounting' , { options }, async ($, on) => {
-  const { state, clock } = await savingsRow($, on, { usageFile: 'missing' });
+  const { state, clock } = await savingsFixture($, on, { usageFile: 'missing', expectEstimate: false });
   await $.turn.step({ turnId: 'first', index: 0, messageCount: 1, model: state.selectedModel }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
@@ -1007,7 +1716,7 @@ test('a missing usage file starts fresh accounting' , { options }, async ($, on)
 test('a routed child retains attribution after its first response is excluded and it resumes', {
   options: { ...options, ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' },
 }, async ($, on) => {
-  const { state, clock } = await savingsRow($, on, { usageFile: 'missing' });
+  const { state, clock } = await savingsFixture($, on, { usageFile: 'missing', expectEstimate: false });
   state.routeModel = 'claude-sonnet-4-6';
   const child = await spawnChild($, 'off-first-child', state.selectedModel);
   expect(child.model).toBe(state.routeModel);
@@ -1069,7 +1778,7 @@ test('a routed child retains attribution after its first response is excluded an
 
 for (const model of ['claude-sonnet-4-6', 'claude-haiku-4-5']) {
   test('a restored routed child retains its accounting when resumed on ' + model, { options }, async ($, on) => {
-    const { state, clock } = await savingsRow($, on);
+    const { state, clock } = await savingsFixture($, on);
     await $.session.end({ reason: 'resume', sessionId: state.sessionId });
     await $.prompt.submit({ text: 'Continue this session.' });
     await $.turn.step({ turnId: 'resumed-child', index: 0, messageCount: 1, model, agentId: 'child' }).next();
@@ -1083,56 +1792,46 @@ for (const model of ['claude-sonnet-4-6', 'claude-haiku-4-5']) {
   });
 }
 
-test('cached estimates avoid control reads and yield to toggle confirmations', { options: { ...options, orchestrator_version: '1.2.0' } }, async ($, on) => {
-  const { state, clock, row } = await savingsRow($, on);
+test('the usage report leaves routing confirmations and warnings in the native band', { options }, async ($, on) => {
+  const { state, clock, row, banner } = await savingsFixture($, on);
   state.saved = false;
   await $.turn.step({ turnId: 'costlier', index: 0, messageCount: 1, model: state.selectedModel }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
   const reads = state.controlReads;
   const flags = state.savingsFlagReads;
-  const another = await $.ui.mount({ plugin: 'ug-smart-router', surface: 'terminal', component: 'AbovePrompt', props: {} });
-  await clock.advance(1);
-  const rendered = JSON.stringify(await another.drawn());
-  expect(rendered).toContain('Smart routing cost');
-  expect(rendered).toContain('more (60%)');
-  expect(rendered).toContain('— Unity Gateway Smart Router v1.2.0');
-  expect(rendered).not.toContain('unity gateway smart router');
-  expect(rendered).not.toContain('— routing subagents');
+  const report = JSON.stringify(await row.drawn());
+  expect(report).toContain('Est. extra cost $0.18 (60%)');
+  expect(JSON.stringify(await banner.drawn())).not.toContain('$0.18');
   expect(state.controlReads).toBe(reads);
   expect(state.savingsFlagReads).toBe(flags);
   await $.command.run({ command: 'smart-router', args: 'on' });
   await clock.advance(1);
-  const confirmed = JSON.stringify(await row.drawn());
+  const confirmed = JSON.stringify(await banner.drawn());
   expect(confirmed).toContain(' ON ');
   expect(confirmed).toContain('— routing subagents');
-  expect(confirmed).not.toContain('Smart routing cost');
+  expect(confirmed).not.toContain('$0.18');
   await $.prompt.submit({ text: 'Continue with routing enabled.' });
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
-  expect(JSON.stringify(await row.drawn())).toContain('Smart routing cost');
+  expect(JSON.stringify(await banner.drawn())).not.toContain('$0.18');
+  expect(JSON.stringify(await row.drawn())).toContain('Est. extra cost');
   state.showEstimate = false;
   await $.turn.step({ turnId: 'unpriced', index: 0, messageCount: 1, model: state.selectedModel }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
-  const unpriced = JSON.stringify(await row.drawn());
-  expect(unpriced).not.toContain('$0.18');
-  expect(unpriced).not.toContain('unity gateway smart router');
-  await $.command.run({ command: 'smart-router', args: 'off' });
-  await clock.advance(1);
   expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
 });
 
-
-test('a validation warning stays visible over a cached estimate when routing writes fail', {
+test('a validation warning stays visible when routing writes fail', {
   options: { ...options, startupValidation: '1' },
 }, async ($, on) => {
-  const { state, env, clock, row } = await savingsRow($, on);
+  const { state, env, clock, banner } = await savingsFixture($, on);
   state.denyRoutingWrites = true;
   state.startupVerdict = { routing_disabled: true, validation_failed: true };
   await clock.advance(100);
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-  const rendered = JSON.stringify(await row.drawn());
+  const rendered = JSON.stringify(await banner.drawn());
   expect(rendered).toContain(VALIDATION_FAILED_WARNING);
   expect(rendered).not.toContain('$0.18');
 });
@@ -1140,7 +1839,7 @@ test('a validation warning stays visible over a cached estimate when routing wri
 for (const denied of ['savings flag', 'session path', 'routing state']) {
   for (const failed of [false, true]) {
     test('an admitted request retains uncertainty after a denied ' + denied + (failed ? ' and error' : ' on completion'), { options }, async ($, on) => {
-      const { state, env, clock, row } = await savingsRow($, on);
+      const { state, env, clock, row } = await savingsFixture($, on);
       const entries = JSON.stringify(state.usage.entries);
       let release!: () => void;
       const started = new Promise<void>(resolve => { state.stepStarted = resolve; });
@@ -1181,7 +1880,7 @@ for (const denied of ['savings flag', 'session path', 'routing state']) {
 test('a first prompt after clearing while OFF preserves the baseline for later ON work', {
   options: { ...options, savings_pricer: [...options.savings_pricer, '--baseline-session-start'] },
 }, async ($, on) => {
-  const { state, clock } = await savingsRow($, on);
+  const { state, clock } = await savingsFixture($, on);
   await $.command.run({ command: 'smart-router', args: 'off' });
   await $.session.end({ reason: 'clear', sessionId: state.sessionId });
   state.sessionId = 'off-session';
@@ -1206,7 +1905,7 @@ test('a first prompt after clearing while OFF preserves the baseline for later O
 });
 
 test('cache-write totals survive a split-only response and reload', { options }, async ($, on) => {
-  const { state, clock, files } = await savingsRow($, on, { usageFile: 'missing' });
+  const { state, clock, files } = await savingsFixture($, on, { usageFile: 'missing', expectEstimate: false });
   state.responseUsage = { cache_creation: { ephemeral_1h_input_tokens: 3, ephemeral_5m_input_tokens: 2 } };
   await $.turn.step({ turnId: 'split-only', index: 0, messageCount: 1, model: state.selectedModel }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });
@@ -1216,6 +1915,7 @@ test('cache-write totals survive a split-only response and reload', { options },
   expect(recorded.incomplete_usage).toBe(false);
   expect(recorded.entries[0].usage.cache_creation_input_tokens).toBe(5);
   expect(recorded.entries[0].usage.cache_creation).toEqual(state.responseUsage.cache_creation);
+  expect(recorded.requests[0].entry.usage).toEqual(recorded.entries[0].usage);
 
   const loads = state.usageReads;
   await $.session.end({ reason: 'resume', sessionId: state.sessionId });
@@ -1224,6 +1924,7 @@ test('cache-write totals survive a split-only response and reload', { options },
   await clock.advance(1);
   expect(state.usageReads - loads).toBe(1);
   expect(state.usage.entries).toEqual(recorded.entries);
+  expect(state.usage.requests).toEqual(recorded.requests);
   state.responseUsage = {
     cache_creation_input_tokens: 9,
     cache_creation: { ephemeral_1h_input_tokens: 4, ephemeral_5m_input_tokens: 1 },
@@ -1234,6 +1935,8 @@ test('cache-write totals survive a split-only response and reload', { options },
   expect(state.usage.incomplete_usage).toBe(false);
   expect(state.usage.entries[0].usage.cache_creation_input_tokens).toBe(14);
   expect(state.usage.entries[0].usage.cache_creation).toEqual({ ephemeral_1h_input_tokens: 7, ephemeral_5m_input_tokens: 3 });
+  expect(state.usage.requests.length).toBe(2);
+  expect(state.usage.requests.map((request: any) => request.entry.usage.cache_creation_input_tokens)).toEqual([5, 9]);
 });
 
 // Both paths share the token validator; these cases protect saved-file handling.
@@ -1242,7 +1945,7 @@ for (const [label, usage] of [
   ['split exceeds total', { cache_creation_input_tokens: 1, cache_creation: { ephemeral_1h_input_tokens: 1000 } }],
 ] as const) {
   test('a saved ' + label + ' token count hides the estimate without replacing the snapshot', { options }, async ($, on) => {
-    const { state, clock, row, files } = await savingsRow($, on, { invalidSavedUsage: usage });
+    const { state, clock, row, files } = await savingsFixture($, on, { invalidSavedUsage: usage, expectEstimate: false });
     const result = await $.turn.step({ turnId: 'ordinary', index: 0, messageCount: 1, model: state.selectedModel }).next();
     expect(result.value.answer).toBe('done');
     await $.turn.complete({ answer: 'done', isAborted: false });
@@ -1268,7 +1971,7 @@ for (const [label, usage] of [
   ['split conflicts with zero', { cache_creation_input_tokens: 0, cache_creation: { ephemeral_5m_input_tokens: 1 } }],
 ] as const) {
   test('a returned ' + label + ' token count preserves earlier usage and marks it incomplete', { options }, async ($, on) => {
-    const { state, clock, row } = await savingsRow($, on);
+    const { state, clock, row } = await savingsFixture($, on);
     const entries = JSON.stringify(state.usage.entries);
     state.responseUsage = usage;
     await $.turn.step({ turnId: 'malformed', index: 0, messageCount: 1, model: state.selectedModel }).next();
@@ -1298,8 +2001,8 @@ for (const staticCatalog of [false, true]) {
   test('Auto savings prices the real ' + (staticCatalog ? 'saved static variant' : 'per-model alias'), { options: launchOptions }, async ($, on) => {
     const expected = autoModels[1].model;
     const selected = staticCatalog ? autoModels[0].autoModel : autoModels[1].autoModel;
-    const { state, clock } = await savingsRow($, on, {
-      usageFile: 'missing', launchOptions, selectedModel: selected, savedMainModel: expected,
+    const { state, clock } = await savingsFixture($, on, {
+      usageFile: 'missing', expectEstimate: false, launchOptions, selectedModel: selected, savedMainModel: expected,
     });
     await $.prompt.submit({ text: 'Inspect the parser.' });
     await $.turn.step({ turnId: 'main', index: 0, messageCount: 1, model: selected }).next();
@@ -1316,6 +2019,9 @@ for (const staticCatalog of [false, true]) {
     expect(recorded.served).toBe('claude-haiku-4-5');
     expect(recorded.routed).toBe(true);
     expect(JSON.stringify(state.usage)).not.toContain('ug-auto-');
+    expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+    expect(state.openedPanes).toBe(1);
+    expect(state.selectedModel).toBe(selected);
   });
 }
 
@@ -1324,8 +2030,8 @@ const staticSavingsOptions = {
   autoPicker: JSON.stringify({ ...autoPicker, staticModel: autoPicker.model }),
 };
 test('saving a static Auto model away and back retains the intervening switch', { options: staticSavingsOptions }, async ($, on) => {
-  const { state, clock } = await savingsRow($, on, {
-    usageFile: 'missing', launchOptions: staticSavingsOptions, selectedModel: autoPicker.model,
+  const { state, clock } = await savingsFixture($, on, {
+    usageFile: 'missing', expectEstimate: false, launchOptions: staticSavingsOptions, selectedModel: autoPicker.model,
   });
   await $.turn.step({ turnId: 'main', index: 0, messageCount: 1, model: state.selectedModel }).next();
   await $.turn.complete({ answer: 'done', isAborted: false });

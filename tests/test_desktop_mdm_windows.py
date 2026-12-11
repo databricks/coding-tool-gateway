@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from tests.integration.utils.model_discovery import claude_desktop_model_id
 from ucode import managed_config, managed_files
 from ucode.agents.desktop import mdm, mdm_windows, setup
 from ucode.databricks import AnthropicModelCatalog
@@ -260,7 +261,7 @@ def workspace(machine, monkeypatch):
         "skills": {"names": ["main.team.deferred"]},
     }
     monkeypatch.setattr(
-        managed_config, "fetch_managed_coding_agent_configs", lambda *a: ([manifest], None)
+        managed_config, "fetch_managed_coding_agent_configs", lambda *a, **_: ([manifest], None)
     )
     monkeypatch.setattr(
         setup,
@@ -275,26 +276,36 @@ def workspace(machine, monkeypatch):
     return manifest, runtime
 
 
-@pytest.mark.parametrize("advertised_alias", [False, True])
+@pytest.mark.parametrize("alias_source", ["none", "workspace", "schema"])
+@pytest.mark.parametrize(
+    "custom", ["main.models.custom", "main.mcao.my_gpt_model_service", "main.mcao.claude_gpt"]
+)
 def test_windows_mdm_preserves_static_custom_alias_selection(
-    machine, workspace, monkeypatch, advertised_alias
+    machine, workspace, monkeypatch, alias_source, custom
 ):
-    custom = "main.models.custom"
-    alias = "anthropic-aigw-42886d28-main.models.custom"
+    alias = f"anthropic-aigw-12345678-{custom.rsplit('.', 1)[0]}.other"
     manifest, _ = workspace
     manifest["enabled_agents"][0]["config"]["models"] = {
         "model_services": [custom, "system.ai.gpt-5"]
     }
-    monkeypatch.setattr(
-        setup,
-        "list_anthropic_model_catalog",
-        lambda *a, **kw: AnthropicModelCatalog([alias] if advertised_alias else [], {}),
-    )
+
+    def catalog(*args, parent_schema=None, **kwargs):
+        advertised = (alias_source == "workspace" and parent_schema is None) or (
+            alias_source == "schema" and parent_schema == custom.rsplit(".", 1)[0]
+        )
+        return AnthropicModelCatalog([alias] if advertised else [custom], {})
+
+    monkeypatch.setattr(setup, "list_anthropic_model_catalog", catalog)
 
     for _ in range(2):
         mdm.configure("https://workspace.example", "admin")
         assert json.loads(machine.registry.values["inferenceModels"][0]) == [
-            {"name": alias if advertised_alias else custom, "labelOverride": custom},
+            {
+                "name": claude_desktop_model_id(custom, custom_services=True)
+                if alias_source != "none"
+                else custom,
+                "labelOverride": custom,
+            },
             {
                 "name": "anthropic-aigw-115121115116101109.097105.103112116045053[1m]",
                 "labelOverride": "GPT 5",
@@ -339,7 +350,7 @@ def test_windows_setup_without_managed_config_discovers_models(
     if previously_managed:
         mdm.configure("https://workspace.example", "admin")
     monkeypatch.setattr(
-        managed_config, "fetch_managed_coding_agent_configs", lambda *a: ([], reason)
+        managed_config, "fetch_managed_coding_agent_configs", lambda *a, **_: ([], reason)
     )
     monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(setup, "machine_wide_only", lambda: True)
@@ -394,7 +405,7 @@ def test_windows_config_errors_preserve_previous_deployment(
     before = dict(machine.registry.values)
     if failure == "fetch_denied":
         monkeypatch.setattr(
-            managed_config, "fetch_managed_coding_agent_configs", lambda *a: (None, "denied")
+            managed_config, "fetch_managed_coding_agent_configs", lambda *a, **_: (None, "denied")
         )
         error = "Could not read workspace configuration"
     else:

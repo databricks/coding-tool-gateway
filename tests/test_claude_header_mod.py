@@ -416,7 +416,7 @@ def test_routed_launch_warns_without_current_managed_mods_and_keeps_launching(
     monkeypatch.setattr(claude, "print_warning", warning)
     monkeypatch.setattr(claude, "ensure_hooks_modules_gate", lambda: None)
     monkeypatch.setattr(claude, "_external_web_search_args", lambda _state, args: args)
-    monkeypatch.setattr(claude, "_use_server_side_web_search", lambda _state: False)
+    monkeypatch.setattr(claude, "use_server_side_web_search", lambda _state: False)
     monkeypatch.setattr(claude, "_resolve_launch_binary", lambda _binary: "native-claude")
     monkeypatch.setattr(claude.smart_routing_v2, "launch_claude", routed_launch)
     monkeypatch.setattr(claude, "exec_or_spawn", plain_launch)
@@ -553,7 +553,7 @@ def test_launch_keeps_cache_base_for_plain_launch_and_routing_fallback(
     monkeypatch.setattr(claude, "agent_version", lambda _binary: "2.1.325")
     monkeypatch.setattr(claude, "ensure_hooks_modules_gate", lambda: None)
     monkeypatch.setattr(claude, "_external_web_search_args", lambda _state, args: args)
-    monkeypatch.setattr(claude, "_use_server_side_web_search", lambda _state: False)
+    monkeypatch.setattr(claude, "use_server_side_web_search", lambda _state: False)
     monkeypatch.setattr(claude, "_resolve_launch_binary", lambda _binary: "native-claude")
     monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "token")
     routed = Mock(side_effect=claude.smart_routing_v2.ClaudeRoutingSetupError("setup failed"))
@@ -584,6 +584,79 @@ def test_launch_keeps_cache_base_for_plain_launch_and_routing_fallback(
     )
     assert writes == []
     assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
+
+
+@pytest.mark.parametrize("skip_mode", ["published", "env"])
+def test_managed_mod_checks_still_find_installed_mods_when_writes_are_skipped(
+    tmp_path, monkeypatch, skip_mode
+):
+    managed_path = tmp_path / "managed-settings.json"
+    root = tmp_path / "ucode-plugins"
+    for path, content in claude.managed_mod_files(root).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    settings = claude.enable_managed_mods(
+        {}, root, (claude.CLAUDE_HEADER_MOD_ID, claude.CLAUDE_ROUTER_MOD_ID)
+    )
+    managed_path.write_text(json.dumps(settings), encoding="utf-8")
+    monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed_path)
+    monkeypatch.setattr(claude, "claude_header_mod_root", managed_files.claude_header_mod_root)
+    monkeypatch.setattr(claude, "claude_header_mod_install_root", lambda: root)
+    monkeypatch.setattr(managed_files, "claude_header_mod_install_root", lambda: root)
+    if skip_mode == "published":
+        monkeypatch.setattr(
+            managed_files, "published_agent_config_marker", lambda: {"workspace": WS, "agents": {}}
+        )
+    else:
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+
+    assert managed_files.claude_header_mod_root() is None
+    assert claude.recipe_mod_active() is True
+    assert claude.header_mod_active(require_current=True) is True
+
+
+@pytest.mark.parametrize("stale", [False, True], ids=["current-recipe", "stale-recipe"])
+def test_published_agent_config_routed_launch_checks_recipe_mod_only(tmp_path, monkeypatch, stale):
+    managed_path = tmp_path / "managed-settings.json"
+    root = tmp_path / "ucode-plugins"
+    for path, content in claude.managed_mod_files(root).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    if stale:
+        (root / f"{claude.CLAUDE_ROUTER_MOD_NAME}/hooks/register.ts").write_text(
+            "// stale\n", encoding="utf-8"
+        )
+    # Managed runs intentionally enable only the recipe mod, never the header mod.
+    settings = claude.enable_managed_mods({}, root, (claude.CLAUDE_ROUTER_MOD_ID,))
+    managed_path.write_text(json.dumps(settings), encoding="utf-8")
+
+    monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed_path)
+    monkeypatch.setattr(claude, "claude_header_mod_root", managed_files.claude_header_mod_root)
+    monkeypatch.setattr(claude, "claude_header_mod_install_root", lambda: root)
+    monkeypatch.setattr(managed_files, "claude_header_mod_install_root", lambda: root)
+    monkeypatch.setattr(
+        managed_files, "published_agent_config_marker", lambda: {"workspace": WS, "agents": {}}
+    )
+    warning = Mock()
+    routed_launch = Mock()
+    monkeypatch.setattr(claude, "print_warning", warning)
+    monkeypatch.setattr(claude, "ensure_hooks_modules_gate", lambda: None)
+    monkeypatch.setattr(claude, "_external_web_search_args", lambda _state, args: args)
+    monkeypatch.setattr(claude, "use_server_side_web_search", lambda _state: False)
+    monkeypatch.setattr(claude, "_resolve_launch_binary", lambda _binary: "native-claude")
+    monkeypatch.setattr(claude.smart_routing_v2, "launch_claude", routed_launch)
+
+    claude.launch({}, ["-p", "Inspect this task"], options=LaunchOptions(launch_smart_routing=True))
+
+    routed_launch.assert_called_once()
+    if stale:
+        warning.assert_called_once()
+        message = warning.call_args.args[0]
+        assert "the request recipe" in message
+        assert "language inheritance" not in message
+        assert "ug configure --global" in message
+    else:
+        warning.assert_not_called()
 
 
 @pytest.mark.parametrize("policy", ["1", "0"])

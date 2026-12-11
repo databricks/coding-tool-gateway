@@ -232,6 +232,46 @@ def test_headless_only_selects_exact_nodes_for_requested_agents(tmp_path):
     ]
 
 
+def test_runner_excludes_advisory_cases_unless_selected():
+    base = ["--claude-version", "2.1.290"]
+    plain = {
+        "UCODE_TEST_WORKSPACE": "https://example.invalid",
+        "DATABRICKS_BEARER": "bearer",
+    }
+    # Lane markers and the -m-less default gain the exclusion; no env is involved.
+    args = runner.arguments(base + ["--", "-m", "live and claude"], environment=plain)
+    assert args.pytest_args == ["-m", "live and claude and not advisory"]
+    args = runner.arguments(base, environment=plain)
+    assert args.pytest_args == ["-m", "live and not advisory"]
+    # The installation composition keeps its grouping.
+    args = runner.arguments(
+        base + ["--installation-only", "--", "-m", "installation"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "installation and (installation) and not advisory"]
+    # An expression that names the marker — whole words only — selects as-is.
+    args = runner.arguments(base + ["--", "-m", "live and claude and advisory"], environment=plain)
+    assert args.pytest_args == ["-m", "live and claude and advisory"]
+    args = runner.arguments(base + ["--", "-m", "advisory"], environment=plain)
+    assert args.pytest_args == ["-m", "advisory"]
+    args = runner.arguments(
+        base + ["--", "-m", "live and claude and not advisory"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "live and claude and not advisory"]
+    # Marker-like names do not count as selecting it.
+    args = runner.arguments(
+        base + ["--", "-m", "live and claude and advisory_x"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "live and claude and advisory_x and not advisory"]
+    # A top-level `or` is grouped so the exclusion covers the whole expression.
+    args = runner.arguments(base + ["--", "-m", "live or smoke"], environment=plain)
+    assert args.pytest_args == ["-m", "(live or smoke) and not advisory"]
+    # harness-latest names the marker to keep the quarantined toggles.
+    args = runner.arguments(
+        base + ["--", "-m", "harness_latest and (managed_fixture or advisory)"], environment=plain
+    )
+    assert args.pytest_args == ["-m", "harness_latest and (managed_fixture or advisory)"]
+
+
 def test_copilot_headless_target_and_exact_version(tmp_path):
     assert runner.integration_test_targets(
         tmp_path,
@@ -635,7 +675,7 @@ def test_headless_only_is_allowed_on_windows_with_live_workspace_and_auth():
 
     assert args.headless_only is True
     assert args.installation_only is False
-    assert args.pytest_args == ["-m", "live"]
+    assert args.pytest_args == ["-m", "live and not advisory"]
 
 
 def test_windows_policy_paths_match_pinned_agent_locations():
@@ -782,13 +822,21 @@ def test_m2m_retries_only_temporary_dns_failures(monkeypatch, dns_error):
 
     monkeypatch.setattr(runner.urllib.request, "urlopen", response)
     monkeypatch.setattr(runner.time, "sleep", lambda _: None)
-    if dns_error == socket.EAI_AGAIN:
-        assert runner.mint_m2m_token("https://workspace.example", "client", "secret") == "token"
-        assert len(calls) == 2
-    else:
-        with pytest.raises(RuntimeError, match="1 attempt"):
-            runner.mint_m2m_token("https://workspace.example", "client", "secret")
-        assert len(calls) == 1
+    assert runner.mint_m2m_token("https://workspace.example", "client", "secret") == "token"
+    assert len(calls) == 2
+
+
+def test_m2m_permanent_dns_failure_is_not_retried(monkeypatch):
+    calls = []
+
+    def response(request, timeout):
+        calls.append(request.full_url)
+        raise urllib.error.URLError(socket.gaierror(socket.EAI_FAIL, "DNS failure"))
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", response)
+    with pytest.raises(RuntimeError, match="1 attempt"):
+        runner.mint_m2m_token("https://workspace.example", "client", "secret")
+    assert len(calls) == 1
 
 
 def test_m2m_retries_unreachable_network(monkeypatch):
@@ -869,3 +917,61 @@ def test_m2m_oauth_error_body_read_failure_is_sanitized(monkeypatch):
         runner.mint_m2m_token("https://workspace.example", "service-principal-id", "secret")
     assert "HTTP 401" in str(error.value)
     assert "arbitrary-access-token" not in str(error.value)
+
+
+# --- The flaky-run selection: exact node ids instead of a lane marker -----------------------
+
+
+def test_selected_test_ids_reads_repo_relative_ids(tmp_path):
+    suite = Path(runner.ROOT) / "tests/integration"
+    ids = tmp_path / "ids.txt"
+    ids.write_text(
+        "tests/integration/test_installation.py::test_a\n"
+        "tests/integration/test_ug_x.py::TestK::test_b[param]\n\n"
+    )
+    assert runner.selected_test_ids(ids, suite) == [
+        f"{suite.resolve() / 'test_installation.py'}::test_a",
+        f"{suite.resolve() / 'test_ug_x.py'}::TestK::test_b[param]",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("src/ucode/cli.py::test_a\n", "outside"),
+        ("tests/integration/test_ug_x.py\n", "outside"),  # a path without a node is not an id
+        ("", "No tests selected"),
+    ],
+)  # fmt: skip
+def test_selected_test_ids_rejects_ids_the_suite_cannot_run(tmp_path, content, message):
+    """A stale id that passes the prefix check is pytest's to reject: it errors the
+    lane instead of passing having run nothing."""
+    suite = Path(runner.ROOT) / "tests/integration"
+    ids = tmp_path / "ids.txt"
+    ids.write_text(content)
+    with pytest.raises(RuntimeError, match=message):
+        runner.selected_test_ids(ids, suite)
+
+
+def test_tests_file_conflicts_with_filters_and_shards(capsys):
+    # The filters parser is rebuilt inside arguments(); exercise the conflict rules
+    # through the public entrypoint with a stub that captures the parse error.
+    with pytest.raises(SystemExit):
+        runner.arguments(
+            [
+                "--python", "3.12", "--ug-version", "checkout", "--claude-version", "2.1.290",
+                "--tests-file", "ids.txt", "--", "-m", "live",
+            ]
+        )  # fmt: skip
+    assert "Pass --tests-file alone" in capsys.readouterr().err
+
+
+def test_tests_file_runs_report_the_first_outcome_without_reruns():
+    # The suite ini's `--reruns 1` would count a fail-then-pass as recovered.
+    args = runner.arguments(
+        [
+            "--python", "3.12", "--ug-version", "checkout", "--claude-version", "2.1.290",
+            "--installation-only", "--tests-file", "ids.txt",
+        ]
+    )  # fmt: skip
+    assert args.pytest_args[-2:] == ["--reruns", "0"]

@@ -317,6 +317,99 @@ def native_call(router, action, **kwargs):
     )
 
 
+def test_native_usage_binds_report_to_the_calling_root_and_turn(native_router, inline_feedback):
+    controls, run, popen, _ = inline_feedback
+    before = controls.read_bytes()
+    calls = []
+    expected = "Smart Routing usage\nActual estimated cost: $0.004321"
+
+    def report(thread, turn):
+        calls.append((thread, turn))
+        return expected
+
+    native_router.usage_report = report
+    assert native_call(native_router, "usage") == {"report": expected}
+    assert calls == [(SESSION_ID, OFF_TURN_ID)]
+    assert controls.read_bytes() == before
+    assert not native_router.pending_feedback and not native_router.uploads
+    run.assert_not_called()
+    popen.assert_not_called()
+    assert "usage" in TOOL_SPEC["inputSchema"]["properties"]["action"]["enum"]
+
+
+def test_native_usage_without_accounting_does_not_toggle(native_router, inline_feedback):
+    controls, run, popen, _ = inline_feedback
+    before = controls.read_bytes()
+    assert "not available" in native_call(native_router, "usage")["report"]
+    assert controls.read_bytes() == before
+    assert not native_router.pending_feedback and not native_router.uploads
+    run.assert_not_called()
+    popen.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ["on", "off"])
+def test_native_usage_does_not_block_routing_changes(native_router, inline_feedback, action):
+    import asyncio
+    import threading
+
+    controls, run, popen, _ = inline_feedback
+    if action == "on":
+        controls.write_text(json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
+    assert session_env.session_routing_enabled(controls) is (action == "off")
+    expected_report = "Completed-turn usage report"
+
+    async def run_test():
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+
+        def report(thread, turn):
+            assert (thread, turn) == (SESSION_ID, "usage-turn")
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(5):
+                raise RuntimeError("Usage report was not released")
+            return expected_report
+
+        async def ask(_):
+            return ["Provide a reason", f"user_note: {REASON}"]
+
+        native_router.usage_report = report
+        task = asyncio.create_task(
+            native_router.call(
+                {"threadId": SESSION_ID, "turnId": "usage-turn", "arguments": {"action": "usage"}}
+            )
+        )
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            result = await asyncio.wait_for(
+                native_router.call(
+                    {
+                        "threadId": SESSION_ID,
+                        "turnId": OFF_TURN_ID,
+                        "arguments": {"action": action},
+                    },
+                    ask,
+                ),
+                2,
+            )
+            assert result["success"], result
+            assert session_env.session_routing_enabled(controls) is (action == "on")
+            assert not task.done()
+        finally:
+            release.set()
+            reported = await asyncio.wait_for(task, 2)
+        assert reported["success"], reported
+        assert json.loads(reported["contentItems"][0]["text"]) == {"report": expected_report}
+        assert session_env.session_routing_enabled(controls) is (action == "on")
+
+    asyncio.run(run_test())
+    if action == "off":
+        popen.assert_called_once()
+    else:
+        run.assert_not_called()
+        popen.assert_not_called()
+
+
 def test_native_starts_isaac_with_evidence_and_then_disables(native_router, inline_feedback):
     controls, run, popen, calls = inline_feedback
     assert native_call(native_router, "off")["needs_reason"]
@@ -390,14 +483,20 @@ def test_native_cancel_clears_pending_without_upload(native_router, inline_feedb
     popen.assert_not_called()
 
 
-@pytest.mark.parametrize("flag,mode", [("0", "direct"), ("1", "omni"), ("0", "omni")])
-def test_native_feedback_exemptions_skip_prompt_and_isaac(inline_feedback, monkeypatch, flag, mode):
+@pytest.mark.parametrize(
+    "flag,mode,skip",
+    [("0", "direct", "0"), ("1", "omni", "0"), ("0", "omni", "0"), ("1", "direct", "1")],
+)
+def test_native_feedback_exemptions_skip_prompt_and_isaac(
+    inline_feedback, monkeypatch, flag, mode, skip
+):
     import asyncio
     from unittest.mock import AsyncMock
 
     controls, run, popen, _ = inline_feedback
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", flag)
     monkeypatch.setenv("ISAAC_LAUNCH_MODE", mode)
+    monkeypatch.setenv("SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING", skip)
     router = CodexSmartRouter(controls)
     router.threads[SESSION_ID] = ThreadOwnership.ROOT
     register_off_command(router)
@@ -410,10 +509,13 @@ def test_native_feedback_exemptions_skip_prompt_and_isaac(inline_feedback, monke
     )
     assert response["success"], response
     assert "is off" in response["contentItems"][0]["text"]
-    assert not session_env.session_routing_enabled(controls)
+    assert json.loads(controls.read_text()) == dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")
     assert not controls.with_name("feedback-target.json").exists()
     assert "is on" in native_call(router, "on")["message"]
     assert json.loads(controls.read_text()) == {}
+    assert "is off" in native_call(router, "off")["message"]
+    assert not router.pending_feedback
+    assert not router.uploads
     ask.assert_not_called()
     run.assert_not_called()
     popen.assert_not_called()
@@ -421,11 +523,12 @@ def test_native_feedback_exemptions_skip_prompt_and_isaac(inline_feedback, monke
 
 # A fixed id keeps collection identical across pytest-xdist workers.
 @pytest.mark.parametrize("thread_id", ["5b0f6c1e-2d47-4b8e-9a3c-7e1d2f4a6b90", None, {}])
-def test_native_rejects_unbound_sessions(native_router, inline_feedback, thread_id):
+@pytest.mark.parametrize("action", ["off", "usage"])
+def test_native_rejects_unbound_sessions(native_router, inline_feedback, thread_id, action):
     controls, run, popen, _ = inline_feedback
     with pytest.raises(ValueError, match="only to this session's root"):
         native_router.execute(
-            {"threadId": thread_id, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}
+            {"threadId": thread_id, "turnId": OFF_TURN_ID, "arguments": {"action": action}}
         )
     assert json.loads(controls.read_text()) == {}
     run.assert_not_called()
@@ -1129,3 +1232,26 @@ def test_toggling_clears_the_previous_warning(inline_feedback, session_logs, ini
     native_call(router, action)
     assert not result_path.exists()
     assert not session_env.validation_dismissed_path(controls).exists()
+
+
+@pytest.mark.parametrize("skip", [None, "0", "1", "true", " 1 ", ""])
+def test_feedback_skip_requires_exactly_one(inline_feedback, monkeypatch, skip):
+    if skip is None:
+        monkeypatch.delenv("SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING", raising=False)
+    else:
+        monkeypatch.setenv("SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING", skip)
+    assert feedback.smart_router_feedback_required() is (skip != "1")
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("version", [None, "subagent_auto_v0"])
+def test_cli_feedback_skip_disables_without_a_reason(inline_feedback, monkeypatch, agent, version):
+    controls, run, popen, _ = inline_feedback
+    monkeypatch.setenv("SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING", "1")
+    if version is not None:
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
+    result = off(agent=agent)
+    assert result.exit_code == 0, result.output
+    assert not session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+    popen.assert_not_called()

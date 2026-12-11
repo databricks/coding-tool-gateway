@@ -46,6 +46,7 @@ class Session:
         extra_body='{"caller_field":"keep"}',
         extra_process_env=None,
         plugin_root=None,
+        tools=("Agent",),
     ):
         assert not {"env", "pluginConfigs"}.intersection(launch_settings or {}), (
             "Use env and auto_picker to configure the native session fixture"
@@ -130,8 +131,14 @@ class Session:
             "CLAUDE_CODE_MAX_RETRIES": "0",
             "CLAUDE_CODE_ELEGANT_MEADOW": "1",
             "DISABLE_AUTOUPDATER": "1",
-            **(extra_process_env or {}),
         }
+        # Extra entries only add keys, the way `launch_settings` is guarded above: an
+        # override could silently drop a fixture essential like `CLAUDE_CODE_MAX_RETRIES`.
+        assert not set(extra_process_env or {}).intersection(process_env), (
+            f"extra_process_env overlaps fixture keys: "
+            f"{sorted(set(extra_process_env or {}).intersection(process_env))}"
+        )
+        process_env.update(extra_process_env or {})
         nonessential = env.get(
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1" if managed_settings is None else ""
         )
@@ -155,12 +162,12 @@ class Session:
                 json.dumps(settings),
                 *(["--model", model] if model else []),
                 "--tools",
-                "Agent",
-                # The fixture allows Agent explicitly; auto mode adds classifier requests.
+                ",".join(tools),
+                # The fixture allows its tools explicitly; auto mode adds classifier requests.
                 "--permission-mode",
                 "default",
                 "--allowedTools",
-                "Agent",
+                ",".join(tools),
                 "--plugin-dir",
                 str(self.plugin),
             ],
@@ -182,12 +189,12 @@ class Session:
         for reader in self.readers:
             reader.start()
 
-    def send(self, prompt, *, expect_error=False):
+    def send(self, prompt, *, expect_error=False, timeout=30):
         self.proc.stdin.write(
             json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}) + "\n"
         )
         self.proc.stdin.flush()
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + timeout
         while True:
             event = json.loads(self.lines.get(timeout=max(0, deadline - time.monotonic())))
             if event.get("type") == "result":

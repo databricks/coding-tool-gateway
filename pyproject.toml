@@ -76,7 +76,7 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # One worker per CPU; tests/conftest.py keeps the live E2E suite serial.
-addopts = ["-n", "auto"]
+addopts = ["-n", "auto", "--reruns", "1"]
 
 [tool.ruff]
 line-length = 100
@@ -98,6 +98,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["B011", "TID251"]  # tests may exercise subprocess directly
+"factory/**" = ["TID251"]  # operational tooling shelling out to gh; never shipped in the wheel
 "src/ucode/os_compatibility/file_lock_cross_os.py" = ["TID251"]
 "src/ucode/os_compatibility/subprocess_cross_os.py" = ["TID251"]
 

@@ -46,16 +46,24 @@ def test_spawn_stamp_preserves_routed_model_and_opaque_input(enabled, name):
     assert (payload, output) == before
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_real_hook_stamps_latest_shared_state_without_routing_when_disabled(
-    tmp_path, monkeypatch, enabled
-):
+@pytest.mark.parametrize("mode", ["routed", "disabled", "no-token", "no-route"])
+def test_real_hook_stamps_latest_state_and_records_routing_outcome(tmp_path, monkeypatch, mode):
+    enabled = mode != "disabled"
     controls = tmp_path / "controls.json"
     controls.write_text(json.dumps({} if enabled else dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
+    target = codex_interposer.codex_savings
+    target.config_path(controls).write_text("{}")
+    (tmp_path / "savings-spawns").mkdir()
     monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
-    token = Mock(return_value=None)
-    route = Mock(side_effect=AssertionError("No token should mean no routing call"))
+    token = Mock(return_value=None if mode == "no-token" else "existing-token")
+    route = Mock(
+        return_value={
+            "hookSpecificOutput": {"updatedInput": {"model": "gpt-6-luna"}},
+        }
+        if mode == "routed"
+        else None
+    )
     monkeypatch.setattr(cli, "_router_hook_token", token)
     monkeypatch.setattr("ucode.smart_routing.codex_routing.route_pre_tool_use", route)
     result = CliRunner().invoke(
@@ -64,15 +72,30 @@ def test_real_hook_stamps_latest_shared_state_without_routing_when_disabled(
         input=json.dumps(
             {
                 "tool_name": "collaboration.spawn_agent",
+                "session_id": "root",
+                "agent_id": "child",
+                "tool_use_id": "nested-spawn",
                 "tool_input": {"task_name": "nested", "message": "work"},
             }
         ),
     )
     assert result.exit_code == 0, result.output
     updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
-    assert updated == {"task_name": f"nested__sr_{'on' if enabled else 'off'}", "message": "work"}
+    assert updated == {
+        "task_name": f"nested__sr_{'on' if enabled else 'off'}",
+        "message": "work",
+        **({"model": "gpt-6-luna"} if mode == "routed" else {}),
+    }
+    receipts = list((tmp_path / "savings-spawns").glob("*.json"))
+    assert len(receipts) == 1
+    assert json.loads(receipts[0].read_text()) == {
+        "thread": "child",
+        "call": "nested-spawn",
+        "routed": mode == "routed",
+        "model": "gpt-6-luna" if mode == "routed" else None,
+    }
     assert token.call_count == int(enabled)
-    route.assert_not_called()
+    assert route.call_count == int(mode in ("routed", "no-route"))
 
 
 @pytest.mark.parametrize("failure", ["transient", "permission", "invalid", "missing"])
@@ -220,11 +243,22 @@ def running_interposer(tmp_path, monkeypatch):
         log=lambda _: None,
         auto_picker=False,
         validate_model_list=None,
+        savings=False,
         startup_verdict=None,
     ):
         controls = tmp_path / "controls.json"
         if controls_text is not None:
             controls.write_text(controls_text)
+        if savings:
+            codex_interposer.codex_savings.config_path(controls).write_text(
+                json.dumps(
+                    {
+                        "usage_directory": str(tmp_path / "usage"),
+                        "price_cache": str(tmp_path / "prices.json"),
+                        "first_prompt": False,
+                    }
+                )
+            )
         upstream, tui = StreamingWire(), StreamingWire()
 
         @asynccontextmanager
@@ -259,6 +293,263 @@ def running_interposer(tmp_path, monkeypatch):
             await asyncio.gather(task, return_exceptions=True)
 
     return run
+
+
+@pytest.mark.parametrize("savings,stall", [(False, None), (True, "controls"), (True, "accounting")])
+@pytest.mark.parametrize("native_raw", [False, True])
+def test_native_usage_opt_in_and_forwarding_survive_stalled_accounting(
+    running_interposer, monkeypatch, savings, native_raw, stall
+):
+    entered, release = threading.Event(), threading.Event()
+    target = codex_interposer.codex_savings
+    owner, name = (target, "_read") if stall == "controls" else (target.Accounting, "engine")
+    original = getattr(owner, name)
+
+    def stalled(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return original(*args, **kwargs)
+
+    if savings:
+        monkeypatch.setattr(owner, name, stalled)
+
+    async def run():
+        async with running_interposer(savings=savings) as (task, upstream, tui, _):
+            try:
+                if savings:
+                    assert await asyncio.to_thread(entered.wait, 2)
+                tui.incoming.put_nowait(
+                    {
+                        "id": "start",
+                        "method": "thread/start",
+                        "params": {
+                            "model": "gpt-6-astra",
+                            "experimentalRawEvents": native_raw,
+                        },
+                    }
+                )
+                forwarded = await asyncio.wait_for(upstream.outgoing.get(), 2)
+                assert forwarded["params"]["experimentalRawEvents"] is (savings or native_raw)
+                approval = {
+                    "id": "start",
+                    "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": "main", "turnId": "t", "itemId": "command"},
+                }
+                upstream.incoming.put_nowait(approval)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == approval
+                opened = {"id": "start", "result": {"thread": {"id": "main"}}}
+                upstream.incoming.put_nowait(opened)
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == opened
+                response = {
+                    "method": "rawResponse/completed",
+                    "params": {"threadId": "main", "turnId": "t", "responseId": "r", "usage": None},
+                }
+                ordinary = {"method": "item/agentMessage/delta", "params": {"delta": "native text"}}
+                upstream.incoming.put_nowait(response)
+                upstream.incoming.put_nowait(ordinary)
+                if native_raw or not savings:
+                    assert await asyncio.wait_for(tui.outgoing.get(), 2) == response
+                assert await asyncio.wait_for(tui.outgoing.get(), 2) == ordinary
+                assert not task.done()
+            finally:
+                release.set()
+
+    asyncio.run(run())
+
+
+def test_auto_savings_prices_real_models_before_presentation(
+    running_interposer, tmp_path, monkeypatch
+):
+    from decimal import Decimal
+
+    from ucode.smart_routing import codex_savings
+    from ucode.smart_routing.pricing import ModelPrice, write_price_cache
+    from ucode.smart_routing.session_env import SESSION_ENV_VAR
+
+    release = threading.Event()
+    original_engine = codex_savings.Accounting.engine
+
+    def delayed_engine(*args, **kwargs):
+        assert release.wait(5)
+        return original_engine(*args, **kwargs)
+
+    monkeypatch.setattr(codex_savings.Accounting, "engine", delayed_engine)
+
+    async def run():
+        async with running_interposer(auto_picker=True, savings=True) as (
+            _,
+            upstream,
+            tui,
+            controls,
+        ):
+            main, cheap = "gpt-6-astra", "gpt-6-luna"
+            write_price_cache(
+                tmp_path / "prices.json",
+                {
+                    main: ModelPrice(
+                        input=Decimal(10),
+                        output=Decimal(20),
+                        cache_read=Decimal(5),
+                        cache_write_5m=Decimal("12.5"),
+                    ),
+                    cheap: ModelPrice(
+                        input=Decimal(1),
+                        output=Decimal(2),
+                        cache_read=Decimal("0.5"),
+                        cache_write_5m=Decimal("1.25"),
+                    ),
+                },
+            )
+            await list_models(upstream, tui, "models")
+            root = await start_thread(upstream, tui, {"model": main})
+            # Native settings updates also show Auto, without changing the billed model.
+            upstream.incoming.put_nowait(
+                {
+                    "method": "thread/settings/updated",
+                    "params": {"threadId": root, "threadSettings": {"model": main}},
+                }
+            )
+            shown = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert shown["params"]["threadSettings"]["model"] == AUTO_MODEL
+            release.set()
+            (controls.parent / "savings-spawns").mkdir()
+            codex_savings.record_spawn(
+                {"agent_id": root, "tool_use_id": "spawn"},
+                {"hookSpecificOutput": {"updatedInput": {"model": cheap}}},
+                {SESSION_ENV_VAR: str(controls)},
+            )
+            messages = [
+                {
+                    "method": "thread/started",
+                    "params": {
+                        "thread": {"id": "priced-child", "parentThreadId": root, "model": cheap}
+                    },
+                },
+                {
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": root,
+                        "item": {
+                            "id": "spawn",
+                            "type": "subAgentActivity",
+                            "kind": "started",
+                            "agentThreadId": "priced-child",
+                            "model": cheap,
+                        },
+                    },
+                },
+            ]
+            for thread in (root, "priced-child"):
+                messages.extend(
+                    [
+                        {
+                            "method": "turn/started",
+                            "params": {"threadId": thread, "turn": {"id": "t"}},
+                        },
+                        {
+                            "method": "rawResponse/completed",
+                            "params": {
+                                "threadId": thread,
+                                "turnId": "t",
+                                "responseId": "response",
+                                "usage": {
+                                    "inputTokens": 1000,
+                                    "cachedInputTokens": 100,
+                                    "cacheWriteInputTokens": 400,
+                                    "outputTokens": 100,
+                                    "reasoningOutputTokens": 20,
+                                },
+                            },
+                        },
+                        {
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": thread,
+                                "turn": {"id": "t", "status": "completed"},
+                            },
+                        },
+                    ]
+                )
+            for message in messages:
+                upstream.incoming.put_nowait(message)
+            sentinel = {"method": "ping"}
+            upstream.incoming.put_nowait(sentinel)
+            while await asyncio.wait_for(tui.outgoing.get(), 2) != sentinel:
+                pass
+            # A skill command is itself a new turn. Its unfinished tokens must
+            # not prevent a report of the completed task, or enter that report.
+            before = controls.read_bytes()
+            upstream.incoming.put_nowait(
+                {"method": "turn/started", "params": {"threadId": root, "turn": {"id": "usage"}}}
+            )
+            task_response = next(
+                message
+                for message in messages
+                if message["method"] == "rawResponse/completed"
+                and message["params"]["threadId"] == root
+            )
+            command_response = {
+                **task_response,
+                "params": {**task_response["params"], "turnId": "usage", "responseId": "command"},
+            }
+            upstream.incoming.put_nowait(command_response)
+            request = native_tool_request(root, "usage")
+            request["params"]["turnId"] = "usage"
+            upstream.incoming.put_nowait(request)
+            response = await asyncio.wait_for(upstream.outgoing.get(), 5)
+            assert response["id"] == request["id"]
+            assert response["result"]["success"] is True
+            report = json.loads(response["result"]["contentItems"][0]["text"])["report"]
+            assert "Actual estimated cost: $0.0138" in " ".join(report.split())
+            assert "Baseline estimated cost: $0.0250" in " ".join(report.split())
+            assert "Est. saved: $0.01 (45%)" in report
+            assert main in report and cheap in report and AUTO_MODEL not in report
+            assert "current command excluded" in report
+            assert controls.read_bytes() == before
+            assert json.loads(codex_savings.footer_path(controls).read_text())["savings"] is None
+            upstream.incoming.put_nowait(
+                {
+                    "method": "turn/completed",
+                    "params": {"threadId": root, "turn": {"id": "usage", "status": "completed"}},
+                }
+            )
+            upstream.incoming.put_nowait(sentinel)
+            while await asyncio.wait_for(tui.outgoing.get(), 2) != sentinel:
+                pass
+        # Closing the connection drains the collector before inspecting its output.
+        (ledger,) = (tmp_path / "usage").glob("*.json")
+        document = json.loads(ledger.read_text())
+        assert document["incomplete_usage"] is False
+        assert document["pending_steps"] == 0
+        assert {entry["baseline"] for entry in document["entries"]} == {main}
+        assert {entry["served"] for entry in document["entries"]} == {main, cheap}
+        assert {
+            entry["served"]: entry["usage"]["cache_creation_input_tokens"]
+            for entry in document["entries"]
+        } == {main: 800, cheap: 400}
+        assert (
+            json.loads(codex_savings.footer_path(controls).read_text())["savings"]["saved"] is True
+        )
+
+    try:
+        asyncio.run(run())
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("params", [{}, {"params": None}, {"params": []}])
+def test_savings_preserves_invalid_start_requests_for_native_errors(running_interposer, params):
+    async def run():
+        async with running_interposer(savings=True) as (task, upstream, tui, _):
+            request = {"id": "start", "method": "thread/start", **params}
+            tui.incoming.put_nowait(request)
+            assert await asyncio.wait_for(upstream.outgoing.get(), 2) == request
+            error = {"id": "start", "error": {"code": -32602, "message": "Invalid params"}}
+            upstream.incoming.put_nowait(error)
+            assert await asyncio.wait_for(tui.outgoing.get(), 2) == error
+            assert not task.done()
+
+    asyncio.run(run())
 
 
 def test_controls_recovery_gates_main_input_and_preserves_forwarding(

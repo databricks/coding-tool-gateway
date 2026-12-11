@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from rich.markup import escape
+
 from ucode import managed_resolve, metrics
 from ucode.config_io import (
     APP_DIR,
@@ -51,16 +53,20 @@ from ucode.custom_oauth import (
     CustomOAuthConfig,
     build_custom_auth_shell_command,
     custom_oauth_cli_enabled,
+    launch_token,
+    state_cli_profile,
 )
 from ucode.databricks import (
     ANTHROPIC_FAMILIES,
     AnthropicModelCatalog,
     RelayLookup,
     _debug,
+    anthropic_model_catalog_from_models,
     build_auth_shell_command,
     build_otel_headers_shell_command,
     build_otel_traces_endpoint,
     build_tool_base_url,
+    fetch_anthropic_gateway_models,
     get_databricks_token,
     maybe_add_gpt_1m_suffix,
     model_service_relay_lookup,
@@ -77,6 +83,7 @@ from ucode.managed_files import (
     ManagedFileWriteUnavailable,
     SettingsPassthrough,
     apply_settings_passthrough,
+    claude_header_mod_install_root,
     claude_header_mod_root,
     current_os,
     explicit_managed_writes,
@@ -128,7 +135,7 @@ from ucode.smart_routing.claude_hooks import (
     remove_smart_routing_hooks,
     sync_smart_routing_hooks,
 )
-from ucode.smart_routing.config import auto_mode_enabled
+from ucode.smart_routing.config import auto_mode_enabled, version_chosen, with_default_version
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 from ucode.state import (
     CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY,
@@ -144,6 +151,7 @@ from ucode.ui import print_note, print_success, print_warning
 from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
+    mcp_entry_matches_workspace,
     workspace_headers,
     workspace_id_args,
 )
@@ -213,10 +221,10 @@ def select_web_search_model(models: list[str]) -> str | None:
 
 
 def _resolve_web_search_model(state: dict) -> str | None:
-    """Use an explicit search override before selecting from discovered models."""
-    override = state.get("web_search_model")
-    if isinstance(override, str) and override.strip():
-        return override.strip()
+    """Use UG's saved search model before selecting from discovered models."""
+    saved_model = state.get("web_search_model")
+    if isinstance(saved_model, str) and saved_model.strip():
+        return saved_model.strip()
     codex_models = state.get("codex_models") or []
     if isinstance(codex_models, list):
         return select_web_search_model(codex_models)
@@ -404,11 +412,11 @@ def get_family_defaults(
     if managed_config or state.get("claude_static_models") or provider or parent_schema:
         return None
     path = _managed_settings_path()
-    if path is None or managed_settings_skipped():
+    if path is None:
         return None
     try:
         settings = read_native_settings(path)
-    except RuntimeError:
+    except (RuntimeError, ValueError):
         return None
     env = settings.get("env")
     if "modelPicker" not in settings or not isinstance(env, dict):
@@ -509,9 +517,18 @@ def revert_managed_settings() -> str:
     return status
 
 
-def auto_configuration_enabled() -> bool:
-    return auto_mode_enabled() and smart_routing_v2.smart_routing_enabled(
-        None, default=False, agent=AGENT_CLAUDE
+def auto_configuration_enabled(managed_manifest: dict | None = None) -> bool:
+    """Whether configure should write Claude Auto settings.
+
+    A workspace that enables smart routing for Claude launches with ``DEFAULT_ENABLED_VERSION``
+    unless a known version was chosen, so configure resolves the same version.
+    """
+    managed = (((managed_manifest or {}).get("enabled_agents") or {}).get(AGENT_CLAUDE) or {}).get(
+        "smart_routing_enabled"
+    ) is True
+    env = with_default_version() if managed and not version_chosen() else None
+    return auto_mode_enabled(env) and smart_routing_v2.smart_routing_enabled(
+        env, default=False, agent=AGENT_CLAUDE
     )
 
 
@@ -1071,8 +1088,16 @@ def add_claude_mcp_server(
             text=True,
             timeout=30,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Timed out adding MCP server '{name}' via claude CLI. "
+            "Check that `claude` responds, then retry."
+        ) from exc
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"Failed to add MCP server '{name}' via claude CLI.") from exc
+        raise RuntimeError(
+            f"Failed to add MCP server '{name}' via claude CLI: "
+            f"{escape(subprocess_cross_os.failure_detail(exc))}"
+        ) from exc
 
 
 def add_claude_http_mcp_server(
@@ -1114,8 +1139,16 @@ def add_claude_http_mcp_server(
             text=True,
             timeout=30,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Timed out adding HTTP MCP server '{name}' via claude CLI. "
+            "Check that `claude` responds, then retry."
+        ) from exc
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"Failed to add HTTP MCP server '{name}' via claude CLI.") from exc
+        raise RuntimeError(
+            f"Failed to add HTTP MCP server '{name}' via claude CLI: "
+            f"{escape(subprocess_cross_os.failure_detail(exc))}"
+        ) from exc
 
 
 def remove_claude_mcp_server(name: str, scope: str) -> bool:
@@ -1133,6 +1166,11 @@ def remove_claude_mcp_server(name: str, scope: str) -> bool:
             timeout=30,
         )
         return True
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Timed out removing MCP server '{name}' from {scope} scope via claude CLI. "
+            "Check that `claude` responds, then retry."
+        ) from exc
     except subprocess.CalledProcessError as exc:
         output = f"{exc.stderr or ''}\n{exc.stdout or ''}"
         if _is_missing_mcp_server_output(output):
@@ -1247,6 +1285,24 @@ def ensure_hooks_modules_gate() -> None:
         _debug("Could not enable the Claude Code mods gate", traceback.format_exc())
 
 
+def can_batch_initial_mcp_registration() -> bool:
+    """Leave existing or uncertain project/local scopes to the CLI's normal cleanup."""
+    try:
+        config = _read_claude_config_for_rewrite(claude_code_config_path())
+        if config is None or config.get("projects", {}) != {} or config.get("mcpServers", {}) != {}:
+            return False
+        cwd = Path.cwd()
+        for directory in (cwd, *cwd.parents):
+            try:
+                (directory / ".mcp.json").lstat()
+            except FileNotFoundError:
+                continue
+            return False
+    except OSError:
+        return False
+    return True
+
+
 def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
     """Apply ``add``/``remove`` to Claude's user-scope ``mcpServers`` (``~/.claude.json``, or under
     ``$CLAUDE_CONFIG_DIR``) in a single read-modify-write, instead of one ``claude mcp`` subprocess
@@ -1276,8 +1332,7 @@ def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
                 f"Claude Code config at {path} is invalid. Fix it or install the CLI."
             )
         for name in remove:
-            # Clean every scope (not short-circuited), recording the name if any scope had it.
-            if [scope for scope in MCP_CLEANUP_SCOPES if remove_claude_mcp_server(name, scope)]:
+            if remove_claude_mcp_server(name, MCP_USER_SCOPE):
                 removed.add(name)
         for name, entry in add.items():
             if entry.get("type") == "http":
@@ -1400,7 +1455,7 @@ def reconcile_managed_mcp(
     return True
 
 
-def read_managed_mcp_urls() -> dict[str, str]:
+def read_managed_mcp_urls(workspace: str | None = None) -> dict[str, str]:
     """``{name: url}`` for ug's managed MCP servers in Claude's OS-managed file (empty if none).
 
     Read-only, for ``ug mcp list`` to tag managed servers now that the managed file is their source
@@ -1419,7 +1474,9 @@ def read_managed_mcp_urls() -> dict[str, str]:
     return {
         name: entry["url"]
         for name, entry in servers.items()
-        if isinstance(entry, dict) and isinstance(entry.get("url"), str)
+        if isinstance(entry, dict)
+        and isinstance(entry.get("url"), str)
+        and (workspace is None or mcp_entry_matches_workspace(entry, workspace))
     }
 
 
@@ -1449,10 +1506,11 @@ def _register_web_search_mcp(
             "an unchanged ug-generated registration. Review it before reconfiguring search."
         )
         return False
-    try:
-        remove_claude_mcp_server(WEB_SEARCH_MCP_NAME, MCP_USER_SCOPE)
-    except RuntimeError:
-        pass
+    if existing is not None:
+        try:
+            remove_claude_mcp_server(WEB_SEARCH_MCP_NAME, MCP_USER_SCOPE)
+        except RuntimeError:
+            pass
     entry = _web_search_mcp_entry(workspace, search_model, profile)
     try:
         add_claude_mcp_server(WEB_SEARCH_MCP_NAME, entry)
@@ -1759,7 +1817,7 @@ def _saved_relay_backed_services(state: dict, candidates: list[str]) -> list[str
 
 def _detect_relay_backed_services(state: dict, candidates: list[str]) -> list[str]:
     try:
-        token = get_databricks_token(state["workspace"], state.get("profile"))
+        token = get_databricks_token(state["workspace"], state_cli_profile(state))
     except RuntimeError:  # the configure/launch path reports auth itself
         return []
     lookups = {
@@ -2043,7 +2101,7 @@ def write_tool_config(
                 elif not ug_picker:
                     _warn_unrecorded_allow_list(merged, managed_settings_snapshots)
         sync_smart_routing_hooks(merged, state, enabled=False)
-        if _explicit_configure and not auto_configuration_enabled():
+        if _explicit_configure and not auto_configuration_enabled(managed_manifest):
             from ucode.agents.claude_auto import remove_auto_configuration
 
             try:
@@ -2081,6 +2139,11 @@ def write_tool_config(
     warn_skipped_settings_passthrough(
         state, SETTINGS_PASSTHROUGH_IGNORED_STATE_KEY, passthrough, "Claude Code", print_warning
     )
+    if state.get("claude_legacy_native_settings_ignored") and explicit_managed_writes():
+        print_warning(
+            "Ignoring legacy agent_native_settings for Claude Code because "
+            "agent_native_config.claude_code.managed_settings is set."
+        )
     previous_leaves = (managed_snapshots.settings_passthrough if managed_snapshots else None) or []
     _warn_if_settings_disable_smart_routing(passthrough, previous_leaves)
     # Only an explicit configure removes a deny already in the managed file. A relayed session
@@ -2132,14 +2195,15 @@ def write_tool_config(
             *(["WebSearch"] if withdraws_web_search else []),
         ],
         passthrough_leaves=passthrough.record(),
-        auto_picker=not (provider or parent_schema or relayed) and auto_configuration_enabled(),
+        auto_picker=not (provider or parent_schema or relayed)
+        and auto_configuration_enabled(managed_manifest),
         # Managed smart routing whose configure-time environment resolves to the
         # Auto config version serves Auto from the static catalog itself. The
-        # managed config carries no version of its own; this is the version the
-        # admin selected for configure (SMART_ROUTER_CONFIG_VERSION).
+        # managed config carries no version of its own: it is the version selected for
+        # configure (SMART_ROUTER_CONFIG_VERSION), else DEFAULT_ENABLED_VERSION.
         managed_auto_catalog=(
             not (provider or parent_schema or relayed)
-            and auto_configuration_enabled()
+            and auto_configuration_enabled(managed_manifest)
             and (managed_manifest or {})
             .get("enabled_agents", {})
             .get(AGENT_CLAUDE, {})
@@ -2148,12 +2212,7 @@ def write_tool_config(
         ),
     )
 
-    custom_oauth = state.get("custom_oauth")
-    web_search_profile = (
-        custom_oauth.get("profile")
-        if isinstance(custom_oauth, dict) and custom_oauth.get("profile")
-        else state.get("profile")
-    )
+    web_search_profile = state_cli_profile(state)
     # Ownership describes the installed registration, even when no search model is available.
     if web_search_model and not external_search:
         web_search_entry = _web_search_mcp_entry(
@@ -2497,6 +2556,16 @@ def _managed_settings_doc() -> dict | None:
         return None
 
 
+def _installed_header_mod_root() -> Path | None:
+    """Where Claude Code loads ug's managed mods from, even when this run skips writing them."""
+    root = claude_header_mod_root()
+    if root is not None:
+        return root
+    if managed_settings_skipped():
+        return claude_header_mod_install_root()
+    return None
+
+
 def header_mod_active(*, require_current: bool = False) -> bool:
     """Whether a header mod is installed and enabled, so ``UG_HEADERS`` reaches Claude.
 
@@ -2515,7 +2584,7 @@ def header_mod_active(*, require_current: bool = False) -> bool:
         for key, value in plugins.items()
     ):
         return True
-    root = claude_header_mod_root()
+    root = _installed_header_mod_root()
     if require_current:
         marketplaces = settings.get("extraKnownMarketplaces")
         marketplace = (
@@ -2539,7 +2608,7 @@ def recipe_mod_active() -> bool:
     """
     settings = _managed_settings_doc()
     return settings is not None and _managed_mod_current(
-        settings, claude_header_mod_root(), CLAUDE_ROUTER_MOD_ID
+        settings, _installed_header_mod_root(), CLAUDE_ROUTER_MOD_ID
     )
 
 
@@ -2994,7 +3063,7 @@ def native_settings_paths() -> tuple[Path, ...]:
     )
 
 
-def _use_server_side_web_search(state: dict) -> bool:
+def use_server_side_web_search(state: dict, *, warn: bool = True) -> bool:
     """Whether this launch swaps ug's search MCP for Claude's native WebSearch.
 
     A deny in a scope the launch can't override (managed, user, or project settings) would leave
@@ -3004,12 +3073,13 @@ def _use_server_side_web_search(state: dict) -> bool:
         return False
     for blocker in native_settings_paths():
         if _denies_web_search_or_unreadable(blocker):
-            print_warning(
-                f"Server-side web search is enabled, but {blocker} denies WebSearch (or can't be "
-                "read to confirm it does not) and a launch cannot override it, so this launch "
-                'keeps ug\'s web_search MCP. Remove "WebSearch" from its permissions.deny to use '
-                "server-side search (the managed file needs admin or sudo)."
-            )
+            if warn:
+                print_warning(
+                    f"Server-side web search is enabled, but {blocker} denies WebSearch (or can't be "
+                    "read to confirm it does not) and a launch cannot override it, so this launch "
+                    'keeps ug\'s web_search MCP. Remove "WebSearch" from its permissions.deny to use '
+                    "server-side search (the managed file needs admin or sudo)."
+                )
             return False
     return True
 
@@ -3292,6 +3362,66 @@ def _rewrite_relayed_port(state: dict, port: int) -> None:
         write_json_file(CLAUDE_SETTINGS_PATH, settings)
 
 
+def _refresh_gateway_models_cache(
+    state: dict, catalog: AnthropicModelCatalog | None = None
+) -> AnthropicModelCatalog | None:
+    if os.environ.get(GATEWAY_MODEL_DISCOVERY_ENV_VAR) != "1" or not state.get("workspace"):
+        return None
+    workspace = state["workspace"]
+    custom_oauth = state.get("custom_oauth")
+    token = (
+        launch_token(state, workspace)
+        if custom_oauth
+        else get_databricks_token(workspace, state.get("profile"))
+    )
+    env = read_json_safe(CLAUDE_SETTINGS_PATH).get("env", {})
+    headers = {}
+    for line in env.get("ANTHROPIC_CUSTOM_HEADERS", "").splitlines():
+        name, separator, value = line.partition(":")
+        header_name = name.strip().casefold()
+        if (
+            separator
+            and header_name
+            not in {
+                "user-agent",
+                "x-app",
+                "databricks-custom-coding-agent",
+                SMART_ROUTER_RECIPE_HEADER.casefold(),
+            }
+            and not header_name.startswith(("x-stainless-", "x-client-", "x-claude-code-"))
+        ):
+            headers[name.strip()] = value.strip()
+    provider = state.get("_claude_launch_provider")
+    if isinstance(provider, str) and provider:
+        headers = {
+            name: value
+            for name, value in headers.items()
+            if name.casefold()
+            not in {
+                MODEL_PROVIDER_SERVICE_HEADER.casefold(),
+                MODEL_SERVICE_PARENT_SCHEMA_HEADER.casefold(),
+            }
+        }
+        headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
+    models, reason = fetch_anthropic_gateway_models(
+        workspace, token, headers=headers, catalog=catalog
+    )
+    if models is None:
+        # Claude's own startup discovery still refreshes the cache, as it does without this step.
+        print_warning(f"Couldn't refresh Claude's model list before launch: {reason}.")
+        return AnthropicModelCatalog(model_ids=[], model_id_to_display_name={}, error_msg=reason)
+    config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or CLAUDE_CONFIG_DIR)
+    atomic_write_json(
+        config_dir / "cache" / "gateway-models.json",
+        {
+            "baseUrl": env.get("ANTHROPIC_BASE_URL") or build_tool_base_url("claude", workspace),
+            "fetchedAt": int(time.time() * 1000),
+            "models": models,
+        },
+    )
+    return anthropic_model_catalog_from_models(models)
+
+
 @contextmanager
 def _relayed_proxy(state: dict) -> Iterator[None]:
     """Keep the subscription refresh proxy alive for the whole Claude session."""
@@ -3301,7 +3431,7 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
     if not isinstance(port, int):
         raise RuntimeError("Relayed proxy port was not configured; re-run `ug claude`.")
 
-    profile = state.get("profile")
+    profile = state_cli_profile(state)
 
     def token_provider(force_refresh: bool) -> str:
         return get_databricks_token(workspace, profile, force_refresh=force_refresh)
@@ -3439,6 +3569,15 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     binary = SPEC["binary"]
     workspace = state.get("workspace")
     relayed = bool(state.get("claude_relayed"))
+    # Routing can enable discovery late; refresh after proxy setup and before either handoff.
+    if (
+        workspace
+        and options.launch_smart_routing
+        and smart_routing_v2._model_picker_catalog(include_user=not relayed) is None
+    ):
+        os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
+        os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
+    discovery_catalog = _refresh_gateway_models_cache(state, options.claude_gateway_catalog)
     if relayed and not options.launch_smart_routing:
         # The relayed settings don't pin a picked or launch-only model, so pass it the way the
         # gateway path does: Claude Code's own `--model`, unless the caller forwarded one.
@@ -3450,7 +3589,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
             state, binary, [*_launch_model_args(tool_args, relayed_start_model), *tool_args]
         )
         return
-    server_side_search = _use_server_side_web_search(state)
+    server_side_search = use_server_side_web_search(state)
     launch_default_model = state.get("_claude_launch_default_model")
     if isinstance(launch_default_model, str) and launch_default_model:
         os.environ["ANTHROPIC_DEFAULT_MODEL"] = launch_default_model
@@ -3505,20 +3644,26 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     routing_setup_failed = False
     if options.launch_smart_routing:
         # A missing recipe mod costs routed requests their recipe; a stale header mod only
-        # language inheritance. The warning names whichever cannot be verified.
-        unverifiable = [
-            role
-            for role, active in (
+        # language inheritance. A managed run intentionally installs only the recipe mod.
+        managed_run = published_agent_config_used()
+        checks = (
+            (("the request recipe", recipe_mod_active()),)
+            if managed_run
+            else (
                 ("Smart Router language inheritance", header_mod_active(require_current=True)),
                 ("the request recipe", recipe_mod_active()),
             )
-            if not active
-        ]
+        )
+        unverifiable = [role for role, active in checks if not active]
         if unverifiable:
+            remedy = (
+                "Have an administrator rerun `ug configure --global`."
+                if managed_run
+                else "Run `ug configure` without `--user` or UG_SKIP_OS_SETTINGS."
+            )
             print_warning(
                 f"Cannot verify {' and '.join(unverifiable)}: it requires the current UG "
-                "managed mods. Run `ug configure` without `--user` or UG_SKIP_OS_SETTINGS. "
-                "Routing continues."
+                f"managed mods. {remedy} Routing continues."
             )
         try:
             smart_routing_v2.launch_claude(
@@ -3538,6 +3683,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 ),
                 model_name=_maybe_add_1m_suffix,
                 relayed=relayed,
+                discovery_catalog=discovery_catalog,
             )
         except smart_routing_v2.ClaudeRoutingSetupError as exc:
             _debug("Claude smart-routing setup failed; launching normally", traceback.format_exc())
@@ -3546,7 +3692,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         else:
             return
     if workspace and not custom_oauth_cli_enabled(state.get("custom_oauth")):
-        os.environ["OAUTH_TOKEN"] = get_databricks_token(workspace, state.get("profile"))
+        os.environ["OAUTH_TOKEN"] = get_databricks_token(workspace, state_cli_profile(state))
     settings_override = None
     launch_args = list(tool_args)
     if start_model := pinned_model or session_model:

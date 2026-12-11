@@ -13,6 +13,9 @@
 #   $4  Databricks workspace URL, starting with https://
 #   $5  Service principal OAuth client id
 #   $6  Service principal OAuth client secret
+#   $7  Optional user email or username to resolve overrides for
+#   $8  Optional comma-separated group names to resolve overrides for
+#       ($7 and $8 are mutually exclusive)
 #
 # The token is used for this run only; developers sign in with their own
 # OAuth. Needs access to PyPI, GitHub, astral.sh, nodejs.org and npmjs.org.
@@ -30,12 +33,52 @@ esac
 export HOME=/root
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 WORKSPACE="${4%/}"
+# The optional override target: $7 principal or $8 comma-separated groups, mutually
+# exclusive. Trimmed and validated before anything is installed, so a bad argument
+# fails fast.
+PRINCIPAL="${7:-}"
+GROUP_NAMES="${8:-}"
+PRINCIPAL="${PRINCIPAL#"${PRINCIPAL%%[![:space:]]*}"}"
+PRINCIPAL="${PRINCIPAL%"${PRINCIPAL##*[![:space:]]}"}"
+if [ -n "${7:-}" ] && [ -z "$PRINCIPAL" ]; then
+  echo "The principal (\$7) must be a user email or username, not only whitespace." >&2
+  exit 2
+fi
+GROUP_NAMES="${GROUP_NAMES#"${GROUP_NAMES%%[![:space:]]*}"}"
+GROUP_NAMES="${GROUP_NAMES%"${GROUP_NAMES##*[![:space:]]}"}"
+if [ -n "${8:-}" ] && [ -z "$GROUP_NAMES" ]; then
+  echo "The groups (\$8) must be a comma-separated list of group names, not only whitespace." >&2
+  exit 2
+fi
+if [ -n "$PRINCIPAL" ] && [ -n "$GROUP_NAMES" ]; then
+  echo "Set either the principal (\$7) or the groups (\$8), not both." >&2
+  exit 2
+fi
+if [ -n "$GROUP_NAMES" ]; then
+  cleaned_groups=""
+  remainder="$GROUP_NAMES,"
+  while [ -n "$remainder" ]; do
+    segment="${remainder%%,*}"
+    remainder="${remainder#*,}"
+    segment="${segment#"${segment%%[![:space:]]*}"}"
+    segment="${segment%"${segment##*[![:space:]]}"}"
+    if [ -z "$segment" ]; then
+      echo "The groups (\$8) must be a comma-separated list of non-empty group names." >&2
+      exit 2
+    fi
+    cleaned_groups="${cleaned_groups:+$cleaned_groups,}$segment"
+  done
+  GROUP_NAMES="$cleaned_groups"
+fi
+override=()
+[ -n "$PRINCIPAL" ] && override=(--principal "$PRINCIPAL")
+[ -n "$GROUP_NAMES" ] && override=(--group "$GROUP_NAMES")
 PREFIX=/usr/local/unity-gateway
 NODE_VERSION=22.23.5
 NODE_SHA256_X64=c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1
 NODE_SHA256_ARM64=8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3
 UG_REPO=https://github.com/databricks/unity-gateway
-UG_REF="${UG_REF:-511d8321e768709b2fee99b06c3a5fdfc96e743b}"
+UG_REF="${UG_REF:-main}"
 UV_URL=https://astral.sh/uv/install.sh
 CLI_URL=https://raw.githubusercontent.com
 CLI_URL="$CLI_URL/databricks/setup-cli/main/install.sh"
@@ -114,7 +157,7 @@ fi
 export DATABRICKS_BEARER
 
 /usr/local/bin/ug configure --global --mdm --workspace "$WORKSPACE" \
-  --agents claude,codex </dev/null
+  --agents claude,codex ${override[@]+"${override[@]}"} </dev/null
 unset DATABRICKS_BEARER resp
 
 # Aliases for every user's interactive zsh and bash shells, in the

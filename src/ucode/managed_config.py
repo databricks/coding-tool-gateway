@@ -30,19 +30,24 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import NamedTuple, cast
+from typing import Literal, NamedTuple, cast
 
 import ucode.config_io as config_io
-from ucode.constants import MDM_OS_ENV, MDM_OS_NONE
+import ucode.metrics as metrics
+from ucode.constants import MDM_OS_ENV, MDM_OS_NONE, UG_FORCE_AGENT_CONFIG_ENV_VAR
+from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
+    fetch_databricks_token_without_reauth,
     fetch_managed_coding_agent_configs,
     fetch_model_recommendation,
     get_databricks_token,
+    resolve_managed_coding_agent_config,
 )
+from ucode.env import env_bool
 from ucode.managed_files import (
     OS,
     SKIP_OS_SETTINGS_ENV,
@@ -396,6 +401,7 @@ class CodingAgentConfig:
     mcp_servers: NamesOrLocation | None = None
     skills: NamesOrLocation | None = None
     smart_defaults: SmartDefaults | None = None
+    opt_in_only: bool = False
 
     @classmethod
     def from_wire(cls, raw: object) -> CodingAgentConfig:
@@ -424,6 +430,7 @@ class CodingAgentConfig:
         # empty/null current value cannot resurrect the old policy.
         smart_defaults_value = raw_dict.get("smart_defaults", raw_dict.get("spend_tiers"))
         smart_defaults = SmartDefaults.from_wire(smart_defaults_value)
+        opt_in_only = raw_dict.get("opt_in_only") is True
 
         return cls(
             name=name,
@@ -433,6 +440,7 @@ class CodingAgentConfig:
             mcp_servers=mcp_servers,
             skills=skills,
             smart_defaults=smart_defaults,
+            opt_in_only=opt_in_only,
         )
 
     def to_internal(self) -> dict:
@@ -465,6 +473,9 @@ class CodingAgentConfig:
             smart_defaults_internal = self.smart_defaults.to_internal()
             if smart_defaults_internal:
                 result["smart_defaults"] = smart_defaults_internal
+
+        if self.opt_in_only:
+            result["opt_in_only"] = True
 
         return result
 
@@ -615,6 +626,66 @@ def get_model_recommendation(workspace: str, token: str) -> tuple[dict | None, s
     }, None
 
 
+class ManagedConfigTargetError(RuntimeError):
+    """An explicit ``--principal`` / ``--group`` resolve could not be answered."""
+
+
+# The (principal, groups) an explicit ``ug configure --principal/--group`` resolves overrides for.
+_requested_target: tuple[str | None, tuple[str, ...]] | None = None
+
+
+def request_managed_config_target(
+    principal: str | None = None, groups: Sequence[str] | None = None
+) -> None:
+    """Resolve overrides for ``principal`` or ``groups`` until called with neither (the reset)."""
+    global _requested_target
+    cleaned = tuple(groups or ())
+    _requested_target = (principal, cleaned) if principal or cleaned else None
+
+
+def requested_managed_config_target() -> tuple[str | None, tuple[str, ...]] | None:
+    return _requested_target
+
+
+# Set for one CLI run by ``--force-agent-config``; reset when the command exits.
+_requested_force_agent_config: bool = False
+
+
+def request_force_agent_config(enabled: bool = False) -> None:
+    """Include ``opt_in_only`` workspace configs until reset with ``False``."""
+    global _requested_force_agent_config
+    _requested_force_agent_config = bool(enabled)
+
+
+def force_agent_config_enabled() -> bool:
+    """Whether this run should pull ``opt_in_only`` workspace coding agent configs."""
+    return _requested_force_agent_config or env_bool(UG_FORCE_AGENT_CONFIG_ENV_VAR)
+
+
+def export_force_agent_config() -> Callable[[], None]:
+    """Enable opt-in config reads for this run and child processes; returns a restore for exit."""
+    previous_flag = _requested_force_agent_config
+    previous_env = os.environ.get(UG_FORCE_AGENT_CONFIG_ENV_VAR)
+    request_force_agent_config(True)
+    os.environ[UG_FORCE_AGENT_CONFIG_ENV_VAR] = "1"
+
+    def restore() -> None:
+        request_force_agent_config(previous_flag)
+        if previous_env is None:
+            os.environ.pop(UG_FORCE_AGENT_CONFIG_ENV_VAR, None)
+        else:
+            os.environ[UG_FORCE_AGENT_CONFIG_ENV_VAR] = previous_env
+
+    return restore
+
+
+def strip_overrides(config: dict) -> dict:
+    """The config without ``overrides``, which are admin-only and never persisted for others."""
+    if "overrides" not in config:
+        return config
+    return {key: value for key, value in config.items() if key != "overrides"}
+
+
 class _StubUnset:
     """Sentinel type: the stub env var is unset or unreadable, so fall through to the real read."""
 
@@ -649,7 +720,20 @@ def get_managed_config(workspace: str, token: str) -> FetchedManagedConfig:
         if stub is None:
             return FetchedManagedConfig(None, None)
         return _gate_config(stub)
-    configs, reason = fetch_managed_coding_agent_configs(workspace, token)
+    include_opt_in = force_agent_config_enabled()
+    target = _requested_target
+    if target is not None:
+        return _resolve_explicit_target(workspace, token, *target, include_opt_in=include_opt_in)
+    # Without an explicit `--principal`/`--group` target, resolve the signed-in caller's own
+    # overrides regardless of `--mdm`. Any failure — including 5xx, network errors, a disabled
+    # feature, or a missing endpoint — falls back to the base listing, so the rollout never breaks
+    # existing users.
+    config, reason = _resolve_caller_overrides(workspace, token, include_opt_in=include_opt_in)
+    if reason is None:
+        return FetchedManagedConfig(None, None) if config is None else _gate_config(config)
+    configs, reason = fetch_managed_coding_agent_configs(
+        workspace, token, include_opt_in=include_opt_in
+    )
     if reason is not None:
         if _is_feature_disabled(reason):
             return FetchedManagedConfig(None, reason)
@@ -660,6 +744,60 @@ def get_managed_config(workspace: str, token: str) -> FetchedManagedConfig:
     if not configs:
         return FetchedManagedConfig(None, None)
     return _gate_config(configs[0])
+
+
+@metrics.timed(
+    metrics.CODING_AGENT_CONFIG_RESOLVE_DURATION_MS,
+    continued_with_fallback=True,
+)
+def _resolve_caller_overrides(
+    workspace: str, token: str, *, include_opt_in: bool = False
+) -> tuple[dict | None, str | None]:
+    """The authenticated caller's own overrides; every failure falls back to the base listing."""
+    config, reason = resolve_managed_coding_agent_config(
+        workspace, token, include_opt_in=include_opt_in
+    )
+    if reason is not None and not (
+        _is_feature_disabled(reason) or _is_endpoint_unsupported(reason) or _is_no_config(reason)
+    ):
+        metrics.failure(
+            metrics.CODING_AGENT_CONFIG_RESOLVE_OPERATION,
+            reason,
+            continued_with_fallback=True,
+        )
+    return config, reason
+
+
+@metrics.timed(metrics.CODING_AGENT_CONFIG_RESOLVE_DURATION_MS)
+def _resolve_explicit_target(
+    workspace: str,
+    token: str,
+    principal: str | None,
+    groups: tuple[str, ...],
+    *,
+    include_opt_in: bool = False,
+) -> FetchedManagedConfig:
+    """Resolve overrides for an explicit target; any failure but "no config" raises, never falls back."""
+    flag = "--principal" if principal else "--group"
+    config, reason = resolve_managed_coding_agent_config(
+        workspace, token, principal=principal, groups=groups, include_opt_in=include_opt_in
+    )
+    if reason is None:
+        return FetchedManagedConfig(None, None) if config is None else _gate_config(config)
+    if _is_feature_disabled(reason):
+        raise ManagedConfigTargetError(
+            f"{flag} needs coding agent config overrides, which are turned off for this workspace."
+        )
+    if _is_endpoint_unsupported(reason):
+        raise ManagedConfigTargetError(
+            f"{flag} needs a Unity Gateway that supports coding agent config overrides, and "
+            f"this workspace's doesn't ({_summarize_read_failure(reason)})."
+        )
+    if _is_no_config(reason):
+        return FetchedManagedConfig(None, None)
+    raise ManagedConfigTargetError(
+        f"Could not resolve the agent configuration for {flag}: {_summarize_read_failure(reason)}"
+    )
 
 
 def _stub_config() -> dict | None | _StubUnset:
@@ -703,7 +841,24 @@ def _gate_config(raw: dict) -> FetchedManagedConfig:
                 f"Your managed configuration needs a newer Unity Gateway (spec_version {spec}; "
                 f"this build supports up to {MAX_SPEC_VERSION}). Run `ug upgrade`.",
             )
-    return FetchedManagedConfig(raw, None)
+    return FetchedManagedConfig(strip_overrides(raw), None)
+
+
+_NO_CONFIG_RE = re.compile(r"(?<![a-z_])not_found(?![a-z_])|no coding[ -]agent config")
+
+
+def _is_no_config(reason: str) -> bool:
+    """True for the API's NOT_FOUND (no config defined), as opposed to a missing endpoint."""
+    return _NO_CONFIG_RE.search(reason.lower()) is not None
+
+
+def _is_endpoint_unsupported(reason: str) -> bool:
+    """True when the server lacks the resolve endpoint: a 404 or UNIMPLEMENTED that isn't the API's
+    own "no config" NOT_FOUND."""
+    lowered = reason.lower()
+    if "unimplemented" in lowered or "http 501" in lowered:
+        return True
+    return "http 404" in lowered and not _is_no_config(reason)
 
 
 def _is_not_found(reason: str) -> bool:
@@ -764,6 +919,7 @@ def save_managed_state(
     :func:`save_requested_mdm_os` changes it.
     """
     workspace = normalize_workspace_url(workspace)
+    config = strip_overrides(config)
     existing = config_io.read_json_safe(MANAGED_CONFIG_PATH)
     existing_workspace = existing.get("workspace")
     matches = (
@@ -927,7 +1083,13 @@ def load_managed_state(workspace: str | None) -> dict | None:
     callers already treat as "no config".
     """
     raw = load_managed_configuration(workspace)
-    if raw is None:
+    if raw is None or workspace is None:
+        return None
+    if (
+        raw.get("opt_in_only") is True
+        and not force_agent_config_enabled()
+        and _managed_policy_source(workspace) == "user"
+    ):
         return None
     return normalize_managed_config(raw)
 
@@ -1007,7 +1169,7 @@ def managed_launch_workspace(workspace: str | None) -> str | None:
     return installed or selected
 
 
-def _saved_result(workspace: str) -> ManagedConfigResult | None:
+def _saved_result(workspace: str, *, include_opt_in: bool = False) -> ManagedConfigResult | None:
     """Replay the saved read for ``workspace`` while the installed policy is unchanged.
 
     None when nothing is saved: no outcome record for this workspace, or the installed policy
@@ -1028,17 +1190,23 @@ def _saved_result(workspace: str) -> ManagedConfigResult | None:
     if outcome == _OUTCOME_FEATURE_DISABLED:
         return ManagedConfigResult(None, True)
     if outcome == _OUTCOME_NONE:
+        if include_opt_in and not entry.get("include_opt_in"):
+            return None
         return ManagedConfigResult(None, False)
     return None
 
 
 def _record_refresh(
-    workspace: str, result: ManagedConfigResult, *, pending_config_hash: str | None = None
+    workspace: str,
+    result: ManagedConfigResult,
+    *,
+    pending_config_hash: str | None = None,
+    include_opt_in: bool = False,
 ) -> None:
     if config_io.is_dry_run():
         return
     data = config_io.read_json_safe(REFRESH_TS_PATH)
-    data[normalize_workspace_url(workspace)] = {
+    record: dict[str, object] = {
         # Disabled first: an installed policy whose removal failed still replays as disabled.
         "outcome": (
             _OUTCOME_FEATURE_DISABLED
@@ -1050,7 +1218,10 @@ def _record_refresh(
         "policy_fingerprint": managed_file_fingerprint(MANAGED_CONFIG_PATH),
     }
     if pending_config_hash is not None:
-        data[normalize_workspace_url(workspace)]["pending_config_hash"] = pending_config_hash
+        record["pending_config_hash"] = pending_config_hash
+    if include_opt_in:
+        record["include_opt_in"] = True
+    data[normalize_workspace_url(workspace)] = record
     try:
         config_io.atomic_write_json(REFRESH_TS_PATH, data)
         _restrict_permissions(REFRESH_TS_PATH)
@@ -1058,15 +1229,38 @@ def _record_refresh(
         print_warning(f"Could not save the workspace policy refresh record: {exc}")
 
 
+def _policy_read_token(host: str, state: dict, *, allow_reauth: bool) -> str:
+    """Re-auth only when ``allow_reauth`` is set; otherwise fail fast to the saved policy."""
+    profile = state_cli_profile(state)
+    if allow_reauth:
+        return get_databricks_token(host, profile)
+    return fetch_databricks_token_without_reauth(host, profile)
+
+
+def _managed_policy_source(workspace: str) -> Literal["published", "user", "machine"]:
+    """Choose the same persisted policy source for launch and absence checks."""
+    if published_agent_config_used() and not machine_wide_only():
+        return "published"
+    if not _machine_policy_installable() and _installed_config(workspace) is None:
+        return "user"
+    return "machine"
+
+
 def refresh_managed_config(
-    state: dict, *, force_refresh: bool = False, fail_on_incompatible_spec: bool = False
+    state: dict,
+    *,
+    force_refresh: bool = False,
+    fail_on_incompatible_spec: bool = False,
+    allow_reauth: bool = False,
 ) -> ManagedConfigResult:
     """Read the workspace policy; a launch replays what ``ug configure`` saved.
 
     A launch reads the control plane only when nothing is saved for the workspace yet; it never
     refreshes on a timer, so an admin's edit reaches a machine with the next ``ug configure``.
-    ``force_refresh`` (explicit configuration) always reads fresh. The installed policy changes
-    only when the workspace or configuration changes; unchanged reads update only refresh metadata.
+    ``force_refresh`` (explicit configuration) always reads fresh, and ``allow_reauth`` (bare
+    ``ug`` and ``ug agents add/remove/list``) lets an unsaved read re-authenticate. The installed
+    policy changes only when the
+    workspace or configuration changes; unchanged reads update only refresh metadata.
     Only explicit configuration writes the machine policy. Launches are read-only regardless of
     privilege, terminal attachment, or cached sudo access.
 
@@ -1082,7 +1276,8 @@ def refresh_managed_config(
     workspace = selected if force_refresh else managed_launch_workspace(selected)
     if not workspace:
         return ManagedConfigResult(None, False)
-    if published_agent_config_used() and not machine_wide_only():
+    source = _managed_policy_source(workspace)
+    if source == "published":
         # The managed run fetched the policy and saved a copy; per-user runs read that copy, so the
         # per-user settings follow the same policy as the machine-wide files, with no request.
         saved = load_managed_state(workspace)
@@ -1094,23 +1289,26 @@ def refresh_managed_config(
             )
         return ManagedConfigResult(saved, False)
     host = split_workspace_key(workspace)[0]
-    if not _machine_policy_installable() and _installed_config(workspace) is None:
+    may_reauth = allow_reauth or force_refresh or fail_on_incompatible_spec
+    if source == "user":
         return _refresh_user_cache(
             state,
             workspace,
             force_refresh=force_refresh,
             fail_on_incompatible_spec=fail_on_incompatible_spec,
+            allow_reauth=may_reauth,
         )
     if config_io.is_dry_run() and not force_refresh:
         return ManagedConfigResult(load_managed_state(workspace), False)
+    include_opt_in = force_agent_config_enabled()
     if not force_refresh:
-        cached = _saved_result(workspace)
+        cached = _saved_result(workspace, include_opt_in=include_opt_in)
         if cached is not None:
             if fail_on_incompatible_spec:
-                _reject_incompatible_spec_on_cached_read(host, state.get("profile"))
+                _reject_incompatible_spec_on_cached_read(host, state_cli_profile(state))
             return cached
     try:
-        token = get_databricks_token(host, state.get("profile"))
+        token = _policy_read_token(host, state, allow_reauth=may_reauth)
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)
@@ -1128,7 +1326,7 @@ def refresh_managed_config(
             normalize_managed_config(raw) if raw is not None else None,
             reason is not None and _is_feature_disabled(reason),
         )
-        _record_refresh(workspace, result)
+        _record_refresh(workspace, result, include_opt_in=include_opt_in)
         return result
     pending_config_hash = None
     try:
@@ -1193,7 +1391,9 @@ def refresh_managed_config(
             normalize_managed_config(raw) if raw is not None else None,
             reason is not None and _is_feature_disabled(reason),
         )
-    _record_refresh(workspace, result, pending_config_hash=pending_config_hash)
+    _record_refresh(
+        workspace, result, pending_config_hash=pending_config_hash, include_opt_in=include_opt_in
+    )
     return result
 
 
@@ -1218,7 +1418,9 @@ def _can_install_policy(explicit_configure: bool) -> bool:
 
 
 def _reject_incompatible_spec_on_cached_read(host: str, profile: str | None) -> None:
-    """Check a cached explicit configure against the current spec without installing policy."""
+    """Check a cached explicit configure against the current spec without installing policy.
+
+    Only explicit configure reaches this check, so it keeps the full fetch with re-auth."""
     try:
         token = get_databricks_token(host, profile)
     except RuntimeError:
@@ -1229,7 +1431,12 @@ def _reject_incompatible_spec_on_cached_read(host: str, profile: str | None) -> 
 
 
 def _refresh_user_cache(
-    state: dict, workspace: str, *, force_refresh: bool, fail_on_incompatible_spec: bool = False
+    state: dict,
+    workspace: str,
+    *,
+    force_refresh: bool,
+    fail_on_incompatible_spec: bool = False,
+    allow_reauth: bool,
 ) -> ManagedConfigResult:
     """Cache policy per user when machine installation is unavailable.
 
@@ -1238,14 +1445,15 @@ def _refresh_user_cache(
     workspace, and no-config or ``FEATURE_DISABLED`` replaces it.
     """
     host = split_workspace_key(workspace)[0]
+    include_opt_in = force_agent_config_enabled()
     if not force_refresh:
-        cached = _saved_user_result(workspace)
+        cached = _saved_user_result(workspace, include_opt_in=include_opt_in)
         if cached is not None:
             if fail_on_incompatible_spec:
-                _reject_incompatible_spec_on_cached_read(host, state.get("profile"))
+                _reject_incompatible_spec_on_cached_read(host, state_cli_profile(state))
             return cached
     try:
-        token = get_databricks_token(host, state.get("profile"))
+        token = _policy_read_token(host, state, allow_reauth=allow_reauth)
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)
@@ -1260,19 +1468,23 @@ def _refresh_user_cache(
     if raw is None:
         # Record that this workspace has no config, so a removed policy can't return as the
         # fallback after a later outage.
-        _save_user_cache(workspace, {}, outcome=_OUTCOME_NONE)
+        _save_user_cache(workspace, {}, outcome=_OUTCOME_NONE, include_opt_in=include_opt_in)
         return ManagedConfigResult(None, False)
-    _save_user_cache(workspace, raw, outcome=_OUTCOME_PUBLISHED)
+    _save_user_cache(workspace, raw, outcome=_OUTCOME_PUBLISHED, include_opt_in=include_opt_in)
     return ManagedConfigResult(normalize_managed_config(raw), False)
 
 
-def _save_user_cache(workspace: str, config: dict, *, outcome: str) -> None:
+def _save_user_cache(
+    workspace: str, config: dict, *, outcome: str, include_opt_in: bool = False
+) -> None:
     """Persist the raw config and its read outcome to the per-user cache at mode 0600."""
-    payload = {
+    payload: dict[str, object] = {
         "workspace": workspace,
-        "config": config,
+        "config": strip_overrides(config),
         "outcome": outcome,
     }
+    if include_opt_in and outcome == _OUTCOME_NONE:
+        payload["include_opt_in"] = True
     if config_io.is_dry_run():
         console.print(
             f"\n[bold]\\[dry run] {USER_MANAGED_CONFIG_PATH}[/bold]\n"
@@ -1289,7 +1501,9 @@ def _save_user_cache(workspace: str, config: dict, *, outcome: str) -> None:
     _restrict_permissions(USER_MANAGED_CONFIG_PATH)
 
 
-def _saved_user_result(workspace: str) -> ManagedConfigResult | None:
+def _saved_user_result(
+    workspace: str, *, include_opt_in: bool = False
+) -> ManagedConfigResult | None:
     """The per-user cache's read for ``workspace`` replayed as a result, or None when none is saved.
 
     A file written before ug recorded the outcome counts as nothing saved, so the next read fetches
@@ -1308,10 +1522,34 @@ def _saved_user_result(workspace: str) -> ManagedConfigResult | None:
     if outcome == _OUTCOME_FEATURE_DISABLED:
         return ManagedConfigResult(None, True)
     if outcome == _OUTCOME_NONE:
+        if include_opt_in and not data.get("include_opt_in"):
+            return None
         return ManagedConfigResult(None, False)
     if outcome == _OUTCOME_PUBLISHED and config:
+        if not include_opt_in and config.get("opt_in_only") is True:
+            return None
         return ManagedConfigResult(normalize_managed_config(config), False)
     return None
+
+
+def managed_config_absence_confirmed(workspace: str) -> bool:
+    """Whether a successful read found no config or the feature disabled in this workspace.
+
+    A failed first read also returns ``None`` to the launch, but must never remove MCP
+    registrations left by an earlier managed setup.
+    """
+    source = _managed_policy_source(workspace)
+    if source == "published":
+        # The marker is written only for a published policy. A missing saved copy means the file
+        # is gone or unreadable, not that the administrator removed the policy.
+        return False
+    include_opt_in = force_agent_config_enabled()
+    result = (
+        _saved_user_result(workspace, include_opt_in=include_opt_in)
+        if source == "user"
+        else _saved_result(workspace, include_opt_in=include_opt_in)
+    )
+    return result is not None and result.manifest is None
 
 
 def _is_feature_disabled(reason: str) -> bool:
