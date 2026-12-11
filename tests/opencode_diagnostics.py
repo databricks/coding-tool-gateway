@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,11 +30,17 @@ def _native_events(stderr):
             continue
         timestamp, event = match.groups()
         session_match = re.search(r"(?:^| )(?:id|session\.id)=(ses_[A-Za-z0-9]{1,80})(?: |$)", line)
+        error_match = re.search(
+            r' error="?(ProviderModelNotFoundError|TimeoutError|AbortError|NetworkError|'
+            r'AuthenticationError|RateLimitError)(?=[:" ])',
+            line,
+        )
         events.append(
             {
                 "event": event,
                 "at": timestamp,
                 "session_id": session_match.group(1) if session_match else None,
+                "error_type": error_match.group(1) if error_match else None,
             }
         )
         if len(events) == 50:
@@ -51,9 +58,10 @@ def _bytes_count(value):
 
 def _record(env, provider, model, started_at, started, outcome, stdout, stderr):
     try:
-        if env.get("GITHUB_ACTIONS") != "true" or not env.get("RUNNER_TEMP"):
-            return
-        tags = json.loads(env.get(AI_GATEWAY_REQUEST_TAGS_ENV_VAR, "{}"))
+        try:
+            tags = json.loads(env.get(AI_GATEWAY_REQUEST_TAGS_ENV_VAR, "{}"))
+        except (TypeError, ValueError):
+            tags = {}
         case_id = (
             _valid(tags.get("ug_ci_case"), r"[0-9a-f]{24}") if isinstance(tags, dict) else None
         )
@@ -76,20 +84,19 @@ def _record(env, provider, model, started_at, started, outcome, stdout, stderr):
             "native_events": _native_events(stderr),
             "run_url": run_url,
             "run_attempt": attempt,
-            "job_url": None,
             "sha": _valid(env.get("GITHUB_SHA"), r"[0-9a-fA-F]{40}"),
             "opencode_version": _valid(
                 env.get("UG_CI_OPENCODE_VERSION"), r"[0-9]+\.[0-9]+\.[0-9]+"
             ),
-            "dispatch": None,
-            "first_response": None,
-            "request_id": None,
-            "trace_id": None,
+            "unavailable": ["job_url", "dispatch", "first_response", "request_id", "trace_id"],
         }
-        with (Path(env["RUNNER_TEMP"]) / "opencode-launch-diagnostics.jsonl").open(
-            "a", encoding="utf-8"
-        ) as output:
-            output.write(json.dumps(row) + "\n")
+        serialized = json.dumps(row)
+        print(f"OpenCode diagnostics: {serialized}", file=sys.stderr, flush=True)
+        if env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_TEMP"):
+            with (Path(env["RUNNER_TEMP"]) / "opencode-launch-diagnostics.jsonl").open(
+                "a", encoding="utf-8"
+            ) as output:
+                output.write(serialized + "\n")
     except (OSError, TypeError, ValueError):
         # Diagnostic collection must not replace the test result.
         pass

@@ -39,7 +39,7 @@ def test_timeout_artifact_records_allowlisted_lifecycle_without_output(tmp_path)
         "print('private-credential private-response',flush=True); time.sleep(10)",
     ]
     with pytest.raises(subprocess.TimeoutExpired):
-        run_opencode(command, env, 0.5, "gemini", "system.ai.gemini-4-argon")
+        run_opencode(command, env, 3, "gemini", "system.ai.gemini-4-argon")
 
     artifact = (tmp_path / "opencode-launch-diagnostics.jsonl").read_text()
     row = json.loads(artifact)
@@ -48,7 +48,7 @@ def test_timeout_artifact_records_allowlisted_lifecycle_without_output(tmp_path)
     assert row["opencode_version"] == "1.19.6"
     assert row["run_url"] == "https://github.com/example/project/actions/runs/1234"
     assert row["run_attempt"] == "2"
-    assert row["dispatch"] is row["first_response"] is row["request_id"] is None
+    assert {"dispatch", "first_response", "request_id", "trace_id"} <= set(row["unavailable"])
     assert [event["event"] for event in row["native_events"]] == ["created", "loop"]
     assert all(event["session_id"] == "ses_abc123" for event in row["native_events"])
     assert all(
@@ -85,6 +85,28 @@ def test_log_only_and_nonzero_exits_fail_while_response_succeeds(tmp_path):
     assert opencode_succeeded(success)
     rows = (tmp_path / "opencode-launch-diagnostics.jsonl").read_text().splitlines()
     assert [json.loads(row)["outcome"] for row in rows] == ["failed", "failed"]
+
+
+def test_local_failure_prints_safe_diagnostics_without_artifact(tmp_path, capsys):
+    env = {**_environment(tmp_path), "GITHUB_ACTIONS": "false"}
+    result = run_opencode(
+        [
+            sys.executable,
+            "-c",
+            "import sys; print('timestamp=2026-12-11T05:20:01.687Z level=ERROR "
+            'run=f058fc3f message=failed error=\\"ProviderModelNotFoundError: '
+            "private-credential\\\"', file=sys.stderr); raise SystemExit(1)",
+        ],
+        env,
+        5,
+        "gemini",
+        "system.ai.gemini-4-argon",
+    )
+    assert not opencode_succeeded(result)
+    output = capsys.readouterr().err
+    assert "ProviderModelNotFoundError" in output
+    assert "private-credential" not in output
+    assert not (tmp_path / "opencode-launch-diagnostics.jsonl").exists()
 
 
 def test_artifact_write_error_does_not_replace_timeout(tmp_path):

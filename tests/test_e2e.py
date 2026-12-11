@@ -966,7 +966,7 @@ class TestOpencodeLaunch:
             elapsed = time.monotonic() - t0
             pytest.fail(
                 f"OpenCode launch failure: provider={provider} model={model} "
-                f"TIMEOUT after {elapsed:.1f}s; see OpenCode diagnostics artifact",
+                f"TIMEOUT after {elapsed:.1f}s; see OpenCode diagnostics",
                 pytrace=False,
             )
         elapsed = time.monotonic() - t0
@@ -975,7 +975,7 @@ class TestOpencodeLaunch:
         if not opencode_succeeded(result):
             pytest.fail(
                 f"OpenCode launch failure: provider={provider} model={model} "
-                f"rc={result.returncode} elapsed={elapsed:.1f}s; see OpenCode diagnostics artifact",
+                f"rc={result.returncode} elapsed={elapsed:.1f}s; see OpenCode diagnostics",
                 pytrace=False,
             )
 
