@@ -212,6 +212,8 @@ def test_unfinished_helpers_reports_children_without_a_terminal_event():
     assert output.unfinished_helpers(_transcript(started)) == ["a"]
     assert output.unfinished_helpers(_transcript(_child())) == []
     assert output.unfinished_helpers(_transcript(_child(background=True))) == []
+    foreground_only = [*_child(background=True)[:2], _child()[-1]]  # a tool result alone
+    assert output.unfinished_helpers(_transcript(foreground_only)) == []
 
 
 def test_unfinished_helpers_counts_only_leader_owned_direct_children():

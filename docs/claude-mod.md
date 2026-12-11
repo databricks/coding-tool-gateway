@@ -32,9 +32,11 @@ caller's normal cost and execution limits.
 When the session still ends with helpers running — after an opt-out, a host that
 cannot observe the session, or the wait limit — the answer-delivery wrapper prints
 `incomplete: N helper(s) still running: <agent ids>` to stderr and exits 1 instead
-of reporting success. This applies to every orchestrated print launch, including
-ones that opted out of the wait; plain headless launches without the orchestrator
-do not run the wrapper and keep their existing exit status.
+of reporting success. This applies to orchestrated print launches whose output the
+wrapper buffers, including ones that opted out of the wait; launches reading
+`--input-format stream-json` keep the native live passthrough with its own exit
+status, and plain headless launches without the orchestrator do not run the
+wrapper at all.
 
 Managed routing and `--enable-smart-routing` default to
 `subagent_orch_savings_v0_blind_subagent_model`, with savings on and Auto off.
