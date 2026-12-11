@@ -913,14 +913,14 @@ the subprocess-only prompt exemption in direct and Omni launches.
 Live acceptance requires an approved session running the matching UG and Isaac
 changes. Trigger off, open its feedback ID on the receiving side, and verify the
 native trace, surrounding context, empty manual text and analysis eligibility.
+In Omnigent, verify that its already-collected marker prevents an additional report.
 Component tests and synthetic signed-upload fixtures do not establish this result.
 
 The live skill-toggle and metadata journeys require completed native results,
 actual controls, and completed root answers; shell approval dialogs fail the journey.
 Manual model-picker validation should submit an authorized reason, verify original-task and routing
 context, confirm the delivery result, and retry the saved report after a delivery
-failure. In Omnigent, an already-collected marker must prevent an additional report.
-Updated submission and Omnigent behavior
+failure. Updated submission and Omnigent behavior
 have not been rerun live. Existing threads created without the native tool still need
 an updated launch/new thread, with no shell fallback or automatic conversation restart.
 

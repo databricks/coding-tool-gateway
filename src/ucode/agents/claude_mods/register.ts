@@ -22,6 +22,7 @@ import {
   DISABLE_ROUTING_FLAG,
   ENABLE_ROUTING_FLAG,
   envBool,
+  ROUTING_CONTROL_KEYS,
   SMART_ROUTER_OFF_REPLY,
   SMART_ROUTER_ON_REPLY,
   OMNI_LAUNCH_MODE,
@@ -392,16 +393,7 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
   if (sessionFile) {
     try {
       const overrides = JSON.parse(await $.fs.read(sessionFile));
-      for (const key of [
-        'ENABLE_SMART_ROUTING_V2',
-        'ENABLE_SMART_ROUTING_SUBAGENT_ONLY',
-        'ENABLE_SMART_ROUTER_ORCHESTRATOR',
-        'ENABLE_SMART_ROUTING_SAVINGS',
-        'ENABLE_SMART_ROUTER_AUTO_MODE',
-        'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI',
-        'ENABLE_SMART_ROUTING_EFFORT',
-        'ROUTER_POLICIES_VERSION',
-      ]) {
+      for (const key of ROUTING_CONTROL_KEYS) {
         if (typeof overrides?.[key] === 'string') current[key] = overrides[key];
       }
     } catch {
@@ -1571,15 +1563,15 @@ export function register(on: On, options: PluginOptions): void {
     return next(e);
   });
   registerIsaacFeedback(on, feedback, options.isaacExecutable as string, options.isaacFeedbackDirectory as string);
-  // The feedback handler consumes off; only on reaches this validation path.
+  // External integrations match the "smart-router" command name exactly.
   on('command.run', {command: 'smart-router'}, async ($, e) => {
-    if (parseSmartRouterCommand(e.args)?.action !== 'on') return {text: 'Usage: /smart-router on|off|logs|usage'};
+    const action = parseSmartRouterCommand(e.args)?.action;
     const validateCommand = options.validateCommand as string[] | undefined;
-    let enabled = true;
+    let enabled = action === 'on';
     try {
-      const verdict = validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
-      enabled = !verdict?.disabled;
-      await setRouting($, options, enabled, enabled ? 'manual' : 'automatic');
+      const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
+      enabled &&= !verdict?.disabled;
+      await setRouting($, options, enabled, 'manual');
       showStatusBand();
       if (verdict?.disabled) {
         if (verdict.failed) warnValidationFailed();

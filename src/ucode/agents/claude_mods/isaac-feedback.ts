@@ -1,5 +1,5 @@
 import type { EngineInterface, On } from 'claude-code';
-import { envBool, SMART_ROUTER_OFF_REPLY } from './constants.ts';
+import { envBool, ROUTING_CONTROL_KEYS, SMART_ROUTER_OFF_REPLY } from './constants.ts';
 
 const FEEDBACK_PANE = 'smart-router-feedback';
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -17,6 +17,7 @@ export type RoutingOffObservation = {
   session_id: string;
   trigger: 'smart_router_off';
   occurred_at: string;
+  // Prior task ID when known; Isaac resolves null from the captured transcript.
   run_id: string | null;
   stage: 'prepare' | 'commit';
 };
@@ -85,13 +86,8 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
   if (controls) {
     try {
       const overrides = JSON.parse(await $.fs.read(controls));
-      const keys = [
-        'ENABLE_SMART_ROUTING_V2', 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY', 'ENABLE_SMART_ROUTER_ORCHESTRATOR',
-        'ENABLE_SMART_ROUTING_SAVINGS', 'ENABLE_SMART_ROUTER_AUTO_MODE', 'ENABLE_SMART_ROUTING_EFFORT',
-        'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI', 'ROUTER_POLICIES_VERSION',
-      ];
       if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)
-          || Object.entries(overrides).some(([key, value]) => !keys.includes(key) || typeof value !== 'string'
+          || Object.entries(overrides).some(([key, value]) => !ROUTING_CONTROL_KEYS.includes(key) || typeof value !== 'string'
             || (key !== 'ROUTER_POLICIES_VERSION' && value !== '0' && value !== '1'))) {
         throw new Error('Invalid routing controls.');
       }
@@ -115,8 +111,7 @@ async function prepareFeedbackTarget(
     { timeoutMs: 10000 },
   );
   if (result.exitCode !== 0) throw new Error('Could not identify the feedback target.');
-  const promptId = JSON.parse(result.stdout).message_id ?? null;
-  if (state.lastPromptId === undefined) state.lastPromptId = promptId;
+  if (state.lastPromptId === undefined) state.lastPromptId = JSON.parse(result.stdout).message_id ?? null;
 }
 
 async function uploadFeedback(
@@ -252,7 +247,7 @@ async function prepareRoutingOffObservation(
             env, timeoutMs: 30000, stdin: JSON.stringify({ ...payload, stage }),
           });
           if (result.exitCode !== 0) {
-            $.ui.log(`Automatic feedback handoff failed (exit ${result.exitCode}); Isaac must support feedback --automatic-observation.`, { to: 'debug' });
+            $.ui.log(`Automatic feedback handoff failed (exit ${result.exitCode}).`, { to: 'debug' });
           }
         } catch {
           // A closing native engine can also refuse process dispatch synchronously.
