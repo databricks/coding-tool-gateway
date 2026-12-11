@@ -28,11 +28,9 @@ from typing import Any
 from ucode import metrics
 from ucode.constants import (
     CODEX_HOSTED_MODEL_EFFORTS,
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     MODEL_PROVIDER_SERVICE_HEADER,
     ROUTER_POLICIES_VERSION_ENV_VAR,
 )
-from ucode.env import env_bool
 from ucode.smart_routing.rationale import format_rationale
 from ucode.string_utils import unqualified_model_name
 from ucode.telemetry import ucode_user_agent, ug_version
@@ -57,7 +55,7 @@ def codex_effort_level(effort: str | None, model: str) -> str | None:
 
     The spawn hook has no model list, so it can verify only the catalog's hosted
     levels. A model the catalog does not list gets no effort and keeps its own
-    default; the routed turn applies the router's level where model/list is known.
+    default.
     """
     if effort is None:
         return None
@@ -676,6 +674,7 @@ def select_route(
     attribution_headers: Mapping[str, str] | None = None,
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
+    accept_reasoning_effort: bool = False,
 ) -> tuple[RoutingDecision | None, str | None]:
     """POST one ``routes:select`` request and return the router's pick.
 
@@ -756,12 +755,7 @@ def select_route(
         logging.getLogger(__name__).debug(
             "Discarded routing explanation: invalid schema or offered-model identities"
         )
-    reasoning_effort = _router_reasoning_effort(params)
-    if reasoning_effort is not None and (
-        not env_bool(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR)
-        or any(harness != "codex" for _, harness in offered_routes)
-    ):
-        reasoning_effort = None
+    reasoning_effort = _router_reasoning_effort(params) if accept_reasoning_effort else None
     return (
         RoutingDecision(
             model=model,

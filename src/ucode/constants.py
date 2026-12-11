@@ -23,10 +23,6 @@ ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR = "ENABLE_SMART_ROUTING_SAVINGS"
 ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR = "ENABLE_SMART_ROUTER_ORCHESTRATOR"
 ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR = "ENABLE_SMART_ROUTER_AUTO_MODE"
 ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR = "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI"
-# Opt-in for applying the router's per-route reasoning effort; off unless the
-# routed-effort config revision or an explicit flag enables it. Read directly at the
-# select_route choke point, so hooks and the in-process interposer both inherit it.
-ENABLE_SMART_ROUTING_EFFORT_ENV_VAR = "ENABLE_SMART_ROUTING_EFFORT"
 # Internal routing policy layer for routes:select, set only by the
 # SMART_ROUTER_CONFIG_VERSION preset resolver — never a user-facing knob.
 ROUTER_POLICIES_VERSION_ENV_VAR = "ROUTER_POLICIES_VERSION"
