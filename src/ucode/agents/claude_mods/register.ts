@@ -880,12 +880,10 @@ export function register(on: On, options: PluginOptions): void {
   on('prompt.submit', async ($, e, next) => {
     startStatusBandTurn();
     await waitForRootPublication($, rootPublication.pending);
-    // Real user turns are what the router's briefs quote as the task, so the mod keeps
-    // the latest one to pin a routed brief to text this session's user wrote; meta,
-    // command and slash prompts keep the previous real request, as the task file does.
-    if (!e.isMeta && !e.command && str(e.text)?.trim() && !e.text.trimStart().startsWith('/')) {
-      rememberSessionUserPrompt(e.text);
-    }
+    // The remembered request follows the task file's rule: a submission becomes the
+    // request, except a routed spawn's completion notice, which answers an earlier one.
+    // Meta and command expansions are not submissions the task file ever sees.
+    if (!e.isMeta && !e.command) rememberSessionUserPrompt(e.text);
     await savingsPromptSubmit($, e, auto);
     return next(e);
   });
