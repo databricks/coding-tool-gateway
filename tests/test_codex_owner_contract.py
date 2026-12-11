@@ -3179,6 +3179,12 @@ def test_a_lost_decision_keeps_the_spawn_native_without_a_router_call(monkeypatc
     payload = {**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the failing test."}
     orchestrator.begin_async_route(payload)
     # The wait expires with no recorded decision: the spawn hook must not route.
+    lost = orchestrator.discard_route_after_wait(payload)
+    assert lost["lost"] is True
+    assert lost["instruction"]["hookSpecificOutput"] == {
+        "hookEventName": "PreToolUse",
+        "additionalContext": orchestrator.NATIVE_TURN_INSTRUCTION,
+    }
     assert orchestrator.discard_route_after_wait(payload) is False
     assert orchestrator.route_pending(payload) is False
 
