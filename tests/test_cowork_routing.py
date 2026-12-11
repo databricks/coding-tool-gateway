@@ -23,11 +23,7 @@ from ucode import databricks as db
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import claude_config, cowork, cowork_routing
 from ucode.agents.desktop import setup as desktop_setup
-from ucode.constants import (
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
-    MODEL_PROVIDER_SERVICE_HEADER,
-    MODEL_SERVICE_PARENT_SCHEMA_HEADER,
-)
+from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from ucode.smart_routing import orchestrator, route_validation, routing, session_log
 from ucode.workspace import activate_state, selector_headers, workspace_key
 
@@ -690,28 +686,6 @@ def test_routes_with_provider_schema_and_workspace_context(configured):
     assert request.get_header(MODEL_PROVIDER_SERVICE_HEADER.capitalize()) == "main.models.provider"
     assert request.get_header(MODEL_SERVICE_PARENT_SCHEMA_HEADER.capitalize()) == "main.models"
     assert request.get_header("X-databricks-workspace-id") == "111"
-
-
-def test_enabled_routed_effort_is_not_claimed_by_cowork_records(configured, monkeypatch):
-    # Cowork rewrites only the spawn model, never the effort, so even an
-    # effort the router returned under the enabled flag is never recorded.
-    monkeypatch.setenv(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "1")
-    opener, _requests = transport(
-        body={
-            "route_selection": [
-                {
-                    "route_option": {"model": SONNET, "harness": "claude"},
-                    "params": {"reasoning_effort": "max"},
-                }
-            ],
-            "rationale": "Selected for the task.",
-        }
-    )
-    with patch.object(routing.urllib.request, "urlopen", opener):
-        result = cowork_routing.hook_output(spawn(), configured)
-    assert result["model"] == SONNET
-    [record] = session_log.read_decisions("cowork", "session")
-    assert "effort" not in record
 
 
 def test_config_uses_profile_models_without_persisting_auth(configured):

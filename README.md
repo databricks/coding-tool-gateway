@@ -947,7 +947,7 @@ or `ug claude`.
 
 Where a level applies:
 
-- The router applies only `high` or `max`; any other value leaves the default effort.
+- The router can propose only `high` or `max`; any other value leaves the default effort.
 - Codex spawns send the level only for hosted models listed in the catalog.
 - Claude records `high` as the routed decision. It drops `max` to the model default,
   because the launch cannot verify Claude's supported levels.

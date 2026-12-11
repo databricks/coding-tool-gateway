@@ -852,9 +852,8 @@ def resolve_spawn_route(
     if decision.reasoning_effort is not None and any(
         _nonempty_string(tool_input.get(field)) for field in ("effort", "reasoning_effort")
     ):
-        # An effort the spawn already carries wins over the router's, so the decision
-        # below reports only what was actually applied — notices, records, and the
-        # rewritten input all read the same resolved value.
+        # An effort the spawn already carries wins over the router's, so the
+        # decision does not propose a routed override for this call.
         decision = replace(decision, reasoning_effort=None)
     routed_model = model_id_mapper(decision.model)
     return SpawnRoute(tool_input, task, decision, routed_model)
