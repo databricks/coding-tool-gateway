@@ -255,7 +255,7 @@ async function nativeOrchestratorTurn($: EngineInterface, options: PluginOptions
   if (!sessionFile) return false;
   const marker = (options.orchestratorTurnMarker as string) || 'orchestrator-turn-native';
   try {
-    return (await $.fs.read(sessionFile.replace(/[^\\/]*$/, marker))).trim() === '1';
+    return (await $.fs.read(sessionFile.replace(/[^\\/]*$/, () => marker))).trim() === '1';
   } catch {
     return false;
   }

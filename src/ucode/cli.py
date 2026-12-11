@@ -3802,7 +3802,7 @@ def _orchestrator_prompt_route(
     if orchestrator.async_route_enabled(agent):
         # The worker owns this turn's state, so a prompt that never reaches it (a dead
         # fork, a lost decision) leaves no stale pin or brief behind.
-        orchestrator._reset_turn(payload)
+        orchestrator.reset_turn(payload)
         nonce = orchestrator.begin_async_route()
         if nonce is not None:
             # Route in a detached worker so the root's first call does not wait on it.
@@ -3891,6 +3891,7 @@ def _async_prompt_route_body(payload, agent, host, profile, use_pat, models, pro
         decision.rationale if decision else "",
         agent=agent,
         nonce=nonce,
+        route_options=decision.route_options if decision else (),
     )
 
 

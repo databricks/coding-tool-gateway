@@ -1117,7 +1117,7 @@ def test_cli_prompt_route_skips_a_child_prompt_and_routes_root_prompts(monkeypat
             {**root, "prompt": "Fix the failing test."}, agent=agent, **args
         )
         assert calls == [] and orchestrator.route_pending()
-        nonce = orchestrator._read_pending(orchestrator._route_pending_path())["nonce"]
+        nonce = orchestrator.read_pending(orchestrator._route_pending_path())["nonce"]
         cli._async_prompt_route_body(
             {**root, "prompt": "Fix the failing test."}, AGENT_CODEX, nonce=nonce, **args
         )
@@ -1300,7 +1300,7 @@ def test_cli_prompt_hook_returns_before_routing_and_the_worker_records_it(monkey
     assert calls == [] and capsys.readouterr().out == ""
     state = orchestrator.await_route(timeout=0)
     assert state is None  # pending: the hook returned before any router call
-    nonce = orchestrator._read_pending(orchestrator._route_pending_path())["nonce"]
+    nonce = orchestrator.read_pending(orchestrator._route_pending_path())["nonce"]
     cli._async_prompt_route_body(payload, AGENT_CODEX, nonce=nonce, **args)
     assert len(calls) == 1
     assert orchestrator.await_route(timeout=0)["context"] == _delegate_context(AGENT_CODEX)
@@ -1393,7 +1393,7 @@ def test_a_late_worker_waits_on_the_turn_lock_and_never_touches_the_next_turn(mo
     fcntl.flock(lock, fcntl.LOCK_UN)
     lock.close()
     worker.join(5)
-    assert orchestrator._read_pending(path) == {"nonce": "turn-b", "done": False}
+    assert orchestrator.read_pending(path) == {"nonce": "turn-b", "done": False}
     assert not orchestrator._session_file({"session_id": payload["session_id"]}, "pick").exists()
 
 

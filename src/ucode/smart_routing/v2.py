@@ -623,9 +623,16 @@ def _codex_savings_launch(
                 create_parent=False,
             )
         services = {service for model in models if (service := _savings_model_service(model))}
-        _start_savings_price_refresh(
-            workspace, token, sorted(services), price_cache, file_writes=file_writes
-        )
+        if interactive:
+            _start_savings_price_refresh(
+                workspace, token, sorted(services), price_cache, file_writes=file_writes
+            )
+        else:
+            # An app-server launch execs Codex in place of this process, so a daemon
+            # thread would never run; the rates fetch happens here, before the exec.
+            _refresh_savings_prices(
+                workspace, token, sorted(services), price_cache, file_writes=file_writes
+            )
     except (OSError, RuntimeError, ValueError) as exc:
         metrics.failure(
             metrics.SAVINGS_SETUP_OPERATION,

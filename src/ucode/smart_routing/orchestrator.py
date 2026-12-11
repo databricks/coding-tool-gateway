@@ -791,7 +791,7 @@ def _route_pending_path() -> Path | None:
         return None
 
 
-def _read_pending(path: Path) -> dict | None:
+def read_pending(path: Path) -> dict | None:
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError):
@@ -830,7 +830,13 @@ def begin_async_route() -> str | None:
 
 
 def finish_async_route(
-    payload: dict, model: str | None, rationale: str, *, agent: str, nonce: str
+    payload: dict,
+    model: str | None,
+    rationale: str,
+    *,
+    agent: str,
+    nonce: str,
+    route_options=(),
 ) -> None:
     """Apply the decision (as the synchronous route would) and record its context.
 
@@ -842,10 +848,12 @@ def finish_async_route(
     if path is None:
         return
     with suppress(OSError), _route_lock(path):
-        state = _read_pending(path)
+        state = read_pending(path)
         if state is None or state.get("nonce") != nonce:
             return
-        output = prompt_route_output(payload, model, rationale, agent=agent)
+        output = prompt_route_output(
+            payload, model, rationale, agent=agent, route_options=route_options
+        )
         context = ((output or {}).get("hookSpecificOutput") or {}).get("additionalContext") or ""
         atomic_write_json(path, {"nonce": nonce, "done": True, "context": context})
 
@@ -858,7 +866,7 @@ def await_route(timeout: float | None = None) -> dict | None:
         return None
     deadline = time.monotonic() + (ROUTE_WAIT_SECONDS if timeout is None else timeout)
     while True:
-        state = _read_pending(path)
+        state = read_pending(path)
         if state is None or state.get("done") or time.monotonic() >= deadline:
             return state if state is not None and state.get("done") else None
         time.sleep(0.05)
@@ -885,7 +893,7 @@ def settle_route() -> dict | None:
     nonce = None
     while True:
         with suppress(OSError), _route_lock(path):
-            state = _read_pending(path)
+            state = read_pending(path)
             if state is None:
                 return None
             if state.get("done"):
@@ -896,7 +904,7 @@ def settle_route() -> dict | None:
             break
         time.sleep(0.05)
     with suppress(OSError), _route_lock(path):
-        state = _read_pending(path)
+        state = read_pending(path)
         if state is not None and state.get("done"):
             path.unlink(missing_ok=True)
             return state
@@ -925,7 +933,7 @@ def discard_route_after_wait() -> None:
     nonce = None
     while True:
         with suppress(OSError), _route_lock(path):
-            state = _read_pending(path)
+            state = read_pending(path)
             if state is None:
                 return
             if state.get("done"):
@@ -935,7 +943,7 @@ def discard_route_after_wait() -> None:
             break
         time.sleep(0.05)
     with suppress(OSError), _route_lock(path):
-        state = _read_pending(path)
+        state = read_pending(path)
         if state is not None and not state.get("done") and state.get("nonce") == nonce:
             path.unlink(missing_ok=True)
 
@@ -975,7 +983,7 @@ def prompt_route_output(
         # completion notice belongs to the current turn: keep its state and make no new route.
         return None
     # Every prompt starts a clean turn, so stale delegate state never outlives a disable.
-    _reset_turn(payload)
+    reset_turn(payload)
     if not _orchestrating(agent):
         _write_turn_path(payload, agent, native=None)
         return None
@@ -1014,7 +1022,7 @@ def prompt_route_output(
     }
 
 
-def _reset_turn(payload: dict) -> None:
+def reset_turn(payload: dict) -> None:
     """Clear the previous turn's path, pinned pick, and owner count."""
     for kind in ("delegated", "pick", "task"):
         path = _session_file(payload, kind)
@@ -1093,15 +1101,19 @@ def prompt_route_claim(payload: dict, *, agent: str) -> bool:
     if turn is None:
         return True
     digest = hashlib.sha256(f"{session}\0{turn}\0{prompt}".encode()).hexdigest()[:32]
-    claim = _session_file(payload, f"prompt-routed-{digest[:16]}")
+    claim = _session_file(payload, "prompt-claimed")
     if claim is None:
         return True
     try:
-        with claim.open("x", encoding="utf-8") as handle:
-            handle.write(str(os.getpid()))
-    except FileExistsError:
-        return False
-    except OSError:
+        # One claim file per session holds the latest event identity: duplicate hook
+        # registrations share it under the claim's lock, and long sessions leave
+        # exactly one small file behind instead of one per prompt.
+        with suppress(OSError), _route_lock(claim):
+            current = claim.read_text(encoding="utf-8").strip() if claim.is_file() else ""
+            if current == digest:
+                return False
+            claim.write_text(digest, encoding="utf-8")
+    except (OSError, UnicodeError):
         pass
     return True
 
@@ -1183,7 +1195,7 @@ def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
         return payload
     from ucode.smart_routing import routing
 
-    if routing._FERNET_TOKEN_RE.fullmatch(note):
+    if routing.plaintext_string(note) is None:
         # An encrypted assignment must reach the child exactly as addressed; prepending
         # the task would break the token match the child relies on.
         return payload

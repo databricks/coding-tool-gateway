@@ -24,6 +24,10 @@ const MAX_EXPLANATION_BYTES = 64 * 1024
 // A routed brief only prepends the user's task to the parent's own assignment, so one that
 // drops that assignment or outgrows the cap is not a brief and the spawn keeps its prompt.
 const MAX_BRIEF_CHARS = 200_000
+// The server-side auto-mode verdict covers the call as the model wrote it; the flag is the
+// launch one register.ts reads (its engine noun exists only where that module binds $).
+const serverReviewOn = async ($: any): Promise<boolean> =>
+  (await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER')) === '1'
 const routedBrief = (brief: unknown, original: unknown): string | undefined =>
   typeof brief === 'string' && brief && brief.length <= MAX_BRIEF_CHARS
     && (typeof original !== 'string' || (original.trim() !== '' && brief.includes(original.trim())))
@@ -554,8 +558,7 @@ export const registerSubagentRouting = (
     // model identity belongs in the result, not its arguments. A server-side verdict
     // reviewed the spawn's own input, so the brief steps aside for it here too.
     const record = tool_use_id ? records.get(tool_use_id) : undefined
-    const serverReviewed = (await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER')) === '1'
-    const brief = serverReviewed ? undefined : routedBrief(record?.prompt, e.prompt)
+    const brief = (await serverReviewOn($)) ? undefined : routedBrief(record?.prompt, e.prompt)
     const result = await next(brief ? { ...e, prompt: brief } : e)
     if (result.deny !== undefined || result.isError || !record?.spawned) return result
     const identity = JSON.stringify({
@@ -578,9 +581,12 @@ export const registerSubagentRouting = (
     // A server-side verdict reviewed the spawn's own input; the stream rewrite steps
     // aside for it, and so does the brief, so the reviewed text is what runs.
     // The server-review flag is the one the stream rewrite reads (register.ts serverReview).
-    const swapBrief = Boolean(route?.prompt) && await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER') !== '1'
+    // The spawn's current prompt is re-checked too: a hook or permission edit between
+    // the review and this spawn keeps its edited text instead of the recorded brief.
+    const swapBrief = Boolean(route?.prompt) && !(await serverReviewOn($))
+    const brief = swapBrief ? routedBrief(route.prompt, e.prompt) : undefined
     const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}),
-      ...(swapBrief ? { prompt: route.prompt } : {}) } : e)
+      ...(brief ? { prompt: brief } : {}) } : e)
     if (route && result.agentId && !result.deny) {
       route.spawned = { agentId: result.agentId, model: result.model || undefined, background: e.background }
       routedModels.started(route)

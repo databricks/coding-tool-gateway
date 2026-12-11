@@ -234,9 +234,11 @@ def route_pre_tool_use(
         return orchestrator.deny_output(decline_seen[0])
     routed = ((output or {}).get("hookSpecificOutput") or {}).get("updatedInput") or {}
     model = routed.get("model")
+    # The audit path's verdict already came from record; a non-audit spawn computes here,
+    # on the mapped id its hook would have stamped.
     decline = (
         orchestrator.selective_decline(payload, model, agent=AGENT_CODEX)
-        if isinstance(model, str)
+        if isinstance(model, str) and not audit_decision
         else None
     )
     return orchestrator.deny_output(decline) if decline else output
