@@ -36,9 +36,7 @@ appended as an off invocation. When this session has the launcher-provided nativ
 toggle, capture, submission, or status shell commands. If the native tool is unavailable,
 run exactly `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing` for `on`
 or `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing` for `off`, with
-no other arguments, and relay its result. If that off reports that a reason is required,
-report that this session needs an updated Unity Gateway launch to turn Smart Router off;
-do not ask for or pass a reason. If it refuses for another reason, relay its message and
+no other arguments, and relay its result. If it refuses, relay its message and
 stop. Do not restart the conversation yourself.
 
 In Claude Code's skill fallback, use the Python executable exported by the
