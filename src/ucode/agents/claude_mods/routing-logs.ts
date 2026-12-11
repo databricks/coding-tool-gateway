@@ -191,7 +191,7 @@ async function openDecision($: EngineInterface, options: PluginOptions, id: stri
       const spawned = routedSpawnEffort(sessionId, detail.toolUseId);
       if (spawned.kind === 'spawned') {
         detail.routedEffort = claudeEffort(spawned.effort);
-        detail.effortWasRouted = spawned.routed;
+        detail.effortWasRouted = true;
       } else if (spawned.kind === 'unknown') {
         try {
           const root = await $.env.get('UCODE_AGENT_LABELS_DIR');

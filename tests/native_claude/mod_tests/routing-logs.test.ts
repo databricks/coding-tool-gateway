@@ -992,7 +992,7 @@ test('decision detail reports the effort actually used by the spawn', { options 
   ) } }));
   await $.tool.call({ tool: 'Agent', tool_use_id: 't1', prompt: 'Task', description: 'Task', subagent_type: 'Explore' });
   await $.agent.spawn({
-    tool_use_id: 't1', prompt: 'Task', description: 'Task', subagentType: 'Explore', parentModel: 'claude-opus',
+    tool_use_id: 't1', prompt: 'Task', description: 'Task', subagentType: 'Explore', parentModel: 'system.ai.claude-sonnet-5',
     provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
     permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
   });

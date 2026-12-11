@@ -127,7 +127,8 @@ savings tracking and its usage pane. The savings presets are
 `subagent_orch_savings_v0_blind_subagent_model` for blinded subagent routing with orchestration,
 `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` for the same with the routed
 reasoning effort applied on Codex (Claude's legacy hook only records it; the native
-mod applies eligible effort when installed; Cowork never applies it),
+mod passes it to the spawn only when the spawn already has an effort and the routed model matches
+the parent model; Cowork never applies it),
 `subagent_orch_savings_v1_blind_subagent_model` for the same with the router policy layer (the default),
 `subagent_auto_savings_v0` for Claude and Codex Auto,
 and `subagent_auto_savings_v0_claude_only` for Claude Auto only. Other presets disable savings.

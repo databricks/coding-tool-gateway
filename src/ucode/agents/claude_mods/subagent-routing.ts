@@ -15,7 +15,7 @@ export type RoutingExplanation = {
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
   sessionId?: string; effort?: string
-  spawned?: { agentId: string; model?: string; background: boolean; effort?: string; routed: boolean }
+  spawned?: { agentId: string; model?: string; background: boolean; effort?: string }
   exactLaunch?: true
 }
 
@@ -294,18 +294,13 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
       ]),
     ],
   })]
-  // Only an applied effort is shown; a decision without one renders exactly as before.
-  // A spawn that kept its own effort over the routed one is flagged like a differing launch.
-  if (record.spawned && record.effort) {
-    const applied = record.spawned.effort
-    const diverged = applied !== undefined && applied !== record.effort
+  // Show an effort only after it was passed to a successful spawn.
+  if (record.spawned?.effort) {
     lines.push(Box({
       paddingLeft: reasonPadding,
       children: [Text({ children: [
         Text({ dimColor: true, children: ['Effort: '] }),
-        ...(diverged
-          ? [Text({ color: 'red', children: [`${applied} (not the routed ${record.effort})`] })]
-          : [record.effort]),
+        record.spawned.effort,
       ] })],
     }))
   }
@@ -353,12 +348,12 @@ const records = new Map<string, RoutingRecord>()
 type SpawnEffortLookup =
   | { kind: 'unknown' }
   | { kind: 'none' }
-  | { kind: 'spawned'; effort?: string; routed: boolean }
+  | { kind: 'spawned'; effort?: string }
 export const routedSpawnEffort = (sessionId: string, toolUseId: string): SpawnEffortLookup => {
   const record = records.get(toolUseId)
   if (record?.sessionId !== sessionId) return { kind: 'unknown' }
-  return record.effort && record.spawned
-    ? { kind: 'spawned', effort: record.spawned.effort, routed: record.spawned.routed }
+  return record.spawned?.effort
+    ? { kind: 'spawned', effort: record.spawned.effort }
     : { kind: 'none' }
 }
 export const routedSessionDir = (root: string, sessionId: string): string =>
@@ -605,28 +600,28 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    // Explicit tool input is excluded while routing; a spawn's effort may instead
-    // be inherited from the parent and must not override the routed choice.
-    const effort = route?.effort ? { effort: route.effort } : {}
+    // Reuse an existing native effort only for the same model; its presence for a
+    // different parent model says nothing about the routed model's capabilities.
+    const effort = route?.effort && ['low', 'medium', 'high'].includes(route.effort)
+      && claudeEffort(e.effort) && launchedSelected(route.model, e.parentModel, route.exactLaunch)
+      ? { effort: route.effort } : {}
     const result = await next(route ? { ...e, model: route.model, ...effort, ...(label ? { description: label } : {}) } : e)
     if (route && result.agentId && !result.deny) {
       route.spawned = {
         agentId: result.agentId,
         model: result.model || undefined,
         background: e.background,
-        // The effort the spawn carried: the router's, or the caller's own.
-        effort: effort.effort ?? e.effort,
-        routed: Boolean(effort.effort),
+        effort: effort.effort,
       }
       routedModels.started(route)
-      // The decision predates the spawn; persist only the effort actually delivered.
-      if (route.effort && route.sessionId) {
+      // The decision predates the spawn; persist only the effort passed to it.
+      if (effort.effort && route.sessionId) {
         try {
           const sessionId = route.sessionId
           const root = routedDisplays.root ??= await $.env.get('UCODE_AGENT_LABELS_DIR')
           if (root) await $.fs.write(effortReceiptPath(root, sessionId, e.tool_use_id), JSON.stringify({
             session_id: sessionId, tool_use_id: e.tool_use_id, effort: route.spawned.effort,
-            routed: route.spawned.routed,
+            routed: true,
           }))
         } catch {
           $.ui.log('Could not save the subagent effort receipt.', { to: 'debug' })
