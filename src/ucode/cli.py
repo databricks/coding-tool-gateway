@@ -4398,6 +4398,7 @@ _SMART_ROUTER_UNCHANGED_REPLY = "Smart Router is already {state} for this sessio
 
 def _toggle_current_smart_routing_session(
     enabled: bool | None,
+    reason: str | None = None,
     *,
     agent: str,
     feedback_collected: bool = False,
@@ -4408,6 +4409,7 @@ def _toggle_current_smart_routing_session(
         controls = session_env_path()
     except RuntimeError:
         return False
+    from ucode.smart_routing.feedback import smart_router_feedback_required
     from ucode.smart_routing.session_env import session_routing_enabled
 
     state = "on" if enabled else "off"
@@ -4418,6 +4420,7 @@ def _toggle_current_smart_routing_session(
     if unchanged:
         print_success(_SMART_ROUTER_UNCHANGED_REPLY.format(state=state))
         return True
+    # Claude's mod checks this marker itself before it runs a plain off.
     if (
         agent == AGENT_CODEX
         and not enabled
@@ -4429,23 +4432,21 @@ def _toggle_current_smart_routing_session(
             "session's message composer and switch off Smart Routing."
         )
         raise typer.Exit(2)
-    confirm = None
-    if not enabled and not (
-        feedback_collected and os.environ.get(ISAAC_LAUNCH_MODE_ENV_VAR) == ISAAC_OMNI_LAUNCH_MODE
-    ):
-        from ucode.smart_routing.feedback import queue_routing_off_observation
-
-        confirm = queue_routing_off_observation(agent, os.environ)
-    try:
-        changed = set_session_environment(
-            dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if not enabled else {}
+    feedback_required = not enabled and smart_router_feedback_required()
+    if feedback_required and len((reason or "").strip()) < 16:
+        print_err(
+            "Turning Smart Router off requires a reason of at least 16 characters, excluding "
+            "surrounding whitespace. Use the Smart Router skill to collect and submit feedback, "
+            "or pass a reason with --smart-router-feedback to toggle routing directly. "
+            "The direct CLI command does not submit feedback."
         )
+        raise typer.Exit(2)
+    try:
+        set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if not enabled else {})
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
         raise typer.Exit(1) from None
-    if changed and confirm is not None:
-        confirm()
     print_success(_SMART_ROUTER_STATE_REPLY.format(state=state))
     return True
 
@@ -5889,13 +5890,9 @@ def codex_cmd(
         bool,
         typer.Option("--disable-smart-routing", help="Disable smart routing for this session."),
     ] = False,
-    legacy_smart_router_feedback: Annotated[
+    smart_router_feedback: Annotated[
         str | None,
-        typer.Option(
-            "--smart-router-feedback",
-            hidden=True,
-            help="Ignored compatibility option for older native clients.",
-        ),
+        typer.Option("--smart-router-feedback", hidden=True),
     ] = None,
     feedback_collected: Annotated[
         bool,
@@ -5910,6 +5907,7 @@ def codex_cmd(
     )
     if _toggle_current_smart_routing_session(
         enable_smart_routing_flag,
+        smart_router_feedback,
         agent=AGENT_CODEX,
         feedback_collected=feedback_collected,
     ):
@@ -6010,18 +6008,16 @@ def claude_cmd(
             "Orchestrator for this Claude Code launch or session.",
         ),
     ] = None,
-    legacy_smart_router_feedback: Annotated[
+    smart_router_feedback: Annotated[
         str | None,
-        typer.Option(
-            "--smart-router-feedback",
-            hidden=True,
-            help="Ignored compatibility option for older native clients.",
-        ),
+        typer.Option("--smart-router-feedback", hidden=True),
     ] = None,
 ) -> None:
     """Launch Claude Code via Databricks."""
     _enable_force_agent_config(ctx, force_agent_config)
-    if _toggle_current_smart_routing_session(enable_smart_routing_flag, agent=AGENT_CLAUDE):
+    if _toggle_current_smart_routing_session(
+        enable_smart_routing_flag, smart_router_feedback, agent=AGENT_CLAUDE
+    ):
         return
     try:
         custom_oauth = _custom_oauth_config(client_id, redirect_url, scopes)

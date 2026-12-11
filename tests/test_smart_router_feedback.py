@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 from typer.testing import CliRunner
 
-from ucode import cli, config_io
+from ucode import cli
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
 from ucode.smart_routing.codex_feedback import (
@@ -77,70 +77,53 @@ def off(reason=None, *, agent="codex", feedback_collected=False):
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("mode", ["omni", "direct", "", None])
 def test_cli_feedback_rule_by_agent_and_launch_mode(inline_feedback, monkeypatch, agent, mode):
-    controls, run, popen, calls = inline_feedback
+    controls, run, popen, _ = inline_feedback
     if mode is None:
         monkeypatch.delenv("ISAAC_LAUNCH_MODE")
     else:
         monkeypatch.setenv("ISAAC_LAUNCH_MODE", mode)
+
     result = off(agent=agent)
-    if agent == "codex" and mode == "omni":
-        assert result.exit_code == 2, result.output
-        assert "Omnigent's model menu" in result.output
-        assert session_env.session_routing_enabled(controls)
-        run.assert_not_called()
-        popen.assert_not_called()
-        return
-    assert result.exit_code == 0, result.output
-    assert not session_env.session_routing_enabled(controls)
+
     run.assert_not_called()
-    assert popen.call_count == 2
-    event = json.loads(calls[-1][1]["input"])
-    assert set(event) == set(OBSERVATION_CONTRACT["fields"])
-    assert event["schema_version"] == OBSERVATION_CONTRACT["schema_version"]
-    assert event["harness"] == agent
-    assert event["session_id"] == SESSION_ID
-    assert event["trigger"] == OBSERVATION_CONTRACT["trigger"]
-    assert [json.loads(call[1]["input"])["stage"] for call in calls] == OBSERVATION_CONTRACT[
-        "stages"
-    ]
-    assert json.loads(calls[0][1]["input"])["feedback_id"] == event["feedback_id"]
-    assert all(call[1]["env"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1" for call in calls)
-    assert all(call[1]["env"][session_env.SESSION_ENV_VAR] == "" for call in calls)
-    assert "message" not in event
-    assert off(agent=agent).exit_code == 0
-    assert popen.call_count == 2
+    popen.assert_not_called()
+    assert not controls.with_name("feedback-target.json").exists()
+    if mode == "omni" and agent == "codex":
+        assert result.exit_code == 2, result.output
+        text = " ".join(result.output.split())
+        assert "switch off Smart Routing" in text
+        assert "reason" not in text
+        assert json.loads(controls.read_text()) == {}
+        return
+    if mode == "omni":
+        assert result.exit_code == 0, result.output
+        assert "Smart Router is off" in result.output
+        assert not session_env.session_routing_enabled(controls)
+        return
+    assert result.exit_code == 2, result.output
+    text = " ".join(result.output.split())
+    assert "16 characters" in text
+    assert "Smart Router skill to collect and submit feedback" in text
+    assert "direct CLI command does not submit feedback" in text
+    assert json.loads(controls.read_text()) == {}
 
 
-@pytest.mark.parametrize("agent", ["claude", "codex"])
-@pytest.mark.parametrize("outcome", ["write_failure", "concurrent_off"])
-def test_cli_commits_only_its_successful_control_change(
-    inline_feedback, monkeypatch, agent, outcome
-):
+def test_native_concurrent_off_does_not_confirm_capture(native_router, inline_feedback):
     controls, run, popen, calls = inline_feedback
-    if outcome == "write_failure":
-        replace = config_io.replace_file
+    upload = popen.side_effect
 
-        def denied(source, destination, *args, **kwargs):
-            if Path(destination) == controls:
-                raise PermissionError("Session controls are read-only")
-            return replace(source, destination, *args, **kwargs)
+    def concurrent_off(args, **kwargs):
+        result = upload(args, **kwargs)
+        # Another off wins while this command is handing off its preparation.
+        controls.write_text(json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
+        return result
 
-        monkeypatch.setattr(config_io, "replace_file", denied)
-    else:
-        upload = popen.side_effect
+    popen.side_effect = concurrent_off
 
-        def concurrent_off(args, **kwargs):
-            result = upload(args, **kwargs)
-            # Another off wins while this command is handing off its preparation.
-            controls.write_text(json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
-            return result
+    result = native_call(native_router, "off")
 
-        popen.side_effect = concurrent_off
-
-    result = off(agent=agent)
-
-    assert result.exit_code == (1 if outcome == "write_failure" else 0), result.output
-    assert session_env.session_routing_enabled(controls) is (outcome == "write_failure")
+    assert "Smart Router is off" in result["message"]
+    assert not session_env.session_routing_enabled(controls)
     assert [json.loads(options["input"])["stage"] for _, options in calls] == ["prepare"]
     run.assert_not_called()
 
@@ -155,33 +138,30 @@ def test_cli_commits_only_its_successful_control_change(
         pytest.param(
             "omni", "0", None, False, "switch off Smart Routing", id="omni-feedback-rule-off"
         ),
-        pytest.param("direct", "1", None, True, None, id="direct-marker-ignored"),
+        pytest.param("direct", "1", None, True, "16 characters", id="direct-marker-ignored"),
         pytest.param("direct", "1", REASON, True, None, id="direct-reason"),
         pytest.param("direct", "0", None, False, None, id="direct-feedback-rule-off"),
     ],
 )
-def test_codex_cli_off_preserves_omni_menu_guard(
+def test_codex_cli_off_needs_the_marker_in_omnigent(
     inline_feedback, monkeypatch, mode, feedback_rule, reason, feedback_collected, expected_text
 ):
-    controls, run, popen, calls = inline_feedback
+    controls, run, popen, _ = inline_feedback
     monkeypatch.setenv("ISAAC_LAUNCH_MODE", mode)
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", feedback_rule)
+
     result = off(reason, feedback_collected=feedback_collected)
+
+    turned_off = expected_text is None
+    assert result.exit_code == (0 if turned_off else 2), result.output
+    assert session_env.session_routing_enabled(controls) is not turned_off
+    text = " ".join(result.output.split())
     if expected_text is not None:
-        assert result.exit_code == 2, result.output
-        assert expected_text in result.output
-        assert session_env.session_routing_enabled(controls)
-        run.assert_not_called()
-        popen.assert_not_called()
-        return
-    assert result.exit_code == 0, result.output
-    assert not session_env.session_routing_enabled(controls)
+        assert expected_text in text
+    if expected_text == "switch off Smart Routing":
+        assert "reason" not in text
     run.assert_not_called()
-    assert popen.call_count == 2 * int(
-        feedback_rule == "1" and not (mode == "omni" and feedback_collected)
-    )
-    if calls:
-        assert "message" not in json.loads(calls[-1][1]["input"])
+    popen.assert_not_called()
 
 
 def test_codex_cli_on_and_repeated_off_need_no_marker(inline_feedback, monkeypatch):
@@ -201,28 +181,36 @@ def test_codex_cli_on_and_repeated_off_need_no_marker(inline_feedback, monkeypat
 
 @pytest.mark.parametrize("reason", ["", "  too short  ", "界" * 15])
 @pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_optional_cli_reason_is_not_used_for_automatic_capture(inline_feedback, reason, agent):
-    controls, run, popen, calls = inline_feedback
+def test_short_cli_reason_does_not_capture_or_disable(inline_feedback, reason, agent):
+    controls, run, popen, _ = inline_feedback
+
     result = off(reason, agent=agent)
-    assert result.exit_code == 0, result.output
-    assert not session_env.session_routing_enabled(controls)
+
+    assert result.exit_code == 2
+    assert json.loads(controls.read_text()) == {}
     run.assert_not_called()
-    assert popen.call_count == 2
-    assert "message" not in json.loads(calls[-1][1]["input"])
+    popen.assert_not_called()
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_cli_reason_toggles_without_capturing_or_uploading(inline_feedback, monkeypatch, agent):
     controls, run, popen, _ = inline_feedback
     monkeypatch.setattr(feedback.shutil, "which", lambda _: None)
+    assert off(agent=agent).exit_code == 2
+
     result = off(REASON, agent=agent)
+
     assert result.exit_code == 0, result.output
-    assert not session_env.session_routing_enabled(controls)
+    assert "Smart Router is off" in result.output
+    assert not controls.with_name("feedback-target.json").exists()
+    assert "Feedback ID:" not in result.output
+
     repeated = off(agent=agent)
     assert repeated.exit_code == 0, repeated.output
     assert "already off" in repeated.output
     run.assert_not_called()
     popen.assert_not_called()
+    assert not session_env.session_routing_enabled(controls)
 
 
 @pytest.mark.parametrize("reenable", ["claude", "codex", "native"])
@@ -249,6 +237,19 @@ def test_native_off_after_reenable_identifies_current_task(
     assert popen.call_count == 4
 
 
+@pytest.mark.parametrize("flag", ["0", "false", "off", ""])
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_feedback_disabled_keeps_ordinary_toggle(inline_feedback, monkeypatch, flag, agent):
+    controls, run, popen, _ = inline_feedback
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", flag)
+
+    assert off(agent=agent).exit_code == 0
+
+    assert not session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+    popen.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "flag,enabled",
     [
@@ -262,27 +263,18 @@ def test_native_off_after_reenable_identifies_current_task(
         ("on", True),
     ],
 )
-@pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_feedback_gate_keeps_ordinary_toggle(inline_feedback, monkeypatch, flag, enabled, agent):
+def test_native_feedback_gate_keeps_routing_usable(inline_feedback, monkeypatch, flag, enabled):
     controls, run, popen, _ = inline_feedback
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", flag)
+    router = CodexSmartRouter(controls)
+    router.threads[SESSION_ID] = ThreadOwnership.ROOT
+    register_off_command(router)
 
-    assert off(agent=agent).exit_code == 0
+    assert "Smart Router is off" in native_call(router, "off")["message"]
 
     assert not session_env.session_routing_enabled(controls)
     run.assert_not_called()
     assert popen.call_count == (2 if enabled else 0)
-
-
-@pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_native_handoff_suppresses_duplicate_cli_capture(inline_feedback, monkeypatch, agent):
-    controls, run, popen, _ = inline_feedback
-    monkeypatch.setenv(OBSERVATION_CONTRACT["handoff_environment"], "1")
-
-    assert off(agent=agent).exit_code == 0
-    assert not session_env.session_routing_enabled(controls)
-    run.assert_not_called()
-    popen.assert_not_called()
 
 
 def test_turning_on_needs_no_feedback(inline_feedback):
@@ -741,7 +733,18 @@ def test_native_off_handoffs_have_no_manual_text(native_router, inline_feedback)
     assert not session_env.session_routing_enabled(controls)
     run.assert_not_called()
     assert popen.call_count == 2
-    assert "message" not in json.loads(calls[-1][1]["input"])
+    events = [json.loads(options["input"]) for _, options in calls]
+    assert [event["stage"] for event in events] == OBSERVATION_CONTRACT["stages"]
+    assert events[0]["feedback_id"] == events[1]["feedback_id"]
+    for event in events:
+        assert set(event) == set(OBSERVATION_CONTRACT["fields"])
+        assert event["schema_version"] == OBSERVATION_CONTRACT["schema_version"]
+        assert event["harness"] == "codex"
+        assert event["session_id"] == SESSION_ID
+        assert event["trigger"] == OBSERVATION_CONTRACT["trigger"]
+        assert "message" not in event
+    assert all(options["env"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1" for _, options in calls)
+    assert all(options["env"][session_env.SESSION_ENV_VAR] == "" for _, options in calls)
 
 
 @pytest.mark.parametrize("reason", [REASON, "slow"])
@@ -1061,23 +1064,13 @@ def test_feedback_skip_requires_exactly_one(inline_feedback, monkeypatch, skip):
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("version", [None, "subagent_auto_v0"])
-@pytest.mark.parametrize("collection_enabled", ["0", "1"])
-def test_cli_prompt_skip_preserves_collection_permissions(
-    inline_feedback, monkeypatch, agent, version, collection_enabled
-):
-    controls, run, popen, calls = inline_feedback
+def test_cli_feedback_skip_disables_without_a_reason(inline_feedback, monkeypatch, agent, version):
+    controls, run, popen, _ = inline_feedback
     monkeypatch.setenv("SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING", "1")
-    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", collection_enabled)
     if version is not None:
         monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
     result = off(agent=agent)
     assert result.exit_code == 0, result.output
     assert not session_env.session_routing_enabled(controls)
     run.assert_not_called()
-    assert popen.call_count == (2 if collection_enabled == "1" else 0)
-    if calls:
-        prepared, committed = [json.loads(options["input"]) for _, options in calls]
-        assert prepared["feedback_id"] == committed["feedback_id"]
-        assert committed["session_id"] == SESSION_ID
-        assert committed["trigger"] == "smart_router_off"
-        assert "message" not in committed
+    popen.assert_not_called()

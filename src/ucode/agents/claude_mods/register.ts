@@ -21,7 +21,6 @@ import {
   CLI_MODULE,
   DISABLE_ROUTING_FLAG,
   ENABLE_ROUTING_FLAG,
-  FEEDBACK_HANDOFF_ENV_VAR,
   envBool,
   SMART_ROUTER_OFF_REPLY,
   SMART_ROUTER_ON_REPLY,
@@ -501,10 +500,11 @@ async function writeSessionControls(
   }
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
   const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
-  const result = await $.process.run(args, {env: {
-    [FEEDBACK_HANDOFF_ENV_VAR]: '1',
-    ...(syncSessionControls === 'automatic' ? {ISAAC_SMART_ROUTER_FEEDBACK:'0'} : {}),
-  }});
+  // Native controls own feedback; reasonless off only needs the CLI's prompt exemption.
+  const result = await $.process.run(args, syncSessionControls === 'automatic'
+    ? {env:{ISAAC_SMART_ROUTER_FEEDBACK:'0'}}
+    : !enabled && sessionControlArgs.length === 0
+      ? {env:{SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING:'1'}} : undefined);
   if (result.exitCode !== 0) {
     throw new Error(`Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`);
   }

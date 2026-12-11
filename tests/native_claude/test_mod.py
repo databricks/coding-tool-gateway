@@ -1990,25 +1990,41 @@ print(json.dumps({"model": sys.argv[1], "rationale": "Cache boundary proof",
 
 
 @pytest.mark.parametrize("mode", ["direct", "omni"])
-def test_off_skips_isaac_feedback_when_enabled(native_binary, tmp_path, mode):
-    """Scenario: Disable routing in real Claude with the feedback bypass set to 1.
+@pytest.mark.parametrize("skip", [None, "1"], ids=["no-launch-exemption", "launch-exemption"])
+def test_off_uses_existing_cli_feedback_exemption(native_binary, tmp_path, mode, skip):
+    """Scenario: Disable routing in native Claude through the existing Python CLI.
 
-    Expected: Plain off disables persisted and live routing without asking for feedback.
+    Expected: Off needs no reason and leaves the session's feedback settings unchanged.
     """
+    feedback_settings = {
+        "ISAAC_SMART_ROUTER_FEEDBACK": "1",
+        "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING": skip,
+    }
     env = {
         "ENABLE_SMART_ROUTING_V2": "0",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
         "ISAAC_LAUNCH_MODE": mode,
-        "ISAAC_SMART_ROUTER_FEEDBACK": "1",
-        "SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING": "1",
+        **{key: value for key, value in feedback_settings.items() if value is not None},
         "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
     }
+    inspect_feedback = (
+        "import json, os; "
+        f"print(json.dumps({{key: os.environ.get(key) for key in {list(feedback_settings)!r}}}))"
+    )
     controls = session_env.start_session(env)
     try:
-        with Session(native_binary, tmp_path / mode, env) as session:
+        with Session(
+            native_binary,
+            tmp_path / mode,
+            env,
+            route_command=[sys.executable, "-c", inspect_feedback],
+        ) as session:
             result = session.send("/smart-router off")["result"]
             assert "Smart Router is off" in result
             assert json.loads(controls.read_text())["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
-            assert session.observe()["environment"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
+            observed = session.observe()
+            assert observed["environment"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "0"
+            assert observed["route"]["exitCode"] == 0, observed["route"]
+            assert json.loads(observed["route"]["stdout"]) == feedback_settings
     finally:
         shutil.rmtree(controls.parent)

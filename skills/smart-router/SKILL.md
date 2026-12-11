@@ -1,7 +1,7 @@
 ---
 name: smart-router
 description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in. View opt-in savings with smart-router usage.
-allowed-tools: ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
+allowed-tools: ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
 metadata:
   version: "1.15.0"
 ---
@@ -10,8 +10,9 @@ metadata:
 
 Keep toggle and feedback replies in ordinary product language. Do not announce
 skill usage, cite instructions, or show skill names, file paths, or internal tool
-names unless the user asks about the implementation. Turning routing off requires
-no feedback text. Relay the result without asking a follow-up question.
+names unless the user asks about the implementation. Native off commands require
+no feedback text. Relay their result without asking a follow-up question. The CLI
+fallback retains its feedback rules below.
 
 In Claude, `/smart-router usage` opens the native Smart Routing usage pane when
 routing and savings are enabled. It shows cached cost totals, savings and the latest
@@ -36,7 +37,9 @@ appended as an off invocation. When this session has the launcher-provided nativ
 toggle, capture, submission, or status shell commands. If the native tool is unavailable,
 run exactly `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing` for `on`
 or `"$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing` for `off`, with
-no other arguments, and relay its result. If it refuses, relay its message and
+no other arguments, and relay its result. If that off reports that a reason is required,
+report that this session needs an updated Unity Gateway launch to turn Smart Router off;
+do not ask for or pass a reason. If it refuses for another reason, relay its message and
 stop. Do not restart the conversation yourself.
 
 In Claude Code's skill fallback, use the Python executable exported by the
@@ -70,11 +73,31 @@ to restart through an updated Unity Gateway with smart routing enabled.
 If the command reports that Smart Router is already on or already off, return that
 result and stop. Do not retry, restart a turn, or request feedback for unchanged settings.
 
-Isaac may queue an automatic observation of an actual on-to-off action within the
+The native command may queue an automatic observation of an actual on-to-off action within the
 existing collection permissions, audience and limits. It captures the session context
 without a comment or form and uploads in the background. Capture failure never
 prevents turning routing off. Do not run separate feedback commands or invent text.
 Use `isaac feedback` for a manual comment; Claude also supports `/isaac-feedback`.
+
+The CLI fallback does not collect automatic observations.
+`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips its feedback requirement.
+The default is `0`; unset or any value other than exactly `1` keeps the existing
+feedback flow. Let the native tool or CLI apply this setting. Do not change it yourself.
+If off succeeds without requesting feedback, relay the result and stop.
+Omnigent launches (`ISAAC_LAUNCH_MODE=omni`) are exempt from this feedback flow.
+
+In Claude's skill fallback, if the off result requires feedback, routing is still
+on. Ask why the user is turning Smart Router off and explain that their reason and
+session details will be sent to the Isaac team. Require at least 16 characters
+after trimming surrounding whitespace; ask again if shorter. Never invent or pad
+their reason. Reuse a reason already supplied for this toggle. If they cancel,
+stop without disabling routing or submitting feedback.
+Repeat off with `--smart-router-feedback '<reason>'`
+appended, quoting the exact text as one shell argument, then submit it through
+`/isaac-feedback --category smart-routing <reason>` as before. Report a submission
+failure without re-enabling routing. This requirement applies outside Omnigent
+when Isaac sets `ISAAC_SMART_ROUTER_FEEDBACK` to `1`, `true`, `yes`, or `on`
+(case-insensitive); do not change that flag to bypass it.
 
 With no argument, explain that `on`, `off`, `logs`, and `usage` are accepted; Codex also supports `logs --id <ID>`. Do not edit the state file.
 This affects subsequent subagent model selection in the current session, not the root model

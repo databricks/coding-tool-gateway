@@ -333,8 +333,8 @@ routing hooks apply over the environment, so an "off" saved earlier by the CLI o
 cannot outlast the command. The mod writes no file itself: it runs the existing
 `--enable-smart-routing`/`--disable-smart-routing` entry point, which validates and replaces
 that file atomically. Session start restores only the launch baseline, so an override saved
-before `/clear` still survives it. The live skill-toggle journey covers the real CLI write;
-native component tests stub the process calls.
+before `/clear` still survives it. The live skill-toggle journey and a native component
+test exercise the real CLI write; module tests replace the process boundary.
 
 `/smart-router off` requires no feedback text and never waits for capture or an
 upload. With `ISAAC_SMART_ROUTER_FEEDBACK` enabled and Isaac collection permitted,
@@ -344,6 +344,9 @@ commands do not collect again, and capture failure does not prevent switching of
 Isaac selects the preceding task from the captured transcript, excluding routing
 commands. The optional `run_id` is correlation metadata, not the report's task
 selector; a missing value does not prevent that lookup.
+The native command supplies `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1`
+only to its reasonless control subprocess. The CLI keeps its existing validation,
+and the session's collection permission and model-picker feedback policy are unchanged.
 
 Set `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` before launch to skip the
 feedback prompt when leaving Auto through `/model`. The model picker retains its
@@ -422,10 +425,12 @@ API calls to stay in the file that receives `$`.
 environment values, and resolved session overrides use the same check on their
 respective values.
 
-The CLI/skill path also turns routing off without feedback text. Its legacy
-`--smart-router-feedback` argument is accepted but is not used as an automatic
-observation's message. Omnigent's Codex CLI menu-state guard remains independent
-of feedback: use its model menu so the UI and session controls stay synchronized.
+The direct CLI and skill fallback keep the existing reason requirement when
+feedback is enabled and no prompt exemption applies. The CLI validates the
+`--smart-router-feedback` argument but submits no feedback itself. Claude's skill
+fallback collects the reason and submits it through `/isaac-feedback` after a
+successful toggle. Omnigent's Codex CLI menu-state guard remains independent of
+feedback: use its model menu so the UI and session controls stay synchronized.
 
 Component and native plugin tests cover prompt-free off, failed controls,
 duplicate commands, optional collector failures, and the retained manual form.

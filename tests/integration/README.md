@@ -916,8 +916,11 @@ replies, and an inference turn completing while the manual picker remains open.
 The Omni Codex CLI retains its menu-state guard, including when feedback is
 disabled; a marked menu action and a repeated off still succeed. These are
 component checks, not an Omni UI synchronization test.
-The reasonless-off cases in `../test_smart_router.py` use a synthetic Claude
-session and mocked collector lookup/process creation; they do not run Isaac.
+The CLI cases in `../test_smart_router.py` retain the original reason validation
+and exemptions without invoking a collector. A native component journey in
+`../native_claude/test_mod.py` runs the unchanged Python CLI with and without the
+launch prompt exemption. It requires persisted/live routing to turn off while
+the parent session's feedback settings remain unchanged; it makes no model calls.
 Native off confirms collection from successful controls, not reply wording;
 component coverage rejects a failed off borrowing a prior off/on cycle's success.
 Native Claude component cases hold preparation pending while off completes, then
@@ -930,8 +933,8 @@ Manual and automatic feedback cases retain invalid binary controls for Isaac's
 verification, while freezing valid flags and string policy versions in the handoff.
 Resumed-session component coverage requires both handoffs before off returns,
 without waiting for target inspection; Isaac selects the prior task from its
-captured transcript. Control failures retain their actionable CLI error. CLI
-cases cover a failed write and a concurrent off suppressing confirmation.
+captured transcript. Control failures retain their actionable CLI error. Native
+Codex cases cover a failed write and a concurrent off suppressing confirmation.
 These are component checks, not a live resumed Isaac session.
 Prompt-skip cases retain automatic capture when evidence collection is enabled
 and continue to suppress capture when evidence collection is disabled.

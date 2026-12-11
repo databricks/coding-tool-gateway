@@ -820,8 +820,8 @@ arguments include `app-server` as an app-server launch, so other Codex options b
 `app-server` don't turn routing off. Without it, UG recognizes the launch only when
 `app-server` comes first or follows `-c` settings. Set it only on the app-server command.
 
-Claude's `/smart-router off` and Codex's `$smart-router off` require no feedback
-text and do not wait for an upload. Set `ISAAC_SMART_ROUTER_FEEDBACK` to `1`,
+Claude's native `/smart-router off` and Codex's native `$smart-router off` require
+no feedback text and do not wait for an upload. Set `ISAAC_SMART_ROUTER_FEEDBACK` to `1`,
 `true`, `yes`, or `on` (case-insensitive, ignoring surrounding whitespace) to enable
 the background handoff. Isaac still requires its existing sampling audience, evidence
 permissions and launch opt-in. Set `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` before
@@ -837,7 +837,9 @@ effort: a client exit before handoff or a failed collector can leave no report.
 `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips the feedback prompt when
 leaving Auto through the model picker. The picker retains its manual-feedback
 path and emits no automatic observation. Older clients also used this flag to skip
-feedback on explicit off commands. For automatic capture on explicit off, use
+feedback on explicit off commands. Direct CLI toggles retain their existing reason
+validation and prompt exemption; they do not collect automatic observations.
+For automatic capture on native off, use
 `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` to opt out of automatic capture; the prompt-skip
 flag alone does not disable that capture. The default for the prompt-skip flag is `0`:
 unset or any value other than exactly `1` keeps the model-picker feedback prompt.

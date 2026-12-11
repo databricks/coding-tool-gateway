@@ -478,9 +478,6 @@ function feedbackSession(
       if (collector === 'failed') throw new Error('collector unavailable');
       if (collector === 'pending') return new Promise(() => {});
     }
-    if (e.argv.includes('--disable-smart-routing')) {
-      expect(e.init?.env?.[observationContract.handoff_environment]).toBe('1');
-    }
     const exitCode = e.argv.includes('--disable-smart-routing') ? offExitCode : 0;
     return { value: { exitCode, stdout: e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '',
       stderr: e.argv.includes('--disable-smart-routing') ? offStderr : '' } };
@@ -746,6 +743,13 @@ for (const enabled of ['0', '1']) {
     expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
     expect(panes).toEqual([]);
     expect(observations).toHaveLength(enabled === '1' ? 1 : 0);
+    expect(env.ISAAC_SMART_ROUTER_FEEDBACK).toBe(enabled);
+    expect(env.SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING).toBeUndefined();
+    if (enabled === '1') {
+      const captureEnvironment = { ...env, ...observations[0].env };
+      expect(captureEnvironment.ISAAC_SMART_ROUTER_FEEDBACK).toBe('1');
+      expect(captureEnvironment.SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING).toBeUndefined();
+    }
   });
 }
 
