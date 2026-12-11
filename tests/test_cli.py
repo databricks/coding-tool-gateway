@@ -12437,6 +12437,21 @@ class TestForcedLoginWithExternalBearer:
         assert self._run(monkeypatch) == ["https://ws.cloud.databricks.com"]
 
 
+# The configure modes a launch can follow. `ug configure` with no flag writes both machine-wide and
+# per-user settings, `--global` writes machine-wide settings only, and `--user` writes per-user only.
+CONFIGURE_MODES = {
+    "bare": ("global", False),
+    "global": ("global", True),
+    "user": ("user", False),
+}
+
+
+def _follow_configure_mode(monkeypatch, mode: str) -> None:
+    scope, machine_wide_only = CONFIGURE_MODES[mode]
+    monkeypatch.setattr(managed_files, "_config_scope", scope)
+    monkeypatch.setattr(managed_files, "_machine_wide_only", machine_wide_only)
+
+
 class TestChildStdoutLaunch:
     """Claude print mode and Codex exec/app-server reserve stdout for the child."""
 
@@ -12705,9 +12720,11 @@ class TestChildStdoutLaunch:
         assert captured.out == '{"result":"child output"}\n'
         assert "Gateway status" in captured.err
 
-    def test_headless_launch_keeps_the_receipt_off_stdout(self):
-        """Scenario: `ug claude -p` hands stdout to Claude's JSON or text output.
-        Expected: the receipt goes to stderr, so the agent's stdout is unchanged."""
+    @pytest.mark.parametrize("mode", list(CONFIGURE_MODES))
+    def test_headless_launch_keeps_the_receipt_off_stdout(self, mode, monkeypatch):
+        """Scenario: `ug claude -p` hands stdout to Claude's JSON or text output, under each
+        configure mode. Expected: the receipt goes to stderr, so the agent's stdout is unchanged."""
+        _follow_configure_mode(monkeypatch, mode)
         managed = {"update_time": "2026-12-01T09:00:00Z", "enabled_agents": {"claude": {}}}
         with _launch_policy_patches(managed):
             result = runner.invoke(app, ["claude", "--", "-p", "say hello"])
@@ -14079,6 +14096,11 @@ class TestForceAgentConfigCli:
 
 class TestLaunchReceipt:
     """A local launch names the coding agent config it applies, and prints nothing when none applies."""
+
+    @pytest.fixture(params=list(CONFIGURE_MODES), autouse=True)
+    def configure_mode(self, request, monkeypatch):
+        _follow_configure_mode(monkeypatch, request.param)
+        return request.param
 
     def test_launch_names_the_applied_revision(self):
         """Scenario: a workspace config enables Claude, and the user runs `ug claude`.
