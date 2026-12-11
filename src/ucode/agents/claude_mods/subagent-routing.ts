@@ -15,7 +15,7 @@ export type RoutingExplanation = {
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
   sessionId?: string; effort?: string
-  spawned?: { agentId: string; model?: string; background: boolean; effort?: string }
+  spawned?: { agentId: string; model?: string; background: boolean; effort?: string; routed: boolean }
   exactLaunch?: true
 }
 
@@ -350,12 +350,15 @@ const pending = new Map<string, number | undefined>()
 // A lone call keeps its decision under its own row.
 const grouped = new Set<string>()
 const records = new Map<string, RoutingRecord>()
-export const routedSpawnEffort = (sessionId: string, toolUseId: string): { effort?: string } | undefined => {
+export const routedSpawnEffort = (sessionId: string, toolUseId: string): { effort?: string; routed: boolean } | null | undefined => {
   const record = records.get(toolUseId)
-  return record?.sessionId === sessionId ? record.spawned : undefined
+  if (record?.sessionId !== sessionId) return undefined
+  return record.effort ? record.spawned ?? null : null
 }
+export const routedSessionDir = (root: string, sessionId: string): string =>
+  `${root}/${encodeURIComponent(sessionId)}`
 export const effortReceiptPath = (root: string, sessionId: string, toolUseId: string): string =>
-  `${root}/${encodeURIComponent(sessionId)}/effort-${encodeURIComponent(toolUseId)}.json`
+  `${routedSessionDir(root, sessionId)}/effort-${encodeURIComponent(toolUseId)}.json`
 // Calls the router has already been asked about, so a failed answer is not asked for again.
 const attempted = new Set<string>()
 // Refusals by tool_use_id, so a call the stream rewrite routed is still refused at tool.call;
@@ -606,6 +609,7 @@ export const registerSubagentRouting = (
         background: e.background,
         // The effort the spawn carried: the router's, or the caller's own.
         effort: effort.effort ?? e.effort,
+        routed: Boolean(effort.effort),
       }
       routedModels.started(route)
       // The decision predates the spawn; persist only the effort actually delivered.
@@ -615,6 +619,7 @@ export const registerSubagentRouting = (
           const root = routedDisplays.root ??= await $.env.get('UCODE_AGENT_LABELS_DIR')
           if (root) await $.fs.write(effortReceiptPath(root, sessionId, e.tool_use_id), JSON.stringify({
             session_id: sessionId, tool_use_id: e.tool_use_id, effort: route.spawned.effort,
+            routed: route.spawned.routed,
           }))
         } catch {
           $.ui.log('Could not save the subagent effort receipt.', { to: 'debug' })
@@ -638,7 +643,7 @@ export const registerSubagentRouting = (
         const root = routedDisplays.root ??= await $.env.get('UCODE_AGENT_LABELS_DIR')
         if (!root) throw new Error('Subagent display directory is unavailable')
         const filename = `agent-${encodeURIComponent(result.agentId)}.json`
-        await $.fs.write(`${root}/${encodeURIComponent(session_id)}/${filename}`, JSON.stringify(saved))
+        await $.fs.write(`${routedSessionDir(root, session_id)}/${filename}`, JSON.stringify(saved))
         // The native bottom bar is outside ui.render; join its task ID to this call.
         await $.fs.write(`${$.plugin.root}/agent-names/${filename}`, JSON.stringify(saved))
       } catch {

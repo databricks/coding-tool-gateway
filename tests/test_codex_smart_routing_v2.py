@@ -1701,7 +1701,7 @@ class TestInterposerSession:
         routed_model="gpt-5.6-luna",
         *,
         include_model_list=True,
-        **session_kwargs,
+        switch_message_fn=v2._switch_message,
     ):
         def select(_prompt):
             return (
@@ -1717,8 +1717,7 @@ class TestInterposerSession:
             None,
             log=lambda _m: None,
             route_decision=select,
-            switch_message_fn=v2._switch_message,
-            **session_kwargs,
+            switch_message_fn=switch_message_fn,
         )
         sess.on_engine_frame(
             json.dumps(
@@ -1875,7 +1874,12 @@ class TestInterposerSession:
         assert sess.take_upstream_requests() == []
 
     def test_routed_effort_not_applied_without_a_restorable_value(self):
-        sess = self._routed_effort_session(thread_effort=None, include_model_list=False)
+        notices = []
+        sess = self._routed_effort_session(
+            thread_effort=None,
+            include_model_list=False,
+            switch_message_fn=lambda model, reason, effort: notices.append(effort) or "notice",
+        )
         sess.on_engine_frame(
             json.dumps(
                 {
@@ -1899,7 +1903,7 @@ class TestInterposerSession:
         # does not claim an effort that was not applied.
         assert result.needs_settings_update
         assert json.loads(result.frame)["params"]["model"] == "gpt-5.6-luna"
-        assert "Effort" not in (sess.switch_message or "")
+        assert notices == [None]
 
     def test_routed_effort_restores_to_model_default_without_user_effort(self):
         sess = self._routed_effort_session(thread_effort=None)
@@ -2052,6 +2056,7 @@ class TestInterposerSession:
         )
         assert sess.routed_effort == "high"
         (retry,) = sess.take_upstream_requests()
+        assert retry["method"] == "thread/settings/update"
         assert retry["params"] == {"threadId": "t1", "model": "gpt-5.6-luna"}
         sess.on_engine_frame(self._turn_completed())
         assert sess.take_upstream_requests()[0]["params"] == {"threadId": "t1", "effort": "low"}
@@ -2076,6 +2081,7 @@ class TestInterposerSession:
         )
         assert sess.routed_effort == "high"
         (retry,) = sess.take_upstream_requests()
+        assert retry["method"] == "thread/settings/update"
         assert retry["params"] == {"threadId": "t1", "model": "gpt-5.6-luna"}
         sess.note_effort_applied()
         sess.on_engine_frame(self._turn_started("turn-1"))
@@ -2130,18 +2136,6 @@ class TestInterposerSession:
         sess.on_tui_frame(self._turn_start("gpt-6-astra"))
         assert sess.routed_effort is None
         assert sess.take_upstream_requests() == []
-
-    def test_rejected_effort_update_retries_the_model_alone(self):
-        sess = self._routed_effort_session(effort="high", thread_effort="low")
-        sess.expect_settings_update(
-            "ucode-route-1", {"threadId": "t1", "model": "gpt-5.6-luna", "effort": "high"}
-        )
-        sess.on_engine_frame(
-            json.dumps({"id": "ucode-route-1", "error": {"code": -32000, "message": "bad effort"}})
-        )
-        (request,) = sess.take_upstream_requests()
-        assert request["method"] == "thread/settings/update"
-        assert request["params"] == {"threadId": "t1", "model": "gpt-5.6-luna"}
 
     def _rejected_apply(self):
         sess = self._routed_effort_session(effort="high", thread_effort="low")

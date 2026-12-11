@@ -1556,7 +1556,7 @@ test('the routed effort rides the spawn unless the caller already set one', asyn
   await $.agent.spawn(spawnEvent('effort-call'));
   expect(spawns[0].model).toBe('system.ai.claude-sonnet-5');
   expect(spawns[0].effort).toBe('high');
-  expect(receipts.some(r => r.path === '/labels/session-effort/effort-effort-call.json' && JSON.parse(r.text).effort === 'high')).toBe(true);
+  expect(receipts.some(r => r.path === '/labels/session-effort/effort-effort-call.json' && JSON.parse(r.text).effort === 'high' && JSON.parse(r.text).routed === true)).toBe(true);
   // The router sent none: the spawn event is untouched, exactly as before.
   routedEffort = undefined;
   await $.tool.call({ tool: 'Agent', tool_use_id: 'no-effort-call', ...originalInput });
@@ -1568,6 +1568,7 @@ test('the routed effort rides the spawn unless the caller already set one', asyn
   await $.tool.call({ tool: 'Agent', tool_use_id: 'explicit-call', ...originalInput });
   await $.agent.spawn(spawnEvent('explicit-call', 'low'));
   expect(spawns[2].effort).toBe('low');
+  expect(receipts.some(r => r.path === '/labels/session-effort/effort-explicit-call.json' && JSON.parse(r.text).effort === 'low' && JSON.parse(r.text).routed === false)).toBe(true);
   // The receipt lives in the mod's runtime; the card shows what it recorded.
   const card = await $.ui.mount(row('explicit-call'));
   expect(await card.find({ type: 'Text', text: 'low (not the routed high)' })).toBeDefined();
