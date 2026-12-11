@@ -273,6 +273,23 @@ def test_decision_is_reconciled_with_actual_subagent_model(
         model="system.ai.claude-opus-4-8",
         rationale="why " * 1000,
         raw_rationale="raw " * 1000,
+        route_options=(
+            ("system.ai.claude-opus-4-8", "claude"),
+            ("system.ai.claude-sonnet-5", "claude"),
+        ),
+        candidate_evidence=routing.RoutingCandidateEvidence(
+            eligible=(
+                routing.RouteOptionEvidence(
+                    "system.ai.claude-opus-4-8", "claude", "Selected for this task."
+                ),
+            ),
+            ineligible=(
+                routing.RouteOptionEvidence(
+                    "system.ai.claude-sonnet-5", "claude", "Task does not need this tier."
+                ),
+            ),
+            source="explanation",
+        ),
         explanation={"task_understanding": task},
     )
     routing.write_decision_record(
@@ -293,6 +310,11 @@ def test_decision_is_reconciled_with_actual_subagent_model(
         assert saved["task_sha256"] == hashlib.sha256(task.encode()).hexdigest()
         assert saved["task_length"] == len(task)
         assert task not in decisions.read_text()
+    assert saved["offered_route_options"] == saved["route_options"]
+    assert saved["candidate_evidence_source"] == "explanation"
+    assert [option["model"] for option in saved["candidates"]] == ["system.ai.claude-opus-4-8"]
+    assert saved["ineligible_route_options"][0]["model"] == "system.ai.claude-sonnet-5"
+    assert ("reason" in saved["candidates"][0]) is include_task_text
     assert saved["rationale"] == decision.rationale
     assert saved["raw_rationale"] == decision.raw_rationale
 

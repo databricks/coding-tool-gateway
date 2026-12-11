@@ -54,7 +54,7 @@ function numericDetails(value: unknown): NumericDetails | undefined {
 const unwrapGatewayModel = (model: string): string =>
   model.replace(/^anthropic-aigw-[0-9a-fA-F]{7,8}-(?=.)/, '')
 
-const explanationModelId = (model: string): string => {
+export const explanationModelId = (model: string): string => {
   const original = unwrapGatewayModel(model)
   if (original.startsWith('system.ai.')) return original.slice('system.ai.'.length).replace(/\[1m\]$/, '')
   // Explanation IDs preserve every catalog suffix; execution matching below also accepts
@@ -70,7 +70,7 @@ const canonicalModel = (model: string): string => {
 
 // A catalog name may contain literal brackets, so exact IDs win; otherwise a trailing [1m]
 // is Claude Code's 1M-context hint, which the gateway's explanation omits.
-const explanationAliases = (models: readonly string[]): Map<string, string> => {
+export const explanationAliases = (models: readonly string[]): Map<string, string> => {
   const ids = models.map(explanationModelId)
   const aliases = new Map(ids.map((id) => [id, id]))
   for (const id of ids) {
@@ -157,6 +157,39 @@ export function parseRoutingExplanation(
   const formula = value.formula === undefined ? undefined : safeText(value.formula, 500)
   if (value.formula !== undefined && !formula) return undefined
   return { selectedModel, summary, taskUnderstanding: taskUnderstanding as string[], models, formula }
+}
+
+export function classifyExplanationOptions(
+  explanation: RoutingExplanation,
+  offered: readonly { model: string; harness: string | null; [key: string]: unknown }[],
+): { eligible: Record<string, unknown>[]; notConsidered: Record<string, unknown>[] } | undefined {
+  const offeredByIdentity = new Map<string, Record<string, unknown>>()
+  const offeredPairs = new Set(offered.map(option => JSON.stringify([option.model, option.harness])))
+  for (const option of offered) {
+    const identity = explanationModelId(option.model)
+    const previous = offeredByIdentity.get(identity)
+    if (previous && (previous.model !== option.model || previous.harness !== option.harness)) return undefined
+    if (!previous) offeredByIdentity.set(identity, option)
+  }
+  const aliases = explanationAliases(offered.map(option => option.model))
+  const eligible: Record<string, unknown>[] = []
+  const notConsidered: Record<string, unknown>[] = []
+  for (const model of explanation.models) {
+    const option = offeredByIdentity.get(aliases.get(model.id) ?? '')
+    if (!option) return undefined
+    const classified = { ...option, reason: model.reason }
+    if (model.considered) eligible.push(classified)
+    else notConsidered.push(classified)
+  }
+  if (!eligible.some((option) =>
+    explanationModelId(option.model as string) === aliases.get(explanation.selectedModel))) {
+    return undefined
+  }
+  const classified = [...eligible, ...notConsidered]
+  const classifiedPairs = new Set(classified.map(option => JSON.stringify([option.model, option.harness])))
+  if (classifiedPairs.size !== classified.length || classifiedPairs.size !== offeredPairs.size ||
+    [...offeredPairs].some(pair => !classifiedPairs.has(pair))) return undefined
+  return { eligible, notConsidered }
 }
 
 const children = new Map<string, RoutingRecord>()

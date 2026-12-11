@@ -22,6 +22,11 @@ from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_loc
 from ucode.smart_routing.routing import (
     ROUTING_BOX_WIDTH,
     RoutingDecision,
+    _explanation_candidate_evidence,
+    _explanation_matches_request_ids,
+    _explanation_model_aliases,
+    _explanation_model_id,
+    _parse_routing_explanation,
     draw_box,
     unwrap_anthropic_gateway_model,
 )
@@ -106,13 +111,42 @@ def append_decision(
             preview = preview[:PREVIEW_CHARS] + "…"
         original = payload.get("tool_input")
         original = original if isinstance(original, dict) else {}
-        candidates = []
-        for model, candidate_harness in decision.route_options:
+
+        def option_record(model: str, candidate_harness: str | None, reason: str | None = None):
             candidate = {"model": model, "harness": candidate_harness}
+            if reason is not None:
+                candidate["reason"] = reason
             candidate_display_name = (candidate_display_names or {}).get(model)
             if isinstance(candidate_display_name, str) and candidate_display_name.strip():
                 candidate["display_model"] = candidate_display_name[:240]
-            candidates.append(candidate)
+            return candidate
+
+        evidence = decision.candidate_evidence
+        selected_route_option = decision.resolved_selected_route_option
+        offered_route_options = [
+            option_record(model, candidate_harness)
+            for model, candidate_harness in decision.offered_route_options
+        ]
+        candidates = (
+            [
+                option_record(
+                    option.model,
+                    option.harness,
+                    option.reason if evidence.source == "explanation" else None,
+                )
+                for option in evidence.eligible
+            ]
+            if evidence is not None
+            else []
+        )
+        ineligible_route_options = (
+            [
+                option_record(option.model, option.harness, option.reason)
+                for option in evidence.ineligible
+            ]
+            if evidence is not None
+            else []
+        )
         record = {
             "v": SCHEMA_VERSION,
             "type": DECISION_TYPE,
@@ -138,6 +172,19 @@ def append_decision(
             "requested_model": requested_model,
             **({"effort": decision.reasoning_effort} if decision.reasoning_effort else {}),
             "candidates": candidates,
+            "offered_route_options": offered_route_options,
+            "ineligible_route_options": ineligible_route_options,
+            "candidate_evidence_source": evidence.source if evidence is not None else "unavailable",
+            **(
+                {
+                    "selected_route_option": {
+                        "model": selected_route_option[0],
+                        "harness": selected_route_option[1],
+                    }
+                }
+                if selected_route_option is not None
+                else {}
+            ),
             **({"explanation": decision.explanation} if decision.explanation is not None else {}),
             "router_name": decision.router_name,
             "routing_ms": routing_ms,
@@ -300,18 +347,185 @@ def overview(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _decision_options(
+    value: object, *, with_reason: bool = False, require_harness: bool = False
+) -> list[dict[str, Any]] | None:
+    if not isinstance(value, list) or not all(
+        isinstance(option, dict)
+        and isinstance(option.get("model"), str)
+        and bool(option["model"])
+        and (option.get("harness") is None or isinstance(option.get("harness"), str))
+        and (
+            not require_harness
+            or isinstance(option.get("harness"), str)
+            and bool(option["harness"])
+        )
+        and (not with_reason or isinstance(option.get("reason"), str | None))
+        for option in value
+    ):
+        return None
+    return value
+
+
+def _stored_selected_route_option(
+    record: dict[str, Any],
+    selected: object,
+    candidates: list[dict[str, Any]],
+    source: str,
+) -> tuple[str, str | None] | None:
+    if "selected_route_option" in record:
+        option = record["selected_route_option"]
+        if (
+            not isinstance(option, dict)
+            or set(option) != {"model", "harness"}
+            or not isinstance(option.get("model"), str)
+            or (option.get("harness") is not None and not isinstance(option.get("harness"), str))
+        ):
+            return None
+        return option["model"], option["harness"]
+    if not isinstance(selected, str):
+        return None
+    exact_matches = [
+        (option["model"], option.get("harness"))
+        for option in candidates
+        if option["model"] == selected
+    ]
+    if len(exact_matches) == 1:
+        return exact_matches[0]
+    if source == "explanation":
+        aliases = _explanation_model_aliases([option["model"] for option in candidates])
+        alias_matches = [
+            (option["model"], option.get("harness"))
+            for option in candidates
+            if _explanation_model_id(option["model"])
+            == aliases.get(_explanation_model_id(selected))
+        ]
+        if len(alias_matches) == 1:
+            return alias_matches[0]
+    return None
+
+
+def _decision_candidate_view(
+    record: dict[str, Any],
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    str,
+    tuple[str, str | None] | None,
+]:
+    """Return classified candidates, the offered inventory, and its evidence source."""
+    selected = record.get("selected_model")
+    has_new_fields = "candidate_evidence_source" in record or "offered_route_options" in record
+    offered_value = (
+        record.get("offered_route_options") if has_new_fields else record.get("candidates")
+    )
+    validated_offered = _decision_options(offered_value)
+    offered_options = validated_offered if validated_offered is not None else []
+    if has_new_fields:
+        source = record.get("candidate_evidence_source")
+        candidates = _decision_options(
+            record.get("candidates"), with_reason=True, require_harness=True
+        )
+        ineligible = _decision_options(
+            record.get("ineligible_route_options"), with_reason=True, require_harness=True
+        )
+        if (
+            source in ("backend_metadata", "explanation")
+            and validated_offered is not None
+            and candidates is not None
+            and ineligible is not None
+        ):
+            eligible_pairs = [(item["model"], item["harness"]) for item in candidates]
+            ineligible_pairs = [(item["model"], item["harness"]) for item in ineligible]
+            offered_pairs = [(item["model"], item.get("harness")) for item in offered_options]
+            partition_pairs = set(offered_pairs)
+            selected_option = _stored_selected_route_option(record, selected, candidates, source)
+            if (
+                candidates
+                and len(set(eligible_pairs + ineligible_pairs))
+                == len(eligible_pairs) + len(ineligible_pairs)
+                and set(eligible_pairs + ineligible_pairs) == partition_pairs
+                and selected_option is not None
+                and (
+                    selected_option[0] == selected
+                    or source == "explanation"
+                    and isinstance(selected, str)
+                    and _explanation_model_id(selected_option[0])
+                    == _explanation_model_aliases([item["model"] for item in offered_options]).get(
+                        _explanation_model_id(selected)
+                    )
+                )
+                and selected_option in set(eligible_pairs)
+            ):
+                return candidates, ineligible, offered_options, source, selected_option
+
+    if validated_offered is None or not isinstance(selected, str):
+        return [], [], [], "unavailable", None
+    offered_routes = tuple((option["model"], option.get("harness")) for option in validated_offered)
+    explanation = _parse_routing_explanation(record.get("explanation"), selected, offered_routes)
+    if explanation is not None and _explanation_matches_request_ids(
+        explanation,
+        {"session_id": record.get("session_id"), "tool_use_id": record.get("tool_use_id")},
+    ):
+        evidence = _explanation_candidate_evidence(explanation, offered_routes)
+        if evidence is not None:
+            display_by_pair = {
+                (option["model"], option.get("harness")): option for option in validated_offered
+            }
+            candidates = [
+                {
+                    **display_by_pair[(option.model, option.harness)],
+                    "reason": option.reason,
+                }
+                for option in evidence.eligible
+            ]
+            ineligible = [
+                {
+                    **display_by_pair[(option.model, option.harness)],
+                    "reason": option.reason,
+                }
+                for option in evidence.ineligible
+            ]
+            selected_option = _stored_selected_route_option(
+                record, selected, candidates, "explanation"
+            )
+            aliases = _explanation_model_aliases([model for model, _ in offered_routes])
+            if selected_option not in {
+                (option["model"], option.get("harness")) for option in candidates
+            } or _explanation_model_id(selected_option[0]) != aliases.get(
+                _explanation_model_id(selected)
+            ):
+                return [], [], validated_offered, "unavailable", None
+            return candidates, ineligible, validated_offered, "explanation", selected_option
+    return [], [], offered_options, "unavailable", None
+
+
 def with_display_names(record: dict[str, Any]) -> dict[str, Any]:
     """Project decoded CLI names without changing stored IDs or Desktop profile labels."""
     projected = dict(record)
     if record.get("type") == DECISION_TYPE:
         projected["selected_model_display_name"] = _short_model(record.get("selected_model"))
+        candidates, ineligible, offered, source, selected_option = _decision_candidate_view(record)
+        projected.update(
+            candidates=candidates,
+            ineligible_route_options=ineligible,
+            offered_route_options=offered,
+            candidate_evidence_source=source,
+        )
+        if selected_option is not None:
+            projected["selected_route_option"] = {
+                "model": selected_option[0],
+                "harness": selected_option[1],
+            }
     for key in (
         "candidates",
-        "eligible_route_options",
+        "offered_route_options",
         "ineligible_route_options",
+        "eligible_route_options",
         "available_route_options",
     ):
-        options = record.get(key)
+        options = projected.get(key)
         if isinstance(options, list):
             projected[key] = [
                 {**option, "display_name": _short_model(option.get("model"))}
@@ -528,7 +742,6 @@ def _is_detail_record(record: dict[str, Any]) -> bool:
     """Mirror the Claude detail view's validation of a decision record."""
     prompt = record.get("prompt")
     original = record.get("original")
-    candidates = record.get("candidates")
     return (
         (
             prompt is None
@@ -541,8 +754,6 @@ def _is_detail_record(record: dict[str, Any]) -> bool:
         and isinstance(record.get("selected_model"), str)
         and _is_number(record.get("routing_ms"))
         and isinstance(record.get("rationale", 0), str | None)
-        and isinstance(candidates, list)
-        and all(_is_object(c) and isinstance(c.get("model"), str) for c in candidates)
     )
 
 
@@ -599,10 +810,13 @@ def render_detail(
         lines = [f"### {_markdown_text(title)}", "", _markdown_table(("Field", "Value"), rows)]
     else:
         lines = [title, "", *(line for label, value in fields for line in _labeled(label, value))]
-    if record["candidates"]:
+    candidates, ineligible, offered, evidence_source, selected_option = _decision_candidate_view(
+        record
+    )
+    if evidence_source != "unavailable":
         lines += ["", "**Candidates**", ""] if markdown else ["", "Candidates"]
-        for candidate in record["candidates"]:
-            is_selected = candidate["model"] == selected
+        for candidate in candidates:
+            is_selected = (candidate["model"], candidate.get("harness")) == selected_option
             suffix = "  (selected)" if is_selected else ""
             display_model = _display_model(
                 candidate["model"], candidate.get("display_model"), harness=record.get("harness")
@@ -612,6 +826,35 @@ def render_detail(
                 continue
             line = f"  {'●' if is_selected else '○'} {display_model}{suffix}"
             lines.append(_truncate(line, ROUTING_BOX_WIDTH))
+        if ineligible:
+            section = "Not considered" if evidence_source == "explanation" else "Not eligible"
+            lines += ["", f"**{section}**", ""] if markdown else ["", section]
+            for option in ineligible:
+                display_model = _display_model(
+                    option["model"], option.get("display_model"), harness=record.get("harness")
+                )
+                reason = option.get("reason")
+                reason = _clean(" ".join(reason.split())) if isinstance(reason, str) else ""
+                suffix = f" — {reason}" if reason else ""
+                lines.append(
+                    f"- {_markdown_text(display_model + suffix)}"
+                    if markdown
+                    else _truncate(f"  ○ {display_model}{suffix}", ROUTING_BOX_WIDTH)
+                )
+    else:
+        lines += ["", "Candidate details unavailable."]
+        if offered:
+            label = "Offered model inventory (eligibility unknown)"
+            lines += ["", f"**{label}**", ""] if markdown else ["", label]
+            for option in offered:
+                display_model = _display_model(
+                    option["model"], option.get("display_model"), harness=record.get("harness")
+                )
+                lines.append(
+                    f"- {_markdown_text(display_model)}"
+                    if markdown
+                    else _truncate(f"  ○ {display_model}", ROUTING_BOX_WIDTH)
+                )
     if markdown:
         return "\n".join([*lines, "", "Back to the list: `/smart-router logs`"])
     return "\n".join([draw_box(lines), "Back to the list: $smart-router logs"])

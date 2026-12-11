@@ -84,7 +84,7 @@ test('opens and refreshes session rows newest first', { options }, async ($, on)
   await ui.unmount();
 });
 
-test('uses reader display names while matching candidates by raw identity', { options }, async ($, on) => {
+test('labels legacy offered models as unknown when no candidate evidence exists', { options }, async ($, on) => {
   const desktopAlias = 'anthropic-aigw-115121115116101109.097105.103108109045053045051';
   const hintedDesktopAlias = `${desktopAlias}[1m]`;
   const customAlias = 'anthropic-aigw-109097105110.100101102097117108116.109121095109111100101108';
@@ -121,13 +121,78 @@ test('uses reader display names while matching candidates by raw identity', { op
   tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('"children":["reader-selected"]');
   expect(tree).not.toContain('systemaiglm-5-3');
-  expect(tree).toContain('● reader-selected');
+  expect(tree).toContain('Candidate details unavailable.');
+  expect(tree).toContain('Offered model inventory (eligibility unknown)');
   expect(tree).toContain('○ reader-selected');
   expect(tree).toContain('main.default.my_model');
   expect(tree).toContain('gpt-5-6-sol');
   expect(tree).toContain('anthropic-aigw-999');
+  expect(tree).not.toContain('Candidates');
   expect(tree).not.toContain(desktopAlias);
   expect(tree).not.toContain(legacyAlias);
+  await ui.unmount();
+});
+
+test('keeps ambiguous historical explanation aliases as unknown offered models', { options }, async ($, on) => {
+  const selected = 'system.ai.claude-sonnet';
+  const explanation = {
+    selected_model: 'claude-sonnet',
+    session_id: 'session-one', tool_use_id: 't1',
+    summary: 'Selected for this task.', task_understanding: [],
+    models: [{
+      id: 'claude-sonnet', name: 'Claude Sonnet', selected: true, considered: true,
+      reason: 'Best fit.',
+    }],
+  };
+  let detailRecord = {
+    ...decision,
+    decision: {
+      ...decision.decision,
+      selected_model: selected,
+      candidates: [
+        { model: 'claude-sonnet', harness: 'claude' },
+        { model: selected, harness: 'claude' },
+      ],
+      explanation,
+    },
+  };
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => ({ value: {
+    exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision')
+      ? detailRecord : { v: 1, decisions: records }),
+  } }));
+
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'd1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('Candidate details unavailable.');
+  expect(tree).toContain('Offered model inventory (eligibility unknown)');
+  expect(tree.match(/○ claude-sonnet/g)).toHaveLength(2);
+  expect(tree).not.toContain('Not eligible');
+  expect(tree).not.toContain('Not considered');
+  expect(tree).not.toContain('Candidates');
+
+  detailRecord = {
+    ...decision,
+    decision: {
+      ...decision.decision,
+      selected_model: selected,
+      candidates: [
+        { model: selected, harness: 'claude' },
+        { model: selected, harness: 'claude' },
+      ],
+      explanation,
+    },
+  };
+  await ui.press({ key: 'back' });
+  await ui.press({ key: 'd1' });
+  const duplicateTree = JSON.stringify(await ui.drawn());
+  expect(duplicateTree).toContain('Candidates');
+  expect(duplicateTree).toContain('● claude-sonnet');
+  expect(duplicateTree).not.toContain('Candidate details unavailable.');
+  expect(duplicateTree).not.toContain('Offered model inventory');
   await ui.unmount();
 });
 
@@ -157,11 +222,114 @@ test('invalid optional display fields retain prefix-only compatibility', { optio
   expect(JSON.stringify(await ui.drawn())).toContain('claude-sonnet');
   await ui.press({ key: 'd1' });
   const tree = JSON.stringify(await ui.drawn());
-  expect(tree).toContain('● claude-sonnet');
+  expect(tree).toContain('Candidate details unavailable.');
+  expect(tree).toContain('Offered model inventory (eligibility unknown)');
   expect(tree).toContain(`○ ${alias}`);
   expect(tree).toContain('○ plain');
   expect(tree).toContain('○ blank');
   expect(tree).not.toContain('Could not load');
+  await ui.unmount();
+});
+
+test('renders saved candidate evidence and safely falls back when it is malformed', { options }, async ($, on) => {
+  const selected = 'system.ai.claude-sonnet[1m]';
+  const bareAlias = 'system.ai.claude-sonnet';
+  const offered = [selected, bareAlias, 'system.ai.glm-5', 'system.ai.claude-haiku'];
+  const explanation = {
+    selected_model: 'claude-sonnet', session_id: 'session-one', tool_use_id: 't1',
+    summary: 'Sonnet is best for the task.', task_understanding: [],
+    models: [
+      { id: 'claude-sonnet', name: 'Sonnet', selected: true, considered: true, reason: 'Selected.' },
+      { id: 'glm-5', name: 'GLM 5', selected: false, considered: false, reason: 'Not considered.' },
+      { id: 'claude-haiku', name: 'Haiku', selected: false, considered: true, reason: 'Compared.' },
+    ],
+  };
+  let invalid = false;
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => {
+    const detailRecord = {
+      ...decision,
+      decision: {
+        ...decision.decision,
+        selected_model: selected,
+        offered_route_options: offered.map(model => ({ model, harness: 'claude' })),
+        selected_route_option: { model: selected, harness: 'claude' },
+        candidates: (invalid ? [offered[0], offered[2], offered[2]] : [offered[0], offered[2]])
+          .map(model => ({ model, harness: 'claude' })),
+        ineligible_route_options: invalid ? [{
+          model: offered[0], harness: 'claude', reason: 'model_not_in_recipe',
+        }] : [
+          { model: bareAlias, harness: 'claude', reason: 'canonical_alias_excluded' },
+          { model: offered[3], harness: 'claude', reason: 'model_not_in_recipe' },
+        ],
+        candidate_evidence_source: 'backend_metadata',
+        explanation,
+      },
+    };
+    return { value: {
+      exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision')
+        ? detailRecord : { v: 1, decisions: records }),
+    } };
+  });
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+
+  await ui.press({ key: 'd1' });
+  let tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('● claude-sonnet[1m]');
+  expect(tree).toContain('○ glm-5');
+  expect(tree).toContain('Not eligible');
+  expect(tree).toContain('○ claude-sonnet — canonical_alias_excluded');
+  expect(tree).toContain('claude-haiku');
+  expect(tree).not.toContain('Offered model inventory');
+
+  await ui.press({ key: 'back' });
+  invalid = true;
+  await ui.press({ key: 'd1' });
+  tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('Selected: ');
+  expect(tree).toContain('Candidate details unavailable.');
+  expect(tree).toContain('Offered model inventory (eligibility unknown)');
+  expect(tree.match(/○ claude-sonnet/g)).toHaveLength(2);
+  expect(tree).not.toContain('Candidates');
+  expect(tree).not.toContain('Not eligible');
+  await ui.unmount();
+});
+
+test('marks only the selected harness when raw model identity is shared', { options }, async ($, on) => {
+  const model = 'system.ai.claude-sonnet';
+  const detailRecord = {
+    ...decision,
+    decision: {
+      ...decision.decision,
+      selected_model: model,
+      selected_route_option: { model, harness: 'codex' },
+      offered_route_options: [
+        { model, harness: 'claude' },
+        { model, harness: 'codex' },
+      ],
+      candidates: [
+        { model, harness: 'claude' },
+        { model, harness: 'codex' },
+      ],
+      ineligible_route_options: [],
+      candidate_evidence_source: 'backend_metadata',
+    },
+  };
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => ({ value: {
+    exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision')
+      ? detailRecord : { v: 1, decisions: records }),
+  } }));
+
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'd1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree.match(/● claude-sonnet/g)).toHaveLength(1);
+  expect(tree.match(/○ claude-sonnet/g)).toHaveLength(1);
   await ui.unmount();
 });
 
@@ -310,11 +478,20 @@ test('route validation reasons map codes and pass server sentences through', () 
 
 test('pressing a row fetches the decision and Back returns to the list', { options }, async ($, on) => {
   const runs: string[][] = [];
+  const detail = {
+    ...decision,
+    decision: {
+      ...decision.decision,
+      offered_route_options: decision.decision.candidates,
+      ineligible_route_options: [],
+      candidate_evidence_source: 'backend_metadata',
+    },
+  };
   on('session.id', () => ({ value: 'session-one' }));
   on('ui.open', () => ({ value: { isPlaced: true } }));
   on('process.run', ($, e) => {
     runs.push(e.argv);
-    if (e.argv.includes('--decision')) return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify(decision) } };
+    if (e.argv.includes('--decision')) return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify(detail) } };
     return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ v: 1, decisions: records }) } };
   });
   await $.command.run(command);
@@ -1109,5 +1286,67 @@ test('explicit call effort without a routed override is not shown as routed', { 
   const tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Recorded prompt preview');
   expect(tree).not.toContain('Effort:');
+  await ui.unmount();
+});
+
+
+for (const [selected, offered, explanationId] of [
+  ['system.ai.claude-sonnet[1m]', 'system.ai.claude-sonnet', 'claude-sonnet'],
+  ['custom.catalog.model[1m]', 'custom.catalog.model[1m]', 'custom.catalog.model'],
+]) {
+  test(`marks explanation-selected alias ${selected}`, { options }, async ($, on) => {
+    const detailRecord = {
+      ...decision,
+      decision: {
+        ...decision.decision,
+        selected_model: selected,
+        candidates: [{ model: offered, harness: 'claude', display_name: 'chosen' }],
+        explanation: {
+          selected_model: explanationId, summary: 'Best fit.', task_understanding: [],
+          models: [{ id: explanationId, name: 'Chosen', selected: true, considered: true, reason: 'Best fit.' }],
+        },
+      },
+    };
+    on('session.id', () => ({ value: 'session-one' }));
+    on('ui.open', () => ({ value: { isPlaced: true } }));
+    on('process.run', ($, e) => ({ value: {
+      exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision')
+        ? detailRecord : { v: 1, decisions: records }),
+    } }));
+    await $.command.run(command);
+    const ui = await $.ui.mount(pane);
+    await ui.press({ key: 'd1' });
+    const tree = JSON.stringify(await ui.drawn());
+    expect(tree).toContain('Candidates');
+    expect(tree.match(/● chosen/g)).toHaveLength(1);
+    expect(tree).not.toContain('Candidate details unavailable.');
+    await ui.unmount();
+  });
+}
+
+test('retains CLI-projected explanation selection without explanation text', { options }, async ($, on) => {
+  const chosen = { model: 'system.ai.claude-sonnet', harness: 'claude', display_name: 'chosen' };
+  const detailRecord = {
+    ...decision,
+    decision: {
+      ...decision.decision,
+      selected_model: 'system.ai.claude-sonnet[1m]',
+      candidates: [chosen], offered_route_options: [chosen], ineligible_route_options: [],
+      selected_route_option: { model: chosen.model, harness: chosen.harness },
+      candidate_evidence_source: 'explanation',
+    },
+  };
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => ({ value: {
+    exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision')
+      ? detailRecord : { v: 1, decisions: records }),
+  } }));
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'd1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree.match(/● chosen/g)).toHaveLength(1);
+  expect(tree).not.toContain('Candidate details unavailable.');
   await ui.unmount();
 });

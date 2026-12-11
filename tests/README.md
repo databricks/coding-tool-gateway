@@ -66,6 +66,12 @@ invalid arguments, plus literal Markdown/HTML/math characters in recorded text a
 details without internal diagnostics. Generated-reader arguments and authentication
 guards are checked in the existing component journeys. Native-host checks retain
 lookup errors and show retry guidance for failed, truncated or timed-out reads.
+A saved routes:select response's validated candidate partition drives Claude, Codex, and
+Cowork detail views. When that metadata is absent or invalid, a validated explanation's
+`considered` flags can classify the saved offers; legacy records without either source show
+the offered inventory with eligibility marked unknown. Component tests cover partition
+identity, canonical aliases, malformed metadata, saved-log round trips, and the native
+Claude renderer. They do not establish a live backend response or live CLI rendering.
 A native-process check routes real child calls against controlled upstream responses
 and reads their populated list/detail output without inference across toggle phases.
 Live list/detail rendering passed while routing was off and after
@@ -2864,11 +2870,12 @@ contract.
 The Claude `/smart-router logs` pane and Codex table decode Claude Desktop's numeric model
 aliases and Claude's legacy gateway aliases for display. Cowork Markdown logs use the same
 `display_model` and profile `labelOverride` names as the delegated-task display, including
-candidate labels when available, with the normal `system.ai.` display prefix removed; older
-records and candidates without labels fall back to decoded model names. Decision IDs remain
-stored as routing IDs, and malformed aliases remain
-unchanged. Component checks cover overview rows, selected-model details, candidates, and
-Codex/Cowork output; they do not establish native Desktop or terminal rendering.
+classified candidates when available, with the normal `system.ai.` display prefix removed;
+offered inventories and records without candidate evidence are labeled as unknown. Older
+records and options without labels fall back to decoded model names. Decision IDs remain
+stored as routing IDs, and malformed aliases remain unchanged. Component checks cover
+overview rows, selected-model details, candidate evidence, and Codex/Cowork output; they do
+not establish live native Desktop or terminal rendering.
 
 Routed child identity regressions cover model-visible launch context, original-result
 preservation, reversed parallel completion, missing model information, denied/failed
@@ -3256,3 +3263,9 @@ failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeou
 DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
 valid empty lists and bound independent cleanup steps. These Linux component checks do not
 establish native macOS recovery or identify the observed PAT timeout's network cause.
+
+Candidate-log component regressions retain custom catalog context-hint aliases through
+classification and historical readback. Native pane cases retain the selected marker for
+alias matches, including CLI projections without explanation text. Returned harnesses
+must identify an offered pair; identical offered duplicates do not create ambiguity.
+These checks do not establish live backend or inference compatibility.

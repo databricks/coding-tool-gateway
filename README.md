@@ -620,10 +620,13 @@ The routing notice names the generated agent selected for launch and its model.
 Claude Code's own task header can still show the agent type the parent originally
 requested. That name may contain a different model; it is not the routing result.
 
-The local `~/.ucode/<agent>-smart-routing-decisions.jsonl` logs also retain the
-candidate models, their harnesses, and the router name sent with each recorded
-decision. Feedback investigations can compare the selection with that original
-menu without querying the router again.
+The local `~/.ucode/<agent>-smart-routing-decisions.jsonl` logs retain the full
+model and harness inventory offered to the router, plus the router name. These
+offered models are not necessarily routing candidates. Per-session detail logs
+show classified candidates only when the response includes validated candidate
+metadata or a validated explanation; otherwise they label the saved inventory
+as offered with eligibility unknown. Log readers use saved evidence and never
+query the router again.
 
 Claude and Codex routing reasons summarize the task profile in plain language, such as
 "This task has a clear target and limited scope." A separate sentence explains when
@@ -638,8 +641,9 @@ so these logs may still contain sensitive details. Claude's audit format is unch
 Smart-routed Claude and Codex sessions also write a per-session log at
 `~/.ucode/smart-router/sessions/<harness>-<session_id>.jsonl` (for Codex, the root session id
 that its subagents share). Each record keeps a 160-character first-line preview of the
-assignment, its SHA-256 and length, the full reason, the candidate models, and the routing
-time. Files are created with `0600` permissions. Logs older than 30 days are removed
+assignment, its SHA-256 and length, the full reason, the offered model inventory, any
+validated candidate classification, and the routing time. Files are created with `0600`
+permissions. Logs older than 30 days are removed
 when a new session log is created. Unlike the
 decision records above, the reason is not capped, and it can quote task content. Claude's
 `/smart-router logs` pane reads this log. In Codex, `$smart-router logs` prints a table of

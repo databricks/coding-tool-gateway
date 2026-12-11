@@ -782,11 +782,36 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     )
     payload = spawn()
     payload["tool_input"]["prompt"] = assignment
-    opener, _ = transport()
+    candidate_metadata = json.dumps(
+        {
+            "eligible_route_options": [{"model": SONNET, "harness": "claude"}],
+            "ineligible_route_options": [{"model": HAIKU, "harness": "claude"}],
+        }
+    )
+    opener, _ = transport(
+        body={
+            "route_selection": [
+                {
+                    "route_option": {"model": SONNET, "harness": "claude"},
+                    "params": {"routing_candidates": candidate_metadata},
+                }
+            ],
+            "rationale": "Selected for the task.",
+        }
+    )
     with patch.object(routing.urllib.request, "urlopen", opener):
-        cowork_routing.hook_output(payload, configured)
+        routed = cowork_routing.hook_output(payload, configured)
+    assert routed["model"] == SONNET
+    [saved_decision] = session_log.read_decisions("cowork", "session")
+    assert saved_decision["candidate_evidence_source"] == "backend_metadata"
+    assert [option["model"] for option in saved_decision["offered_route_options"]] == [
+        HAIKU,
+        SONNET,
+    ]
+    assert [option["model"] for option in saved_decision["candidates"]] == [SONNET]
+    assert [option["model"] for option in saved_decision["ineligible_route_options"]] == [HAIKU]
     control = {"hook_event_name": "NativeControl", "session_id": "session", "action": "off"}
-    cowork_routing.hook_output(control, configured)
+    assert cowork_routing.hook_output(control, configured)["enabled"] is False
     plugin = tmp_path / "plugin"
     cowork_routing.write_plugin(plugin, configured, None)
     command = json.loads((plugin / "hooks/cowork-display.json").read_text())["logsCommand"]
@@ -814,9 +839,15 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
         for line in listing.output.splitlines()
     )
     row = session_log.read_decisions("cowork", "session")[0]
+    assert row["decision_id"] == saved_decision["decision_id"]
     detail = runner.invoke(cli.app, [*args, "--decision", row["decision_id"][:8]])
     assert detail.exit_code == 0, detail.output
     assert "claude-sonnet-4-6" in detail.output
+    assert "**Candidates**" in detail.output
+    assert "- claude-sonnet-4-6  (selected)" in detail.output
+    assert "**Not eligible**" in detail.output
+    assert "- claude-haiku-4-5" in detail.output
+    assert "Offered model inventory" not in detail.output
     assert "| Prompt preview |" in detail.output
     assert row["prompt"]["preview"] in detail.output
     assert "Finally, explain" not in detail.output
@@ -1075,7 +1106,7 @@ def test_config_uses_profile_models_without_persisting_auth(configured):
     assert record["selected_model"] == alias
     assert record["display_model"] == "Team Sonnet"
     assert (
-        next(candidate for candidate in record["candidates"] if candidate["model"] == alias)[
+        next(option for option in record["offered_route_options"] if option["model"] == alias)[
             "display_model"
         ]
         == "Team Sonnet"
@@ -1084,7 +1115,10 @@ def test_config_uses_profile_models_without_persisting_auth(configured):
     detail = session_log.render_detail(record, markdown=True)
     assert "| Team Sonnet |" in overview
     assert "| Selected | Team Sonnet |" in detail
-    assert "- Team Sonnet  (selected)" in detail
+    assert "Candidate details unavailable." in detail
+    assert "**Offered model inventory (eligibility unknown)**" in detail
+    assert "- Team Sonnet" in detail
+    assert "- Team Sonnet  (selected)" not in detail
     assert alias not in overview + detail
     assert {option["model"] for option in json.loads(requests[0][0].data)["route_options"]} == {
         SONNET,

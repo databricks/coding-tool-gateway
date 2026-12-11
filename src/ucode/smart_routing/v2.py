@@ -1044,7 +1044,7 @@ def route_claude_subagent(
         **({"effort": route.decision.reasoning_effort} if route.decision.reasoning_effort else {}),
     }
     # The mod then reports the bare launch as differing from the selection.
-    offered = [model for model, _ in route.decision.route_options]
+    offered = [model for model, _ in route.decision.offered_route_options]
     if routing.launches_as_bare_twin(route.routed_model, offered):
         output["requires_exact_launch"] = True
     return output
