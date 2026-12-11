@@ -955,7 +955,8 @@ Where a level applies:
 
 A preset owns the flag at launch, so opting back out means launching the preset
 without the revision — `subagent_orch_savings_v0_blind_subagent_model`. With no
-version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on; with the revision
+version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on unless
+`--enable-smart-routing` or managed routing selects the default preset. With the revision
 selected, the version owns the flag, so `ENABLE_SMART_ROUTING_EFFORT=0` has no effect.
 Every other preset turns the effort off, overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
 
