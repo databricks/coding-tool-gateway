@@ -187,24 +187,6 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
 @pytest.mark.parametrize(
     ("tool_args", "expected"),
     [
-        ([], False),
-        (["exec", "fix this"], False),
-        (["--model", "flag"], True),
-        (["-m", "short"], True),
-        (["--model=equals"], True),
-        # Codex also accepts the attached `-m` short forms.
-        (["-mattached"], True),
-        (["-m=attached-eq"], True),
-        (["exec", "--", "-m", "after-separator"], False),
-    ],
-)
-def test_codex_has_explicit_model(tool_args, expected):
-    assert v2._codex_has_explicit_model(tool_args) is expected
-
-
-@pytest.mark.parametrize(
-    ("tool_args", "expected"),
-    [
         ([], None),
         (["--model", "flag"], "flag"),
         (["-m", "short"], "short"),
@@ -320,6 +302,7 @@ class TestLaunchCodex:
                 {
                     "binary": "codex",
                     "start_model": "gpt-start",
+                    "configured_model": "gpt-start",
                     "render_overlay": codex._render_launch_overlay,
                 },
             )
@@ -662,8 +645,11 @@ class TestLaunchCodex:
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
         )
-        # The configured default is reported whatever the caller passes.
-        assert config["responses_api_metadata"]["default_model"] == "gpt-start"
+        # The configured default wins; with none configured, the caller's `-m` — any
+        # form — is what the session starts on.
+        assert config["responses_api_metadata"]["default_model"] == (
+            "gpt-caller" if model_args else "gpt-start"
+        )
         native_overrides = config["features"]["multi_agent_v2"]
         assert native_overrides["non_code_mode_only"] is False
         assert "features.multi_agent_v2.non_code_mode_only=false" in config_values

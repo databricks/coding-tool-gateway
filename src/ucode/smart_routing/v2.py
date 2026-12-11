@@ -1603,19 +1603,6 @@ def codex_caller_model(tool_args: list[str]) -> str | None:
     return model
 
 
-def _codex_has_explicit_model(tool_args: list[str]) -> bool:
-    """Whether the caller passes Codex's ``-m``/``--model`` in any form before ``--``,
-    so ug adds no ``--model`` of its own next to it."""
-    for arg in tool_args:
-        if arg == "--":
-            return False
-        if arg in {"-m", "--model"} or arg.startswith("--model="):
-            return True
-        if arg.startswith("-m") and len(arg) > 2 and not arg.startswith("--"):
-            return True
-    return False
-
-
 def launch_codex(
     state: dict,
     tool_args: list[str],
@@ -1625,8 +1612,8 @@ def launch_codex(
     render_overlay: Callable[..., dict],
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
+    configured_model: str | None = None,
 ) -> NoReturn:
-
     workspace = state.get("workspace")
     if not workspace:
         raise RuntimeError(
@@ -1664,10 +1651,14 @@ def launch_codex(
     overlay["hooks"] = _v2_hooks(state, available_models)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
     # The configured default the session would start on with no user model choice, so the
-    # gateway can compare routed spend with it: ug's own `--model`, a caller's `-m`/`-c
-    # model=` and a `-p` profile never change it. The overlay carries that default — the
-    # resolved start model, or the managed default under an app-server launch.
-    default_model = overlay.get("model")
+    # gateway can compare routed spend with it: ug's profile layer and the managed,
+    # profile, and user config layers. Only when nothing is configured does the caller's
+    # `-m`/`--model` — what the session then starts on — apply. An app-server launch has
+    # no ug-resolved model, so only a managed default is reported there.
+    if app_server_launch:
+        default_model = state.get("codex_default_model")
+    else:
+        default_model = configured_model or codex_caller_model(tool_args) or start_model
     if isinstance(default_model, str) and default_model:
         set_codex_default_model(overlay, default_model)
     overlay["features.hooks"] = True
@@ -1686,7 +1677,7 @@ def launch_codex(
     auto_picker = (
         selected_version() in CODEX_AUTO_VERSIONS
         and not app_server_launch
-        and not _codex_has_explicit_model(tool_args)
+        and not codex_caller_model(tool_args)
         and tool_args[:1] != ["resume"]
     )
     try:
@@ -1826,7 +1817,9 @@ def launch_codex(
                         if key in overlay
                     }
                 )
-            model_args = [] if _codex_has_explicit_model(tool_args) else ["--model", start_model]
+            model_args = (
+                [] if codex_caller_model(tool_args) is not None else ["--model", start_model]
+            )
             tui = subprocess_cross_os.popen(
                 [
                     binary,

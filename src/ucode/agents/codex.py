@@ -2820,6 +2820,7 @@ def _launch_smart_routing(
         tool_args,
         binary=binary,
         start_model=start_model,
+        configured_model=configured_model or None,
         render_overlay=_render_launch_overlay,
         **(
             {"launch_config": launch_config, "available_models": models}
