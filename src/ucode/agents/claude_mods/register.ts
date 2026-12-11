@@ -490,10 +490,14 @@ async function installedSkillActive($: EngineInterface, options: PluginOptions):
 
 async function readOrchestratorState($: EngineInterface, options: PluginOptions, snapshot?: Environment): Promise<boolean> {
   if (!options.orchestratorInstructions) return false;
+  return await orchestratorSessionActive($, options, snapshot) && !await nativeOrchestratorTurn($, options);
+}
+
+async function orchestratorSessionActive($: EngineInterface, options: PluginOptions, snapshot?: Environment): Promise<boolean> {
   const current = snapshot ?? await readSessionEnvironment($);
   // An installed skill supersedes the orchestrator workflow, so its advice steps aside.
   return isRoutingEnabled(current) && current.ENABLE_SMART_ROUTER_ORCHESTRATOR === '1'
-    && !await installedSkillActive($, options) && !await nativeOrchestratorTurn($, options);
+    && !await installedSkillActive($, options);
 }
 
 async function writeEnvironment($: EngineInterface, env: Environment): Promise<void> {
@@ -1154,9 +1158,6 @@ export function register(on: On, options: PluginOptions): void {
               await syncAutoRouting($, options, auto, routingSync, 'picked');
               if (autoSave !== request) return;
               await recordSavingsModelSwitch($, auto);
-              // A static chooser save updates auto.variant without a native Set-model
-              // append, so the root is recorded here or it stays on the previous model.
-              if (options.orchestratorInstructions) await recordOrchestratorRoot($, auto);
               $.ui.invalidate('ui.render');
               await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => {
                 $.ui.toast('Auto saved. Press Esc to close the main model chooser.');
@@ -2246,22 +2247,26 @@ function flush($: EngineInterface): Promise<void> {
 }
 
 // Record the selected root through UG using the same session key the gates read.
-async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker): Promise<void> {
+async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker, chosen?: string): Promise<void> {
   try {
-    // $.session.model() reports the synthetic picker alias under Auto; the serving
-    // main model is what root-dependent routing and pricing need on record.
-    const model = await savingsMainModel($, auto);
+    // Under Auto the session reports the alias, and a static variant re-targets without
+    // a /model confirmation; resolve the serving main model the way the savings tracker
+    // does, preferring the chooser's own confirmation text when the switch carries one.
+    const selected = chosen ?? str(await $.session.model());
+    const model = selected && auto ? autoTarget(auto, selected) ?? selected : selected;
     if (!model) return;
     const payload = JSON.stringify({ session_id: await $.session.id() });
-    const python = (await $.env.get('UCODE_SMART_ROUTER_PYTHON')) || 'python3';
-    // The record only touches a local session file, so the /model path never waits on
-    // the interpreter startup; a failure is logged, not silently dropped.
+    // A different interpreter can run the wrong ucode install, or none at all (which
+    // Windows surfaces as a bare failure), so skip like writeSessionControls instead of
+    // falling back to python3.
+    const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
+    if (!python) return;
+    // The write only touches a local session file, so the command path never waits on
+    // the interpreter startup; its failures are the record's to swallow.
     void $.process.run(
       [python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
       { stdin: payload, timeoutMs: 5000 },
-    ).catch(() => {
-      $.ui.log('Smart Router could not record the orchestrator root model.');
-    });
+    ).catch(() => {});
   } catch {}
 }
 
@@ -2434,12 +2439,17 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
   // Native confirmations retain switches away and back between model requests.
   on('session.append', { door: 'command' }, async ($, e, next) => {
     const content = e.message?.content;
-    const setModel = Array.isArray(content) && content.some(block =>
+    const setModel = Array.isArray(content) && content.find(block =>
       block.type === 'text' && block.text.startsWith(MODEL_SET_PREFIX));
     const result = await next(e);
     if (!e.agentId && setModel) {
       if (options.ENABLE_SMART_ROUTING_SAVINGS === '1') await recordSavingsModelSwitch($, auto);
-      if (options.orchestratorInstructions) await recordOrchestratorRoot($, auto);
+      // The chooser's own confirmation names the picked model; record it resolved to the
+      // serving main model, gated on the live session state rather than the launch
+      // option alone, because a user can turn the orchestrator off mid-session.
+      const confirmed = str(setModel.text.slice(MODEL_SET_PREFIX.length));
+      const chosen = confirmed?.startsWith('`') ? confirmed.slice(1).split('`')[0] : undefined;
+      if (await orchestratorSessionActive($, options)) await recordOrchestratorRoot($, auto, chosen || undefined);
     }
     return result;
   });
