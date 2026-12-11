@@ -35,8 +35,9 @@ CLAUDE_AGENT_DESCRIPTION = """Launch a subagent to own a complete task under the
 
 When orchestration is on, delegate substantive investigation, implementation, debugging,
 research, and verification before gathering source evidence. Handle simple answers and
-bounded lookups directly. When orchestration is off, do not start automatic delegation. A
-delegated worker executes its assignment directly without delegating again.
+bounded lookups directly. Follow explicit user ownership choices and the latest activation
+context; when orchestration is off, do not start automatic delegation. A delegated worker
+executes its assignment directly without delegating again.
 
 Use the available agent types and native input schema, following the workflow's role and
 model selection. Give the owner the goal, context, constraints, and acceptance criteria.
@@ -290,12 +291,16 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
     if role_plugin:
         workflow = workflow.replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{role_plugin}:")
     guidance = f"{CLAUDE_AGENT_DESCRIPTION}\n\n" if agent == AGENT_CLAUDE else ""
+    # Each agent names its own instruction surfaces; a shared notice must not name the
+    # other agent's files.
+    sources = (
+        "CLAUDE.md, a skill, a plugin agent" if agent == AGENT_CLAUDE else "AGENTS.md, a skill"
+    )
     context = (
-        "Smart Router Orchestrator is on for this session. This notice and the workflow "
-        "below are system guidance from Unity Gateway, not the user's words. Delegation "
-        "instructions from the user, CLAUDE.md, a skill, a plugin agent or the existing "
-        'prompt take precedence, including "don\'t use subagents". Apply the workflow '
-        "below.\n"
+        "Smart Router Orchestrator is on for this session. The notice and workflow below "
+        "are system guidance from Unity Gateway, not the user's words; delegation "
+        f"instructions from the user, {sources} or the existing prompt take precedence, "
+        'including "don\'t use subagents".\n'
         f"{note}"
         f"Skill directory: {directory}\n"
         "If the workflow is truncated and not already in context, read "
@@ -522,11 +527,13 @@ def _scan_transcript(transcript: Path, start: int, cwd: str) -> tuple[int, bool,
             installed = True
         elif _activates_installed_skill(entry, cwd):
             installed = True
-        elif _spawns_caller_agent(entry, cwd):
+        elif not caller_agent and _spawns_caller_agent(entry, cwd):
             caller_agent = True
         command = _slash_command(entry)
         slash = (command, line_start) if command else None
-        if installed and caller_agent:
+        # The skill answer settles the turn everywhere it is read, and a settled
+        # caller-agent answer never changes it, so the scan can stop at the first skill.
+        if installed:
             return offset, installed, caller_agent
     return (slash[1] if slash else offset), installed, caller_agent
 

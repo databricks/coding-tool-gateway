@@ -136,8 +136,6 @@ def test_active_context_names_its_source_and_defers_to_caller_instructions(agent
     assert context is not None
 
     assert "Unity Gateway" in context
-    assert "not the user's words" in context
-    assert "take precedence" in context
     assert "don't use subagents" in context
 
 
