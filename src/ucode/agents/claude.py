@@ -162,6 +162,9 @@ from .request_tags import request_tags_header_value
 GATEWAY_MODEL_DISCOVERY_ENV_VAR = "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY"
 # If set, Claude Code launches in headless mode instead of the interactive login flow.
 CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
+# The launch's model, empty when it pins none: the recipe mod reads it to tell a ug launch
+# from a foreign one and to report `default_model` for it.
+CLAUDE_LAUNCH_MODEL_ENV_VAR = "UG_CLAUDE_LAUNCH_MODEL"
 CLAUDE_CONFIG_DIR = Path.home() / ".claude"
 CLAUDE_SETTINGS_PATH = CLAUDE_CONFIG_DIR / "ucode-settings.json"
 CLAUDE_CODE_CONFIG_PATH = Path.home() / ".claude.json"
@@ -3584,6 +3587,12 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         relayed_start_model = options.user_pinned_model or options.launch_model
         if relayed_start_model:
             relayed_start_model = maybe_add_gpt_1m_suffix(relayed_start_model)
+        # The marker carries ug's configured default for the session; a caller's `--model`
+        # never changes it, and an empty marker lets the mod report what the session
+        # actually starts on.
+        os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = (
+            maybe_add_gpt_1m_suffix(options.launch_model) if options.launch_model else ""
+        )
         _launch_relayed(
             state, binary, [*_launch_model_args(tool_args, relayed_start_model), *tool_args]
         )
@@ -3600,11 +3609,8 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     # Launch-only start model (e.g. a budget recommendation) that differs from the model `ug
     # configure` wrote to ANTHROPIC_MODEL. A managed ANTHROPIC_MODEL outranks the process env and
     # --settings, so only Claude Code's own `--model` flag can override it without a file write.
-    session_model = (
-        maybe_add_gpt_1m_suffix(options.launch_model)
-        if options.launch_model and not pinned_model
-        else None
-    )
+    # A pinned `--model` still wins the argv through `start_model`; the default stays for the marker.
+    session_model = maybe_add_gpt_1m_suffix(options.launch_model) if options.launch_model else None
     managed_path = _managed_settings_path()
     managed = read_json_safe(managed_path) if managed_path is not None else {}
     auto_mode = auto_mode_enabled() and options.launch_smart_routing
@@ -3729,6 +3735,8 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         }
         settings_override = _merge_claude_settings(settings_override or {}, {"env": fallback_env})
         os.environ.update(fallback_env)
+    # The configured default, never the user's `--model`; empty when none is configured.
+    os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = session_model or ""
     if relayed:
         _launch_relayed(
             state,

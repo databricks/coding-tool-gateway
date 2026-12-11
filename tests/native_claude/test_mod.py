@@ -764,7 +764,10 @@ def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
     controls = session_env.start_session(env)
     try:
         with Session(native_binary, tmp_path / "routed", env) as session:
-            assert session.observe()["body"] == {
+            body = dict(session.observe()["body"])
+            # The launch-model report is on by default; its value is not this test's subject.
+            body.pop("default_model", None)
+            assert body == {
                 "caller_field": "keep",
                 "smart_router_recipe_name": "task_v3",
             }
@@ -775,12 +778,109 @@ def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
                 # A turn applies the managed mod's write before the next request, as it does
                 # for the header mod's variables.
                 session.send("Reply OK.", expect_error=True)
-                assert session.observe()["body"] == {
+                body = dict(session.observe()["body"])
+                body.pop("default_model", None)
+                assert body == {
                     "caller_field": "keep",
                     "smart_router_recipe_name": recipe,
                 }
     finally:
         shutil.rmtree(controls.parent)
+
+
+DEFAULT_MODEL_REPLY = {
+    "content": [{"type": "text", "text": "ok"}],
+    "usage": {"input_tokens": 10, "output_tokens": 5},
+}
+
+
+def test_default_model_is_the_pinned_opus_default(native_binary, tmp_path):
+    with Session(
+        native_binary,
+        tmp_path / "default",
+        {
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+            "SMART_ROUTER_NAME": "task_v3",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-9-9[1m]",
+        },
+        model=None,
+    ) as session:
+        session.send("Reply OK.", expect_error=True)
+        launched = session.observe()
+    # With no `--model`, Default resolves through the Opus default this test pins; Claude
+    # versions differ on keeping its `[1m]` context hint, which the gateway strips either way.
+    body = dict(launched["body"])
+    assert body.pop("default_model") in {
+        "system.ai.claude-opus-9-9[1m]",
+        "system.ai.claude-opus-9-9",
+    }
+    assert body == {"caller_field": "keep", "smart_router_recipe_name": "task_v3"}
+
+
+@pytest.mark.parametrize(
+    ("session_env", "extra_env", "default_model", "recipe", "switch_model"),
+    [
+        # The session's model at start rides the body beside the recipe.
+        (
+            {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
+            {},
+            "claude-sonnet-4-6",
+            "task_v3",
+            True,
+        ),
+        # The opt-out turns the report off; the recipe still rides the body.
+        (
+            {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
+            {"UG_CLAUDE_SEND_DEFAULT_MODEL": "0"},
+            None,
+            "task_v3",
+            False,
+        ),
+        # No routing flags at all: the marker alone says ug launched this session.
+        (
+            {},
+            {"UG_CLAUDE_LAUNCH_MODEL": "claude-haiku-4-5-20251001"},
+            "claude-haiku-4-5-20251001",
+            None,
+            False,
+        ),
+    ],
+    ids=["wire", "opt-out", "marker-only"],
+)
+def test_default_model_reaches_the_gateway_request_body(
+    native_binary, tmp_path, session_env, extra_env, default_model, recipe, switch_model
+):
+    """The launch model rides the /v1/messages body the gateway receives — the marker's value
+    when ug pinned one, else the session's model at start — and a `/model` switch between
+    turns does not rewrite it. Uses the savings tests' messages_api recorder."""
+    turns = 2 if switch_model else 1
+    with (
+        messages_api([DEFAULT_MODEL_REPLY] * turns) as (api, requests),
+        Session(
+            native_binary,
+            tmp_path / "wire",
+            session_env,
+            api=api,
+            extra_process_env=extra_env or None,
+        ) as session,
+    ):
+        assert session.send("Reply with ok.")["result"] == "ok"
+        if switch_model:
+            session.send("/model haiku")
+            assert session.send("Reply with ok.")["result"] == "ok"
+    assert requests, "no /v1/messages request reached the recorder"
+    for request in requests:
+        if default_model is None:
+            assert "default_model" not in request
+        else:
+            assert request["default_model"] == default_model
+        if recipe is None:
+            assert "smart_router_recipe_name" not in request
+        else:
+            assert request["smart_router_recipe_name"] == recipe
+    if switch_model:
+        # The switch changed the wire's model, but not the launch-model field.
+        assert requests[-1]["model"] != requests[0]["model"]
 
 
 @pytest.mark.parametrize("flag", [None, "", "0"])

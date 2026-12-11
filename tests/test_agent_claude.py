@@ -4024,6 +4024,11 @@ class TestClaudeLaunch:
             f"tok:{WS}:{expected_profile}:False",
         )
         argv = next(call[1] for call in calls if call[0] == "popen")
+        # The relay forwards to the gateway, so the relayed launch carries the marker like
+        # any other: ug's configured default, which a caller's `--model` never overrides.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == (
+            claude.maybe_add_gpt_1m_suffix(options.launch_model) if options.launch_model else ""
+        )
         model_flags = [arg for arg in argv if arg == "--model"]
         assert len(model_flags) == (1 if model_args or "--model" in tool_args else 0)
         if model_args:
@@ -4067,6 +4072,8 @@ class TestClaudeLaunch:
 
         assert os.environ["OAUTH_TOKEN"] == "token"
         assert "ANTHROPIC_DEFAULT_MODEL" not in os.environ
+        # The recipe mod marks ug launches with this; one that pins no model reports empty.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == ""
         assert calls == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "--debug"]]
 
     def test_launch_token_fetches_with_the_launch_profile(self, tmp_path, monkeypatch):
@@ -4159,6 +4166,8 @@ class TestClaudeLaunch:
         )
 
         assert os.environ["ANTHROPIC_MODEL"] == custom_model
+        # The user's own `--model` never becomes the configured default in the marker.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == ""
         assert calls[0][0:2] == ["claude", "--settings"]
         settings = json.loads(calls[0][2])
         assert settings["model"] == saved_model
@@ -4181,6 +4190,62 @@ class TestClaudeLaunch:
 
         assert calls[0][3:] == ["--model", "system.ai.claude-haiku-4-5", "--debug"]
         assert os.environ["ANTHROPIC_MODEL"] == "system.ai.claude-haiku-4-5"
+
+    def test_forwarded_model_does_not_override_the_launch_marker(self, monkeypatch):
+        """A caller's `--model` wins on the argv but never the marker: the configured
+        default still rides it, so a resume overwrites the stored snapshot with it."""
+        calls: list[list[str]] = []
+        monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+        monkeypatch.delenv(claude.CLAUDE_LAUNCH_MODEL_ENV_VAR, raising=False)
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "token")
+        monkeypatch.setattr(claude, "exec_or_spawn", lambda argv: calls.append(argv))
+
+        claude.launch(
+            {"workspace": WS},
+            ["--model", "caller-model", "--debug"],
+            options=LaunchOptions(launch_model="system.ai.claude-haiku-4-5"),
+        )
+
+        assert os.environ[claude.CLAUDE_LAUNCH_MODEL_ENV_VAR] == "system.ai.claude-haiku-4-5"
+        # ug's own model flag is dropped; the forwarded one reaches Claude.
+        assert calls[0][3:] == ["--model", "caller-model", "--debug"]
+
+    def test_pinned_model_does_not_override_the_marker_on_resume(self, monkeypatch):
+        calls: list[list[str]] = []
+        monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+        monkeypatch.delenv(claude.CLAUDE_LAUNCH_MODEL_ENV_VAR, raising=False)
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "token")
+        monkeypatch.setattr(claude, "exec_or_spawn", lambda argv: calls.append(argv))
+
+        claude.launch(
+            {"workspace": WS},
+            ["--resume", "session-1"],
+            options=LaunchOptions(
+                user_pinned_model="caller-model", launch_model="system.ai.claude-haiku-4-5"
+            ),
+        )
+
+        assert os.environ[claude.CLAUDE_LAUNCH_MODEL_ENV_VAR] == "system.ai.claude-haiku-4-5"
+        assert calls[0][3:] == ["--model", "caller-model", "--resume", "session-1"]
+
+    def test_routed_ug_model_keeps_the_configured_default_for_the_marker(self, monkeypatch):
+        """The routed path reports the configured default, not ug's own `--model`."""
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        launch_v2 = Mock()
+        monkeypatch.setattr(v2, "launch_claude", launch_v2)
+
+        claude.launch(
+            {"workspace": WS},
+            ["--resume", "session-1"],
+            options=LaunchOptions(
+                launch_smart_routing=True,
+                user_pinned_model="caller-model",
+                launch_model="system.ai.claude-haiku-4-5",
+            ),
+        )
+
+        assert launch_v2.call_args.kwargs["launch_model"] == "caller-model"
+        assert launch_v2.call_args.kwargs["default_model"] == "system.ai.claude-haiku-4-5"
 
     def test_launch_only_model_reaches_smart_routing_model_flag(self, monkeypatch):
         """With smart routing, the budget pick still rides `--model` unless routing picks its own."""

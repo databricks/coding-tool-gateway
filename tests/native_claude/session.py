@@ -44,6 +44,7 @@ class Session:
         model="claude-sonnet-4-6",
         managed_settings=None,
         extra_body='{"caller_field":"keep"}',
+        extra_process_env=None,
         plugin_root=None,
         tools=("Agent",),
         enable_header_mod_in_launch=True,
@@ -134,6 +135,11 @@ class Session:
             **({"CLAUDE_CODE_ELEGANT_MEADOW": "1"} if enable_elegant_meadow else {}),
             "DISABLE_AUTOUPDATER": "1",
         }
+        # Extra entries only add keys, the way `launch_settings` is guarded above: an
+        # override could silently drop a fixture essential like `CLAUDE_CODE_MAX_RETRIES`.
+        overlap = set(extra_process_env or {}).intersection(process_env)
+        assert not overlap, f"extra_process_env overlaps fixture keys: {sorted(overlap)}"
+        process_env.update(extra_process_env or {})
         nonessential = env.get(
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1" if managed_settings is None else ""
         )
