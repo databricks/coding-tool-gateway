@@ -157,22 +157,30 @@ def test_prompt_routed_sessions_gain_verbatim_guidance_on_codex_only(orchestrato
         context = output["hookSpecificOutput"]["additionalContext"]
         workflow = orchestrator_session[agent].joinpath("SKILL.md").read_text()
         assert workflow == f"{agent} instructions"
-        texts = (
-            (
-                orchestrator.THIN_ROOT_GUIDANCE,
-                orchestrator.FAST_DISPATCH_GUIDANCE,
-                orchestrator.REVIEW_ROLE_GUIDANCE,
-                orchestrator.VERBATIM_BRIEF_GUIDANCE,
-                orchestrator.TERSE_ROOT_GUIDANCE,
+        guidance = (
+            "".join(
+                f"\n\n{text}"
+                for text in (
+                    orchestrator.THIN_ROOT_GUIDANCE,
+                    orchestrator.FAST_DISPATCH_GUIDANCE,
+                    orchestrator.REVIEW_ROLE_GUIDANCE,
+                    orchestrator.VERBATIM_BRIEF_GUIDANCE,
+                    orchestrator.TERSE_ROOT_GUIDANCE,
+                )
             )
             if agent == "codex"
-            else ()
+            else ""
         )
-        assert workflow in context
-        for text in texts:
-            assert text in context
-        assert (orchestrator.VERBATIM_BRIEF_GUIDANCE in context) == (agent == "codex")
-        assert (orchestrator.TERSE_ROOT_GUIDANCE in context) == (agent == "codex")
+        assert context.endswith(workflow + guidance)
+        # Claude gets none of the routing guidance, prompt-routed or standing.
+        for text in (
+            orchestrator.THIN_ROOT_GUIDANCE,
+            orchestrator.FAST_DISPATCH_GUIDANCE,
+            orchestrator.REVIEW_ROLE_GUIDANCE,
+            orchestrator.VERBATIM_BRIEF_GUIDANCE,
+            orchestrator.TERSE_ROOT_GUIDANCE,
+        ):
+            assert (text in context) == (agent == "codex")
 
 
 def _submit(transcript: Path, agent: str = "claude") -> str | None:

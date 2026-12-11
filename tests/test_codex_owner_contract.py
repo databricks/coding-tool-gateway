@@ -531,10 +531,16 @@ def test_a_session_disabled_orchestrator_routes_no_prompt(monkeypatch):
 def test_a_failed_pick_write_marks_the_turn_native(monkeypatch):
     _routed_session(monkeypatch, AGENT_CLAUDE)
     payload = _route_payload("fail-s1")
-    pick = orchestrator._session_file(payload, "pick")
-    assert pick is not None
-    # A directory where the pick file lands makes the write fail with real I/O.
-    pick.mkdir()
+    # The pick is the only write carrying a JSON model record, so the writer fails on
+    # that shape alone: no private file layout is named or patched.
+    real_write = Path.write_text
+
+    def fail_the_pick(self, text, *args, **kwargs):
+        if '"model"' in str(text):
+            raise OSError("no space left")
+        return real_write(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_the_pick)
 
     output = orchestrator.prompt_route_output(
         payload, "databricks-glm-5-3-flash", "r", agent=AGENT_CLAUDE
