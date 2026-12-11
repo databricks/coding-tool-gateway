@@ -2116,9 +2116,14 @@ def test_important_notes_stay_visible_under_quiet_startup(monkeypatch, capsys):
 def _probe_home(monkeypatch, tmp_path, *, token: bool = True) -> None:
     home = tmp_path / "probe-home"
     home.mkdir(exist_ok=True)
-    body = "token = dapi-secret-value-0123456789\n" if token else ""
+    body = "token = dapi-secret-value-0123456789\nauth_type = pat\n" if token else ""
     (home / ".databrickscfg").write_text(f"[DEFAULT]\nhost = {WORKSPACE}\n{body}")
     monkeypatch.setenv("HOME", str(home))
+    # The Sandbox's profile is a PAT profile; the CLI's profile listing is the external boundary.
+    monkeypatch.setattr(
+        "ucode.databricks.list_profile_entries",
+        lambda **_: [{"name": "DEFAULT", "host": WORKSPACE, "auth_type": "pat"}],
+    )
     monkeypatch.setattr(
         cloud_probe,
         "load_state",
@@ -2181,14 +2186,14 @@ def test_remote_status_parses_only_a_receipt_with_a_sha(fake):
 
 
 def test_probe_reports_an_expired_credential_without_starting_a_login(fake, monkeypatch, tmp_path):
-    """Scenario: the Sandbox's credential is present but expired, so the probe's token read fails.
+    """Scenario: the Sandbox's PAT is present but the workspace rejects it (HTTP 401).
     Expected: the probe reports `credential expired`, and never reaches for a browser login."""
     _probe_home(monkeypatch, tmp_path)
-
-    def expired(_ws, _profile):
-        raise RuntimeError("token expired")
-
-    monkeypatch.setattr(managed_config_mod, "fetch_databricks_token_without_reauth", expired)
+    monkeypatch.setattr(
+        managed_config_mod,
+        "fetch_managed_coding_agent_configs",
+        lambda *_a, **_kw: ([], "HTTP 401 Unauthorized: credential rejected"),
+    )
     monkeypatch.setattr(
         managed_config_mod,
         "get_databricks_token",
