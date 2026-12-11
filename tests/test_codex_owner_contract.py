@@ -2643,8 +2643,8 @@ def test_the_user_task_is_attached_verbatim_to_owner_briefs(monkeypatch, agent, 
 def test_native_branch_injects_nothing_and_delegate_branch_pins_the_pick(
     monkeypatch, agent, high, low
 ):
-    _feature_on(monkeypatch)
-    _priced_root(monkeypatch, agent)
+    # The delegate instruction's attach path needs the host opt-outs cleared.
+    _routed_session(monkeypatch, agent)
     prompt = {**_prompt_payload(), "session_id": "native"}
     native = orchestrator.prompt_route_output(prompt, high, "hard", agent=agent)
     assert native["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
@@ -2767,7 +2767,10 @@ def test_removes_no_tools_for_claude_or_codex(monkeypatch, tmp_path):
     from ucode.smart_routing import v2
 
     _feature_on(monkeypatch)
-    args = v2._claude_mod_launch_args({})
+    # The orchestrated branch: the launch's own options carry the instructions.
+    options = v2._claude_mod_launch_options()
+    assert options["orchestratorInstructions"]
+    args = v2._claude_mod_launch_args(options)
     assert not {"--disallowedTools", "--tools", "--allowedTools"} & set(args)
     v2._write_routed_claude_plugin(tmp_path, ["databricks-gpt-6-luna"])
     for role in (tmp_path / "agents").glob("*.md"):
@@ -3194,19 +3197,18 @@ def test_a_fresh_delegation_delivers_the_owner_contract(monkeypatch):
 
 
 def test_a_lost_decision_costs_one_wait_then_the_turn_runs_native(monkeypatch):
-    import time
-
     _async_session(monkeypatch)
     monkeypatch.setattr(orchestrator, "ROUTE_WAIT_SECONDS", 0.2)
     orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
     tool = {"session_id": CODEX_ROOT_PROMPT_PAYLOAD["session_id"], "tool_name": "exec_command"}
-    started = time.monotonic()
-    assert orchestrator.deliver_route(tool, agent=AGENT_CODEX) is None
-    assert time.monotonic() - started >= 0.2
+    lost = orchestrator.deliver_route(tool, agent=AGENT_CODEX)  # the one wait
+    assert lost["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
     assert not orchestrator.route_pending(tool)  # dropped after the one wait
-    started = time.monotonic()
+    # Later calls never poll again: no sleep, no second wait, nothing more delivered.
+    polls = []
+    monkeypatch.setattr(orchestrator.time, "sleep", lambda seconds: polls.append(seconds))
     assert orchestrator.deliver_route(tool, agent=AGENT_CODEX) is None
-    assert time.monotonic() - started < 0.1  # later calls never wait again
+    assert polls == []
 
 
 def test_the_spawn_hook_drops_a_lost_decision_and_keeps_a_done_one(monkeypatch):
@@ -3226,17 +3228,16 @@ def test_the_spawn_hook_drops_a_lost_decision_and_keeps_a_done_one(monkeypatch):
 
 
 def test_an_off_orchestrator_never_waits(monkeypatch):
-    import time
-
     _async_session(monkeypatch)
     monkeypatch.setattr(orchestrator, "ROUTE_WAIT_SECONDS", 5.0)
     orchestrator.begin_async_route({"session_id": "s1", "prompt": "Fix the failing test."})
     current = session_env._read_with_retry(session_env.session_env_path())
     session_env.set_session_environment({**current, "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0"})
     tool = {"session_id": CODEX_ROOT_PROMPT_PAYLOAD["session_id"], "tool_name": "exec_command"}
-    started = time.monotonic()
+    polls = []
+    monkeypatch.setattr(orchestrator.time, "sleep", lambda seconds: polls.append(seconds))
     assert orchestrator.deliver_route(tool, agent=AGENT_CODEX) is None
-    assert time.monotonic() - started < 0.5
+    assert polls == []
 
 
 def test_the_one_owner_note_is_per_turn_codex_guidance_and_never_refuses(monkeypatch):

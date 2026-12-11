@@ -3777,6 +3777,15 @@ class TestInstalledSkillYield:
         (skill / "1.0.0" / "skills" / "review" / "SKILL.md").write_text("# review\n")
         transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
         payload = _prompt_payload(transcript, prompt=prompt)
+        # The delegate instruction's verbatim-brief attach path needs the host's
+        # telemetry and auto-mode opt-outs off, like _routed_session clears them.
+        for name in (
+            "CLAUDE_CODE_AUTO_MODE_SERVER",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+            "DISABLE_TELEMETRY",
+            "DO_NOT_TRACK",
+        ):
+            monkeypatch.delenv(name, raising=False)
         routed = _routed_prompt(monkeypatch, payload)
         if installed:
             # An installed skill directs the turn: no delegation, the turn runs native.
