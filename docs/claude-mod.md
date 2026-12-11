@@ -172,9 +172,10 @@ While an installed skill is directing the session, the routing hooks record it b
 session controls, and `tool.describe` keeps the routing guidance without the orchestrator advice.
 In orchestrated sessions a spawn of a `ug-smart-router:<role>` agent is refused while that skill is active, with the reason "an installed skill is directing this session; use its own agents or general-purpose", and the spawn does not run. Routing-only sessions keep their routed spawns.
 
-When the session's transcript shows a spawn of an agent type the caller defined (a plugin or
-project agent, not `ug-smart-router:` roles and not Claude Code's built-ins), or a submitted
-prompt names one, the same hooks deliver a short step-aside instead of the workflow:
+When the session's transcript shows a spawn of an agent type the caller defined (a plugin,
+project or user agent such as `~/.claude/agents/<name>.md`, not `ug-smart-router:` roles and
+not Claude Code's built-ins), or a submitted prompt names one, the same hooks deliver a short
+step-aside instead of the workflow:
 "The caller's own agent types direct this session; follow their delegation protocol." A
 prompt counts only a plugin-qualified type name (`plugin:agent`); a bare project or user
 agent name in a prompt is not matched. The signal is recorded beside the session controls
