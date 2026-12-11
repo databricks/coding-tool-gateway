@@ -1024,6 +1024,16 @@ def route_claude_subagent(
                 else None
             ) or orchestrator._session_root_model(payload, AGENT_CLAUDE)
             decline = orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
+            if (
+                not decline
+                and isinstance(brief_input, dict)
+                and not routing.explicit_spawn_model(brief_input.get("model"))
+                and routing.spawn_assignment(brief_input) is not None
+                and "reviewer" in orchestrator.spawn_roles(payload)
+                and not orchestrator.installed_skill_active(payload)
+                and orchestrator._delegating_turn(payload, AGENT_CLAUDE)
+            ):
+                decline = orchestrator.UNPRICED_REVIEW_REASON
             if decline:
                 return orchestrator.deny_output(decline) if hook_output else {"deny": decline}
             tool_input = payload.get("tool_input")
@@ -1513,9 +1523,8 @@ def launch_claude(
             if auto_picker and start_model == AUTO_MODEL:
                 start_model = auto_config["model"]
             if orchestrator.feature_enabled(agent=AGENT_CLAUDE):
-                # The orchestrator's price rules read this launch's live rates and the
-                # model Claude actually starts with; a launch without a known model
-                # leaves them unset and every pick stays on the main model.
+                # The price rules use this launch's live rates and starting model.
+                # Unknown values stay unset rather than inheriting a parent session's state.
                 env[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR] = str(price_cache)
                 # A caller-pinned --model takes precedence over the launch default. Clear
                 # the value when no root is known rather than inherit a stale parent value.
@@ -1745,8 +1754,6 @@ def launch_codex(
         "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
     )
     session_env_path = _prepare_smart_router_session("codex")
-    if app_server_launch and os.name != "nt":
-        (session_env_path.parent / orchestrator.CODEX_APP_SERVER_NO_TASK_MARKER).touch(mode=0o600)
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
     auto_picker = (

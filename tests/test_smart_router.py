@@ -144,14 +144,14 @@ def test_prompt_event_remembers_the_user_task(monkeypatch, tmp_path):
         "prompt": "build the thing",
     }
 
-    output = orchestrator.hook_output(payload, agent=AGENT_CODEX)
+    output = orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
 
     task = orchestrator._session_file(payload, "task")
     assert task.read_text(encoding="utf-8") == "build the thing"
     assert output["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
 
     monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: False)
-    orchestrator.hook_output({**payload, "prompt": "next request"}, agent=AGENT_CODEX)
+    orchestrator.hook_output({**payload, "prompt": "next request"}, agent=AGENT_CLAUDE)
     assert not task.exists()
 
 
@@ -1525,32 +1525,34 @@ def test_explicit_owner_model_keeps_selection_and_gets_composed_brief(monkeypatc
     }
 
 
-def test_codex_app_server_exec_exit_does_not_leave_plaintext_task(tmp_path):
-    fake_script = tmp_path / "fake_codex.py"
-    fake_script.write_text(
-        "import os\n"
-        "from ucode.smart_routing import orchestrator\n"
-        "payload = {'session_id':'s1','prompt':'private request','hook_event_name':'UserPromptSubmit'}\n"
-        "orchestrator.hook_output(payload, agent='codex')\n"
-        "print('CONTROLS=' + os.environ['UCODE_SESSION_ENV_FILE'])\n"
+@pytest.mark.parametrize("simulate_windows", [False, True], ids=["native", "windows-launch"])
+def test_codex_app_server_exec_exit_does_not_leave_plaintext_task(tmp_path, simulate_windows):
+    child = "\n".join(
+        [
+            "import os",
+            "from ucode.smart_routing import orchestrator",
+            "payload = {'session_id':'s1','prompt':'private request','hook_event_name':'UserPromptSubmit'}",
+            "orchestrator.hook_output(payload, agent='codex')",
+            "print('TASK_DURING=' + str(orchestrator._session_file(payload, 'task').exists()))",
+            "print('CONTROLS=' + os.environ['UCODE_SESSION_ENV_FILE'])",
+        ]
     )
-    if os.name == "nt":
-        fake_codex = tmp_path / "codex.cmd"
-        fake_codex.write_text(f'@"{sys.executable}" "{fake_script}" %*\r\n')
-    else:
-        fake_codex = tmp_path / "codex"
-        fake_codex.write_text(f"#!{sys.executable}\n" + fake_script.read_text())
-        fake_codex.chmod(0o700)
     driver = r"""
 import os, sys
 from ucode.smart_routing import v2
+class PlatformOverride:
+    name = 'nt' if sys.argv[2] == '1' else os.name
+    def __getattr__(self, key):
+        return getattr(os, key)
+v2.os = PlatformOverride()
 v2.install_skill = lambda *args, **kwargs: None
 v2.launch_token = lambda *args, **kwargs: 'synthetic-token'
 v2._codex_routing_catalog = lambda *args, **kwargs: str(args[3])
 v2.route_validation.is_route_validation_enabled = lambda *args, **kwargs: False
 v2.savings_enabled = lambda *args, **kwargs: False
 v2.codex_first_prompt_util.write_routing_file = lambda *args, **kwargs: None
-v2.launch_codex({'workspace': 'https://example.com'}, ['app-server'], binary=sys.argv[1], start_model='model', render_overlay=lambda *args, **kwargs: {}, available_models=['model'])
+v2.codex_config_args = lambda _overlay: ['-c', sys.argv[1]]
+v2.launch_codex({'workspace': 'https://example.com'}, ['app-server'], binary=sys.executable, start_model='model', render_overlay=lambda *args, **kwargs: {}, available_models=['model'])
 """
     env = os.environ.copy()
     env.update(
@@ -1563,13 +1565,14 @@ v2.launch_codex({'workspace': 'https://example.com'}, ['app-server'], binary=sys
     )
     env.pop("SMART_ROUTER_CONFIG_VERSION", None)
     result = subprocess.run(
-        [sys.executable, "-c", driver, str(fake_codex)],
+        [sys.executable, "-c", driver, child, "1" if simulate_windows else "0"],
         env=env,
         capture_output=True,
         text=True,
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
+    assert "TASK_DURING=False" in result.stdout
     controls_line = next(
         line for line in result.stdout.splitlines() if line.startswith("CONTROLS=")
     )
@@ -1706,3 +1709,87 @@ def test_owner_pick_is_not_published_without_a_current_task(monkeypatch, tmp_pat
     )
     assert result["model"] == "model"
     assert not orchestrator._session_file(payload, "pick").exists()
+
+
+@pytest.mark.parametrize("refresh_state", ["pending", "failed"])
+def test_reviewer_is_allowed_while_price_refresh_is_unavailable(
+    monkeypatch, tmp_path, refresh_state
+):
+    import threading
+
+    cache = tmp_path / "prices.json"
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: controls)
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(
+        orchestrator,
+        "effective_environment",
+        lambda *_args, **_kwargs: {
+            orchestrator.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR: "root",
+            orchestrator.SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR: str(cache),
+        },
+    )
+    started, release, completed = threading.Event(), threading.Event(), threading.Event()
+
+    def fetch(*_args):
+        started.set()
+        if refresh_state == "pending":
+            assert release.wait(5)
+        return None, "rates unavailable"
+
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", fetch)
+
+    def refresh():
+        try:
+            v2._refresh_savings_prices("https://example.com", "token", ["system.ai.root"], cache)
+        finally:
+            completed.set()
+
+    worker = threading.Thread(target=refresh)
+    worker.start()
+    try:
+        assert started.wait(5)
+        if refresh_state == "failed":
+            worker.join(5)
+            assert completed.is_set()
+        else:
+            assert not completed.is_set()
+        payload = {
+            "session_id": "s1",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "reviewer", "prompt": "review"},
+        }
+        assert orchestrator.selective_decline(payload, "review-model", agent=AGENT_CLAUDE) is None
+        monkeypatch.setattr(
+            v2,
+            "_request_claude_routing_decision",
+            lambda *_args, **_kwargs: (None, "router timed out"),
+        )
+        assert v2.route_claude_subagent(
+            payload,
+            workspace="https://example.com",
+            token="token",
+            available_models=["review-model"],
+        ) == {"deny": orchestrator.UNPRICED_REVIEW_REASON}
+    finally:
+        release.set()
+        worker.join(5)
+        assert not worker.is_alive()
+
+
+def test_codex_prompt_hook_does_not_persist_unused_plaintext(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "enabled", lambda **_kwargs: False)
+    payload = {
+        "session_id": "s1",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "private request",
+    }
+
+    output = orchestrator.hook_output(payload, agent=AGENT_CODEX)
+
+    assert output["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    assert not orchestrator._session_file(payload, "task").exists()

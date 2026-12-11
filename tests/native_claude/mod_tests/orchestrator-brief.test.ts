@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing';
-import { registerSubagentRouting, routeAgentStream } from '../hooks/subagent-routing.ts';
+import { registerSubagentRouting, routeAgentStream, servingRootModel } from '../hooks/subagent-routing.ts';
 import { canReviewRewrittenSpawn } from '../hooks/routing-state.ts';
 
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
@@ -329,4 +329,13 @@ test('a spawn passes the current native root to routing', async () => {
 test('an Auto spawn passes the saved serving root to routing', async () => {
   const auto = { staticModel:'ug-auto-row', variant:'saved-main', models:[{autoModel:'ug-auto-row', model:'default-main'}] };
   expect(await routedRoot('ug-auto-row', auto)).toBe('saved-main');
+});
+
+
+test('unresolved Auto aliases are never used as serving roots', () => {
+  const auto = { model: 'ug-auto-known', mainModel: 'real', storeKey: 'main', description: 'Auto', models: [{ autoModel: 'ug-auto-known', model: 'real', label: 'Real' }] };
+  expect(servingRootModel('ug-auto-known', auto)).toBe('real');
+  expect(servingRootModel('ug-auto-unknown', auto)).toBe(null);
+  expect(servingRootModel('ug-auto-unknown')).toBe(null);
+  expect(servingRootModel('real', auto)).toBe('real');
 });

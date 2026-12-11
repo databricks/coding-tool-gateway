@@ -420,10 +420,9 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
 const hasExplicitEffort = (input: Record<string, unknown>): boolean =>
   [input.effort, input.reasoning_effort].some(value => typeof value === 'string' && Boolean(value.trim()))
 
-function servingRootModel(selected: string, auto?: AutoPicker): string | null {
+export function servingRootModel(selected: string, auto?: AutoPicker): string | null {
   if (!selected) return null
-  if (!auto) return selected
-  const target = autoTarget(auto, selected)
+  const target = auto ? autoTarget(auto, selected) : undefined
   if (target) return target
   return selected.startsWith('ug-auto-') ? null : selected
 }

@@ -880,7 +880,6 @@ def _delegation_marker(payload: dict) -> Path | None:
     return _session_file(payload, "delegated")
 
 
-CODEX_APP_SERVER_NO_TASK_MARKER = "orchestrator-codex-app-server"
 _ASSIGNMENT_FIELDS = ("prompt", "description", "message")
 
 
@@ -908,15 +907,6 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
     if path is None:
         return
     prompt = payload.get("prompt")
-    if agent == AGENT_CODEX:
-        try:
-            (session_env_path().parent / CODEX_APP_SERVER_NO_TASK_MARKER).stat()
-        except FileNotFoundError:
-            pass
-        except (OSError, RuntimeError):
-            return
-        else:
-            return
     if not _orchestrating(agent) or not isinstance(prompt, str) or not prompt.strip():
         with suppress(OSError):
             path.unlink(missing_ok=True)
@@ -1148,7 +1138,7 @@ def record_owner_pick(
 
 
 def _latest_full_claude_request(payload: dict) -> str | None:
-    """Verify long requests without treating matching truncated tails as identical."""
+    """Read the complete latest normalized request from the bounded transcript tail."""
     from ucode.smart_routing import claude_routing
 
     path = payload.get("transcript_path") or claude_routing._session_transcript_path(
@@ -1442,9 +1432,9 @@ def _session_root_model(payload: dict, agent: str) -> str:
 def _orchestrator_context(payload: dict, agent: str) -> tuple[str, dict]:
     """(the session's root model, its live prices) the delegation gates compare against.
 
-    The launcher names the root model and refreshes the price cache; the mod records
-    a `/model` switch beside the controls, and that record wins. Without a root or
-    prices, every pick is unpriced and the turn stays on the session's own model.
+    The mod's current selection wins, followed by its switch record and the launch model.
+    A missing cache leaves successfully routed reviewers on their selected model; an
+    incomplete comparison against an available cache is unpriced.
     """
     from ucode.smart_routing import pricing
 
@@ -1501,7 +1491,13 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     root_cost = _blended(prices, root) if root else None
     child = _blended(prices, model) if root_cost is not None else None
     if child is None or root_cost is None:
-        # Missing prices must not wave a reviewer through: the root reviews natively.
+        if not prices:
+            try:
+                source = effective_environment(None, agent=agent)
+            except (OSError, RuntimeError, UnicodeError, ValueError):
+                return UNPRICED_REVIEW_REASON
+            if source.get(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, "").strip():
+                return None
         return UNPRICED_REVIEW_REASON
     if child < root_cost:
         return None
@@ -1513,7 +1509,7 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         return None
     event = payload.get("hook_event_name")
     if event == "UserPromptSubmit":
-        if not synthetic_prompt(payload):
+        if agent == AGENT_CLAUDE and not synthetic_prompt(payload):
             # A completion notice continues the turn; the user's request stays the task.
             _remember_user_task(payload, agent=agent)
     elif not (

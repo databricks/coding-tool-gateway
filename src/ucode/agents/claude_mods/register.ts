@@ -13,7 +13,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { endSubagentRoutingTurn, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay } from './subagent-routing.ts';
+import { endSubagentRoutingTurn, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -2236,9 +2236,9 @@ async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker): Pr
     const previous = rootPublications.get(session) ?? Promise.resolve();
     const publication = previous.then(async () => {
       try {
-        const model = await savingsMainModel($, auto);
+        const model = servingRootModel(str(await $.session.model()) ?? '', auto);
         const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
-        if (!model || !python) return;
+        if (!model || !python || !isRoutingEnabled(await readSessionEnvironment($))) return;
         const result = await $.process.run(
           [python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
           { stdin: JSON.stringify({ session_id: session }), timeoutMs: 5000 },

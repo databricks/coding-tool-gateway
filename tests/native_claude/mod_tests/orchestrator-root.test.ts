@@ -2,74 +2,82 @@ import type { On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
 import { register } from '../hooks/register.ts';
 
-test('a model switch records the root for this session through UG', async () => {
+function recordingEngine(on: On, model: string) {
   const runs: { argv: readonly string[]; stdin: unknown }[] = [];
   const logs: string[] = [];
-  const engine = {
-    session: { model: async () => 'switched-model', id: async () => 'session-1' },
-    env: { get: async () => '/ug/python' },
-    process: { run: async (argv: readonly string[], init: { stdin: unknown }) => { runs.push({ argv, stdin: init.stdin }); return { exitCode: 0 }; } },
-    ui: { log: (message: string) => logs.push(message) },
+  let complete!: () => void;
+  const recorded = new Promise<void>(resolve => { complete = resolve; });
+  const env: Record<string, string | undefined> = {
+    UCODE_SMART_ROUTER_PYTHON: '/ug/python', UCODE_SESSION_ENV_FILE: '/session/env.json',
+    ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
   };
-  const hooks: any[] = [];
-  const capture = ((event: string, filter: any, handler: any) => {
-    if (event === 'session.append' && filter?.door === 'command') hooks.push(handler);
-  }) as On;
-  register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.' });
-  const switchHook = hooks.find(hook => String(hook).includes('recordOrchestratorRoot'));
-  expect(typeof switchHook).toBe('function');
-  await switchHook(engine, {
+  on('session.id', () => ({ value: 'session-1' }));
+  on('session.model', () => ({ value: model }));
+  on('session.usage', () => ({ value: { context: { window: 200000, tokens: 0 } } }));
+  on('session.append', {door: 'command'}, () => ({ value: undefined }));
+  on('env.get', (_$, e) => ({ value: env[e.name] }));
+  on('env.set', (_$, e) => { env[e.name] = e.value; return { value: undefined }; });
+  on('fs.read', () => ({ value: '{}' }));
+  on('fs.exists', () => ({ value: false }));
+  on('settings.read', () => ({ value: {} }));
+  on('store.get', () => ({ value: undefined }));
+  on('store.set', () => ({ value: undefined }));
+  on('process.run', (_$, e) => {
+    if (e.argv.includes('--record-root-model')) {
+      runs.push({ argv: e.argv, stdin: e.init?.stdin });
+      complete();
+    }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } };
+  });
+  on('ui.log', (_$, e) => { logs.push(e.text); return { value: undefined }; });
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('ui.toast', () => ({ value: undefined }));
+  on('ui.close', () => ({ value: undefined }));
+  return { runs, logs, recorded };
+}
+
+async function confirmModel($: any, model: string) {
+  await $.session.append({
     door: 'command', origin: { kind: 'engine' }, uuid: 'model-confirmation',
-    message: { type: 'system', content: [{ type: 'text', text: '<local-command-stdout>Set model to `switched-model`</local-command-stdout>' }] },
-  }, async () => ({ value: undefined }));
+    message: { type: 'system', content: [{ type: 'text', text: `<local-command-stdout>Set model to \`${model}\`</local-command-stdout>` }] },
+  });
+}
+
+const ROOT_OPTIONS = { orchestratorInstructions: 'Delegate under the orchestrator.', unset: [] } as const;
+
+test('a model switch records the root for this session through UG', {options: ROOT_OPTIONS}, async ($, on) => {
+  const state = recordingEngine(on, 'switched-model');
+  await confirmModel($, 'switched-model');
+  await state.recorded;
   await new Promise(resolve => setTimeout(resolve, 0));
-  expect(logs).toEqual([]);
-  expect(runs).toEqual([{
+  expect(state.logs).toEqual([]);
+  expect(state.runs).toEqual([{
     argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'],
     stdin: JSON.stringify({ session_id: 'session-1' }),
   }]);
 });
 
-
-test('an Auto alias records the serving main model, not the alias', async () => {
-  const runs: { argv: readonly string[]; stdin: unknown }[] = [];
-  const logs: string[] = [];
-  const engine = {
-    session: { model: async () => 'ug-auto-alias', id: async () => 'session-1' },
-    env: { get: async () => '/ug/python' },
-    process: { run: async (argv: readonly string[], init: { stdin: unknown }) => {
-      runs.push({ argv, stdin: init.stdin });
-      return { exitCode: 0 };
-    } },
-    ui: { log: (message: string) => logs.push(message) },
-  };
-  const hooks: any[] = [];
-  const capture = ((event: string, filter: any, handler: any) => {
-    if (event === 'session.append' && filter?.door === 'command') hooks.push(handler);
-  }) as On;
-  register(capture, {
-    orchestratorInstructions: 'Delegate under the orchestrator.',
+test('an Auto alias records the serving main model, not the alias', {
+  options: {
+    ...ROOT_OPTIONS,
     ENABLE_SMART_ROUTER_AUTO_MODE: '1',
     autoPicker: JSON.stringify({
       models: [{ model: 'serving-main', label: 'Serving', autoModel: 'ug-auto-alias' }],
-      mainModel: 'serving-main',
-      storeKey: 'main-model',
+      mainModel: 'serving-main', storeKey: 'main-model',
     }),
-  });
-  const switchHook = hooks.find(hook => String(hook).includes('recordOrchestratorRoot'));
-  expect(typeof switchHook).toBe('function');
-  await switchHook(engine, {
-    door: 'command', origin: { kind: 'engine' }, uuid: 'model-confirmation',
-    message: { type: 'system', content: [{ type: 'text', text: '<local-command-stdout>Set model to `ug-auto-alias`</local-command-stdout>' }] },
-  }, async () => ({ value: undefined }));
+  },
+}, async ($, on) => {
+  const state = recordingEngine(on, 'ug-auto-alias');
+  await confirmModel($, 'ug-auto-alias');
+  await state.recorded;
   await new Promise(resolve => setTimeout(resolve, 0));
-  expect(logs).toEqual([]);
-  // The session reports the picker alias; the record carries the serving main model.
-  expect(runs).toEqual([{
+  expect(state.logs).toEqual([]);
+  expect(state.runs).toEqual([{
     argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'serving-main'],
     stdin: JSON.stringify({ session_id: 'session-1' }),
   }]);
 });
+
 test('model confirmations return immediately and publications remain ordered', async () => {
   const hooks: any[] = [];
   const capture = ((event: string, filter: any, handler: any) => {
@@ -84,7 +92,7 @@ test('model confirmations return immediately and publications remain ordered', a
   const logs: string[] = [];
   const engine = {
     session: { model: async () => model === 'A' ? firstModel : model, id: async () => 's1' },
-    env: { get: async () => '/ug/python' },
+    env: { get: async (name: string) => name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined },
     process: { run: (argv: string[]) => new Promise(resolve => pending.push({
       model: argv.at(-1)!, resolve: () => { stored = argv.at(-1)!; resolve({exitCode: 0}); },
     })) },
@@ -155,7 +163,7 @@ function staticCatalogSession($: any, on: On, initial: string, saved?: string, c
     UCODE_SESSION_ENV_FILE: '/session/env.json',
   };
   const writes: string[] = [];
-  const runs: readonly string[][] = [];
+  const runs: (readonly string[])[] = [];
   let completeRoot!: () => void;
   const rootRecorded = new Promise<void>(resolve => { completeRoot = resolve; });
   const opened: string[] = [];
@@ -253,4 +261,31 @@ test('a static chooser save records the newly saved main model as the root', {
   await session.rootRecorded;
   expect(session.runs.find((argv: readonly string[]) => argv.includes('--record-root-model')))
     .toEqual(['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', OTHER]);
+});
+
+
+test('model changes start the recorder only while routing is enabled', async () => {
+  const hooks: any[] = [];
+  const capture = ((event: string, filter: any, handler: any) => {
+    if (event === 'session.append' && filter?.door === 'command') hooks.push(handler);
+  }) as On;
+  register(capture, { orchestratorInstructions: 'Delegate under the orchestrator.' });
+  let enabled = '0';
+  const runs: (readonly string[])[] = [];
+  const logs: string[] = [];
+  const engine = {
+    session: { id: async () => 'off-session', model: async () => 'model' },
+    env: { get: async (name: string) => name === 'UCODE_SMART_ROUTER_PYTHON' ? '/ug/python' : name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? enabled : undefined },
+    process: { run: async (argv: readonly string[]) => { runs.push(argv); return { exitCode: 0 }; } },
+    ui: { log: (message: string) => logs.push(message) },
+  };
+  const event = {message:{content:[{type:'text', text:'<local-command-stdout>Set model to `model`</local-command-stdout>'}]}};
+  await Promise.all(hooks.map(hook => hook(engine, event, async () => ({}))));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(runs).toEqual([]);
+  enabled = '1';
+  await Promise.all(hooks.map(hook => hook(engine, event, async () => ({}))));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(runs.length).toBe(1);
+  expect(logs).toEqual([]);
 });
