@@ -2770,9 +2770,12 @@ def launch(
         port = relay[0].server_address[1]
         provider_config["base_url"] = f"http://{LOOPBACK_HOST}:{port}/v1"
     # The model this session starts on, so the gateway can compare spend with it. The
-    # profile layer is an earlier `-c` than the caller's args, so the same precedence as
-    # the routed launch picks what Codex actually starts on.
-    if launch_model := smart_routing_v2.codex_launch_model(profile_doc, tool_args):
+    # caller's args and the launch's profile layer come first, as in the routed launch,
+    # and the managed, profile, and user config layers fill what they leave open — the
+    # same resolution `_smart_routing_config_model` gives the routed start model.
+    if launch_model := smart_routing_v2.codex_launch_model(
+        profile_doc, tool_args
+    ) or _smart_routing_config_model(state):
         smart_routing_v2.set_codex_default_model(profile_doc, launch_model)
     _run_codex(
         state,

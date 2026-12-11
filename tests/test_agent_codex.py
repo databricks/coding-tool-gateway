@@ -1190,22 +1190,42 @@ class TestCodexLaunch:
         assert launches[0][-1] == "--search"
 
     @pytest.mark.parametrize(
-        ("profile_model", "tool_args", "expected"),
+        ("profile_model", "managed_model", "tool_args", "expected"),
         [
-            ('model = "gpt-profile"', ["exec", "hi"], "gpt-profile"),
-            (None, ["--search"], None),
+            ('model = "gpt-profile"', None, ["exec", "hi"], "gpt-profile"),
+            (None, None, ["--search"], None),
+            # A managed default fills what the profile layer leaves open, the way the
+            # routed start model resolves it.
+            (None, "gpt-managed", ["exec", "hi"], "gpt-managed"),
+            # The caller's own `-m` beats the profile and the managed layer.
+            (None, "gpt-managed", ["-m", "gpt-caller"], "gpt-caller"),
+            # A caller `-c model=` entry outranks the profile layer's model.
+            ('model = "gpt-profile"', None, ["-c", "model=gpt-config"], "gpt-config"),
         ],
-        ids=["profile-model-exec", "no-model"],
+        ids=[
+            "profile-model-exec",
+            "no-model",
+            "managed-default",
+            "managed-default-caller-model",
+            "caller-config-model",
+        ],
     )
     def test_launch_reports_the_model_codex_starts_on(
-        self, tmp_path, monkeypatch, profile_model, tool_args, expected
+        self, tmp_path, monkeypatch, profile_model, managed_model, tool_args, expected
     ):
         """A non-routed launch carries the same launch-model metadata the routed one does."""
         launches = self._patch(tmp_path, monkeypatch)
+        # Keep the managed layer hermetic: a silent profile makes the launch read it.
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: tmp_path / "managed_config.toml"
+        )
         if profile_model:
             path = codex.CODEX_CONFIG_PATH
             path.write_text(f"{profile_model}\n" + path.read_text(), encoding="utf-8")
-        codex.launch({"workspace": WS}, tool_args, options=LaunchOptions())
+        state = {"workspace": WS}
+        if managed_model:
+            state["codex_default_model"] = managed_model
+        codex.launch(state, tool_args, options=LaunchOptions())
 
         metadata = [
             arg for arg in launches[0] if arg.startswith("responses_api_metadata.default_model=")

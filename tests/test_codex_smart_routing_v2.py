@@ -393,8 +393,20 @@ class TestLaunchCodex:
             assert launches == [("routed", tool_args)]
             assert "without smart routing" not in warning
         else:
+            # The unrouted fallback still reports the model it starts on, which the same
+            # config resolution the routed path uses provides.
             assert launches == [
-                ("plain", ["codex", "--config", 'model_provider="ucode-databricks"', *tool_args])
+                (
+                    "plain",
+                    [
+                        "codex",
+                        "--config",
+                        'model_provider="ucode-databricks"',
+                        "--config",
+                        'responses_api_metadata.default_model="gpt-start"',
+                        *tool_args,
+                    ],
+                )
             ]
             assert (
                 "Smart routing requires Codex 0.171.0 or newer; found 0.170.0. "
