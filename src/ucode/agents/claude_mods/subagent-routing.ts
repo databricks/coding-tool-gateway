@@ -164,10 +164,11 @@ export function classifyExplanationOptions(
   offered: readonly { model: string; harness: string | null; [key: string]: unknown }[],
 ): { eligible: Record<string, unknown>[]; notConsidered: Record<string, unknown>[] } | undefined {
   const offeredByIdentity = new Map<string, Record<string, unknown>>()
+  const offeredPairs = new Set(offered.map(option => JSON.stringify([option.model, option.harness])))
   for (const option of offered) {
     const identity = explanationModelId(option.model)
     const previous = offeredByIdentity.get(identity)
-    if (previous && previous.harness !== option.harness) return undefined
+    if (previous && (previous.model !== option.model || previous.harness !== option.harness)) return undefined
     if (!previous) offeredByIdentity.set(identity, option)
   }
   const eligible: Record<string, unknown>[] = []
@@ -183,6 +184,10 @@ export function classifyExplanationOptions(
     explanationModelId(option.model as string) === explanationModelId(explanation.selectedModel))) {
     return undefined
   }
+  const classified = [...eligible, ...notConsidered]
+  const classifiedPairs = new Set(classified.map(option => JSON.stringify([option.model, option.harness])))
+  if (classifiedPairs.size !== classified.length || classifiedPairs.size !== offeredPairs.size ||
+    [...offeredPairs].some(pair => !classifiedPairs.has(pair))) return undefined
   return { eligible, notConsidered }
 }
 

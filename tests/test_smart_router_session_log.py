@@ -499,6 +499,38 @@ def test_legacy_log_uses_only_validated_considered_models():
     assert "Candidate details unavailable." not in output
 
 
+def test_legacy_log_keeps_ambiguous_aliases_as_unknown_offered_inventory():
+    selected = "system.ai.claude-sonnet"
+    offered = ["claude-sonnet", selected]
+    record = _detail_record(
+        selected_model=selected,
+        candidates=[{"model": model, "harness": "claude"} for model in offered],
+        explanation={
+            "selected_model": "claude-sonnet",
+            "summary": "Selected for the task.",
+            "task_understanding": [],
+            "models": [
+                {
+                    "id": "claude-sonnet",
+                    "name": "Claude Sonnet",
+                    "selected": True,
+                    "considered": True,
+                    "reason": "Best fit.",
+                }
+            ],
+        },
+    )
+
+    output = session_log.render_detail(record, now=2_000.0)
+
+    assert "Candidate details unavailable." in output
+    assert "Offered model inventory (eligibility unknown)" in output
+    assert output.count("○ claude-sonnet") == 2
+    assert "Not eligible" not in output
+    assert "Not considered" not in output
+    assert "Candidates" not in output
+
+
 def test_routing_card_box_is_unchanged():
     assert routing.format_subagent_message("m", "why", subagent_name="s").splitlines() == box(
         "Using Unity Gateway Smart Router - Subagent",

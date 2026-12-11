@@ -583,11 +583,14 @@ def _explanation_candidate_evidence(
     if explanation is None:
         return None
     offered_by_identity: dict[str, tuple[str, str | None]] = {}
+    offered_pairs = set(offered_routes)
     for option in offered_routes:
         identity = _explanation_model_id(option[0])
         previous = offered_by_identity.get(identity)
-        if previous is not None and previous[1] != option[1]:
-            return None
+        if previous is not None:
+            if previous != option:
+                return None
+            continue
         offered_by_identity.setdefault(identity, option)
 
     eligible = []
@@ -599,9 +602,11 @@ def _explanation_candidate_evidence(
         evidence = RouteOptionEvidence(*option, reason=model["reason"])
         (eligible if model["considered"] else ineligible).append(evidence)
     selected_identity = _explanation_model_id(explanation["selected_model"])
-    if not eligible or selected_identity not in {
-        _explanation_model_id(option.model) for option in eligible
-    }:
+    if (
+        not eligible
+        or selected_identity not in {_explanation_model_id(option.model) for option in eligible}
+        or {(option.model, option.harness) for option in (*eligible, *ineligible)} != offered_pairs
+    ):
         return None
     return RoutingCandidateEvidence(
         eligible=tuple(eligible),

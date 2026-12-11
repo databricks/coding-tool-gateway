@@ -133,6 +133,69 @@ test('labels legacy offered models as unknown when no candidate evidence exists'
   await ui.unmount();
 });
 
+test('keeps ambiguous historical explanation aliases as unknown offered models', { options }, async ($, on) => {
+  const selected = 'system.ai.claude-sonnet';
+  const explanation = {
+    selected_model: 'claude-sonnet',
+    session_id: 'session-one', tool_use_id: 't1',
+    summary: 'Selected for this task.', task_understanding: [],
+    models: [{
+      id: 'claude-sonnet', name: 'Claude Sonnet', selected: true, considered: true,
+      reason: 'Best fit.',
+    }],
+  };
+  let detailRecord = {
+    ...decision,
+    decision: {
+      ...decision.decision,
+      selected_model: selected,
+      candidates: [
+        { model: 'claude-sonnet', harness: 'claude' },
+        { model: selected, harness: 'claude' },
+      ],
+      explanation,
+    },
+  };
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => ({ value: {
+    exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision')
+      ? detailRecord : { v: 1, decisions: records }),
+  } }));
+
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'd1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('Candidate details unavailable.');
+  expect(tree).toContain('Offered model inventory (eligibility unknown)');
+  expect(tree.match(/○ claude-sonnet/g)).toHaveLength(2);
+  expect(tree).not.toContain('Not eligible');
+  expect(tree).not.toContain('Not considered');
+  expect(tree).not.toContain('Candidates');
+
+  detailRecord = {
+    ...decision,
+    decision: {
+      ...decision.decision,
+      selected_model: selected,
+      candidates: [
+        { model: selected, harness: 'claude' },
+        { model: selected, harness: 'claude' },
+      ],
+      explanation,
+    },
+  };
+  await ui.press({ key: 'back' });
+  await ui.press({ key: 'd1' });
+  const duplicateTree = JSON.stringify(await ui.drawn());
+  expect(duplicateTree).toContain('Candidates');
+  expect(duplicateTree).toContain('● claude-sonnet');
+  expect(duplicateTree).not.toContain('Candidate details unavailable.');
+  expect(duplicateTree).not.toContain('Offered model inventory');
+  await ui.unmount();
+});
+
 test('invalid optional display fields retain prefix-only compatibility', { options }, async ($, on) => {
   const alias = 'anthropic-aigw-12345678-system.ai.original';
   const detailRecord = {
@@ -226,13 +289,11 @@ test('renders saved candidate evidence and safely falls back when it is malforme
   await ui.press({ key: 'd1' });
   tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Selected: ');
-  expect(tree).toContain('Candidates');
-  expect(tree).toContain('● claude-sonnet[1m]');
-  expect(tree).toContain('○ claude-haiku');
-  expect(tree).toContain('Not considered');
-  expect(tree).not.toContain('Candidate details unavailable.');
-  expect(tree).not.toContain('Offered model inventory');
-  expect(tree).not.toContain('○ claude-sonnet');
+  expect(tree).toContain('Candidate details unavailable.');
+  expect(tree).toContain('Offered model inventory (eligibility unknown)');
+  expect(tree.match(/○ claude-sonnet/g)).toHaveLength(2);
+  expect(tree).not.toContain('Candidates');
+  expect(tree).not.toContain('Not eligible');
   await ui.unmount();
 });
 

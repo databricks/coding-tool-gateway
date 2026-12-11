@@ -512,6 +512,46 @@ def test_backend_candidate_partition_preserves_distinct_raw_alias_pairs():
     ]
 
 
+def test_explanation_fallback_rejects_distinct_raw_alias_pairs():
+    offered = (
+        ("claude-sonnet", "claude"),
+        ("system.ai.claude-sonnet", "claude"),
+    )
+    raw_explanation = {
+        "selected_model": "claude-sonnet",
+        "summary": "Selected for the task.",
+        "task_understanding": [],
+        "models": [
+            {
+                "id": "claude-sonnet",
+                "name": "Claude Sonnet",
+                "selected": True,
+                "considered": True,
+                "reason": "Best fit.",
+            }
+        ],
+    }
+    explanation = routing._parse_routing_explanation(
+        raw_explanation,
+        "system.ai.claude-sonnet",
+        offered,
+    )
+
+    assert explanation is not None
+    assert routing._explanation_candidate_evidence(explanation, offered) is None
+
+    duplicate_offered = (("system.ai.claude-sonnet", "claude"),) * 2
+    duplicate_explanation = routing._parse_routing_explanation(
+        raw_explanation, "system.ai.claude-sonnet", duplicate_offered
+    )
+    assert duplicate_explanation is not None
+    evidence = routing._explanation_candidate_evidence(duplicate_explanation, duplicate_offered)
+    assert evidence is not None
+    assert [(option.model, option.harness) for option in evidence.eligible] == [
+        ("system.ai.claude-sonnet", "claude")
+    ]
+
+
 @pytest.mark.parametrize(
     "explanation",
     [
