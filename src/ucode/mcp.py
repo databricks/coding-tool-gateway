@@ -27,6 +27,7 @@ from ucode.databricks import (
     _MCP_SERVICES_WALK_TIMEOUT_REASON,
     AIGW_MCP_SERVICES_SEGMENT,
     INCOMPLETE_LISTING_PREFIX,
+    OAUTH_U2M_CONNECTION_KINDS,
     AuthTokenError,
     McpConnectionCheck,
     PermissionDeniedError,
@@ -405,6 +406,7 @@ def _managed_connection_login_requirements(
     workspace: str,
     profile: str | None,
     oauth_clients: Mapping[str, str | None],
+    connection_metadata: Mapping[str, dict] | None = None,
 ) -> dict[str, bool]:
     """Resolve connection login once per service for this configure run, with bounded concurrency."""
     if not any(oauth_clients.values()):
@@ -416,16 +418,30 @@ def _managed_connection_login_requirements(
             connections[url] = connection
     if not connections:
         return {}
+    known: dict[str, bool] = {}
+    fallback: dict[str, str] = {}
+    for url, connection in connections.items():
+        details = (connection_metadata or {}).get(connection)
+        kind = (
+            details.get("source_connection_securable_kind") if isinstance(details, dict) else None
+        )
+        if isinstance(kind, str):
+            known[url] = kind in OAUTH_U2M_CONNECTION_KINDS
+        else:
+            fallback[url] = connection
+    if not fallback:
+        return known
     try:
         token = get_databricks_token(workspace, profile)
     except RuntimeError:
-        return {}
+        return known
 
     def lookup(url: str) -> tuple[str, bool]:
-        return url, mcp_service_needs_connection_login(workspace, token, connections[url])
+        return url, mcp_service_needs_connection_login(workspace, token, fallback[url])
 
-    with ThreadPoolExecutor(max_workers=min(4, len(connections))) as pool:
-        return dict(pool.map(lookup, sorted(connections)))
+    with ThreadPoolExecutor(max_workers=min(4, len(fallback))) as pool:
+        known.update(pool.map(lookup, sorted(fallback)))
+    return known
 
 
 def _needs_native_cimd_rewrite(client: str, name: str, url: str, client_id: str) -> bool:
@@ -1108,6 +1124,7 @@ def _resolve_managed_mcp_servers(
     clients: list[str],
     *,
     token: str | None = None,
+    connection_metadata: dict[str, dict] | None = None,
 ) -> list[dict]:
     """Resolve a managed ``mcp_servers`` selector into MCP server entries for ``clients``.
 
@@ -1129,10 +1146,24 @@ def _resolve_managed_mcp_servers(
     """
     sources = [s for s in (selector.get("sources") or []) if isinstance(s, str) and s]
     if sources:
-        return _resolve_managed_mcp_sources(sources, workspace, profile, clients, token=token)
+        return _resolve_managed_mcp_sources(
+            sources,
+            workspace,
+            profile,
+            clients,
+            token=token,
+            connection_metadata=connection_metadata,
+        )
     location = selector.get("unity_catalog_location")
     if isinstance(location, str) and location:
-        return _discover_managed_location(location, workspace, profile, clients, token=token)
+        return _discover_managed_location(
+            location,
+            workspace,
+            profile,
+            clients,
+            token=token,
+            connection_metadata=connection_metadata,
+        )
     names = [n for n in (selector.get("names") or []) if isinstance(n, str) and n]
     return _named_mcp_server_entries(_drop_malformed_mcp_names(names), workspace, clients)
 
@@ -1144,6 +1175,7 @@ def _resolve_managed_mcp_sources(
     clients: list[str],
     *,
     token: str | None = None,
+    connection_metadata: dict[str, dict] | None = None,
 ) -> list[dict]:
     """Resolve managed ``mcp_servers.sources`` into one deduplicated server list.
 
@@ -1174,7 +1206,13 @@ def _resolve_managed_mcp_sources(
         try:
             working.extend(
                 _discover_managed_location(
-                    location, workspace, profile, clients, token=token, strict_listing=True
+                    location,
+                    workspace,
+                    profile,
+                    clients,
+                    token=token,
+                    strict_listing=True,
+                    connection_metadata=connection_metadata,
                 )
             )
         except McpLocationNotFound as exc:
@@ -1212,6 +1250,7 @@ def _discover_managed_location(
     *,
     token: str | None = None,
     strict_listing: bool = False,
+    connection_metadata: dict[str, dict] | None = None,
 ) -> list[dict]:
     """Every MCP service under ``location``.
 
@@ -1222,6 +1261,8 @@ def _discover_managed_location(
         kwargs["token"] = token
     if strict_listing:
         kwargs["strict_listing"] = True
+    if connection_metadata is not None:
+        kwargs["connection_metadata"] = connection_metadata
     return _resolve_location_mcp_servers(workspace, profile, clients, location, [], **kwargs)
 
 
@@ -1487,6 +1528,9 @@ def reconcile_managed_mcp_servers(
     # reconcile whenever claude/codex is configured (to clear on a switch), not only on selector/scope.
     if not (selector or previous or scope or (configured & _MANAGED_FILE_AGENTS.keys())):
         return []
+    use_pat = bool(state.get("use_pat"))
+    connection_metadata: dict[str, dict] = {}
+    oauth_clients: dict[str, str | None] = {}
     if scope:
         workspace, profile, clients = setup_mcp_clients(
             state,
@@ -1496,8 +1540,26 @@ def reconcile_managed_mcp_servers(
             require_auth=not user_only,
             quiet=user_only,
         )
+        sources = [s for s in (selector.get("sources") or []) if isinstance(s, str) and s]
+        has_schema_listing = bool(selector.get("unity_catalog_location")) or any(
+            mcp_source_kind(source) == MCP_SOURCE_SCHEMA for source in sources
+        )
         with nullcontext() if user_only else spinner("Loading workspace MCP servers..."):
-            working = _resolve_managed_mcp_servers(selector, workspace, profile, clients)
+            if (
+                has_schema_listing
+                and not use_pat
+                and not workspace_headers(workspace)
+                and any(client in PINNED_CIMD_CLIENT_IDS for client in clients)
+            ):
+                working = _resolve_managed_mcp_servers(
+                    selector,
+                    workspace,
+                    profile,
+                    clients,
+                    connection_metadata=connection_metadata,
+                )
+            else:
+                working = _resolve_managed_mcp_servers(selector, workspace, profile, clients)
     else:
         # No MCP client configured: nothing to register, but still clear what a prior configure left.
         workspace = state.get("workspace")
@@ -1505,20 +1567,15 @@ def reconcile_managed_mcp_servers(
             return []
         profile, clients, working = state.get("profile"), [], []
     delivery_key = state_workspace_key(state) or workspace
-    use_pat = bool(state.get("use_pat"))
-
-    oauth_clients = (
-        {
+    if working:
+        oauth_clients = {
             client: _oauth_http_client(client, workspace, use_pat=use_pat)
             for client in clients
             if client in PINNED_CIMD_CLIENT_IDS
         }
-        if working
-        else {}
-    )
     with nullcontext() if user_only else spinner("Checking workspace MCP connections..."):
         login_required = _managed_connection_login_requirements(
-            working, workspace, profile, oauth_clients
+            working, workspace, profile, oauth_clients, connection_metadata
         )
 
     published = published_agent_config_used()
@@ -2416,6 +2473,7 @@ def _resolve_location_mcp_servers(
     *,
     token: str | None = None,
     strict_listing: bool = False,
+    connection_metadata: dict[str, dict] | None = None,
 ) -> list[dict]:
     """Build the desired MCP server list for ``--location <cat>.<schema>``.
 
@@ -2442,7 +2500,23 @@ def _resolve_location_mcp_servers(
 
     token = token if token is not None else get_databricks_token(workspace, profile)
     with spinner(f"Discovering MCP services in {location}..."):
-        if strict_listing:
+        if connection_metadata is not None:
+            full_metadata: dict[str, dict] = {}
+            names, reason = list_mcp_services(
+                workspace,
+                token,
+                parent=location,
+                view="FULL",
+                metadata=full_metadata,
+                strict=True,
+            )
+            if reason:
+                names, reason = list_mcp_services(
+                    workspace, token, parent=location, strict=strict_listing
+                )
+            else:
+                connection_metadata.update(full_metadata)
+        elif strict_listing:
             names, reason = list_mcp_services(workspace, token, parent=location, strict=True)
         else:
             names, reason = list_mcp_services(workspace, token, parent=location)

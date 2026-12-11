@@ -3533,6 +3533,7 @@ def list_mcp_services(
     parent: str | None = "system.ai",
     *,
     max_pages: int = 100,
+    view: Literal["BASIC", "FULL"] = "BASIC",
     metadata: dict[str, dict] | None = None,
     on_services: Callable[[list[str]], None] | None = None,
     deadline: float | None = None,
@@ -3548,11 +3549,12 @@ def list_mcp_services(
     ``metadata``, when provided, receives each accepted service's description and audit
     fields from the same list response. No per-service requests are made.
 
-    Requests the ``BASIC`` view explicitly: only service names are needed to build
-    the deterministic proxy URLs, and ``BASIC`` omits the source-connection
-    resolution that makes ``FULL`` costlier (and adds Atlas load) at scale. The
-    server already defaults to ``BASIC`` when ``view`` is unset; sending it keeps
-    the cheap view even if that default ever changes.
+    Requests the ``BASIC`` view by default: only service names are needed to build
+    deterministic proxy URLs, and ``BASIC`` omits the source-connection resolution
+    that makes ``FULL`` costlier (and adds Atlas load) at scale. ``FULL`` is
+    available to callers that need source-connection details; when ``metadata`` is
+    provided, its string ``securable_kind`` is retained as
+    ``source_connection_securable_kind``.
 
     Pages through ``next_page_token`` so a schema with more services than one page
     (e.g. a whole-``system.ai`` pointer) isn't silently truncated.
@@ -3580,7 +3582,7 @@ def list_mcp_services(
             if strict and page_token:
                 stopped = f"{INCOMPLETE_LISTING_PREFIX}{stopped}"
             return sorted(seen_names), stopped
-        params: dict[str, str] = {"view": "BASIC"}
+        params: dict[str, str] = {"view": view}
         if parent is not None:
             params["parent"] = f"schemas/{parent}"
         else:
@@ -3624,6 +3626,18 @@ def list_mcp_services(
                         key: service.get(key)
                         for key in ("comment", "created_by", "create_time", "update_time")
                     }
+                    if view == "FULL":
+                        config = service.get("config")
+                        source_connection = (
+                            config.get("source_connection") if isinstance(config, dict) else None
+                        )
+                        kind = (
+                            source_connection.get("securable_kind")
+                            if isinstance(source_connection, dict)
+                            else None
+                        )
+                        if isinstance(kind, str):
+                            metadata[full_name]["source_connection_securable_kind"] = kind
         if on_services is not None and new_names:
             on_services(sorted(new_names))
         page_token = data.get("next_page_token") or None

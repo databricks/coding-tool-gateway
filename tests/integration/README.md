@@ -3224,3 +3224,8 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+## Managed MCP reconciliation
+
+No hosted MCP login or agent-startup CUJ is covered by this integration suite. Component coverage
+is listed in the [main test guide](../README.md#managed-mcp-discovery-metadata).

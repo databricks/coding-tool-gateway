@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import subprocess
 import threading
+import urllib.error
+import urllib.parse
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-from ucode import managed_files, mcp
+from ucode import databricks, managed_files, mcp, mcp_oauth
 from ucode.agents import claude
 
 WS = "https://example.databricks.com"
@@ -1249,6 +1252,40 @@ def test_managed_connection_login_lookup_is_bounded_and_deduplicated(monkeypatch
     assert len(calls) == 17
     assert peak == 4
     assert results == {url: name != names[0] for url, name in zip(urls, names, strict=True)}
+
+
+def test_managed_connection_login_uses_full_metadata_and_falls_back_for_missing_or_malformed(
+    monkeypatch,
+):
+    names = ["system.ai.github", "system.ai.slack", "system.ai.jira", "system.ai.drive"]
+    servers = [{"url": mcp.build_mcp_service_url(WS, name)} for name in names]
+    metadata = {
+        names[0]: {
+            "source_connection_securable_kind": next(iter(databricks.OAUTH_U2M_CONNECTION_KINDS))
+        },
+        names[1]: {"source_connection_securable_kind": "CONNECTION_HTTP_OAUTH_M2M"},
+        names[2]: {},
+        names[3]: {"source_connection_securable_kind": 17},
+    }
+    monkeypatch.setattr(mcp, "get_databricks_token", lambda *a: "token")
+    calls = []
+    monkeypatch.setattr(
+        mcp,
+        "mcp_service_needs_connection_login",
+        lambda workspace, token, name: calls.append(name) or name == names[2],
+    )
+
+    results = mcp._managed_connection_login_requirements(
+        servers, WS, "profile", {"claude": mcp.CLAUDE_CODE_CIMD_CLIENT_ID}, metadata
+    )
+
+    assert set(calls) == set(names[2:])
+    assert results == {
+        servers[0]["url"]: True,
+        servers[1]["url"]: False,
+        servers[2]["url"]: True,
+        servers[3]["url"]: False,
+    }
 
 
 def test_managed_connection_login_lookup_skips_when_native_oauth_is_unavailable(monkeypatch):
@@ -4090,6 +4127,18 @@ class TestResolveManagedMcpServers:
     def _no_real_token_lookup(self, monkeypatch):
         monkeypatch.setattr(mcp, "get_databricks_token", lambda *a, **k: "tok")
 
+    @staticmethod
+    def _capture_listing_views(monkeypatch, responses):
+        views = []
+
+        def fake_get(url, token, timeout=30):
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            views.append(query["view"][0])
+            return responses[len(views) - 1]
+
+        monkeypatch.setattr(databricks, "_http_get_json", fake_get)
+        return views
+
     def test_location_registers_the_whole_schema(self, monkeypatch):
         captured: dict = {}
 
@@ -4106,6 +4155,131 @@ class TestResolveManagedMcpServers:
         assert captured["services"] is None
         assert captured["original"] == []
         assert [s["name"] for s in out] == ["system-ai-a"]
+
+    def test_full_metadata_failure_retries_basic_without_leaking_partial_metadata(
+        self, monkeypatch
+    ):
+        views = self._capture_listing_views(
+            monkeypatch,
+            [
+                (
+                    {
+                        "mcp_services": [
+                            {
+                                "name": "mcp-services/system.ai.github",
+                                "config": {
+                                    "source_connection": {
+                                        "securable_kind": "CONNECTION_HTTP_OAUTH_U2M_MAPPING"
+                                    }
+                                },
+                            }
+                        ],
+                        "next_page_token": "next",
+                    },
+                    None,
+                ),
+                (None, "HTTP 500 Server Error"),
+                ({"mcp_services": [{"name": "mcp-services/system.ai.github"}]}, None),
+            ],
+        )
+        metadata = {}
+        servers = mcp._resolve_location_mcp_servers(
+            WS,
+            None,
+            ["claude"],
+            "system.ai",
+            [],
+            token="token",
+            connection_metadata=metadata,
+        )
+
+        assert views == ["FULL", "FULL", "BASIC"]
+        assert metadata == {}
+        assert servers == [
+            {
+                "name": "system-ai-github",
+                "url": mcp.build_mcp_service_url(WS, "system.ai.github"),
+                "auth": "proxy",
+                "clients": ["claude"],
+            }
+        ]
+
+    @pytest.mark.parametrize(
+        ("basic_reason", "error_type", "message"),
+        [
+            ("HTTP 404 Not Found: NOT_FOUND", mcp.McpLocationNotFound, "Invalid location"),
+            (
+                "HTTP 429 Too Many Requests",
+                mcp.McpServiceListingRateLimited,
+                "rate-limited",
+            ),
+            ("HTTP 500 Server Error", RuntimeError, "Failed to list MCP services"),
+        ],
+    )
+    def test_basic_fallback_preserves_listing_error_outcomes(
+        self, monkeypatch, basic_reason, error_type, message
+    ):
+        views = self._capture_listing_views(
+            monkeypatch, [(None, "HTTP 502 Server Error"), (None, basic_reason)]
+        )
+        with pytest.raises(error_type, match=message):
+            mcp._resolve_location_mcp_servers(
+                WS,
+                None,
+                ["claude"],
+                "system.ai",
+                [],
+                token="token",
+                connection_metadata={},
+            )
+
+        assert views == ["FULL", "BASIC"]
+
+    def test_full_metadata_is_invocation_local_and_legacy_location_stays_basic(self, monkeypatch):
+        views = self._capture_listing_views(
+            monkeypatch,
+            [
+                (
+                    {
+                        "mcp_services": [
+                            {
+                                "name": "mcp-services/system.ai.github",
+                                "config": {"source_connection": {"securable_kind": "KIND"}},
+                            }
+                        ]
+                    },
+                    None,
+                ),
+                ({"mcp_services": [{"name": "mcp-services/system.ai.github"}]}, None),
+            ],
+        )
+        metadata = {}
+        servers = mcp._resolve_location_mcp_servers(
+            WS,
+            None,
+            ["claude"],
+            "system.ai",
+            [],
+            token="token",
+            connection_metadata=metadata,
+        )
+        assert metadata["system.ai.github"]["source_connection_securable_kind"] == "KIND"
+        assert servers == [
+            {
+                "name": "system-ai-github",
+                "url": mcp.build_mcp_service_url(WS, "system.ai.github"),
+                "auth": "proxy",
+                "clients": ["claude"],
+            }
+        ]
+
+        legacy_servers = mcp._resolve_location_mcp_servers(
+            WS, None, ["claude"], "system.ai", [], token="token"
+        )
+
+        assert views == ["FULL", "BASIC"]
+        assert metadata["system.ai.github"]["source_connection_securable_kind"] == "KIND"
+        assert legacy_servers == servers
 
     def test_names_build_entries_directly_without_discovery(self, monkeypatch):
         # Explicit FQNs register without a ListMcpServices round-trip: the proxy URL is
@@ -5231,7 +5405,7 @@ class TestReconcileManagedMcpServers:
         monkeypatch.setattr(
             mcp,
             "_resolve_managed_mcp_servers",
-            lambda selector, ws, profile, clients: (
+            lambda selector, ws, profile, clients, **kwargs: (
                 seen_selector.update(selector)
                 or [dict(s, clients=clients) for s in [{"name": "system-ai-a", "url": "u"}]]
             ),
@@ -5241,6 +5415,161 @@ class TestReconcileManagedMcpServers:
         )
         assert seen_selector == {"unity_catalog_location": "system.ai"}
         assert [s["name"] for s in out] == ["system-ai-a"]
+
+    def test_location_uses_request_local_metadata_when_native_oauth_is_available(self, monkeypatch):
+        state = {"workspace": WS, "profile": None, "managed_mcp_servers": []}
+        applied, saved, setup_calls, seen = {}, {}, [], {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["claude"],
+            resolved=[{"name": "system-ai-a", "url": mcp.build_mcp_service_url(WS, "system.ai.a")}],
+            applied=applied,
+            saved=saved,
+            setup_calls=setup_calls,
+        )
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: "client-id")
+
+        login_requirements = mcp._managed_connection_login_requirements
+
+        def capture_login_requirements(*args, **kwargs):
+            result = login_requirements(*args, **kwargs)
+            seen["connection_metadata"] = args[4]
+            seen["login_required"] = result
+            return result
+
+        monkeypatch.setattr(
+            mcp, "_managed_connection_login_requirements", capture_login_requirements
+        )
+        monkeypatch.setattr(
+            mcp,
+            "mcp_service_needs_connection_login",
+            lambda *args: pytest.fail("known FULL metadata should avoid a service GET"),
+        )
+
+        def resolve(selector, workspace, profile, clients, *, connection_metadata=None):
+            seen["has_metadata"] = connection_metadata is not None
+            connection_metadata["system.ai.a"] = {
+                "source_connection_securable_kind": next(
+                    iter(databricks.OAUTH_U2M_CONNECTION_KINDS)
+                )
+            }
+            return [
+                {
+                    "name": "system-ai-a",
+                    "url": mcp.build_mcp_service_url(workspace, "system.ai.a"),
+                    "auth": "proxy",
+                    "clients": clients,
+                }
+            ]
+
+        monkeypatch.setattr(mcp, "_resolve_managed_mcp_servers", resolve)
+        out = mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"unity_catalog_location": "system.ai"}}, {"claude"}
+        )
+
+        assert seen["has_metadata"] is True
+        assert seen["connection_metadata"] == {
+            "system.ai.a": {
+                "source_connection_securable_kind": next(
+                    iter(databricks.OAUTH_U2M_CONNECTION_KINDS)
+                )
+            }
+        }
+        assert seen["login_required"] == {mcp.build_mcp_service_url(WS, "system.ai.a"): True}
+        assert set(out[0]) == {"name", "url", "auth", "clients"}
+        assert set(saved["managed_mcp_servers"][0]) == {"name", "url", "auth", "clients"}
+
+    @pytest.mark.parametrize(
+        ("listing_result", "expected_views"),
+        [
+            pytest.param(([], None), ["FULL"], id="empty-list"),
+            pytest.param(
+                (None, "HTTP 403 Forbidden"),
+                ["FULL", "BASIC"],
+                id="listing-failure",
+            ),
+        ],
+    )
+    def test_empty_or_failed_schema_listing_does_not_probe_native_oauth(
+        self, monkeypatch, request, listing_result, expected_views
+    ):
+        request.addfinalizer(mcp_oauth._workspace_cimd_capability.cache_clear)
+        request.addfinalizer(mcp_oauth.oauth_client_available.cache_clear)
+        mcp_oauth._workspace_cimd_capability.cache_clear()
+        mcp_oauth.oauth_client_available.cache_clear()
+        workspace = f"https://mcp-auth-order-{expected_views[-1].lower()}.example.com"
+        state = {"workspace": workspace, "profile": None, "managed_mcp_servers": []}
+        resolve_managed_mcp_servers = mcp._resolve_managed_mcp_servers
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["claude", "cursor"],
+            resolved=[],
+            applied={},
+            saved={},
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "cursor"])
+        monkeypatch.setattr(mcp, "_resolve_managed_mcp_servers", resolve_managed_mcp_servers)
+        monkeypatch.setattr(
+            mcp,
+            "setup_mcp_clients",
+            lambda *args, **kwargs: (workspace, None, ["claude", "cursor"]),
+        )
+        monkeypatch.setattr(mcp, "get_databricks_token", lambda *args, **kwargs: "token")
+
+        views = []
+
+        def list_response(url, token, **kwargs):
+            views.append("FULL" if "view=FULL" in url else "BASIC")
+            if listing_result[0] is None:
+                return None, listing_result[1]
+            return {"mcp_services": listing_result[0]}, listing_result[1]
+
+        monkeypatch.setattr(databricks, "_http_get_json", list_response)
+        oauth_requests = []
+
+        def record_oauth_request(request, timeout):
+            oauth_requests.append(request.get_method())
+            if request.data is None:
+                return io.BytesIO(
+                    json.dumps(
+                        {
+                            "client_id_metadata_document_supported": True,
+                            "token_endpoint_auth_methods_supported": ["none"],
+                        }
+                    ).encode()
+                )
+            raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", None, None)
+
+        monkeypatch.setattr(mcp_oauth.urllib.request, "urlopen", record_oauth_request)
+        cursor_version_calls = []
+
+        def record_cursor_version_call(*args, **kwargs):
+            cursor_version_calls.append(args[0])
+            return subprocess.CompletedProcess(args[0], 0, stdout="2026.10.22", stderr="")
+
+        monkeypatch.setattr(mcp.cursor.subprocess_cross_os, "run", record_cursor_version_call)
+
+        if listing_result[0] is None:
+            with pytest.raises(RuntimeError, match="HTTP 403 Forbidden"):
+                mcp.reconcile_managed_mcp_servers(
+                    {"mcp_servers": {"unity_catalog_location": "system.ai"}},
+                    {"claude", "cursor"},
+                )
+        else:
+            assert (
+                mcp.reconcile_managed_mcp_servers(
+                    {"mcp_servers": {"unity_catalog_location": "system.ai"}},
+                    {"claude", "cursor"},
+                )
+                == []
+            )
+
+        assert views == expected_views
+        assert oauth_requests == []
+        assert cursor_version_calls == []
 
     def test_reconcile_removes_servers_the_admin_dropped(self, monkeypatch):
         # A config that no longer lists any MCP server clears the previously-registered managed set.

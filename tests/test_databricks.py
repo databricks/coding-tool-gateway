@@ -2323,6 +2323,64 @@ class TestListMcpServices:
 
         assert "view=BASIC" in captured["url"]
 
+    @pytest.mark.parametrize(
+        "source_connection",
+        [
+            "unexpected",
+            {"securable_kind": 17},
+            None,
+        ],
+    )
+    def test_full_view_extracts_string_kind_across_pages(self, monkeypatch, source_connection):
+        pages = [
+            (
+                {
+                    "mcp_services": [
+                        {
+                            "name": "mcp-services/system.ai.github",
+                            "config": {
+                                "source_connection": {
+                                    "securable_kind": "CONNECTION_HTTP_OAUTH_U2M_MAPPING"
+                                }
+                            },
+                        }
+                    ],
+                    "next_page_token": "tok2",
+                },
+                None,
+            ),
+            (
+                {
+                    "mcp_services": [
+                        {
+                            "name": "mcp-services/system.ai.web_search",
+                            "config": {"source_connection": source_connection},
+                        }
+                    ]
+                },
+                None,
+            ),
+        ]
+        urls = []
+
+        def fake_get(url, token, timeout=30):
+            urls.append(url)
+            return pages[len(urls) - 1]
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        metadata = {}
+
+        names, reason = db_mod.list_mcp_services(WS, "token", view="FULL", metadata=metadata)
+
+        assert reason is None
+        assert names == ["system.ai.github", "system.ai.web_search"]
+        assert all("view=FULL" in url for url in urls)
+        assert "page_token=tok2" in urls[1]
+        assert metadata["system.ai.github"]["source_connection_securable_kind"] == (
+            "CONNECTION_HTTP_OAUTH_U2M_MAPPING"
+        )
+        assert "source_connection_securable_kind" not in metadata["system.ai.web_search"]
+
     def test_follows_next_page_token(self, monkeypatch):
         # A whole-schema pointer can span more than one page; ignoring next_page_token would
         # silently drop services on later pages.
