@@ -5311,3 +5311,37 @@ def test_staging_cowork_build_isolation_uses_transferred_windows_wheels():
     assert "'--no-deps', '--no-index', '--find-links'" in cached
     assert "(Join-Path $runtime 'build-wheels')" in cached
     assert "--no-build-isolation" not in installer
+
+
+def test_macos_cleanup_bounds_preserve_setup_allowance_and_quarantine_outcomes():
+    job = _cowork_jobs()["cowork-inference-macos"]
+    ceilings = {
+        "Verify and finish the shared Desktop session": 3,
+        "Stop desktop processes": 2,
+        "Restore Cowork MCP policy": 2,
+        "Revoke the Desktop PAT": 2,
+        "Upload Cowork inference evidence": 3,
+    }
+    for name, ceiling in ceilings.items():
+        step = job.split(f"      - name: {name}\n", 1)[1].split("      - name: ", 1)[0]
+        assert f"timeout-minutes: {ceiling}\n" in step
+        assert "if: always()" in step
+    finalizer = job.split("      - name: Verify and finish the shared Desktop session\n", 1)[
+        1
+    ].split("      - name: ", 1)[0]
+    assert "continue-on-error" not in finalizer
+    for capability in ("file", "skill", "routing-on", "routing-off", "mcp"):
+        assert (
+            f"inputs.strict != true && steps.quarantine.outputs.{capability} == 'true' && steps.cowork-{capability}.outcome == 'failure'"
+            in finalizer
+        )
+        assert f"id: cowork-{capability}\n" in job
+    assert "steps.cowork-stop.outcome" in job
+    previous = {
+        "databricks": 340,
+        "anthropic-relay": 230,
+        "databricks-gpt": 130,
+        "databricks-oss": 130,
+    }
+    for source in _cowork_input_default("macos_sources"):
+        assert source["timeout"] >= previous[source["id"]] + sum(ceilings.values())

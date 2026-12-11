@@ -3239,3 +3239,11 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+Desktop startup/cleanup follow-up component coverage checks delayed sidebar transitions under
+startup deadlines, bounded setup-only relaunch without replaying functional work, and correlated
+failed-check quarantine handling at finalization. Passed-check crashes and cleanup/evidence
+failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeout budget, and
+DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
+valid empty lists and bound independent cleanup steps. These Linux component checks do not
+establish native macOS recovery or identify the observed PAT timeout's network cause.

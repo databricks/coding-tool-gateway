@@ -1272,7 +1272,9 @@ def test_relay_probe_requires_service_and_subscription_token(harness, monkeypatc
 
 
 @pytest.mark.parametrize(("returncode", "stdout"), [(1, "unexpected-output"), (0, "")])
-def test_pat_setup_failure_retains_redacted_traceback(harness, monkeypatch, returncode, stdout):
+def test_pat_setup_failure_retains_sanitized_phase_diagnostics(
+    harness, monkeypatch, returncode, stdout
+):
     monkeypatch.setattr(harness.probe, "MCP_SERVICE", "system.ai.web_search")
     monkeypatch.setattr(harness.probe, "RELAY", False)
     stderr = (
@@ -1290,10 +1292,11 @@ def test_pat_setup_failure_retains_redacted_traceback(harness, monkeypatch, retu
     )
     with pytest.raises(RuntimeError, match="Could not mint the Desktop PAT"):
         harness.probe.configure()
-    saved = (harness.probe.EVIDENCE / "desktop-pat-stderr.txt").read_text()
-    assert saved == stderr.replace("test-bearer", "[REDACTED]")
-    assert "desktop-pat.py call /api/2.0/token/create" in saved[:-500]
-    assert "unexpected-output" not in saved
+    saved = json.loads((harness.probe.EVIDENCE / "desktop-pat-create.json").read_text())
+    assert saved["status"] in {"failed", "returned"}
+    assert saved["events"] == []
+    assert "unexpected-output" not in json.dumps(saved)
+    assert "test-bearer" not in json.dumps(saved)
 
 
 def test_probe_reads_its_model_source_from_the_environment(harness, monkeypatch):
@@ -5197,6 +5200,9 @@ def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
         (0, "accessibility", 1, False),
         (1, "cancelled", 1, False),
         (0, "missing-readiness", 1, False),
+        (1, "ui", 2, True),
+        (5, "ui", 3, False),
+        (1, "ui-cleanup", 1, False),
     ],
 )
 @pytest.mark.parametrize("combined", [False, True])
@@ -5239,13 +5245,15 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
         return app
 
     def native_run(args, **_kwargs):
-        if args[0] == "/usr/bin/pkill" and failure == "cleanup":
+        if args[0] == "/usr/bin/pkill" and failure in {"cleanup", "ui-cleanup"}:
             return subprocess.CompletedProcess(args, 2)
         if args[0] == "/usr/bin/pgrep" and failure == "cleanup-deadline":
             clock[0] += harness.probe.VM_STARTUP_TIMEOUT_SECONDS
         return subprocess.CompletedProcess(args, 1 if args[0] == "/usr/bin/pgrep" else 0)
 
     def wait_for(label, **_kwargs):
+        if failure in {"ui", "ui-cleanup"} and len(launches) <= failed_starts:
+            raise harness.probe.SetupReadinessError("Desktop navigation not ready")
         if failure == "accessibility":
             raise RuntimeError("Accessibility unavailable")
         if failure == "cancelled":
@@ -5328,9 +5336,14 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
     assert result == (0 if succeeds else 1)
     assert len(launches) == expected_launches
     assert all(app.stopped for app in launches)
-    assert warmups == (
-        [] if failure in {"accessibility", "cancelled"} else list(range(1, expected_launches + 1))
-    )
+    if failure in {"ui", "ui-cleanup"}:
+        assert warmups == ([expected_launches] if succeeds else [])
+    else:
+        assert warmups == (
+            []
+            if failure in {"accessibility", "cancelled"}
+            else list(range(1, expected_launches + 1))
+        )
     assert len(submissions) == (1 + int(combined) if succeeds else int(failure == "task"))
     report = json.loads((harness.probe.EVIDENCE / "result.json").read_text())
     assert report["responseAsserted"] is succeeds
@@ -5355,6 +5368,7 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
         "corrupt-state",
         "invalid-checkpoint",
         "exit-after-last",
+        "last-quarantine",
         "unfinished",
         "handoff-save",
         "handoff-readiness",
@@ -5470,6 +5484,9 @@ def test_job_reuses_one_desktop_across_independently_reported_checks(
                 responseAsserted=True,
             )
             return
+        if failure == "last-quarantine" and task["capability"] == "mcp":
+            report.update(taskFinished=True, responseAsserted=False)
+            raise RuntimeError("MCP assertion failed")
         if failure in {task["capability"], "assertion"} and task["capability"] == "skill":
             if failure == "assertion":
                 report["taskFinished"] = True
@@ -5695,7 +5712,11 @@ def test_job_reuses_one_desktop_across_independently_reported_checks(
         private = harness.root / capability
         private.mkdir()
         result = harness.probe.main(private, capability)
-        failed_check = failure == capability or (failure == "assertion" and capability == "skill")
+        failed_check = (
+            failure == capability
+            or (failure == "assertion" and capability == "skill")
+            or (failure == "last-quarantine" and capability == "mcp")
+        )
         assert result == int(failed_check)
         report = json.loads((harness.probe.EVIDENCE / capability / "result.json").read_text())
         assert report["responseAsserted"] is not failed_check
@@ -5809,13 +5830,19 @@ def test_job_reuses_one_desktop_across_independently_reported_checks(
     if failure == "skill":
         assert connector_observations[-1].count(b"name: 'web_search' connected {") == 1
     assert (harness.root / "cowork-desktop-policy.backup").exists()
-    if failure == "exit-after-last":
+    if failure in {"exit-after-last", "last-quarantine"}:
         current_app[0].stopped = True
+    if failure == "last-quarantine":
+        monkeypatch.setenv("UG_COWORK_FAILED_QUARANTINED_CHECKS", '{"mcp": true}')
+        harness.probe.finish_desktop_session()
+        cleanup = json.loads((harness.probe.EVIDENCE / "desktop-session-cleanup.json").read_text())
+        assert cleanup["quarantinePreserved"] is True
+    elif failure == "exit-after-last":
         with pytest.raises(RuntimeError, match="Shared Desktop exited"):
             harness.probe.finish_desktop_session()
     else:
         harness.probe.finish_desktop_session()
-    if failure != "exit-after-last":
+    if failure not in {"exit-after-last", "last-quarantine"}:
         cleanup = json.loads((harness.probe.EVIDENCE / "desktop-session-cleanup.json").read_text())
         assert cleanup["vmStartupAfterCleanup"]["eventTypes"] == [
             "startup_complete",
@@ -5950,3 +5977,220 @@ def test_saved_desktop_recognizes_live_process_with_launch_arguments(harness, mo
         if child.poll() is None:
             child.kill()
         child.wait(timeout=10)
+
+
+@pytest.mark.parametrize("global_budget", [1500, 65])
+def test_slow_sidebar_transition_gets_time_without_repressing_toggle(
+    harness, monkeypatch, global_budget
+):
+    clock = [0.0]
+    presses = []
+    clicked = [False]
+    closed = json.dumps([["AXButton", "Show sidebar", "", "", "", "1", "0"]])
+    ready = json.dumps(
+        [
+            ["AXButton", "Hide sidebar", "", "", "", "1", "0"],
+            ["AXButton", "Scheduled", "", "", "", "1", "0"],
+            ["AXWebArea", "New task - Claude", "", "", "", "1", "0"],
+            ["AXTextArea", "Write your prompt to Claude", "", "", "", "1", "0"],
+            ["AXButton", "Start task", "", "", "", "0", "0"],
+        ]
+    )
+
+    def native(args, **kwargs):
+        if args[1] == "click":
+            presses.append(args[2])
+            clicked[0] = True
+            clock[0] += 30
+            return subprocess.CompletedProcess(args, 0, stdout="clicked")
+        if not clicked[0]:
+            clock[0] += 28
+        return subprocess.CompletedProcess(args, 0, stdout=ready if clock[0] >= 70 else closed)
+
+    # Native AX is external; the navigation controller, parser, and deadlines are real.
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native))
+    monkeypatch.setattr(
+        harness.probe,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: clock[0],
+            sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
+        ),
+    )
+    monkeypatch.setattr(harness.probe, "STARTUP_DEADLINE", global_budget, raising=False)
+    if global_budget == 65:
+        with pytest.raises(harness.probe.SetupReadinessError):
+            harness.probe.open_cowork()
+        assert clock[0] == 65
+    else:
+        assert harness.probe.open_cowork() == ready
+    assert presses == ["Show sidebar"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "quarantined",
+        "health",
+        "passed",
+        "required",
+        "strict",
+        "mismatch",
+        "corrupt",
+        "stop",
+        "clear",
+        "evidence",
+        "unknown",
+        "unfinished",
+        "capture",
+        "missing-vm-log",
+        "rotated-vm-log",
+        "unreadable-vm-log",
+        "incomplete-vm-log",
+    ],
+)
+def test_finalizer_preserves_only_correlated_failed_quarantine_after_safe_cleanup(
+    harness, monkeypatch, case
+):
+    import desktop_session
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
+    runtime = desktop_session.DesktopSession(harness.root)
+    log = harness.root / harness.probe.VM_LOG
+    log.parent.mkdir(parents=True)
+    log.write_text("2026-12-11 00:00:00 [info] Previous launch\n")
+    checkpoint = harness.probe.vm_log_checkpoint(log)
+    with log.open("a") as stream:
+        stream.write("2026-12-11 01:00:00 [info] [VM:start] Startup complete\n")
+    runtime.last_check = {
+        "capability": "mcp",
+        "handoffId": "a" * 32,
+        "failed": case != "passed",
+        "idle": True,
+    }
+    runtime.save(SimpleNamespace(pid=12345), checkpoint, None)
+    if case == "corrupt":
+        runtime.state_path.write_text("{")
+    if case == "unknown":
+        data = json.loads(runtime.state_path.read_text())
+        del data["lastCheck"]
+        runtime.state_path.write_text(json.dumps(data))
+    result_dir = harness.probe.BASE_EVIDENCE / "mcp"
+    result_dir.mkdir(parents=True)
+    original = {
+        "handoffId": "b" * 32 if case == "mismatch" else "a" * 32,
+        "responseAsserted": case == "passed",
+        "taskFinished": case != "unfinished",
+    }
+    if case == "capture":
+        original["captureError"] = "evidence capture failed"
+    (result_dir / "result.json").write_text(json.dumps(original))
+    monkeypatch.setenv(
+        "UG_COWORK_FAILED_QUARANTINED_CHECKS",
+        json.dumps(
+            {
+                "mcp": case not in {"strict", "required"},
+            }
+        ),
+    )
+    stopped = [False]
+    if case == "health":
+        with log.open("a") as stream:
+            stream.write("2026-12-11 01:00:01 [info] [VM:start] Startup failed\n")
+
+    def native(args, **kwargs):
+        if args[0] == "/bin/ps":
+            return subprocess.CompletedProcess(
+                args, int(case != "health" or stopped[0]), stdout=desktop_session.DESKTOP_EXECUTABLE
+            )
+        if args[0] == "/usr/bin/pkill":
+            if case == "stop":
+                raise OSError("cannot stop")
+            stopped[0] = True
+        return subprocess.CompletedProcess(args, 1 if args[0] == "/usr/bin/pgrep" else 0)
+
+    # Process inspection/signals and exceptional disk errors are external boundaries.
+    monkeypatch.setattr(desktop_session, "process", SimpleNamespace(run=native))
+    monkeypatch.setattr(harness.probe, "process", SimpleNamespace(run=native))
+    monkeypatch.setattr(os, "kill", lambda *_: stopped.__setitem__(0, True))
+    if case == "missing-vm-log":
+        log.unlink()
+    elif case == "rotated-vm-log":
+        log.write_text("rotated\n")
+    elif case == "incomplete-vm-log":
+        log.write_text("2026-12-11 00:00:00 [info] Previous launch\n")
+    log_reads = []
+    unlink, write, open_file = Path.unlink, Path.write_text, Path.open
+
+    def read(path, *args, **kwargs):
+        if path == log:
+            log_reads.append(True)
+            if case == "unreadable-vm-log":
+                raise PermissionError("cannot read VM evidence")
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", read)
+
+    def remove(path, *args, **kwargs):
+        if case == "clear" and path == runtime.state_path:
+            raise OSError("cannot clear")
+        return unlink(path, *args, **kwargs)
+
+    def persist(path, *args, **kwargs):
+        if case == "evidence" and path.name == "desktop-session-cleanup.json":
+            raise OSError("cannot save evidence")
+        return write(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", remove)
+    monkeypatch.setattr(Path, "write_text", persist)
+    if case in {"quarantined", "health"}:
+        harness.probe.finish_desktop_session()
+        cleanup = json.loads((harness.probe.EVIDENCE / "desktop-session-cleanup.json").read_text())
+        assert cleanup["quarantinePreserved"] is True
+        assert cleanup["vmStartupAfterCleanup"]["status"] == "available"
+        assert log_reads
+    else:
+        with pytest.raises((RuntimeError, OSError, ValueError)):
+            harness.probe.finish_desktop_session()
+    if case.endswith("-vm-log"):
+        cleanup = json.loads((harness.probe.EVIDENCE / "desktop-session-cleanup.json").read_text())
+        assert cleanup["quarantinePreserved"] is False
+        assert cleanup["vmStartupAfterCleanup"]["status"] == (
+            "available" if case == "incomplete-vm-log" else case.removesuffix("-vm-log")
+        )
+        assert log_reads
+    assert stopped[0] is (case != "stop")
+    assert runtime.state_path.exists() is (case == "clear")
+    assert json.loads((result_dir / "result.json").read_text()) == original
+
+
+def test_pat_parent_timeout_saves_only_allowlisted_diagnostics(harness, monkeypatch):
+    monkeypatch.setattr(harness.probe, "MCP_SERVICE", "system.ai.web_search")
+    monkeypatch.setattr(harness.probe, "RELAY", False)
+
+    def request(args, **kwargs):
+        assert kwargs["timeout"] >= 3 * 30 + 2 + 4
+        diagnostic = 'desktop-pat-create {"phase":"http_request","elapsedSeconds":30,"token":"unknown-secret"}\n'
+        raise subprocess.TimeoutExpired(
+            ["secret-command"],
+            kwargs["timeout"],
+            output="secret-token",
+            stderr=(diagnostic + "private-header secret-token").encode(),
+        )
+
+    monkeypatch.setattr(harness.probe.process, "run", request)
+    with pytest.raises(RuntimeError, match="outcome is unknown") as error:
+        harness.probe.configure()
+    saved = (harness.probe.EVIDENCE / "desktop-pat-create.json").read_text()
+    assert json.loads(saved) == {
+        "status": "timeout",
+        "events": [{"phase": "http_request", "elapsedSeconds": 30}],
+    }
+    assert "secret" not in saved + str(error.value)
+
+
+def test_finalizer_without_saved_state_does_not_require_vm_evidence(harness, monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: harness.root))
+    assert not (harness.root / harness.probe.VM_LOG).exists()
+    assert harness.probe.finish_desktop_session() is None
+    assert not (harness.root / "cowork-desktop-session/state.json").exists()
