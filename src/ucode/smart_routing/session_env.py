@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import threading
@@ -70,9 +71,38 @@ def start_session(
 _CODEX_APP_SERVER_PID_FILE = ".codex-app-server.pid"
 
 
+def _codex_app_server_root(*, create: bool) -> Path | None:
+    if not hasattr(os, "getuid"):
+        return None
+    uid = os.getuid()
+    root = Path(tempfile.gettempdir()) / f"ug-codex-app-server-{uid}"
+    if create:
+        root.mkdir(mode=0o700, exist_ok=True)
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
+        return None
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != uid
+        or (os.name != "nt" and info.st_mode & 0o077)
+    ):
+        raise PermissionError(f"Unsafe app-server session directory: {root}")
+    return root
+
+
+def codex_app_server_session_directory() -> Path | None:
+    """Create one private app-server launch directory when POSIX ownership is available."""
+    root = _codex_app_server_root(create=True)
+    return Path(tempfile.mkdtemp(prefix="ug-session-env-", dir=root)) if root else None
+
+
 def prune_stale_codex_app_server_sessions() -> None:
     """Remove only owned exec-session directories whose recorded process has exited."""
-    for directory in Path(tempfile.gettempdir()).glob("ug-session-env-*"):
+    root = _codex_app_server_root(create=False)
+    if root is None:
+        return
+    for directory in root.glob("ug-session-env-*"):
         marker = directory / _CODEX_APP_SERVER_PID_FILE
         try:
             if directory.is_symlink() or marker.is_symlink():
