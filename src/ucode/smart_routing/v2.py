@@ -986,12 +986,7 @@ def route_claude_subagent(
         payload,
         is_spawn_agent=claude_routing.is_spawn_agent_tool,
         decision_fn=lambda task: (
-            (
-                routing.RoutingDecision(
-                    model=pinned[0], rationale=pinned[1], route_options=pinned[2]
-                ),
-                None,
-            )
+            (pinned, None)
             if (pinned := orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE))
             else _request_claude_routing_decision(
                 workspace,

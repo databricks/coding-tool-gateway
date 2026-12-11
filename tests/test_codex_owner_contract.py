@@ -485,7 +485,8 @@ def test_native_branch_injects_nothing_and_delegate_branch_pins_the_pick(
     context = output["hookSpecificOutput"]["additionalContext"]
     assert context == _delegate_context(agent)
     owner = {"session_id": "delegate", "tool_input": {"prompt": "Do the task."}}
-    assert orchestrator.pinned_pick(owner, agent=agent) == (low, "easy", ())
+    pick = orchestrator.pinned_pick(owner, agent=agent)
+    assert pick is not None and pick.model == low and pick.rationale == "easy"
     explorer = {"session_id": "delegate", "tool_input": {"agent_type": "explorer", "message": "x"}}
     assert orchestrator.pinned_pick(explorer, agent=agent) is None
 
@@ -527,6 +528,8 @@ def test_registers_the_prompt_route_hook_with_credentials(monkeypatch):
     }
     claude = claude_hooks._routing_hook_groups(state)["UserPromptSubmit"][0]["hooks"][0]["command"]
     assert "route-orch-prompt" in claude and "--host" in claude and "m1" in claude
+    # The configure-time prompt hook registers only where the orchestrator is on.
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     codex = codex_hooks._routing_hook_groups(state)["UserPromptSubmit"][0]["hooks"][0]["command"]
     assert "route-orch-prompt" in codex and "--host" in codex and "m2" in codex
 
@@ -734,7 +737,7 @@ def test_routes_every_prompt_and_briefs_the_current_one(monkeypatch, capsys):
         "tool_input": {"subagent_type": "worker", "prompt": "Do the task."},
     }
     turn("fix the parser")  # turn 1 delegates
-    assert orchestrator.pinned_pick(owner, agent=AGENT_CLAUDE)[0] == "system.ai.gpt-6-luna"
+    assert orchestrator.pinned_pick(owner, agent=AGENT_CLAUDE).model == "system.ai.gpt-6-luna"
     brief = orchestrator.with_verbatim_brief(owner, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
     assert brief.startswith("fix the parser")
 
@@ -1193,7 +1196,7 @@ def test_late_delegate_decision_reaches_the_root_once(monkeypatch):
         orchestrator.pinned_pick(
             {"session_id": payload["session_id"], "tool_input": {"agent_type": "worker"}},
             agent=AGENT_CODEX,
-        )[0]
+        ).model
         == "system.ai.gpt-6-luna"
     )
     marker = orchestrator._delegation_marker({"session_id": payload["session_id"]})

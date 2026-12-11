@@ -28,9 +28,20 @@ const MAX_BRIEF_CHARS = 200_000
 // launch one register.ts reads (its engine noun exists only where that module binds $).
 const serverReviewOn = async ($: any): Promise<boolean> =>
   (await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER')) === '1'
+// The local fallback check is off when any of these is set, mirroring Claude's own CT():
+// any non-empty value for the first two, 1/true/yes/on for DO_NOT_TRACK.
+const localFallbackOff = async ($: any): Promise<boolean> =>
+  Boolean(await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'))
+    || Boolean(await $.env.get('DISABLE_TELEMETRY'))
+    || ['1', 'true', 'yes', 'on'].includes(`${await $.env.get('DO_NOT_TRACK') ?? ''}`.toLowerCase().trim())
+// A rewritten call would run with no usable verdict, so the brief rides only a call that
+// gets one: no server-side verdict, and the local fallback check still on.
+const reviewableSpawn = async ($: any): Promise<boolean> =>
+  !(await serverReviewOn($)) && !(await localFallbackOff($))
 const routedBrief = (brief: unknown, original: unknown): string | undefined =>
   typeof brief === 'string' && brief && brief.length <= MAX_BRIEF_CHARS
-    && (typeof original !== 'string' || (original.trim() !== '' && brief.includes(original.trim())))
+    && typeof original === 'string' && original.trim() !== ''
+    && brief.includes(original.trim())
     ? brief : undefined
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -558,7 +569,7 @@ export const registerSubagentRouting = (
     // model identity belongs in the result, not its arguments. A server-side verdict
     // reviewed the spawn's own input, so the brief steps aside for it here too.
     const record = tool_use_id ? records.get(tool_use_id) : undefined
-    const brief = (await serverReviewOn($)) ? undefined : routedBrief(record?.prompt, e.prompt)
+    const brief = (await reviewableSpawn($)) ? routedBrief(record?.prompt, e.prompt) : undefined
     const result = await next(brief ? { ...e, prompt: brief } : e)
     if (result.deny !== undefined || result.isError || !record?.spawned) return result
     const identity = JSON.stringify({
@@ -583,7 +594,7 @@ export const registerSubagentRouting = (
     // The server-review flag is the one the stream rewrite reads (register.ts serverReview).
     // The spawn's current prompt is re-checked too: a hook or permission edit between
     // the review and this spawn keeps its edited text instead of the recorded brief.
-    const swapBrief = Boolean(route?.prompt) && !(await serverReviewOn($))
+    const swapBrief = Boolean(route?.prompt) && (await reviewableSpawn($))
     const brief = swapBrief ? routedBrief(route.prompt, e.prompt) : undefined
     const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}),
       ...(brief ? { prompt: brief } : {}) } : e)

@@ -75,10 +75,16 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
         ],
     }
 
-    groups["UserPromptSubmit"] = [prompt_route_hook_group(state)]
-    deliver = deliver_hook_group(state)
-    if deliver is not None:
-        groups["PreToolUse"].append(deliver)
+    from ucode.constants import AGENT_CODEX
+    from ucode.smart_routing import orchestrator as gate
+
+    # The prompt-time route is orchestrator work: a routed session without it never
+    # prompts, so its configure-time hooks are not registered either.
+    if gate.feature_enabled(agent=AGENT_CODEX):
+        groups["UserPromptSubmit"] = [prompt_route_hook_group(state)]
+        deliver = deliver_hook_group(state)
+        if deliver is not None:
+            groups["PreToolUse"].append(deliver)
     return groups
 
 

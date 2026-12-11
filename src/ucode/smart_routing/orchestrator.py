@@ -16,7 +16,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ucode import claude_answer_delivery, skills
 from ucode.config_io import atomic_write_json
@@ -30,7 +30,13 @@ from ucode.constants import (
 )
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.hooks import sync_managed_hooks
-from ucode.smart_routing.session_env import effective_environment, session_env_path
+from ucode.smart_routing.session_env import (
+    effective_environment,
+    session_env_path,
+)
+
+if TYPE_CHECKING:
+    from ucode.smart_routing.routing import RoutingDecision
 
 HOOK_MODULE = "ucode.smart_routing.orchestrator"
 CLAUDE_AGENT_DESCRIPTION = """Launch a subagent to own a complete task under the active Smart Router Orchestrator workflow.
@@ -860,7 +866,9 @@ def finish_async_route(
 
 def await_route(timeout: float | None = None) -> dict | None:
     """This turn's recorded decision, waiting up to ``timeout`` (default
-    ``ROUTE_WAIT_SECONDS``) while it is pending."""
+    ``ROUTE_WAIT_SECONDS``) while it is pending. A read-only accessor: the hooks
+    consume through ``settle_route`` and ``discard_route_after_wait`` instead, whose
+    consumption is lock-guarded and nonce-scoped."""
     path = _route_pending_path()
     if path is None:
         return None
@@ -1133,12 +1141,14 @@ def _prompt_event_identity(payload: dict) -> str | None:
     return None
 
 
-def pinned_pick(payload: dict, *, agent: str) -> tuple[str, str, tuple] | None:
+def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
     """The prompt-time pick an owner spawn uses instead of re-routing.
 
     The route options ride along so the pinned decision keeps the exact-launch metadata
     the router's own decision would have carried.
     """
+    from ucode.smart_routing import routing
+
     if payload.get("agent_id") or _is_explorer_spawn(payload):
         # A child shares the root's session id; its own spawns are its own routing.
         return None
@@ -1149,14 +1159,19 @@ def pinned_pick(payload: dict, *, agent: str) -> tuple[str, str, tuple] | None:
         return None
     try:
         pick = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
+        model = pick.get("model") if isinstance(pick, dict) else None
+        if not isinstance(model, str) or not model:
+            return None
+        options = pick.get("route_options")
+        route_options = (
+            tuple((name, hint) for name, hint in options) if isinstance(options, list) else ()
+        )
+    except (OSError, UnicodeError, ValueError, TypeError):
+        # A malformed pick still routes: the spawn falls back to its own routing.
         return None
-    model = pick.get("model") if isinstance(pick, dict) else None
-    if not isinstance(model, str) or not model:
-        return None
-    options = pick.get("route_options")
-    options = tuple((name, hint) for name, hint in options) if isinstance(options, list) else ()
-    return model, str(pick.get("rationale") or ""), options
+    return routing.RoutingDecision(
+        model=model, rationale=str(pick.get("rationale") or ""), route_options=route_options
+    )
 
 
 def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
