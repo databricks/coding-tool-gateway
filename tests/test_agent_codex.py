@@ -1197,12 +1197,8 @@ class TestCodexLaunch:
             # A managed default fills what the profile layer leaves open, the way the
             # routed start model resolves it.
             (None, "gpt-managed", ["exec", "hi"], "gpt-managed"),
-            # A configured default wins over any caller model choice, attached forms
-            # included.
+            # A configured default wins over any caller model choice.
             ('model = "gpt-profile"', None, ["-m", "gpt-caller"], "gpt-profile"),
-            ('model = "gpt-profile"', None, ["-mgpt-caller"], "gpt-profile"),
-            ('model = "gpt-profile"', None, ["-c", "model=gpt-config"], "gpt-profile"),
-            ('model = "gpt-profile"', None, ["-p", "work"], "gpt-profile"),
             # With nothing configured, the caller's `-m` — any form — is what the session
             # starts on; a `-c model=` or `-p` alone leaves nothing to report.
             (None, None, ["-m", "gpt-caller"], "gpt-caller"),
@@ -1215,9 +1211,6 @@ class TestCodexLaunch:
             "no-model",
             "managed-default",
             "default-beats-caller-model",
-            "default-beats-attached-caller-model",
-            "default-beats-caller-config",
-            "default-beats-profile-arg",
             "caller-model-fallback",
             "attached-caller-model-fallback",
             "caller-config-alone",

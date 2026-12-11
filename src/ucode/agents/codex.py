@@ -2769,10 +2769,8 @@ def launch(
         threading.Thread(target=relay[0].serve_forever, daemon=True).start()
         port = relay[0].server_address[1]
         provider_config["base_url"] = f"http://{LOOPBACK_HOST}:{port}/v1"
-    # Lets the gateway compare session spend with the configured default the session would
-    # start on with no user model choice: the launch's profile layer (ug's own pin
-    # included), then the managed, profile, and user config layers. Only when none is
-    # configured does the caller's `-m`/`--model` — what the session then starts on — apply.
+    # The configured default for the gateway's spend comparison; the caller's `-m` only
+    # when nothing is configured, since the session then starts on it.
     default_model = (
         profile_doc.get("model")
         or _smart_routing_config_model(state)

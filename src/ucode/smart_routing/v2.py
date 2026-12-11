@@ -1650,11 +1650,8 @@ def launch_codex(
             overlay["model"] = start_model
     overlay["hooks"] = _v2_hooks(state, available_models)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
-    # The configured default the session would start on with no user model choice, so the
-    # gateway can compare routed spend with it: ug's profile layer and the managed,
-    # profile, and user config layers. Only when nothing is configured does the caller's
-    # `-m`/`--model` — what the session then starts on — apply. An app-server launch has
-    # no ug-resolved model, so only a managed default is reported there.
+    # The configured default for the gateway's spend comparison; the caller's `-m` only
+    # when nothing is configured, and a managed default alone under an app-server launch.
     if app_server_launch:
         default_model = state.get("codex_default_model")
     else:
