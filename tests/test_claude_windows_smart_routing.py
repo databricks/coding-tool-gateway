@@ -61,9 +61,6 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
         monkeypatch.setattr(session_env, "Path", PosixPath)
     monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
     monkeypatch.delenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, raising=False)
-    # An orchestrated launch: the prompt-time route hook is what must wire on Windows
-    # without the Unix PTY machinery the first-prompt hold needs.
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: None)
@@ -130,11 +127,9 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     assert captured["plugin_models"] == set()
     assert settings["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
     assert v2.ENABLE_SMART_ROUTING_ENV_VAR not in settings["env"]
-    # The prompt-time orchestrator route hook is wired on Windows too, without the
-    # Unix PTY machinery the first-prompt hold needs.
-    user_prompt_submit = settings["hooks"]["UserPromptSubmit"]
-    assert len(user_prompt_submit) == 1
-    assert "route-orch-prompt" in user_prompt_submit[0]["hooks"][0]["command"]
+    # This routing-only launch registers no prompt-time route hook (that needs the
+    # orchestrator), so its only per-prompt traffic is Claude's own.
+    assert "UserPromptSubmit" not in settings["hooks"]
     # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
     pretooluse = settings["hooks"]["PreToolUse"]
     assert len(pretooluse) == 1
