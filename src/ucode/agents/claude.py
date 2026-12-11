@@ -3735,11 +3735,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         }
         settings_override = _merge_claude_settings(settings_override or {}, {"env": fallback_env})
         os.environ.update(fallback_env)
-    # The marker carries ug's configured default for the session — the model it would
-    # start on with no user model choice; an empty marker lets the mod report what the
-    # session actually starts on. A plain claude subprocess inherits a non-empty marker
-    # and a nested `ug claude` sets its own, so the mod can always tell whose session it
-    # reads; the user's `--model`, ug's option or one forwarded after `--`, never changes it.
+    # The configured default, never the user's `--model`; empty when none is configured.
     os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = session_model or ""
     if relayed:
         _launch_relayed(

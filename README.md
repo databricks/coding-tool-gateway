@@ -339,11 +339,9 @@ carrying the published-config marker, a bare run skips the machine-wide files, s
 administrator's managed or `--global` run installs it). A `--user` or `UG_SKIP_OS_SETTINGS=1`
 install sends nothing. `default_model` is the session's configured default model (ug's or the
 workspace's, or Auto's main model); when none is configured, the model the session starts on.
-A user's `--model` never overrides a configured default. The mod omits the field for a
-static-Auto launch without a model, an Auto alias report, an empty report, or a failed one. This lets spend
-be compared with the session's baseline; `UG_CLAUDE_SEND_DEFAULT_MODEL=0` (any false
-value: `0`, `false`, `no`, `off`) opts a launch out —
-see [docs/claude-mod.md](docs/claude-mod.md) for the field's rules.
+A user's `--model` never overrides a configured default. `UG_CLAUDE_SEND_DEFAULT_MODEL=0` (any
+false value: `0`, `false`, `no`, `off`) opts a launch out; see
+[docs/claude-mod.md](docs/claude-mod.md) for the omission and resume rules.
 
 ### TLS certificates behind an inspection proxy
 

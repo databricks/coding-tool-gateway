@@ -51,19 +51,14 @@ async function applyEntrypoint($: EngineInterface, interactive: boolean | undefi
 
 interface LaunchModel { value?: string; read?: boolean; gate?: boolean }
 
-// Snapshots live under a per-session key, like the `cowork:` state keys: no shared
-// read-modify-write can drop another session's entry, however many starts interleave.
-// The store API offers no enumeration or deletion, so bounding growth would need an
-// index key and bring that shared write back; each entry is one short model string.
+// Per-session keys, like `cowork:`: no shared read-modify-write can drop another session's entry.
 const launchModelKey = (id: string): string => `launch-model:${id}`;
 
 async function captureLaunchModel($: EngineInterface, launch: LaunchModel, reported: unknown): Promise<void> {
   if (launch.read) return;
   launch.read = true;
   try {
-    // The launch's own model beats the session's report: first-prompt routing switches the
-    // session before the mod reads it. An Auto launch's marker already carries its main
-    // model; an alias with no marker is omitted rather than guessed.
+    // The launch's own model beats the session's report, which routing may have switched.
     if (typeof reported === 'string' && reported && !isAutoModel(reported)) {
       launch.value = reported;
       return;
@@ -76,10 +71,8 @@ async function captureLaunchModel($: EngineInterface, launch: LaunchModel, repor
   }
 }
 
-// Resolves the launch gate and, when reporting is on, the launch model: the marker, else
-// the session's stored snapshot, else one capture-once session read. session.start runs
-// this before the first apply; a module loaded after session.start (Cowork can) resolves
-// it lazily from apply instead, so the field is neither dropped nor captured twice.
+// Resolves the launch gate and model (marker, then snapshot, then one session read); a module
+// loaded after session.start resolves it lazily from apply instead.
 async function resolveLaunchModel(
   $: EngineInterface,
   launch: LaunchModel,
@@ -248,8 +241,9 @@ export function register(on: On): void {
     // previous capture never leaks; a reload keeps the id and restores the snapshot below.
     launch.read = false;
     launch.value = undefined;
-    await resolveLaunchModel($, launch);
-    await apply($, launch);
+    const flags = await routingFlags($);
+    await resolveLaunchModel($, launch, flags);
+    await apply($, launch, flags);
     return next(e);
   });
   // Claude rebuilds its client per request and a settings reload resets the variable, so add the
