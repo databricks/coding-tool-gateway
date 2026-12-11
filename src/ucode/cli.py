@@ -281,9 +281,9 @@ from ucode.ui import (
     is_quiet_startup,
     print_err,
     print_heading,
+    print_important,
     print_kv,
     print_note,
-    print_receipt,
     print_section,
     print_success,
     print_warning,
@@ -4516,16 +4516,6 @@ def _agent_management(managed: dict | None, state: dict, tool: str) -> AgentMana
     return AgentManagement.UNMANAGED
 
 
-def _note_no_managed_config() -> None:
-    """Say the workspace publishes no config. Quiet startup hides notes, so it shows as a warning
-    instead: a Sandbox's ug is started remotely, and this is the only sign its settings are its own."""
-    message = "No managed coding agent config found; using your own settings"
-    if is_quiet_startup():
-        print_warning(message)
-    else:
-        print_note(message)
-
-
 def _launches_self_managed(managed: dict | None, state: dict, tool: str) -> bool:
     """True when ``tool`` runs outside a published managed config because the developer added it
     via ``ug agents add`` and the admin hasn't enabled it."""
@@ -4625,8 +4615,13 @@ def _print_budget_panel(recommendation: dict, tool: str, managed: dict | None = 
         extra_lines=[line] if line else None,
         managed=managed,
     )
-    if panel is not None and not is_quiet_startup():
+    if panel is None:
+        return
+    if not is_quiet_startup():
         console.print(panel)
+    elif line:
+        # Quiet startup still explains why the launch picked a model other than the usual one.
+        console.print(line)
 
 
 def _configure_managed_mcp_servers(managed: dict | None) -> list[dict] | None:
@@ -5228,14 +5223,14 @@ def _launch_tool(
                     f"models ({', '.join(unservable)}); using your discovered models instead."
                 )
         elif self_managed_launch:
-            print_note(
+            print_important(
                 f"{TOOL_SPECS[tool]['display']} is self-managed on this machine; "
                 "your workspace's managed config isn't applied to it."
             )
         elif not coding_agent_config_feature_disabled:
-            _note_no_managed_config()
+            print_important("No managed coding agent config found; using your own settings")
         if applied_receipt is not None:
-            print_receipt(
+            print_important(
                 f"Coding agent config: {applied_receipt['workspace']} "
                 f"{receipt_revision(applied_receipt)}"
             )
@@ -7254,7 +7249,7 @@ def web_cmd() -> None:
     url = f"{normalize_workspace_url(workspace)}/ml/ai-gateway"
     print_kv("Unity Gateway", url)
     if not open_in_browser(url):
-        print_note("Could not open a browser. Open the URL above manually.")
+        print_important("Could not open a browser. Open the URL above manually.")
 
 
 @app.command("upgrade", rich_help_panel="Manage")

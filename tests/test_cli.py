@@ -12556,6 +12556,26 @@ class TestChildStdoutLaunch:
         assert calls["launch"].call_args.args[0] == tool
         assert calls["launch"].call_args.args[2] == tool_args
 
+    def test_quiet_startup_keeps_fail_open_notes(self, monkeypatch, capfd):
+        """S5b: a Sandbox launch hides routine status but must still show fail-open fallbacks."""
+        monkeypatch.setenv("UCODE_QUIET_STARTUP", "1")
+
+        def bootstrap_status(*_args, **_kwargs):
+            cli_mod.print_note("Checking agent dependencies")
+
+        with (
+            _launch_policy_patches(None) as calls,
+            patch("ucode.cli.ensure_bootstrap_dependencies", side_effect=bootstrap_status),
+        ):
+            calls["launch"].side_effect = lambda *_args, **_kwargs: None
+            result = runner.invoke(app, ["claude", "-p", "hello"])
+
+        assert result.exception is None, result.output
+        assert result.exit_code == 0
+        stderr = _strip_ansi(result.stderr)
+        assert "Checking agent dependencies" not in stderr
+        assert "No managed coding agent config found" in stderr
+
     @pytest.mark.parametrize("separator", [[], ["--"]], ids=["direct", "separator"])
     @pytest.mark.parametrize(
         ("tool", "tool_args"),
@@ -14123,7 +14143,7 @@ class TestLaunchReceipt:
         assert "Coding agent config" not in result.output
         assert "No managed coding agent config found" in result.output
 
-    def test_quiet_startup_keeps_the_receipt_and_turns_the_notice_into_a_warning(self, monkeypatch):
+    def test_quiet_startup_keeps_the_receipt_and_the_fail_open_notice(self, monkeypatch):
         """Scenario: a Sandbox's ug launches with quiet startup, and no config is published.
         Expected: the receipt still prints, and the fail-open notice prints as a warning."""
         monkeypatch.setenv(ui.QUIET_STARTUP_ENV, "1")
@@ -14131,4 +14151,4 @@ class TestLaunchReceipt:
             result = runner.invoke(app, ["claude"])
         assert result.exit_code == 0, result.output
         assert "Coding agent config" not in result.output
-        assert "! No managed coding agent config found" in result.output
+        assert "No managed coding agent config found" in result.output

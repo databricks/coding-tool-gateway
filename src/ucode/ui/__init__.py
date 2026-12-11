@@ -39,9 +39,13 @@ err_console = Console(stderr=True, highlight=False)
 # errors and prompts still print, and the agent's own terminal output is untouched.
 QUIET_STARTUP_ENV = "UCODE_QUIET_STARTUP"
 
+# Read once and removed, so the agent this ug hands off to, and any ug run in the agent's shell,
+# print normally.
+_quiet_startup_requested = os.environ.pop(QUIET_STARTUP_ENV, None) == "1"
+
 
 def is_quiet_startup() -> bool:
-    return os.environ.get(QUIET_STARTUP_ENV) == "1"
+    return _quiet_startup_requested or os.environ.get(QUIET_STARTUP_ENV) == "1"
 
 
 def redirect_output_to_stderr() -> None:
@@ -186,6 +190,13 @@ def print_note(text: str) -> None:
     console.print(f"[dim]•[/dim] {text}")
 
 
+def print_important(text: str, *, stderr: bool = False) -> None:
+    """A note quiet startup keeps: fail-open fallbacks and coding agent config receipts must stay
+    visible in Sandboxes too. ``stderr`` keeps it off a stdout that a headless launch hands to its
+    agent; otherwise it follows the status stream, which a child that owns stdout redirects."""
+    (err_console if stderr else console).print(f"[dim]•[/dim] {escape(text)}")
+
+
 def encodable_glyph(glyph: str, fallback: str) -> str:
     """Use ``fallback`` when a redirected Windows console cannot encode ``glyph``."""
     try:
@@ -199,13 +210,6 @@ def print_success(message: str) -> None:
     if is_quiet_startup():
         return
     console.print(f"[bold green]{encodable_glyph('✔', '+')}[/bold green] {message}")
-
-
-def print_receipt(message: str, *, stderr: bool = False) -> None:
-    """A coding agent config receipt. Quiet startup does not hide it: it is how a reader confirms
-    which config applies. It follows the status stream, so a launch that hands stdout to an agent
-    moves it to stderr; ``stderr`` forces it there for a launcher whose stdout is the agent's."""
-    (err_console if stderr else console).print(escape(message))
 
 
 def print_warning(message: str) -> None:
