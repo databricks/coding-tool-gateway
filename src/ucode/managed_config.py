@@ -1205,6 +1205,26 @@ def managed_state_workspace(*, include_user_cache: bool = False) -> str | None:
     return None
 
 
+def stale_saved_workspace(requested: str | None, saved: str | None) -> str | None:
+    """The installed workspace a launch switches to when an unrequested saved selection is stale.
+
+    The installed policy's workspace is authoritative for a launch that names no workspace: a saved
+    selection of another workspace is stale, because an administrator switched the machine since it
+    was saved. None when nothing is stale. An explicit request is checked by
+    :func:`managed_launch_workspace` instead.
+    """
+    if requested or not saved:
+        return None
+    installed = managed_state_workspace()
+    if not installed or normalize_workspace_url(saved) == normalize_workspace_url(installed):
+        return None
+    return normalize_workspace_url(installed)
+
+
+def stale_selection_note(installed: str, saved: str) -> str:
+    return f"This machine is managed for {installed}; switching your workspace from {saved}."
+
+
 def managed_launch_workspace(workspace: str | None) -> str | None:
     """Resolve launch policy from the installed workspace, refusing a different selection."""
     installed = managed_state_workspace()

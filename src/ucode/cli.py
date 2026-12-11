@@ -151,6 +151,8 @@ from ucode.managed_config import (
     requested_managed_config_target,
     revert_machine_policy,
     save_requested_mdm_os,
+    stale_saved_workspace,
+    stale_selection_note,
 )
 from ucode.managed_files import (
     MANAGED_FILES_SUPPORTED_OSES,
@@ -1291,18 +1293,11 @@ def _launch_workspace_state(workspace: str | None) -> dict:
     if requested and requested == state.get("workspace"):
         # The bare host of a multi-workspace host keeps its saved workspace.
         requested = saved
-    installed = managed_state_workspace()
-    stale = bool(
-        not requested
-        and saved
-        and installed
-        and normalize_workspace_url(saved) != normalize_workspace_url(installed)
-    )
+    switched = stale_saved_workspace(requested, saved)
+    stale = switched is not None
+    if switched and saved:
+        print_note(stale_selection_note(switched, saved))
     if stale:
-        print_note(
-            f"This machine is managed for {normalize_workspace_url(installed)}; switching your "
-            f"workspace from {saved}."
-        )
         saved = None
     # The flag wins over the saved selection; it is refused if it isn't the installed one.
     target = managed_launch_workspace(requested or saved)

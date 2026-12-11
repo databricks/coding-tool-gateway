@@ -31,7 +31,13 @@ from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
 from ucode.constants import UG_FORCE_AGENT_CONFIG_ENV_VAR
 from ucode.databricks import databricks_cli_path, list_profile_entries
 from ucode.launcher import exec_or_spawn
-from ucode.managed_config import applied_policy_receipt, receipt_revision
+from ucode.managed_config import (
+    applied_policy_receipt,
+    managed_state_workspace,
+    receipt_revision,
+    stale_saved_workspace,
+    stale_selection_note,
+)
 from ucode.managed_files import OS, current_os
 from ucode.managed_resolve import managed_enabled_tools, reject_disabled_agent
 from ucode.os_compatibility.subprocess_cross_os import popen, run
@@ -160,8 +166,15 @@ def target(
             raise RuntimeError("--workspace does not match --profile. Select a matching profile.")
         workspace = workspace or profile_host
     else:
-        workspace = workspace or os.environ.get("UG_WORKSPACE") or state.get("workspace")
+        # The installed policy's workspace decides a launch that names none, as for `ug claude`.
+        requested = workspace or os.environ.get("UG_WORKSPACE") or None
         saved = state.get("workspace")
+        saved = saved if isinstance(saved, str) and saved else None
+        switched = stale_saved_workspace(requested, saved)
+        if switched is not None and saved is not None:
+            with contextlib.redirect_stdout(sys.stderr):
+                ui.print_note(stale_selection_note(switched, saved))
+        workspace = switched or requested or saved or managed_state_workspace()
         # Compare normalized URLs: a saved "host/" or a bare host must still select its profile.
         if (
             workspace

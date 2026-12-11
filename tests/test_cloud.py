@@ -1389,19 +1389,68 @@ def test_agent_the_config_does_not_enable_is_refused_before_any_sandbox(fake):
     assert "doesn't enable Claude" in plain(result.output)
 
 
+def _install_policy(workspace: str, raw: dict | None = None) -> None:
+    """Install this machine's policy for ``workspace``, as `ug configure` does for the machine."""
+    path = managed_config_mod.MANAGED_CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"workspace": workspace, "config": raw or coding_agent_config()}),
+        encoding="utf-8",
+    )
+
+
 def test_workspace_guard_refuses_another_installed_workspace_before_any_sandbox(fake):
     """Scenario: this machine's policy is installed for another workspace, and the launch targets
     this one. Expected: refused before a Sandbox is created, naming the installed workspace."""
     installed = "https://installed.cloud.databricks.com"
-    path = managed_config_mod.MANAGED_CONFIG_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"workspace": installed, "config": coding_agent_config()}), encoding="utf-8"
-    )
+    _install_policy(installed)
     result = invoke("--profile", "test", "claude", "-p", "hi")
     assert result.exit_code == 1, result.output
     assert fake.created_names == []
     assert f"This machine is managed for {installed}" in plain(result.output)
+
+
+def test_explicit_workspace_conflicting_with_installed_policy_is_refused(fake):
+    """Scenario: `--workspace` names a workspace other than the one this machine is managed for.
+    Expected: refused before a Sandbox is created, as `ug claude --workspace` is refused."""
+    _install_policy(WORKSPACE)
+    result = invoke("--workspace", "https://other.cloud.databricks.com", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.created_names == []
+    assert f"This machine is managed for {WORKSPACE}" in plain(result.output)
+
+
+def test_saved_workspace_that_differs_from_the_installed_policy_follows_the_installed_one(fake):
+    """Scenario: the saved selection names a workspace other than the installed policy's, and the
+    launch names none. Expected: the launch targets the installed workspace, with the note
+    `ug claude` prints, and no Sandbox is created for the stale one."""
+    raw = coding_agent_config()
+    fake.state = {"workspace": "https://saved.cloud.databricks.com"}
+    _install_policy(WORKSPACE, raw)
+    fake.local_listing = [raw]
+    _sandbox_reports(fake, cac=receipt_for(raw))
+    result = invoke("claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert f"{WORKSPACE}" in fake.probe_commands[0]
+    assert "saved.cloud.databricks.com" not in fake.probe_commands[0]
+    assert (
+        f"This machine is managed for {WORKSPACE}; switching your workspace from "
+        "https://saved.cloud.databricks.com" in plain(result.output)
+    )
+
+
+def test_installed_workspace_is_used_when_nothing_is_saved(fake):
+    """Scenario: this machine has a policy installed and no saved workspace, and the launch names
+    none. Expected: the installed workspace is used, as a first `ug claude` launch uses it."""
+    raw = coding_agent_config()
+    fake.state = {}
+    _install_policy(WORKSPACE, raw)
+    fake.local_listing = [raw]
+    _sandbox_reports(fake, cac=receipt_for(raw))
+    result = invoke("claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert WORKSPACE in fake.probe_commands[0]
+    assert "switching your workspace" not in plain(result.output)
 
 
 def test_force_agent_config_reaches_the_sandbox_probe_and_launch(fake, monkeypatch):
