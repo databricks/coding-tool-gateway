@@ -260,11 +260,8 @@ async function prepareRoutingOffObservation(
           // A closing native engine can also refuse process dispatch synchronously.
         }
       };
-      // Isaac selects the prior task from the captured transcript, including on
-      // resume. Optional correlation must not postpone handoff until after exit.
+      // Fire both stages without awaiting; Isaac coalesces them by feedback_id.
       void send('prepare');
-      // Dispatch confirmation even if the preparation process is still running.
-      // Isaac coalesces either arrival order using the same event and frozen controls.
       return { confirm: () => { void send('commit'); } };
     }
   } catch {
