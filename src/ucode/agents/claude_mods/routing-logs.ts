@@ -1,5 +1,5 @@
 import type { EngineInterface, On, PluginOptions } from 'claude-code';
-import { claudeEffort, effortReceiptPath, parseRoutingExplanation, routedSpawnEffort, type RoutingExplanation } from './subagent-routing.ts';
+import { claudeEffort, classifyExplanationOptions, effortReceiptPath, explanationModelId, parseRoutingExplanation, routedSpawnEffort, type RoutingExplanation } from './subagent-routing.ts';
 
 export const ROUTING_LOGS_PANE = 'smart-router-logs';
 export const LOGS_COMMAND_TIMEOUT_MS = 10000;
@@ -28,7 +28,7 @@ const MODEL_GENERIC_REASON = 'Not eligible for routing';
 // Matches a bare reason code: unknown codes get the generic reason, while free text is a server sentence shown as sent.
 const REASON_CODE = /^[A-Za-z0-9_]+$/;
 type ModelOption = { model: string; display_name?: unknown };
-type RouteOption = ModelOption & { harness: string | null };
+type RouteOption = ModelOption & { harness: string | null; reason?: string | null };
 type RouteValidation = {
   validation_id: string;
   at: number;
@@ -57,10 +57,14 @@ type Detail = {
   preview: string | null;
   subagent: string | null;
   selected: string;
+  selectedOption?: RouteOption;
   selectedDisplayName?: unknown;
   routing_ms: number;
   rationale: string | null;
-  candidates: ModelOption[];
+  candidates: RouteOption[];
+  offeredOptions: ModelOption[];
+  ineligibleCandidates: RouteOption[];
+  candidateEvidenceSource: 'backend_metadata' | 'explanation' | 'unavailable';
   explanation?: RoutingExplanation;
   explanationModel?: string;
   showNumbers?: boolean;
@@ -119,19 +123,27 @@ function parseDecision(raw: string, id: string): Detail {
   const prompt = d?.prompt as { preview?: unknown } | null | undefined;
   const original = d?.original as { subagent_type?: unknown } | null | undefined;
   const candidates = Array.isArray(d?.candidates) ? d.candidates : [];
+  const offeredOptions = Array.isArray(d?.offered_route_options) ? d.offered_route_options : candidates;
   const validPrompt = prompt == null || (typeof prompt === 'object' && !Array.isArray(prompt) &&
     (prompt.preview === null || typeof prompt.preview === 'string'));
   const validOriginal = original == null || (typeof original === 'object' && !Array.isArray(original) &&
     (original.subagent_type === null || typeof original.subagent_type === 'string'));
-  const validCandidates = Array.isArray(d?.candidates) && candidates.every(candidate =>
-    candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate) &&
-    typeof (candidate as { model?: unknown }).model === 'string');
+  const validOptions = (options: unknown, withReason = false, requireHarness = false): options is RouteOption[] =>
+    Array.isArray(options) && options.every(option => {
+      if (option === null || typeof option !== 'object' || Array.isArray(option)) return false;
+      const routeOption = option as Record<string, unknown>;
+      return typeof routeOption.model === 'string' &&
+        (routeOption.harness === undefined || routeOption.harness === null || typeof routeOption.harness === 'string') &&
+        (!requireHarness || typeof routeOption.harness === 'string' && routeOption.harness.length > 0) &&
+        (!withReason || routeOption.reason === undefined || routeOption.reason === null || typeof routeOption.reason === 'string');
+    });
   if (data?.v !== 1 || !d || d.decision_id !== id || !validPrompt || !validOriginal ||
     typeof d.selected_model !== 'string' || !Number.isFinite(d.routing_ms) ||
-    (d.rationale !== null && typeof d.rationale !== 'string') || !validCandidates) {
+    (d.rationale !== null && typeof d.rationale !== 'string')) {
     throw new Error('invalid decision response');
   }
-  const offeredModels = candidates.map(candidate => (candidate as { model: string }).model);
+  const validOffered = validOptions(offeredOptions);
+  const offeredModels = validOffered ? offeredOptions.map(option => option.model) : [];
   const explanation = d.explanation === undefined ? undefined : parseRoutingExplanation(
     d.explanation,
     d.selected_model,
@@ -139,6 +151,54 @@ function parseDecision(raw: string, id: string): Detail {
     typeof d.tool_use_id === 'string' ? d.tool_use_id : undefined,
     offeredModels,
   );
+  let eligible: RouteOption[] = [];
+  let ineligible: RouteOption[] = [];
+  let candidateEvidenceSource: Detail['candidateEvidenceSource'] = 'unavailable';
+  const evidenceSource = d.candidate_evidence_source;
+  const storedEligible = d.candidates;
+  const storedIneligible = d.ineligible_route_options;
+  const routeOptionKey = (option: RouteOption): string => JSON.stringify([option.model, option.harness ?? null]);
+  const hasSavedSelectedOption = Object.hasOwn(d, 'selected_route_option');
+  const savedSelectedOption = validOptions([d.selected_route_option], false, true)
+    ? d.selected_route_option : undefined;
+  let selectedOption: RouteOption | undefined;
+  if (evidenceSource === 'backend_metadata' || evidenceSource === 'explanation') {
+    if (validOffered && validOptions(storedEligible, true, true) && validOptions(storedIneligible, true, true)) {
+      const expectedPairs = new Set((offeredOptions as RouteOption[]).map(routeOptionKey));
+      const storedOptions = [...storedEligible, ...storedIneligible];
+      const storedPairs = storedOptions.map(routeOptionKey);
+      const selectedMatches = hasSavedSelectedOption
+        ? savedSelectedOption && storedEligible.some(option => routeOptionKey(option) === routeOptionKey(savedSelectedOption))
+          ? savedSelectedOption : undefined
+        : (() => {
+          const matches = storedEligible.filter(option => option.model === d.selected_model);
+          return matches.length === 1 ? matches[0] : undefined;
+        })();
+      if (storedEligible.length > 0 && selectedMatches?.model === d.selected_model &&
+        new Set(storedPairs).size === storedPairs.length &&
+        new Set(storedPairs).size === expectedPairs.size &&
+        [...expectedPairs].every(pair => storedPairs.includes(pair))) {
+        eligible = storedEligible;
+        ineligible = storedIneligible;
+        candidateEvidenceSource = evidenceSource;
+        selectedOption = selectedMatches;
+      }
+    }
+  }
+  if (candidateEvidenceSource === 'unavailable' && explanation && validOffered) {
+    const classified = classifyExplanationOptions(explanation, offeredOptions as RouteOption[]);
+    if (classified) {
+      eligible = classified.eligible as RouteOption[];
+      ineligible = classified.notConsidered as RouteOption[];
+      const selectedMatches = eligible.filter(option =>
+        explanationModelId(option.model) === explanationModelId(explanation.selectedModel));
+      if (selectedMatches.length === 1) {
+        candidateEvidenceSource = 'explanation';
+        selectedOption = selectedMatches[0];
+      }
+    }
+  }
+  const legacyOffered = evidenceSource === undefined && validOptions(candidates) ? candidates : [];
   return {
     id,
     failed: false,
@@ -148,10 +208,15 @@ function parseDecision(raw: string, id: string): Detail {
     subagent: typeof original?.subagent_type === 'string' && !/(^|:)ucode-route-/.test(original.subagent_type)
       ? original.subagent_type : null,
     selected: d.selected_model,
+    selectedOption,
     selectedDisplayName: d.selected_model_display_name,
     routing_ms: d.routing_ms,
     rationale: typeof d.rationale === 'string' ? d.rationale : null,
-    candidates: candidates as ModelOption[],
+    candidates: candidateEvidenceSource === 'unavailable' ? [] : eligible,
+    offeredOptions: candidateEvidenceSource === 'unavailable' ?
+      (validOffered ? offeredOptions as ModelOption[] : legacyOffered) : [],
+    ineligibleCandidates: ineligible,
+    candidateEvidenceSource,
     proposedEffort: claudeEffort(d.effort),
     sessionId: typeof d.session_id === 'string' ? d.session_id : undefined,
     toolUseId: typeof d.tool_use_id === 'string' ? d.tool_use_id : undefined,
@@ -165,6 +230,7 @@ function failedDetail(id: string): Detail {
   return {
     id, failed: true, preview: null,
     subagent: null, selected: '', routing_ms: 0, rationale: null, candidates: [],
+    offeredOptions: [], ineligibleCandidates: [], candidateEvidenceSource: 'unavailable',
   };
 }
 
@@ -510,9 +576,27 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         if (detail.routedEffort) children.push(labeledRow(labelWidth, detail.effortWasRouted ? 'Routed Effort: ' : 'Effort: ', Text({ children: [detail.routedEffort] })));
         children.push(labeledRow(labelWidth, 'Routing Time: ', Text({ children: [`${(detail.routing_ms / 1000).toFixed(1)}s`] })));
         children.push(labeledRow(labelWidth, 'Rationale: ', Text({ children: [detail.rationale?.trim() || 'No rationale returned.'] })));
-        children.push(Text({ dimColor: true, children: ['Candidates'] }));
-        for (const candidate of detail.candidates) {
-          children.push(Text({ children: [`${candidate.model === detail.selected ? '● ' : '○ '}${shortModel(candidate.model, candidate.display_name)}`] }));
+        if (detail.candidateEvidenceSource !== 'unavailable') {
+          children.push(Text({ dimColor: true, children: ['Candidates'] }));
+          for (const candidate of detail.candidates) {
+            const isSelected = candidate.model === detail.selected &&
+              (candidate.harness ?? null) === (detail.selectedOption?.harness ?? null);
+            children.push(Text({ children: [`${isSelected ? '● ' : '○ '}${shortModel(candidate.model, candidate.display_name)}`] }));
+          }
+          if (detail.ineligibleCandidates.length) {
+            children.push(Text({ dimColor: true, children: [detail.candidateEvidenceSource === 'explanation' ? 'Not considered' : 'Not eligible'] }));
+            for (const candidate of detail.ineligibleCandidates) {
+              children.push(Text({ children: [`○ ${shortModel(candidate.model, candidate.display_name)}${candidate.reason ? ` — ${candidate.reason}` : ''}`] }));
+            }
+          }
+        } else {
+          children.push(Text({ dimColor: true, children: ['Candidate details unavailable.'] }));
+          if (detail.offeredOptions.length) {
+            children.push(Text({ dimColor: true, children: ['Offered model inventory (eligibility unknown)'] }));
+            for (const option of detail.offeredOptions) {
+              children.push(Text({ children: [`○ ${shortModel(option.model, option.display_name)}`] }));
+            }
+          }
         }
         const detailId = detail.id;
         children.push(...explanationSection($, e, detail, (id) => {

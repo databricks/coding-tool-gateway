@@ -14,10 +14,12 @@ from pathlib import Path
 from unittest.mock import ANY, Mock, patch
 
 import pytest
+from typer.testing import CliRunner
 
 from tests.conftest import assert_poll_hold_hook, metric_observations
 from ucode import (
     claude_answer_delivery,
+    cli,
     custom_oauth,
     databricks,
     gateway_proxy,
@@ -52,6 +54,7 @@ if sys.platform != "win32":
 requires_pty = pytest.mark.skipif(
     sys.platform == "win32", reason="Claude PTY routing is POSIX-only"
 )
+runner = CliRunner()
 
 
 @pytest.fixture(autouse=True)
@@ -180,6 +183,333 @@ def test_explanation_roundtrip_does_not_change_subagent_selection(
         explanation is not None and not retained
     )
     assert "private-invalid-metadata" not in caplog.text
+    detail = runner.invoke(
+        cli.app,
+        [
+            "smart-router-logs",
+            "--harness",
+            "claude",
+            "--session",
+            "s1",
+            "--decision",
+            session_record["decision_id"],
+            "--format",
+            "markdown",
+        ],
+    )
+    assert detail.exit_code == 0, detail.output
+    if retained:
+        assert "Candidates" in detail.output
+        assert "model-b" in detail.output
+        assert "Not considered" in detail.output
+        assert "alternative" in detail.output
+    else:
+        assert "Candidate details unavailable." in detail.output
+        assert "Offered model inventory (eligibility unknown)" in detail.output
+
+
+def test_backend_candidate_partition_reaches_saved_claude_logs_and_detail(tmp_path, monkeypatch):
+    selected = "system.ai.model-b"
+    later_alias = "model-b"
+    other_eligible = "system.ai.model-a"
+    ineligible = "system.ai.model-c"
+    offered = [selected, later_alias, other_eligible, ineligible]
+    candidate_metadata = json.dumps(
+        {
+            "eligible_route_options": [
+                {"model": selected, "harness": "claude"},
+                {"model": other_eligible, "harness": "claude"},
+            ],
+            "ineligible_route_options": [
+                {"model": later_alias, "harness": "claude"},
+                {"model": ineligible, "harness": "claude"},
+            ],
+        }
+    )
+    explanation = {
+        "selected_model": "model-b",
+        "summary": "Selected for the task.",
+        "task_understanding": [],
+        "models": [
+            {
+                "id": "model-b",
+                "name": "B",
+                "selected": True,
+                "considered": True,
+                "reason": "Winner.",
+            },
+            {
+                "id": "model-a",
+                "name": "A",
+                "selected": False,
+                "considered": False,
+                "reason": "Not considered.",
+            },
+            {
+                "id": "model-c",
+                "name": "C",
+                "selected": False,
+                "considered": True,
+                "reason": "Compared.",
+            },
+        ],
+    }
+
+    def reply(_request, **_kwargs):
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "route_selection": [
+                        {
+                            "route_option": {"model": selected, "harness": "claude"},
+                            "params": {
+                                "routing_candidates": candidate_metadata,
+                                "routing_explanation": explanation,
+                            },
+                        }
+                    ],
+                    "rationale": "Selected by router.",
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", reply)
+    result = v2.route_claude_subagent(
+        {
+            "session_id": "s1",
+            "tool_use_id": "t1",
+            "tool_name": "Agent",
+            "tool_input": {"prompt": "inspect parser", "subagent_type": "general-purpose"},
+        },
+        workspace="https://example.com",
+        token="token",
+        available_models=offered,
+        audit_decision=True,
+    )
+
+    assert result == {"model": selected, "rationale": "Selected by router."}
+    [record] = session_log.read_decisions("claude", "s1")
+    assert record["candidate_evidence_source"] == "backend_metadata"
+    assert [option["model"] for option in record["offered_route_options"]] == offered
+    assert [option["model"] for option in record["candidates"]] == [selected, other_eligible]
+    assert record["selected_route_option"] == {"model": selected, "harness": "claude"}
+    assert [option["model"] for option in record["ineligible_route_options"]] == [
+        later_alias,
+        ineligible,
+    ]
+
+    detail = runner.invoke(
+        cli.app,
+        [
+            "smart-router-logs",
+            "--harness",
+            "claude",
+            "--session",
+            "s1",
+            "--decision",
+            record["decision_id"],
+            "--format",
+            "markdown",
+        ],
+    )
+
+    assert detail.exit_code == 0, detail.output
+    assert "**Candidates**" in detail.output
+    assert "- model-b  (selected)" in detail.output
+    assert "- model-b" in detail.output
+    assert "- model-a" in detail.output
+    assert "**Not eligible**" in detail.output
+    assert detail.output.count("- model-b") == 2
+    assert "- model-c" in detail.output
+    assert "Offered model inventory" not in detail.output
+
+
+@pytest.mark.parametrize(
+    "candidate_metadata",
+    [
+        pytest.param(None, id="not-a-json-string"),
+        pytest.param("{", id="invalid-json"),
+        pytest.param(
+            json.dumps({"eligible_route_options": [], "ineligible_route_options": []}),
+            id="empty-eligible",
+        ),
+        pytest.param(
+            json.dumps(
+                {
+                    "eligible_route_options": [{"model": "system.ai.model-b", "harness": "claude"}],
+                    "ineligible_route_options": [],
+                }
+            ),
+            id="incomplete-partition",
+        ),
+        pytest.param(
+            json.dumps(
+                {
+                    "eligible_route_options": [{"model": "system.ai.model-b", "harness": "claude"}],
+                    "ineligible_route_options": [
+                        {"model": "system.ai.model-a", "harness": "claude"},
+                        {"model": "system.ai.model-a", "harness": "claude"},
+                    ],
+                }
+            ),
+            id="duplicate-pair",
+        ),
+        pytest.param(
+            json.dumps(
+                {
+                    "eligible_route_options": [{"model": "system.ai.model-a", "harness": "claude"}],
+                    "ineligible_route_options": [
+                        {"model": "system.ai.model-b", "harness": "claude"},
+                        {"model": "system.ai.model-c", "harness": "claude"},
+                    ],
+                }
+            ),
+            id="selected-ineligible",
+        ),
+        pytest.param(
+            json.dumps(
+                {
+                    "eligible_route_options": [{"model": "system.ai.model-b", "harness": "claude"}],
+                    "ineligible_route_options": [
+                        {"model": "system.ai.model-b", "harness": "claude"},
+                        {"model": "system.ai.model-a", "harness": "claude"},
+                        {"model": "system.ai.model-c", "harness": "claude", "reason": "unexpected"},
+                    ],
+                }
+            ),
+            id="overlap-and-unexpected-option-field",
+        ),
+        pytest.param(
+            json.dumps(
+                {
+                    "eligible_route_options": [{"model": "system.ai.model-b", "harness": "codex"}],
+                    "ineligible_route_options": [
+                        {"model": "system.ai.model-a", "harness": "claude"},
+                        {"model": "system.ai.model-c", "harness": "claude"},
+                    ],
+                }
+            ),
+            id="selected-harness-mismatch",
+        ),
+        pytest.param(
+            json.dumps(
+                {"version": 1, "eligible_route_options": [], "ineligible_route_options": []}
+            ),
+            id="unexpected-version-field",
+        ),
+        pytest.param(" " * (routing.MAX_ROUTING_CANDIDATES_BYTES + 1), id="oversized"),
+    ],
+)
+def test_invalid_backend_candidate_metadata_does_not_break_routing(monkeypatch, candidate_metadata):
+    selected = "system.ai.model-b"
+    offered = (selected, "system.ai.model-a", "system.ai.model-c")
+    fallback_explanation = {
+        "selected_model": "model-b",
+        "summary": "Selected for the task.",
+        "task_understanding": [],
+        "models": [
+            {
+                "id": "model-b",
+                "name": "B",
+                "selected": True,
+                "considered": True,
+                "reason": "Winner.",
+            },
+            {
+                "id": "model-a",
+                "name": "A",
+                "selected": False,
+                "considered": True,
+                "reason": "Compared.",
+            },
+            {
+                "id": "model-c",
+                "name": "C",
+                "selected": False,
+                "considered": False,
+                "reason": "Not considered.",
+            },
+        ],
+    }
+
+    def reply(_request, **_kwargs):
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "route_selection": [
+                        {
+                            "route_option": {"model": selected, "harness": "claude"},
+                            "params": {
+                                "routing_candidates": candidate_metadata,
+                                "routing_explanation": fallback_explanation,
+                            },
+                        }
+                    ],
+                    "rationale": "Selected by router.",
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", reply)
+    decision, error = routing.select_route(
+        "https://example.com",
+        "token",
+        "inspect parser",
+        [(model, "claude") for model in offered],
+        router_name="stable",
+    )
+
+    assert error is None
+    assert decision is not None and decision.model == selected
+    assert [option.model for option in decision.candidate_evidence.eligible] == [
+        selected,
+        "system.ai.model-a",
+    ]
+    assert [option.model for option in decision.candidate_evidence.ineligible] == [
+        "system.ai.model-c"
+    ]
+    assert decision.candidate_evidence.source == "explanation"
+
+
+def test_backend_candidate_partition_preserves_distinct_raw_alias_pairs():
+    first_alias = "system.ai.claude-sonnet[1m]"
+    later_alias = "system.ai.claude-sonnet"
+    wrapped_alias = "anthropic-aigw-12345678-system.ai.claude-sonnet[1m]"
+    other_model = "system.ai.model-b"
+    offered = (
+        (first_alias, "codex"),
+        (later_alias, "codex"),
+        (wrapped_alias, "codex"),
+        (first_alias, "claude"),
+        (other_model, "claude"),
+        (first_alias, "codex"),
+    )
+    metadata = json.dumps(
+        {
+            "eligible_route_options": [
+                {"model": first_alias, "harness": "codex"},
+                {"model": first_alias, "harness": "claude"},
+                {"model": other_model, "harness": "claude"},
+            ],
+            "ineligible_route_options": [
+                {"model": later_alias, "harness": "codex"},
+                {"model": wrapped_alias, "harness": "codex"},
+            ],
+        }
+    )
+
+    evidence = routing._parse_routing_candidates(metadata, (first_alias, "codex"), offered)
+
+    assert evidence is not None
+    assert [(option.model, option.harness) for option in evidence.eligible] == [
+        (first_alias, "codex"),
+        (first_alias, "claude"),
+        (other_model, "claude"),
+    ]
+    assert [(option.model, option.harness) for option in evidence.ineligible] == [
+        (later_alias, "codex"),
+        (wrapped_alias, "codex"),
+    ]
 
 
 @pytest.mark.parametrize(

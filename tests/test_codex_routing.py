@@ -7,11 +7,14 @@ import json
 import urllib.error
 
 import pytest
+from typer.testing import CliRunner
 
+from ucode import cli
 from ucode.smart_routing import codex_routing, session_log
 from ucode.smart_routing.codex_hooks import routing_models
 
 WS = "https://example.databricks.com"
+runner = CliRunner()
 
 
 def test_routing_models_combines_and_deduplicates_codex_and_oss_models():
@@ -75,6 +78,7 @@ def test_routes_with_models_from_stored_state(monkeypatch):
         rationale="Needs the strongest coding model.",
         route_options=(("system.ai.gpt-5-6-luna", "codex"), ("system.ai.gpt-5-6-sol", "codex")),
         router_name=codex_routing.routing.ROUTER_NAME,
+        selected_route_option=("system.ai.gpt-5-6-sol", "codex"),
     )
     assert captured["url"] == f"{WS}/ai-gateway/routing/v1/routes:select"
     assert captured["headers"]["Authorization"] == "Bearer token"
@@ -599,6 +603,79 @@ def test_audited_decision_is_appended_to_session_log(tmp_path, monkeypatch):
     assert record["harness"] == "codex"
     assert record["selected_model"] == "system.ai.gpt-5-6-sol"
     assert isinstance(record["routing_ms"], int)
+
+
+def test_codex_hook_saves_candidate_partition_for_log_detail(tmp_path, monkeypatch):
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+    monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
+    selected = "system.ai.gpt-5-6-sol"
+    offered = [selected, "system.ai.gpt-5-6-luna", "system.ai.glm-5-3"]
+    metadata = json.dumps(
+        {
+            "eligible_route_options": [
+                {"model": selected, "harness": "codex"},
+                {"model": offered[1], "harness": "codex"},
+            ],
+            "ineligible_route_options": [{"model": offered[2], "harness": "codex"}],
+        }
+    )
+    monkeypatch.setattr(
+        codex_routing.urllib.request,
+        "urlopen",
+        lambda _request, timeout: _Response(
+            {
+                "route_selection": [
+                    {
+                        "route_option": {"model": selected, "harness": "codex"},
+                        "params": {"routing_candidates": metadata},
+                    }
+                ],
+                "rationale": "The task needs coding depth.",
+            }
+        ),
+    )
+
+    output = codex_routing.route_pre_tool_use(
+        {
+            "session_id": "c1",
+            "tool_name": "collaboration.spawn_agent",
+            "tool_input": {"task_name": "reviewer", "message": "Review parser behavior."},
+        },
+        workspace=WS,
+        token="token",
+        available_models=offered,
+        audit_decision=True,
+    )
+    (record,) = session_log.read_decisions("codex", "c1")
+    detail = runner.invoke(
+        cli.app,
+        [
+            "smart-router-logs",
+            "--session",
+            "c1",
+            "--harness",
+            "codex",
+            "--format",
+            "table",
+            "--decision",
+            record["decision_id"],
+        ],
+    )
+
+    assert output["hookSpecificOutput"]["updatedInput"]["model"] == "gpt-5.6-sol"
+    assert record["candidate_evidence_source"] == "backend_metadata"
+    assert [option["model"] for option in record["candidates"]] == offered[:2]
+    assert [option["model"] for option in record["ineligible_route_options"]] == [offered[2]]
+    audit_record = json.loads((tmp_path / "decisions.jsonl").read_text())
+    assert audit_record["route_options"] == audit_record["offered_route_options"]
+    assert [option["model"] for option in audit_record["candidates"]] == offered[:2]
+    assert [option["model"] for option in audit_record["ineligible_route_options"]] == [offered[2]]
+    assert detail.exit_code == 0, detail.output
+    assert "Candidates" in detail.output
+    assert "● gpt-5-6-sol  (selected)" in detail.output
+    assert "○ gpt-5-6-luna" in detail.output
+    assert "Not eligible" in detail.output
+    assert "○ glm-5-3" in detail.output
 
 
 def test_failed_routing_writes_no_session_log(tmp_path, monkeypatch):

@@ -54,7 +54,7 @@ function numericDetails(value: unknown): NumericDetails | undefined {
 const unwrapGatewayModel = (model: string): string =>
   model.replace(/^anthropic-aigw-[0-9a-fA-F]{7,8}-(?=.)/, '')
 
-const explanationModelId = (model: string): string => {
+export const explanationModelId = (model: string): string => {
   const original = unwrapGatewayModel(model)
   if (original.startsWith('system.ai.')) return original.slice('system.ai.'.length).replace(/\[1m\]$/, '')
   // Explanation IDs preserve every catalog suffix; execution matching below also accepts
@@ -157,6 +157,33 @@ export function parseRoutingExplanation(
   const formula = value.formula === undefined ? undefined : safeText(value.formula, 500)
   if (value.formula !== undefined && !formula) return undefined
   return { selectedModel, summary, taskUnderstanding: taskUnderstanding as string[], models, formula }
+}
+
+export function classifyExplanationOptions(
+  explanation: RoutingExplanation,
+  offered: readonly { model: string; harness: string | null; [key: string]: unknown }[],
+): { eligible: Record<string, unknown>[]; notConsidered: Record<string, unknown>[] } | undefined {
+  const offeredByIdentity = new Map<string, Record<string, unknown>>()
+  for (const option of offered) {
+    const identity = explanationModelId(option.model)
+    const previous = offeredByIdentity.get(identity)
+    if (previous && previous.harness !== option.harness) return undefined
+    if (!previous) offeredByIdentity.set(identity, option)
+  }
+  const eligible: Record<string, unknown>[] = []
+  const notConsidered: Record<string, unknown>[] = []
+  for (const model of explanation.models) {
+    const option = offeredByIdentity.get(explanationModelId(model.id))
+    if (!option) return undefined
+    const classified = { ...option, reason: model.reason }
+    if (model.considered) eligible.push(classified)
+    else notConsidered.push(classified)
+  }
+  if (!eligible.some((option) =>
+    explanationModelId(option.model as string) === explanationModelId(explanation.selectedModel))) {
+    return undefined
+  }
+  return { eligible, notConsidered }
 }
 
 const children = new Map<string, RoutingRecord>()

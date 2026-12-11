@@ -178,11 +178,22 @@ failures also log a diagnostic.
 
 ### Routing explanations
 
-`/smart-router logs` uses the existing logs pane. Select a recorded decision to see its
-validated explanation and compare the models the router was offered. **Show numbers**
-reveals optional quality, cost, and scoring estimates; these are not measured outcomes
-or billed costs. Missing or invalid explanation data leaves the selected route and its
-original rationale visible.
+`/smart-router logs` uses the existing logs pane. Select a recorded decision to see
+classified candidates when the saved response supports that classification. Offered
+models are the full inventory sent to the router and may include options it did not
+consider. If candidate details are unavailable, the pane says so and labels any saved
+inventory as offered with eligibility unknown. **Show numbers** reveals optional quality,
+cost, and scoring estimates; these are not measured outcomes or billed costs. Missing or
+invalid explanation data leaves the selected route and its original rationale visible.
+
+The router may return `route_selection[0].params.routing_candidates` as a JSON string
+with `eligible_route_options` and `ineligible_route_options`. It must partition distinct
+offered model/harness pairs, include the selected pair in the eligible list, and fit within
+16 KiB. The client validates and saves this evidence with the decision. If it is absent or
+invalid, a validated `routing_explanation` with `models[].considered` can classify the
+saved offers. Invalid optional metadata never changes route selection; legacy logs without
+classification remain explicitly unknown. Opening a detail uses saved evidence and never
+reruns the router.
 
 Detailed comparisons require the routing service to include optional explanation data
 as `route_selection[0].params.routing_explanation`, either a JSON-encoded string or

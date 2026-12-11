@@ -54,10 +54,13 @@ def test_record_shape(log_dir, decision):
         "original": {"model": None, "subagent_type": "Explore"},
         "selected_model": "selected",
         "requested_model": "requested",
-        "candidates": [
+        "candidates": [],
+        "offered_route_options": [
             {"model": "selected", "harness": "claude"},
             {"model": "other", "harness": None},
         ],
+        "ineligible_route_options": [],
+        "candidate_evidence_source": "unavailable",
         "router_name": "stable",
         "routing_ms": 840,
         "rationale": "reason",
@@ -253,7 +256,7 @@ def test_render_table_truncates_model_only_after_task_hits_its_minimum():
     assert f"  {'t' * 11}…  " in lines[4]
 
 
-def test_render_detail_exact_boxed_layout_with_hanging_indent():
+def test_render_detail_labels_legacy_inventory_as_unknown():
     record = {
         "decision_id": "e789d49a" + "0" * 24,
         "at": 1000.0,
@@ -267,24 +270,233 @@ def test_render_detail_exact_boxed_layout_with_hanging_indent():
             {"model": "system.ai.databricks-gpt-5-6-terra"},
         ],
     }
-    assert session_log.render_detail(record, now=1120.0).splitlines() == [
-        *box(
-            "Routing decision e789d49a · 2m ago",
-            "",
-            "Prompt preview:  Investigate the service named ai-gateway. Investigate",
-            "                 the service named ai-gateway. Investigate the service",
-            "                 named ai-gateway.",
-            "Selected:        gpt-5-6-terra",
-            "Routing time:    4.0s",
-            "Rationale:       This task involves several related components. This task",
-            "                 involves several related components.",
-            "",
-            "Candidates",
-            "  ○ gpt-6-astra",
-            "  ● gpt-5-6-terra  (selected)",
-        ),
-        "Back to the list: $smart-router logs",
+    output = session_log.render_detail(record, now=1120.0)
+
+    assert "Routing decision e789d49a · 2m ago" in output
+    assert "Selected:        gpt-5-6-terra" in output
+    assert "Candidate details unavailable." in output
+    assert "Offered model inventory (eligibility unknown)" in output
+    assert "○ gpt-6-astra" in output
+    assert "○ gpt-5-6-terra" in output
+    assert "Candidates" not in output
+
+
+def test_render_detail_uses_saved_candidate_evidence_only():
+    record = _detail_record(
+        candidates=[{"model": "system.ai.gpt-5-6-luna", "harness": "claude"}],
+        offered_route_options=[
+            {"model": "system.ai.gpt-5-6-luna", "harness": "claude"},
+            {"model": "system.ai.claude-sonnet", "harness": "claude"},
+            {"model": "system.ai.claude-sonnet", "harness": "codex"},
+        ],
+        ineligible_route_options=[
+            {
+                "model": "system.ai.claude-sonnet",
+                "harness": "claude",
+                "reason": "model_not_in_recipe",
+            },
+            {
+                "model": "system.ai.claude-sonnet",
+                "harness": "codex",
+                "reason": "model_not_in_recipe",
+            },
+        ],
+        candidate_evidence_source="backend_metadata",
+    )
+
+    output = session_log.render_detail(record, now=2_000.0)
+
+    assert "Candidates" in output
+    assert "● gpt-5-6-luna  (selected)" in output
+    assert "Not eligible" in output
+    assert "○ claude-sonnet — model_not_in_recipe" in output
+    assert "Offered model inventory" not in output
+
+
+def test_saved_candidate_partition_preserves_excluded_raw_alias():
+    selected = "system.ai.claude-sonnet[1m]"
+    later_alias = "system.ai.claude-sonnet"
+    other = "system.ai.glm-5"
+    record = _detail_record(
+        selected_model=selected,
+        candidates=[
+            {"model": selected, "harness": "claude"},
+            {"model": other, "harness": "claude"},
+        ],
+        offered_route_options=[
+            {"model": selected, "harness": "claude"},
+            {"model": later_alias, "harness": "claude"},
+            {"model": other, "harness": "claude"},
+        ],
+        ineligible_route_options=[{"model": later_alias, "harness": "claude"}],
+        candidate_evidence_source="backend_metadata",
+    )
+
+    output = session_log.render_detail(record, now=2_000.0)
+
+    assert "● claude-sonnet[1m]  (selected)" in output
+    assert "○ claude-sonnet" in output
+    assert "Candidate details unavailable." not in output
+
+
+def test_raw_alias_pair_partition_round_trips_with_selected_harness():
+    selected = "system.ai.claude-sonnet[1m]"
+    bare_alias = "system.ai.claude-sonnet"
+    wrapped_alias = "anthropic-aigw-12345678-system.ai.claude-sonnet[1m]"
+    other = "system.ai.model-b"
+    offered = (
+        (selected, "codex"),
+        (bare_alias, "codex"),
+        (wrapped_alias, "codex"),
+        (selected, "claude"),
+        (other, "claude"),
+        (selected, "codex"),
+    )
+    metadata = json.dumps(
+        {
+            "eligible_route_options": [
+                {"model": selected, "harness": "codex"},
+                {"model": selected, "harness": "claude"},
+                {"model": other, "harness": "claude"},
+            ],
+            "ineligible_route_options": [
+                {"model": bare_alias, "harness": "codex"},
+                {"model": wrapped_alias, "harness": "codex"},
+            ],
+        }
+    )
+    evidence = routing._parse_routing_candidates(metadata, (selected, "codex"), offered)
+    assert evidence is not None
+    decision = routing.RoutingDecision(
+        model=selected,
+        rationale="The selected harness is Codex.",
+        route_options=offered,
+        router_name="stable",
+        candidate_evidence=evidence,
+        selected_route_option=(selected, "codex"),
+    )
+
+    session_log.append_decision(
+        "codex", {"session_id": "c1"}, "Inspect the parser.", decision, selected, routing_ms=10
+    )
+    (record,) = session_log.read_decisions("codex", "c1")
+    output = session_log.render_detail(record, now=2_000.0)
+
+    assert record["selected_route_option"] == {"model": selected, "harness": "codex"}
+    assert [(option["model"], option["harness"]) for option in record["candidates"]] == [
+        (selected, "codex"),
+        (selected, "claude"),
+        (other, "claude"),
     ]
+    assert [
+        (option["model"], option["harness"]) for option in record["ineligible_route_options"]
+    ] == [
+        (bare_alias, "codex"),
+        (wrapped_alias, "codex"),
+    ]
+    assert output.count("● claude-sonnet[1m]  (selected)") == 1
+    assert output.count("○ claude-sonnet[1m]") == 2
+    assert "Not eligible" in output
+    assert "○ claude-sonnet" in output
+
+
+def test_saved_candidate_selection_stays_unknown_when_harness_is_ambiguous():
+    selected = "system.ai.claude-sonnet"
+    options = [
+        {"model": selected, "harness": "claude"},
+        {"model": selected, "harness": "codex"},
+    ]
+    record = _detail_record(
+        selected_model=selected,
+        candidates=options,
+        offered_route_options=options,
+        ineligible_route_options=[],
+        candidate_evidence_source="backend_metadata",
+    )
+
+    output = session_log.render_detail(record, now=2_000.0)
+
+    assert "Candidate details unavailable." in output
+    assert "Offered model inventory (eligibility unknown)" in output
+    assert "● claude-sonnet" not in output
+
+
+def test_invalid_saved_metadata_falls_back_to_validated_explanation():
+    selected = "system.ai.claude-sonnet"
+    offered = [selected, "system.ai.glm-5"]
+    record = _detail_record(
+        selected_model=selected,
+        candidates=[{"model": "system.ai.glm-5", "harness": "claude"}],
+        offered_route_options=[{"model": model, "harness": "claude"} for model in offered],
+        ineligible_route_options=[],
+        candidate_evidence_source="backend_metadata",
+        explanation={
+            "selected_model": "claude-sonnet",
+            "summary": "Selected for the task.",
+            "task_understanding": [],
+            "models": [
+                {
+                    "id": "claude-sonnet",
+                    "name": "Claude Sonnet",
+                    "selected": True,
+                    "considered": True,
+                    "reason": "Selected.",
+                },
+                {
+                    "id": "glm-5",
+                    "name": "GLM 5",
+                    "selected": False,
+                    "considered": False,
+                    "reason": "Not considered.",
+                },
+            ],
+        },
+    )
+
+    output = session_log.render_detail(record, now=2_000.0)
+
+    assert "● claude-sonnet  (selected)" in output
+    assert "Not considered" in output
+    assert "○ glm-5 — Not considered." in output
+    assert "Offered model inventory" not in output
+
+
+def test_legacy_log_uses_only_validated_considered_models():
+    selected = "system.ai.claude-sonnet"
+    offered = [selected, "system.ai.glm-5"]
+    record = _detail_record(
+        selected_model=selected,
+        candidates=[{"model": model, "harness": "claude"} for model in offered],
+        explanation={
+            "selected_model": "claude-sonnet",
+            "summary": "Selected for the task.",
+            "task_understanding": [],
+            "models": [
+                {
+                    "id": "claude-sonnet",
+                    "name": "Claude Sonnet",
+                    "selected": True,
+                    "considered": True,
+                    "reason": "Best fit.",
+                },
+                {
+                    "id": "glm-5",
+                    "name": "GLM 5",
+                    "selected": False,
+                    "considered": False,
+                    "reason": "Not considered by the router.",
+                },
+            ],
+        },
+    )
+
+    output = session_log.render_detail(record, now=2_000.0)
+
+    assert "● claude-sonnet  (selected)" in output
+    assert "○ glm-5  (selected)" not in output
+    assert "Not considered" in output
+    assert "○ glm-5 — Not considered by the router." in output
+    assert "Candidate details unavailable." not in output
 
 
 def test_routing_card_box_is_unchanged():
@@ -348,6 +560,8 @@ def test_render_detail_decodes_model_aliases_and_preserves_malformed_aliases():
     output = session_log.render_detail(record, now=2_000.0)
 
     assert "Selected:        glm-5-3" in output
-    assert "● glm-5-3  (selected)" in output
+    assert "Candidate details unavailable." in output
+    assert "Offered model inventory (eligibility unknown)" in output
+    assert "○ glm-5-3" in output
     assert "○ anthropic-aigw-999" in output
     assert "anthropic-aigw-115121" not in output

@@ -22,7 +22,18 @@ def log_dir(tmp_path, monkeypatch):
 
 
 def decision(model="selected"):
-    return routing.RoutingDecision(model, "reason", ((model, "claude"), ("other", None)), "stable")
+    offered = ((model, "claude"), ("other", "claude"))
+    return routing.RoutingDecision(
+        model,
+        "reason",
+        offered,
+        "stable",
+        candidate_evidence=routing.RoutingCandidateEvidence(
+            eligible=tuple(routing.RouteOptionEvidence(*option) for option in offered),
+            ineligible=(),
+            source="backend_metadata",
+        ),
+    )
 
 
 def write(payload, task="inspect parser"):
@@ -214,6 +225,10 @@ def test_decision_hit_returns_full_record(log_dir, harness):
         "selected",
         "other",
     ]
+    assert [option.pop("display_name") for option in projected["offered_route_options"]] == [
+        "selected",
+        "other",
+    ]
     assert projected == record
     assert json.loads(path.read_text()) == record
     assert record["routing_ms"] == 840
@@ -325,6 +340,59 @@ def test_cowork_markdown_list_and_detail_show_numeric_desktop_aliases(log_dir):
 
 
 @pytest.mark.parametrize(
+    ("harness", "output_format"),
+    [("claude", "table"), ("codex", "table"), ("cowork", "markdown")],
+)
+def test_legacy_log_without_candidate_evidence_shows_unknown_inventory(
+    log_dir, harness, output_format
+):
+    path = log_dir / f"{harness}-s1.jsonl"
+    log_dir.mkdir(exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "v": 1,
+                "type": "decision",
+                "decision_id": "legacy1234",
+                "at": 1_000.0,
+                "harness": harness,
+                "session_id": "s1",
+                "prompt": {"preview": "inspect parser"},
+                "selected_model": "system.ai.claude-sonnet",
+                "routing_ms": 100,
+                "rationale": "reason",
+                "candidates": [
+                    {"model": "system.ai.claude-sonnet", "harness": harness},
+                    {"model": "system.ai.glm-5", "harness": harness},
+                ],
+            }
+        )
+        + "\n"
+    )
+    result = runner.invoke(
+        cli.app,
+        [
+            "smart-router-logs",
+            "--session",
+            "s1",
+            "--harness",
+            harness,
+            "--format",
+            output_format,
+            "--decision",
+            "legacy1234",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Candidate details unavailable." in result.output
+    assert "Offered model inventory (eligibility unknown)" in result.output
+    assert "claude-sonnet" in result.output
+    assert "glm-5" in result.output
+    assert "Candidates" not in result.output
+
+
+@pytest.mark.parametrize(
     ("harness", "session"),
     [pytest.param("claude", "s1", id="claude-code"), pytest.param("codex", "c1", id="codex")],
 )
@@ -332,11 +400,20 @@ def test_non_cowork_cli_uses_decoded_names_when_record_has_catalog_display_label
     log_dir, harness, session
 ):
     model = "system.ai.claude-sonnet-5"
+    candidate = routing.RouteOptionEvidence(model, harness)
     session_log.append_decision(
         harness,
         payload(session),
         "inspect parser",
-        routing.RoutingDecision(model, "reason", ((model, harness),), "stable"),
+        routing.RoutingDecision(
+            model,
+            "reason",
+            ((model, harness),),
+            "stable",
+            candidate_evidence=routing.RoutingCandidateEvidence(
+                (candidate,), (), "backend_metadata"
+            ),
+        ),
         "requested",
         routing_ms=840,
         display_model="Claude Sonnet 5",
@@ -423,6 +500,14 @@ def test_detail_renders_all_fields_and_marks_selected(log_dir):
             "Needs depth. " * 20,
             (("system.ai.databricks-gpt-5-6-sol", "codex"), ("system.ai.gpt-5-6-luna", "codex")),
             "stable",
+            candidate_evidence=routing.RoutingCandidateEvidence(
+                (
+                    routing.RouteOptionEvidence("system.ai.databricks-gpt-5-6-sol", "codex"),
+                    routing.RouteOptionEvidence("system.ai.gpt-5-6-luna", "codex"),
+                ),
+                (),
+                "backend_metadata",
+            ),
         ),
         "requested",
         routing_ms=1234,
@@ -540,7 +625,16 @@ def test_markdown_list_and_detail_preserve_recorded_text_as_literal_content(log_
         original={"subagent_type": "general-purpose"},
         selected_model="system.ai.m|_special_",
         rationale="Compare | <cost> & reliability.\nKeep [literal] text.",
-        candidates=[{"model": "system.ai.m|_special_"}, {"model": "other"}],
+        candidates=[
+            {"model": "system.ai.m|_special_", "harness": "claude"},
+            {"model": "other", "harness": "claude"},
+        ],
+        offered_route_options=[
+            {"model": "system.ai.m|_special_", "harness": "claude"},
+            {"model": "other", "harness": "claude"},
+        ],
+        ineligible_route_options=[],
+        candidate_evidence_source="backend_metadata",
     )
     (log_dir / "cowork-s1.jsonl").write_text(json.dumps(record) + "\n")
     args = ["smart-router-logs", "--harness", "cowork", "--session", "s1", "--format", "markdown"]

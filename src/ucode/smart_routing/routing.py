@@ -23,7 +23,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from ucode import metrics
 from ucode.constants import (
@@ -48,6 +48,7 @@ REQUEST_TIMEOUT_S = 30.0
 # spawn or turn on its own effort.
 ROUTER_EFFORT_LEVELS = ("high", "max")
 ROUTER_EFFORT_NONE_VALUE = "provider_default"
+MAX_ROUTING_CANDIDATES_BYTES = 16 * 1024
 
 
 def codex_effort_level(effort: str | None, model: str) -> str | None:
@@ -140,6 +141,24 @@ def draw_box(fitted_lines: list[str]) -> str:
 
 
 @dataclass(frozen=True)
+class RouteOptionEvidence:
+    """One offered option classified by a routing decision."""
+
+    model: str
+    harness: str | None
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class RoutingCandidateEvidence:
+    """Validated eligible and ineligible options returned for one decision."""
+
+    eligible: tuple[RouteOptionEvidence, ...]
+    ineligible: tuple[RouteOptionEvidence, ...]
+    source: Literal["backend_metadata", "explanation"]
+
+
+@dataclass(frozen=True)
 class RoutingDecision:
     """One model selection returned by the Unity Gateway router."""
 
@@ -152,6 +171,24 @@ class RoutingDecision:
     # Effort the router asked to apply to this spawn or turn; None everywhere
     # until a server that sends reasoning_effort returns one.
     reasoning_effort: str | None = None
+    candidate_evidence: RoutingCandidateEvidence | None = None
+    selected_route_option: tuple[str, str | None] | None = None
+
+    @property
+    def offered_route_options(self) -> tuple[tuple[str, str | None], ...]:
+        """The complete inventory offered to the router; never decision candidates."""
+        return self.route_options
+
+    @property
+    def resolved_selected_route_option(self) -> tuple[str, str | None] | None:
+        """Return the selected pair, inferring it only when saved evidence is unambiguous."""
+        if self.selected_route_option is not None:
+            return self.selected_route_option
+        eligible = self.candidate_evidence.eligible if self.candidate_evidence else ()
+        matches = [option for option in eligible if option.model == self.model]
+        if len(matches) == 1:
+            return matches[0].model, matches[0].harness
+        return None
 
     def display_message(
         self,
@@ -538,6 +575,134 @@ def _explanation_matches_request_ids(explanation: dict[str, Any], payload: dict[
     return True
 
 
+def _explanation_candidate_evidence(
+    explanation: dict[str, Any] | None,
+    offered_routes: tuple[tuple[str, str | None], ...],
+) -> RoutingCandidateEvidence | None:
+    """Classify offered routes only when validated explanation flags identify each one."""
+    if explanation is None:
+        return None
+    offered_by_identity: dict[str, tuple[str, str | None]] = {}
+    for option in offered_routes:
+        identity = _explanation_model_id(option[0])
+        previous = offered_by_identity.get(identity)
+        if previous is not None and previous[1] != option[1]:
+            return None
+        offered_by_identity.setdefault(identity, option)
+
+    eligible = []
+    ineligible = []
+    for model in explanation["models"]:
+        option = offered_by_identity.get(_explanation_model_id(model["id"]))
+        if option is None:
+            return None
+        evidence = RouteOptionEvidence(*option, reason=model["reason"])
+        (eligible if model["considered"] else ineligible).append(evidence)
+    selected_identity = _explanation_model_id(explanation["selected_model"])
+    if not eligible or selected_identity not in {
+        _explanation_model_id(option.model) for option in eligible
+    }:
+        return None
+    return RoutingCandidateEvidence(
+        eligible=tuple(eligible),
+        ineligible=tuple(ineligible),
+        source="explanation",
+    )
+
+
+def _selected_route_option(
+    payload: Any, offered_routes: tuple[tuple[str, str | None], ...]
+) -> tuple[str, str | None] | None:
+    selections = payload.get("route_selection") if isinstance(payload, dict) else None
+    selection = selections[0] if isinstance(selections, list) and selections else None
+    option = selection.get("route_option") if isinstance(selection, dict) else None
+    if not isinstance(option, dict) or not isinstance(option.get("model"), str):
+        return None
+    model = option["model"]
+    if "harness" in option:
+        harness = option["harness"]
+        return (model, harness) if isinstance(harness, str) or harness is None else None
+    matches = [offered for offered in offered_routes if offered[0] == model]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _json_object_without_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("duplicate JSON key")
+        value[key] = item
+    return value
+
+
+def _parse_routing_candidates(
+    value: Any,
+    selected_option: tuple[str, str | None] | None,
+    offered_routes: tuple[tuple[str, str | None], ...],
+) -> RoutingCandidateEvidence | None:
+    """Validate the router's optional, complete eligible/ineligible option partition."""
+    if not isinstance(value, str):
+        return None
+    try:
+        encoded = value.encode("utf-8")
+        if len(encoded) > MAX_ROUTING_CANDIDATES_BYTES:
+            return None
+        metadata = json.loads(value, object_pairs_hook=_json_object_without_duplicate_keys)
+    except (UnicodeEncodeError, ValueError, RecursionError):
+        return None
+    if not isinstance(metadata, dict) or set(metadata) != {
+        "eligible_route_options",
+        "ineligible_route_options",
+    }:
+        return None
+    eligible = metadata["eligible_route_options"]
+    ineligible = metadata["ineligible_route_options"]
+    if (
+        not isinstance(eligible, list)
+        or not eligible
+        or not isinstance(ineligible, list)
+        or len(eligible) + len(ineligible) > MAX_ROUTE_OPTIONS
+    ):
+        return None
+
+    expected_options = set(offered_routes)
+    seen_options = set()
+    normalized: dict[str, list[RouteOptionEvidence]] = {
+        "eligible_route_options": [],
+        "ineligible_route_options": [],
+    }
+    for key, options in (
+        ("eligible_route_options", eligible),
+        ("ineligible_route_options", ineligible),
+    ):
+        for option in options:
+            if (
+                not isinstance(option, dict)
+                or set(option) != {"model", "harness"}
+                or not isinstance(option.get("model"), str)
+                or not option["model"]
+                or not isinstance(option.get("harness"), str)
+                or not option["harness"]
+            ):
+                return None
+            pair = (option["model"], option["harness"])
+            if pair not in expected_options or pair in seen_options:
+                return None
+            seen_options.add(pair)
+            normalized[key].append(RouteOptionEvidence(*pair))
+
+    eligible_pairs = {
+        (option.model, option.harness) for option in normalized["eligible_route_options"]
+    }
+    if seen_options != expected_options or selected_option not in eligible_pairs:
+        return None
+    return RoutingCandidateEvidence(
+        eligible=tuple(normalized["eligible_route_options"]),
+        ineligible=tuple(normalized["ineligible_route_options"]),
+        source="backend_metadata",
+    )
+
+
 def configured_router_name() -> str:
     """Return the environment-selected router, falling back to ``stable``."""
     return os.environ.get(ROUTER_NAME_ENV_VAR, "").strip() or ROUTER_NAME
@@ -750,10 +915,19 @@ def select_route(
     rationale = format_rationale(payload["route_selection"][0], raw_rationale)
     params = payload["route_selection"][0].get("params")
     raw_explanation = params.get("routing_explanation") if isinstance(params, dict) else None
+    raw_candidates = params.get("routing_candidates") if isinstance(params, dict) else None
     explanation = _parse_routing_explanation(raw_explanation, model, offered_routes)
     if raw_explanation is not None and explanation is None:
         logging.getLogger(__name__).debug(
             "Discarded routing explanation: invalid schema or offered-model identities"
+        )
+    selected_route_option = _selected_route_option(payload, offered_routes)
+    candidate_evidence = _parse_routing_candidates(
+        raw_candidates, selected_route_option, offered_routes
+    )
+    if isinstance(params, dict) and "routing_candidates" in params and candidate_evidence is None:
+        logging.getLogger(__name__).debug(
+            "Discarded routing candidates: invalid schema or offered-option identities"
         )
     reasoning_effort = _router_reasoning_effort(params) if accept_reasoning_effort else None
     return (
@@ -765,6 +939,9 @@ def select_route(
             raw_rationale=raw_rationale if rationale != raw_rationale else None,
             explanation=explanation,
             reasoning_effort=reasoning_effort,
+            candidate_evidence=candidate_evidence
+            or _explanation_candidate_evidence(explanation, offered_routes),
+            selected_route_option=selected_route_option,
         ),
         None,
     )
@@ -865,7 +1042,16 @@ def resolve_spawn_route(
         logging.getLogger(__name__).debug(
             "Discarded routing explanation: session or tool-call identity does not match request"
         )
-        decision = replace(decision, explanation=None)
+        decision = replace(
+            decision,
+            explanation=None,
+            candidate_evidence=(
+                None
+                if decision.candidate_evidence is not None
+                and decision.candidate_evidence.source == "explanation"
+                else decision.candidate_evidence
+            ),
+        )
     if decision.reasoning_effort is not None and any(
         _nonempty_string(tool_input.get(field)) for field in ("effort", "reasoning_effort")
     ):
@@ -999,6 +1185,38 @@ def write_decision_record(
             "task_length": len(task_name),
         }
     )
+    evidence = decision.candidate_evidence
+    selected_route_option = decision.resolved_selected_route_option
+    offered_route_options = [
+        {"model": model, "harness": harness} for model, harness in decision.offered_route_options
+    ]
+    candidates = []
+    ineligible_route_options = []
+    if evidence is not None:
+        candidates = [
+            {
+                "model": option.model,
+                "harness": option.harness,
+                **(
+                    {"reason": option.reason}
+                    if include_task_text and option.reason is not None
+                    else {}
+                ),
+            }
+            for option in evidence.eligible
+        ]
+        ineligible_route_options = [
+            {
+                "model": option.model,
+                "harness": option.harness,
+                **(
+                    {"reason": option.reason}
+                    if include_task_text and option.reason is not None
+                    else {}
+                ),
+            }
+            for option in evidence.ineligible
+        ]
     _append_jsonl(
         decisions_path,
         {
@@ -1012,8 +1230,23 @@ def write_decision_record(
             "requested_model": requested_model,
             **({"effort": decision.reasoning_effort} if decision.reasoning_effort else {}),
             "route_options": [
-                {"model": model, "harness": harness} for model, harness in decision.route_options
+                {"model": model, "harness": harness}
+                for model, harness in decision.offered_route_options
             ],
+            "offered_route_options": offered_route_options,
+            "candidates": candidates,
+            "ineligible_route_options": ineligible_route_options,
+            "candidate_evidence_source": evidence.source if evidence is not None else "unavailable",
+            **(
+                {
+                    "selected_route_option": {
+                        "model": selected_route_option[0],
+                        "harness": selected_route_option[1],
+                    }
+                }
+                if selected_route_option is not None
+                else {}
+            ),
             "router_name": decision.router_name,
             **(
                 {"explanation": decision.explanation}
