@@ -2002,6 +2002,8 @@ preparation remains pending or fails, with the same feedback ID and pre-switch
 routing context. The native and Python payloads share a JSON contract fixture.
 Saved-control cases model a CLI toggle with stale parent-process flags: saved OFF
 suppresses both handoffs, while saved ON still captures the pre-switch context.
+Manual and automatic feedback reject nonbinary saved flags, retaining the controls
+path for Isaac's verification; valid binary values and string policy versions are frozen.
 Resumed-session coverage requires both handoffs before off returns, even when
 target inspection would stall. Isaac selects the prior task from its captured
 transcript; an unobserved prompt leaves correlation metadata null. A later prompt

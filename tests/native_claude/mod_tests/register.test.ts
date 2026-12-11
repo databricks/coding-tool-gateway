@@ -448,12 +448,16 @@ function feedbackSession(
   on('fs.read', ($, e) => ({ value: e.path === env.UCODE_SESSION_ENV_FILE ? JSON.stringify(controls) : '{}' }));
   on('ui.invalidate', () => ({ value: undefined }));
   const runs: (readonly string[])[] = [];
+  const feedbackEnvironments: Record<string, string>[] = [];
   const observations: {payload: RoutingOffObservation; env: Record<string, string>}[] = [];
   const handoffs: {payload: RoutingOffObservation; routing: string | undefined}[] = [];
   const logs: string[] = [];
   const panes: string[] = [];
   on('process.run', ($, e) => {
     runs.push(e.argv);
+    if (e.argv.includes('--with-evidence') || e.argv.includes('--automatic-observation')) {
+      feedbackEnvironments.push(e.init?.env ?? {});
+    }
     if (e.argv.includes('--inspect-target') && inspection) {
       return inspection.then(stdout => ({ value: { exitCode: 0, stdout, stderr: '' } }));
     }
@@ -487,7 +491,7 @@ function feedbackSession(
     return { value: { isPlaced: true } };
   });
   on('ui.close', () => ({ value: undefined }));
-  return { env, writes, controls, runs, logs, panes, observations, handoffs,
+  return { env, writes, controls, runs, logs, panes, observations, handoffs, feedbackEnvironments,
     setOffExitCode: (code: number) => { offExitCode = code; } };
 }
 
@@ -620,6 +624,42 @@ for (const savedRouting of ['0', '1']) {
       expect(observations[0].payload.feedback_id).toBe(handoffs[0].payload.feedback_id);
     }
   });
+}
+
+for (const mode of ['manual', 'automatic']) {
+  for (const { name, flag, policy, valid } of [
+    { name: 'binary off and no policy', flag: '0', policy: '', valid: true },
+    { name: 'binary on and a policy version', flag: '1', policy: 'router-policies-v1', valid: true },
+    { name: 'a nonbinary flag', flag: 'yes', policy: 'router-policies-v1', valid: false },
+    { name: 'an empty binary flag', flag: '', policy: 'router-policies-v1', valid: false },
+  ]) {
+    test(`${mode} feedback validates saved controls with ${name}`, { options: WITH_ISAAC }, async ($, on) => {
+      const { env, controls, panes, feedbackEnvironments } = feedbackSession(on);
+      const inheritedFlag = flag === '0' ? '1' : '0';
+      env.ENABLE_SMART_ROUTING_V2 = inheritedFlag;
+      Object.assign(controls, {
+        ENABLE_SMART_ROUTING_V2: flag,
+        ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
+        ROUTER_POLICIES_VERSION: policy,
+      });
+
+      await $.command.run(mode === 'manual'
+        ? { command: 'isaac-feedback', args: '--category smart-routing A task used the wrong model.' }
+        : { command: 'smart-router', args: 'off' });
+
+      expect(panes).toEqual([]);
+      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(mode === 'manual' ? '1' : '0');
+      expect(feedbackEnvironments).toHaveLength(mode === 'manual' ? 1 : 2);
+      for (const captured of feedbackEnvironments) {
+        // Only valid controls can be frozen as verified evidence. Invalid files
+        // must remain available to Isaac's verification instead of being masked.
+        expect(captured.UCODE_SESSION_ENV_FILE).toBe(valid ? '' : '/session/env.json');
+        expect(captured.ENABLE_SMART_ROUTING_V2).toBe(valid ? flag : inheritedFlag);
+        expect(captured.ROUTER_POLICIES_VERSION).toBe(valid ? policy : undefined);
+        expect(captured.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+      }
+    });
+  }
 }
 
 for (const outcome of ['pending', 'failed'] as const) {

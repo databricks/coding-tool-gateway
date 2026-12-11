@@ -911,6 +911,8 @@ while preparation remains pending or fails. They do not establish live Isaac del
 Saved-control component cases require native off to honor an earlier CLI toggle
 despite stale parent-process flags, avoiding duplicate capture after off and
 preserving capture after re-enable. The controls-file reads use fixture data.
+Manual and automatic feedback cases retain invalid binary controls for Isaac's
+verification, while freezing valid flags and string policy versions in the handoff.
 Resumed-session component coverage requires both handoffs before off returns,
 without waiting for target inspection; Isaac selects the prior task from its
 captured transcript. Control failures retain their actionable CLI error. CLI

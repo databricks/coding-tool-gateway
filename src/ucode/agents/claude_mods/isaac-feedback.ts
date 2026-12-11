@@ -91,7 +91,8 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
         'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI', 'ROUTER_POLICIES_VERSION',
       ];
       if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)
-          || Object.entries(overrides).some(([key, value]) => !keys.includes(key) || typeof value !== 'string')) {
+          || Object.entries(overrides).some(([key, value]) => !keys.includes(key) || typeof value !== 'string'
+            || (key !== 'ROUTER_POLICIES_VERSION' && value !== '0' && value !== '1'))) {
         throw new Error('Invalid routing controls.');
       }
       Object.assign(env, overrides);
