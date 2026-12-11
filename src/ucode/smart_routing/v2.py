@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -545,6 +546,8 @@ def _refresh_savings_prices(
     model_services: list[str],
     price_cache: Path,
     file_writes: SessionFileWrites | None = None,
+    *,
+    request_timeout: float | None = None,
 ) -> None:
     """Fetch this launch's per-token rates and cache them for the savings pricer.
 
@@ -553,7 +556,9 @@ def _refresh_savings_prices(
     if not model_services:
         return
     try:
-        rates, reason = fetch_endpoint_rates(workspace, token, model_services)
+        rates, reason = fetch_endpoint_rates(
+            workspace, token, model_services, timeout=request_timeout or routing.REQUEST_TIMEOUT_S
+        )
         if reason is not None:
             metrics.failure(
                 metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -823,7 +828,7 @@ def _claude_route_options(model_ids: list[str]) -> list[tuple[str, str]]:
     )
 
 
-def _request_claude_routing_decision(
+def request_claude_routing_decision(
     workspace: str,
     token: str,
     prompt: str,
@@ -877,7 +882,7 @@ def _route_claude_prompt(
             raise RuntimeError(
                 discovery_error or "Anthropic models endpoint returned no Claude models"
             )
-    decision, error = _request_claude_routing_decision(
+    decision, error = request_claude_routing_decision(
         workspace,
         token,
         prompt,
