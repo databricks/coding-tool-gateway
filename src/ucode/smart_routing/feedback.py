@@ -121,20 +121,19 @@ def submit_codex_feedback(
 
 
 def queue_routing_off_observation(
-    harness: str,
     env: Mapping[str, str],
-    *,
-    run_id: str | None = None,
 ) -> Callable[[], None] | None:
     """Queue the pre-switch boundary and return a nonblocking success confirmation."""
-    if not env_bool(ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR, env):
+    if (
+        not env_bool(ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR, env)
+        or env.get("ISAAC_FEEDBACK_SAMPLING_DISABLED") == "1"
+    ):
         return None
     try:
-        identity_key = "CODEX_THREAD_ID" if harness == "codex" else "CLAUDE_CODE_SESSION_ID"
-        session = env.get(identity_key)
+        session = env.get("CODEX_THREAD_ID")
         if not session:
             return None
-        environment = effective_environment(env, agent=harness, strict=True)
+        environment = effective_environment(env, agent="codex", strict=True)
         # Allocate once per transition; both handoffs and their retries keep this ID.
         # File timestamps and inode numbers can both repeat during a quick off/on/off.
         report_id = str(uuid4())
@@ -149,17 +148,15 @@ def queue_routing_off_observation(
             "CURSOR_AGENT",
         ):
             environment.pop(key, None)
-        environment[identity_key] = session
-        if harness == "claude":
-            environment.pop("CODEX_HOME", None)
+        environment["CODEX_THREAD_ID"] = session
         payload = {
             "schema_version": 1,
             "feedback_id": report_id,
-            "harness": harness,
+            "harness": "codex",
             "session_id": session,
             "trigger": "smart_router_off",
             "occurred_at": datetime.now(UTC).isoformat(),
-            "run_id": run_id,
+            "run_id": None,
         }
         # Isaac selects the prior task from the captured transcript, excluding
         # routing commands. An off command's turn ID is not that task's ID.

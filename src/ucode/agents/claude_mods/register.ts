@@ -489,7 +489,7 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
 async function writeSessionControls(
   $: EngineInterface,
   enabled: boolean,
-  syncSessionControls: 'automatic' | 'manual',
+  syncSessionControls: 'automatic' | 'manual' | 'native-off',
   sessionControlArgs: readonly string[],
 ): Promise<void> {
   // Claude's capability scanner requires literal environment-variable names.
@@ -500,11 +500,11 @@ async function writeSessionControls(
   }
   const flag = enabled ? ENABLE_ROUTING_FLAG : DISABLE_ROUTING_FLAG;
   const args = [python, '-m', CLI_MODULE, CLI_AGENT, flag, ...sessionControlArgs];
-  // Native controls own feedback; reasonless off only needs the CLI's prompt exemption.
-  const result = await $.process.run(args, syncSessionControls === 'automatic'
-    ? {env:{ISAAC_SMART_ROUTER_FEEDBACK:'0'}}
-    : !enabled && sessionControlArgs.length === 0
-      ? {env:{SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING:'1'}} : undefined);
+  let env: Record<string, string> | undefined;
+  if (syncSessionControls === 'automatic') env = {ISAAC_SMART_ROUTER_FEEDBACK:'0'};
+  // Only explicit native off owns the automatic handoff and needs this exemption.
+  else if (syncSessionControls === 'native-off') env = {SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING:'1'};
+  const result = await $.process.run(args, env ? {env} : undefined);
   if (result.exitCode !== 0) {
     throw new Error(`Smart Router controls exited ${result.exitCode}: ${result.stderr.trim()}`);
   }
@@ -514,7 +514,7 @@ async function setRouting(
   $: EngineInterface,
   options: PluginOptions,
   enabled: boolean,
-  syncSessionControls: 'automatic' | 'manual' | false,
+  syncSessionControls: 'automatic' | 'manual' | 'native-off' | false,
   sessionControlArgs: readonly string[] = [],
 ): Promise<void> {
   const original = (key: string): string | undefined =>
@@ -1563,7 +1563,7 @@ export function register(on: On, options: PluginOptions): void {
     if (command.action === 'off') {
       feedback.readRoutingEnabled = async () => isRoutingEnabled(await readSessionEnvironment($));
       feedback.disableRouting = async (sessionControlArgs) => {
-        await setRouting($, options, false, 'manual', sessionControlArgs);
+        await setRouting($, options, false, 'native-off', sessionControlArgs);
         showStatusBand();
         $.ui.invalidate('ui.render');
       };
@@ -1579,7 +1579,7 @@ export function register(on: On, options: PluginOptions): void {
     try {
       const verdict = validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
       enabled = !verdict?.disabled;
-      await setRouting($, options, enabled, 'manual');
+      await setRouting($, options, enabled, enabled ? 'manual' : 'automatic');
       showStatusBand();
       if (verdict?.disabled) {
         if (verdict.failed) warnValidationFailed();

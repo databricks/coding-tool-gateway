@@ -823,9 +823,11 @@ arguments include `app-server` as an app-server launch, so other Codex options b
 Claude's native `/smart-router off` and Codex's native `$smart-router off` need
 no feedback text or upload wait. When `ISAAC_SMART_ROUTER_FEEDBACK` is enabled,
 they hand off session context to `isaac feedback --automatic-observation`, subject
-to Isaac's collection permissions, sampling audience and launch opt-in. Install
-a supporting Isaac release for collection; capture failures never prevent off.
-Set `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` before launch to disable automatic capture.
+to Isaac's collection permissions, sampling audience and launch opt-in. Collection
+requires the [Isaac collector change](https://3.gitspoke.cloud.databricks.com/databricks-eng-ghes/universe/pull/30030721);
+older Isaac releases do not capture these events. Capture failures never prevent off.
+Set `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` before launch to suppress the automatic
+handoff in UG as well as capture in Isaac.
 
 The model picker and direct CLI retain their existing feedback rules.
 `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips their feedback requirement;

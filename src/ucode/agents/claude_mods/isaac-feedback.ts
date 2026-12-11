@@ -105,23 +105,17 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
   return env;
 }
 
-async function inspectFeedbackTarget(
-  $: EngineInterface, isaacExecutable: string, sessionId: string,
-): Promise<string | null> {
-  const result = await $.process.run(
-    [isaacExecutable, 'feedback', '--inspect-target', '--harness', 'claude', '--session-id', sessionId],
-    { timeoutMs: 10000 },
-  );
-  if (result.exitCode !== 0) throw new Error('Could not identify the feedback target.');
-  return JSON.parse(result.stdout).message_id ?? null;
-}
-
 async function prepareFeedbackTarget(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string,
 ): Promise<void> {
   if (state.lastPromptId !== undefined) return;
   // Resumed sessions may not have emitted a prompt during this plugin's lifetime.
-  const promptId = await inspectFeedbackTarget($, isaacExecutable, await $.session.id());
+  const result = await $.process.run(
+    [isaacExecutable, 'feedback', '--inspect-target', '--harness', 'claude', '--session-id', await $.session.id()],
+    { timeoutMs: 10000 },
+  );
+  if (result.exitCode !== 0) throw new Error('Could not identify the feedback target.');
+  const promptId = JSON.parse(result.stdout).message_id ?? null;
   if (state.lastPromptId === undefined) state.lastPromptId = promptId;
 }
 
@@ -241,6 +235,7 @@ async function prepareRoutingOffObservation(
   try {
     if (command.feedbackCollected && await $.env.get('ISAAC_LAUNCH_MODE') === 'omni') return;
     if (isaacExecutable && envBool(await $.env.get('ISAAC_SMART_ROUTER_FEEDBACK'))
+        && await $.env.get('ISAAC_FEEDBACK_SAMPLING_DISABLED') !== '1'
         && await state.readRoutingEnabled?.()) {
       const promptId = state.lastPromptId;
       const env = await feedbackEnvironment($);
@@ -250,12 +245,15 @@ async function prepareRoutingOffObservation(
         trigger: 'smart_router_off', occurred_at: new Date().toISOString(),
         run_id: promptId ?? null,
       };
-      // Preserve pre-switch context; only the control's caller confirms success.
+      // Only confirmation creates a report; Isaac expires abandoned preparations.
       const send = async (stage: 'prepare' | 'commit') => {
         try {
-          await $.process.run([isaacExecutable, 'feedback', '--automatic-observation'], {
+          const result = await $.process.run([isaacExecutable, 'feedback', '--automatic-observation'], {
             env, timeoutMs: 30000, stdin: JSON.stringify({ ...payload, stage }),
           });
+          if (result.exitCode !== 0) {
+            $.ui.log(`Automatic feedback handoff failed (exit ${result.exitCode}); Isaac must support feedback --automatic-observation.`, { to: 'debug' });
+          }
         } catch {
           // A closing native engine can also refuse process dispatch synchronously.
         }

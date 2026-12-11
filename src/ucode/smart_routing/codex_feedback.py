@@ -437,7 +437,7 @@ class CodexSmartRouter:
                 }
         # Only confirmation creates a report; Isaac expires abandoned preparations.
         confirm = (
-            feedback.queue_routing_off_observation("codex", env)
+            feedback.queue_routing_off_observation(env)
             if not requested and not manual_model_selection
             else None
         )

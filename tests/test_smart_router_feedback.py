@@ -37,6 +37,7 @@ def inline_feedback(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_THREAD_ID", SESSION_ID)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION_ID)
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
+    monkeypatch.setenv("ISAAC_FEEDBACK_SAMPLING_DISABLED", "0")
     monkeypatch.setenv("ISAAC_LAUNCH_MODE", "direct")
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
     monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "0")
@@ -488,11 +489,18 @@ def test_native_cancel_clears_pending_without_upload(native_router, inline_feedb
 
 
 @pytest.mark.parametrize(
-    "flag,mode,skip",
-    [("0", "direct", "0"), ("1", "omni", "0"), ("0", "omni", "0"), ("1", "direct", "1")],
+    "flag,mode,skip,disabled",
+    [
+        ("0", "direct", "0", "0"),
+        ("1", "omni", "0", "0"),
+        ("0", "omni", "0", "0"),
+        ("1", "direct", "1", "0"),
+        ("1", "direct", "0", "1"),
+        ("1", "omni", "1", "1"),
+    ],
 )
 def test_native_prompt_exemptions_preserve_collection_permissions(
-    inline_feedback, monkeypatch, flag, mode, skip
+    inline_feedback, monkeypatch, flag, mode, skip, disabled
 ):
     import asyncio
 
@@ -500,6 +508,7 @@ def test_native_prompt_exemptions_preserve_collection_permissions(
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", flag)
     monkeypatch.setenv("ISAAC_LAUNCH_MODE", mode)
     monkeypatch.setenv("SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING", skip)
+    monkeypatch.setenv("ISAAC_FEEDBACK_SAMPLING_DISABLED", disabled)
     router = CodexSmartRouter(controls)
     router.threads[SESSION_ID] = ThreadOwnership.ROOT
     register_off_command(router)
@@ -517,7 +526,7 @@ def test_native_prompt_exemptions_preserve_collection_permissions(
     assert not router.pending_feedback
     assert not router.uploads
     run.assert_not_called()
-    assert popen.call_count == (4 if flag == "1" else 0)
+    assert popen.call_count == (4 if flag == "1" and disabled != "1" else 0)
 
 
 # A fixed id keeps collection identical across pytest-xdist workers.

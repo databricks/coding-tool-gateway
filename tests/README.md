@@ -1972,8 +1972,9 @@ the smart-routing gate. Plain launches retain their existing version rules.
 `test_smart_router.py` covers session controls and the unchanged CLI reason,
 Omni and prompt-skip rules. `test_smart_router_feedback.py` covers native command
 authorization, session binding, pre-switch context, prepare/commit correlation,
-duplicate off commands, failed or concurrent control writes, and collection
-opt-outs. Explicit native off requires no reason; manual model selection retains
+duplicate off commands, failed or concurrent control writes, and the
+`ISAAC_SMART_ROUTER_FEEDBACK` and `ISAAC_FEEDBACK_SAMPLING_DISABLED` gates before
+handoff. Explicit native off requires no reason; manual model selection retains
 its form and delivery handling.
 
 `test_codex_metadata.py` covers the interposer's forwarding and ownership checks,
