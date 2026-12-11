@@ -22,7 +22,7 @@ def _native_events(stderr):
     events = []
     for line in (stderr or "").splitlines():
         match = re.fullmatch(
-            r"timestamp=([0-9T:.Z+-]+) level=(?:INFO|ERROR) run=[0-9a-f]+ "
+            r"timestamp=([0-9T:.Z+-]{1,35}) level=(?:INFO|ERROR) run=[0-9a-f]{1,64} "
             r"message=(created|loop|failed)(?: .*)?",
             line,
         )
@@ -86,7 +86,7 @@ def _record(env, provider, model, started_at, started, outcome, stdout, stderr):
             "run_attempt": attempt,
             "sha": _valid(env.get("GITHUB_SHA"), r"[0-9a-fA-F]{40}"),
             "opencode_version": _valid(
-                env.get("UG_CI_OPENCODE_VERSION"), r"[0-9]+\.[0-9]+\.[0-9]+"
+                env.get("UG_CI_OPENCODE_VERSION"), r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
             ),
             "unavailable": ["job_url", "dispatch", "first_response", "request_id", "trace_id"],
         }

@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from tests.opencode_diagnostics import opencode_succeeded, run_opencode
+from tests.opencode_diagnostics import _native_events, opencode_succeeded, run_opencode
 
 
 def _environment(directory):
@@ -24,6 +24,14 @@ def _environment(directory):
         "AI_GATEWAY_REQUEST_TAGS": json.dumps({"ug_ci_case": "b" * 24}),
         "DATABRICKS_BEARER": "private-credential",
     }
+
+
+def test_native_event_parser_bounds_fields_and_event_count():
+    valid = "timestamp=2026-12-11T05:20:01.683Z level=INFO run=f058fc3f message=loop"
+    oversized = f"timestamp={'1' * 1000} level=INFO run=f058fc3f message=loop"
+    events = _native_events("\n".join([oversized, valid] + [valid] * 100))
+    assert len(events) == 50
+    assert all(event["at"] == "2026-12-11T05:20:01.683Z" for event in events)
 
 
 def test_timeout_artifact_records_allowlisted_lifecycle_without_output(tmp_path):
