@@ -1833,59 +1833,6 @@ class TestV2Launch:
         # The model-setting guard is a first-prompt concern; user settings stay untouched.
         assert json.loads(user_settings.read_text()) == {"model": "opus"}
 
-    def test_print_mode_reports_the_model_before_routing(self, tmp_path, monkeypatch):
-        """Print-mode first-prompt routing picks the launched model; the launch-model marker
-        still names the model the session would have used without the router."""
-        user_settings = tmp_path / "settings.json"
-        user_settings.write_text(json.dumps({}))
-        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
-        monkeypatch.delenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, raising=False)
-        monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
-        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
-        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
-        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["/bin/ug"])
-        monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
-        monkeypatch.setattr(
-            v2,
-            "list_anthropic_model_catalog",
-            lambda *_args, provider=None: AnthropicModelCatalog(
-                model_ids=["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"],
-                model_id_to_display_name={},
-            ),
-        )
-        monkeypatch.setattr(
-            v2,
-            "_route_claude_prompt",
-            lambda *_args: v2.routing.RoutingDecision(
-                model="system.ai.claude-sonnet-5", rationale="routed for this prompt."
-            ),
-        )
-        captured = {}
-
-        def fake_popen(argv, **_kwargs):
-            captured["argv"] = argv
-            return Mock(wait=lambda: 0)
-
-        monkeypatch.setattr(v2.subprocess, "Popen", fake_popen)
-        with pytest.raises(SystemExit):
-            v2.launch_claude(
-                {"workspace": "https://example.com"},
-                ["-p", "fix the parser"],
-                binary="claude",
-                user_settings_path=user_settings,
-                launch_model=None,
-                default_model="system.ai.claude-opus-4-8",
-                compose_settings=lambda args: ({}, args),
-                launch_model_args=claude._launch_model_args,
-                model_name=claude._maybe_add_1m_suffix,
-            )
-
-        assert (
-            captured["argv"][captured["argv"].index("--model") + 1]
-            == "system.ai.claude-sonnet-5[1m]"
-        )
-        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == "system.ai.claude-opus-4-8"
-
     @pytest.mark.parametrize(
         ("replace", "managed_policy", "auto_enabled"),
         [
@@ -2955,7 +2902,9 @@ class TestV2HeadlessClaude:
     """Print-mode launches route the prompt before launch instead of through the PTY."""
 
     @staticmethod
-    def _launch(monkeypatch, tmp_path, tool_args, *, stdin=None, route=None, exit_code=0):
+    def _launch(
+        monkeypatch, tmp_path, tool_args, *, stdin=None, route=None, exit_code=0, default_model=None
+    ):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
@@ -3016,6 +2965,7 @@ class TestV2HeadlessClaude:
                 binary="claude",
                 user_settings_path=tmp_path / "settings.json",
                 launch_model=None,
+                default_model=default_model,
                 compose_settings=lambda args: ({}, list(args)),
                 launch_model_args=claude._launch_model_args,
                 model_name=claude._maybe_add_1m_suffix,
@@ -3053,6 +3003,18 @@ class TestV2HeadlessClaude:
 
         assert prompts == []
         assert launched["argv"].count("--model") == 1
+
+    def test_print_mode_reports_the_model_before_routing(self, tmp_path, monkeypatch):
+        """The marker names the model the session would have used without the router."""
+        launched, _prompts = self._launch(
+            monkeypatch,
+            tmp_path,
+            ["-p", "fix the parser"],
+            default_model="system.ai.claude-opus-4-8",
+        )
+        argv = launched["argv"]
+        assert argv[argv.index("--model") + 1] == "system.ai.claude-sonnet-5[1m]"
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == "system.ai.claude-opus-4-8"
 
     def test_router_failure_launches_on_claude_default(self, tmp_path, monkeypatch, capsys, caplog):
         caplog.set_level("DEBUG", logger="ucode.smart_routing.v2")

@@ -51,8 +51,8 @@ def test_plugin_contains_mod_entry_point(tmp_path):
 
 
 def test_the_mods_default_recipe_matches_the_launch_default():
-    """The recipe mod bundles these constants, and it is the only extra-body writer: its fallback
-    recipe must not drift from the launch-side default in ``routing.ROUTER_NAME``."""
+    """The recipe mod reads these values as literals, so a rename or edit on either side
+    must fail here rather than silently disable it."""
     constants = (
         Path(v2.__file__).parents[1] / "agents" / "claude_mods" / "constants.ts"
     ).read_text(encoding="utf-8")
@@ -61,7 +61,8 @@ def test_the_mods_default_recipe_matches_the_launch_default():
 
 
 def test_the_mods_timeout_reason_matches_route_validation():
-    """The mod records a startup check with no result like the Python timeout."""
+    """The recipe mod reads these values as literals, so a rename or edit on either side
+    must fail here rather than silently disable it."""
     constants = (
         Path(v2.__file__).parents[1] / "agents" / "claude_mods" / "constants.ts"
     ).read_text(encoding="utf-8")
@@ -70,9 +71,8 @@ def test_the_mods_timeout_reason_matches_route_validation():
 
 
 def test_the_mods_auto_alias_matches_claude_auto():
-    """The recipe mod skips UG's Auto picker aliases; the exported literals must not
-    drift from ``claude_auto``. ``isAutoModel`` is built from these constants, so
-    matching them alone does not depend on the function's formatting."""
+    """The recipe mod reads these values as literals, so a rename or edit on either side
+    must fail here rather than silently disable it."""
     constants = (
         Path(v2.__file__).parents[1] / "agents" / "claude_mods" / "constants.ts"
     ).read_text(encoding="utf-8")
@@ -84,8 +84,8 @@ def test_the_mods_auto_alias_matches_claude_auto():
 
 
 def test_the_mods_marker_matches_the_launch_constant():
-    """The recipe mod reads the launch marker by name; a rename of the Python constant must
-    not silently disable it."""
+    """The recipe mod reads these values as literals, so a rename or edit on either side
+    must fail here rather than silently disable it."""
     register = (
         Path(v2.__file__).parents[1] / "agents" / "claude_recipe_mod" / "register.ts"
     ).read_text(encoding="utf-8")

@@ -23,7 +23,6 @@ export const OMNI_LAUNCH_MODE = 'omni';
 export const SMART_ROUTING_KEY = 'ENABLE_SMART_ROUTING_V2';
 export const SUBAGENT_ONLY_KEY = 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY';
 export const TRUE_ENV_VALUES: readonly string[] = ['1', 'true', 'yes', 'on'];
-export const FALSE_ENV_VALUES: readonly string[] = ['0', 'false', 'no', 'off'];
 
 export function envBool(value: string | undefined): boolean {
   return TRUE_ENV_VALUES.includes((value ?? '').trim().toLowerCase());
@@ -32,7 +31,7 @@ export function envBool(value: string | undefined): boolean {
 // The launch-model report is on by default, so only an explicit false value turns it off;
 // unset and any other value leave it on.
 export function envDisabled(value: string | undefined): boolean {
-  return value !== undefined && FALSE_ENV_VALUES.includes(value.trim().toLowerCase());
+  return ['0', 'false', 'no', 'off'].includes((value ?? '').trim().toLowerCase());
 }
 
 // Matches `claude_auto.AUTO_MODEL`/`AUTO_PREFIX` in Python: UG's synthetic Auto picker

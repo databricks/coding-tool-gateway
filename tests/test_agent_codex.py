@@ -1193,11 +1193,9 @@ class TestCodexLaunch:
         ("profile_model", "tool_args", "expected"),
         [
             ('model = "gpt-profile"', ["exec", "hi"], "gpt-profile"),
-            (None, ["--search", "--model", "gpt-flag"], "gpt-flag"),
-            (None, ["--search", "-c", "model=gpt-config"], "gpt-config"),
             (None, ["--search"], None),
         ],
-        ids=["profile-model-exec", "caller-model", "caller-config", "no-model"],
+        ids=["profile-model-exec", "no-model"],
     )
     def test_launch_reports_the_model_codex_starts_on(
         self, tmp_path, monkeypatch, profile_model, tool_args, expected

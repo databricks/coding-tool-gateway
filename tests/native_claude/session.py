@@ -137,10 +137,8 @@ class Session:
         }
         # Extra entries only add keys, the way `launch_settings` is guarded above: an
         # override could silently drop a fixture essential like `CLAUDE_CODE_MAX_RETRIES`.
-        assert not set(extra_process_env or {}).intersection(process_env), (
-            f"extra_process_env overlaps fixture keys: "
-            f"{sorted(set(extra_process_env or {}).intersection(process_env))}"
-        )
+        overlap = set(extra_process_env or {}).intersection(process_env)
+        assert not overlap, f"extra_process_env overlaps fixture keys: {sorted(overlap)}"
         process_env.update(extra_process_env or {})
         nonessential = env.get(
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1" if managed_settings is None else ""

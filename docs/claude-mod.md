@@ -338,13 +338,12 @@ model the session would have used. The mod reads the model once, at session star
   marker lives in ug's own environment: a plain `claude` started under a ug session — a
   script, a hook, a `claude -p` one-liner — inherits it, counts as part of that session,
   and reports the parent's launch model, while a nested `ug claude` sets its own.
-- A resume keeps the session id but is a launch of its own: when its launch pins a model,
-  ug's marker names it and the resume reports that model, even when it differs from the
-  session's first. A resume that pins no model, like a settings reload, keeps the stored
-  snapshot of the session's first launch; the reload guarantee covers the 8 most recent
-  sessions.
+- A resume is a launch of its own: its marker names the model this resume starts on,
+  while one that pins no model, like a settings reload, keeps the stored snapshot of the
+  session's first launch.
 
-The managed mod files changed, so run bare or `--global` `ug configure` once after upgrading (`--user` and `UG_SKIP_OS_SETTINGS=1` runs don't install the recipe mod).
+The managed mod files changed, so run bare or `--global` `ug configure` once after
+upgrading (`--user` and `UG_SKIP_OS_SETTINGS=1` runs don't install the recipe mod).
 
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running

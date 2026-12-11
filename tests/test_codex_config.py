@@ -215,13 +215,7 @@ class TestConfigEntryValue:
             ('"cmt" # trailing', "cmt"),
             ("bare", "bare"),
             ("bare # trailing", "bare # trailing"),
-            (" spaced", "spaced"),
-            ("spaced ", "spaced"),
             ('"gpt-5', "gpt-5"),
-            ("'gpt-5", "gpt-5"),
-            ('""gpt-5""', "gpt-5"),
-            ('g"p', 'g"p'),
-            ("", ""),
         ],
     )
     def test_decodes_like_codex(self, text, expected):

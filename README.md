@@ -333,15 +333,11 @@ Relayed launches are unaffected.
 
 ### Launch-model reporting for Claude Code
 
-Every `ug claude` launch — a nested `ug claude` included — gets its session's launch model
-added to the request body as `default_model`, routed or not, so the gateway can compare
-spend with the model the session would have used; Auto sessions report their main model,
-though a static-Auto launch that pins no model omits the field, since its saved main model
-lives with the routing mod. Set `UG_CLAUDE_SEND_DEFAULT_MODEL=0` to turn the report off
-for a launch. The report is written by the managed recipe mod, which bare and `--global`
-`ug configure` runs (and a managed run) install; a machine whose `ug configure` ran with
-`--user` or `UG_SKIP_OS_SETTINGS=1` goes without it, so run bare or `--global` `ug configure`
-once after upgrading.
+Every `ug claude` launch gets its session's launch model sent to the gateway as
+`default_model`, routed or not, so spend can be compared with the model the session
+would have used; `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts a launch out. The report is
+written by the managed recipe mod, so bare or `--global` `ug configure` installs it —
+see [docs/claude-mod.md](docs/claude-mod.md) for the field's rules.
 
 ### TLS certificates behind an inspection proxy
 
@@ -851,10 +847,8 @@ spawn hook. Repeating the current state leaves session controls unchanged.
 Backend attribution uses JSON in `x-codex-turn-metadata`. A `ug codex` launch that
 resolves a starting model adds `default_model` (the model the session starts on, fixed at
 launch as a static `-c` entry — a native `/model` switch never rewrites it); every routed
-launch also adds
-`smart_router_recipe_name`. Main turns add
-`smart_router_state` (`on` or `off`), except under a routed `ug codex app-server`, which
-has no interposer.
+launch also adds `smart_router_recipe_name`. Main turns add `smart_router_state` (`on` or
+`off`), except under a routed `ug codex app-server`, which has no interposer.
 The hook stamps child task names with `__sr_on` or `__sr_off`, which Codex places in
 `agent_name`. Parse only the final path segment: `/root/old__sr_on/new__sr_off`
 means off for that grandchild. A child's marker takes precedence over main state.

@@ -181,12 +181,7 @@ async function apply(
   }
   // Nothing added or removed leaves the caller's body byte-identical.
   if (Object.keys(fields).length === 0) return;
-  let merged: string;
-  try {
-    merged = mergeExtraBody(current, fields);
-  } catch {
-    return;
-  }
+  const merged = mergeExtraBody(current, fields);
   if (merged !== current) await $.env.set('CLAUDE_CODE_EXTRA_BODY', merged);
 }
 
@@ -230,13 +225,10 @@ export function register(on: On): void {
       runningVersion = undefined;
     }
     await applyEntrypoint($, interactive, runningVersion);
-    // The gate is a launch property with no mid-session writer (unlike the routing flags),
-    // so it is read once here, ahead of apply's early returns, together with the model.
-    // The report is on by default; only an explicit false value opts out.
+    // The gate is a launch property with no mid-session writer, unlike the routing flags.
     launch.gate = !envDisabled(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'));
-    // Every start is a launch of its own — a resume or `/clear` re-enters here — so a
-    // previous capture never leaks into the new session. A settings reload keeps the id
-    // and picks the stored snapshot back up below.
+    // Every start is a launch of its own (a resume or `/clear` re-enters here), so the
+    // previous capture never leaks; a reload keeps the id and restores the snapshot below.
     launch.read = false;
     launch.value = undefined;
     if (launch.gate) {
@@ -257,9 +249,7 @@ export function register(on: On): void {
         } else {
           await captureLaunchModel($, launch);
         }
-        // An unchanged newest entry skips the write: the ring is already correct, and the
-        // non-atomic read-modify-write (two simultaneous starts can drop a snapshot, which
-        // then falls back to a plain capture on reload) is not even attempted.
+        // An unchanged newest entry skips the non-atomic read-modify-write entirely.
         const model = launch.value ?? '';
         if (snapshots[0]?.id !== id || snapshots[0].model !== model) {
           await $.store.set(LAUNCH_MODEL_KEY, JSON.stringify(
