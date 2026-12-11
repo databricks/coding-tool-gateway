@@ -2477,6 +2477,29 @@ class TestSubagentRouting:
         assert record["router_name"] == body["route_selector"]["router_name"]
         assert record["router_name"] == routing.ROUTER_NAME
 
+    def test_legacy_hook_records_routed_effort_without_changing_spawn(self, tmp_path, monkeypatch):
+        decisions_path = tmp_path / "decisions.jsonl"
+        monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions_path)
+        monkeypatch.setattr(
+            v2,
+            "_request_claude_routing_decision",
+            lambda *_args, **_kwargs: (
+                routing.RoutingDecision(model="system.ai.claude-opus-4-8", reasoning_effort="high"),
+                None,
+            ),
+        )
+        output = v2.route_claude_subagent(
+            {"tool_name": "Task", "tool_input": {"prompt": "Inspect the parser"}},
+            workspace="https://example.com",
+            token="token",
+            available_models=["system.ai.claude-opus-4-8"],
+            audit_decision=True,
+            hook_output=True,
+        )
+        assert "effort" not in output["hookSpecificOutput"]["updatedInput"]
+        assert "Effort :" not in output["systemMessage"]
+        assert json.loads(decisions_path.read_text())["effort"] == "high"
+
     def test_legacy_hook_notice_shows_the_unwrapped_gateway_model(self, monkeypatch):
         gateway_model = "anthropic-aigw-77df06ea-system.ai.glm-5-3"
         monkeypatch.setattr(
@@ -3884,3 +3907,37 @@ class TestInstalledSkillYield:
 
         traversal = {**spawn, "session_id": "../sess-1"}
         assert v2.installed_skill_refusal(traversal, hook_output=False) is None
+
+
+@pytest.mark.parametrize(("override", "expected"), [("0", None), ("1", "high")])
+def test_claude_subagent_effort_uses_session_override(monkeypatch, tmp_path, override, expected):
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_EFFORT", "1")
+    controls = tmp_path / "env.json"
+    controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_EFFORT": override}))
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+
+    def respond(request, timeout):
+        option = json.loads(request.data)["route_options"][0]
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "route_selection": [
+                        {"route_option": option, "params": {"reasoning_effort": "high"}}
+                    ]
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", respond)
+    result = v2.route_claude_subagent(
+        {"tool_name": "Task", "tool_input": {"prompt": "task"}},
+        workspace="https://example.com",
+        token="token",
+        available_models=["system.ai.claude-sonnet-5"],
+    )
+    assert result.get("effort") == expected
+    first, error = v2._request_claude_routing_decision(
+        "https://example.com", "token", "task", ["system.ai.claude-sonnet-5"]
+    )
+    assert error is None
+    assert first.reasoning_effort is None

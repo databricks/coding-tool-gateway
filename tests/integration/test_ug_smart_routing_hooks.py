@@ -329,7 +329,8 @@ def test_smart_routing_claude_route_subagent_hook(
     output = json.loads(result.stdout)
     assert output["model"] in CLAUDE_MODELS, output
     assert isinstance(output["rationale"], str), output
-    assert set(output) == {"model", "rationale"}, output
+    assert output.get("effort") in (None, "high"), output
+    assert set(output) <= {"model", "rationale", "effort"}, output
 
     decisions_path = session.home / ".ucode" / "claude-smart-routing-decisions.jsonl"
     assert decisions_path.is_file(), f"hook wrote no routing decision record: {decisions_path}"
