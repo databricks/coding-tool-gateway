@@ -14,11 +14,15 @@ export type RoutingExplanation = {
 }
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
-  spawned?: { agentId: string; model?: string; background: boolean }
+  effort?: string
+  spawned?: { agentId: string; model?: string; background: boolean; effort?: string }
   exactLaunch?: true
 }
 
 const MAX_EXPLANATION_BYTES = 64 * 1024
+// Effort levels Claude's Agent input accepts; a router value outside this set is
+// dropped rather than risking the child launch with an unknown level.
+const CLAUDE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
 export const safeText = (value: unknown, limit: number): string | undefined => {
@@ -288,6 +292,21 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
       ]),
     ],
   })]
+  // Only an applied effort is shown; a decision without one renders exactly as before.
+  // A spawn that kept its own effort over the routed one is flagged like a differing launch.
+  if (record.effort) {
+    const applied = record.spawned?.effort
+    const diverged = applied !== undefined && applied !== record.effort
+    lines.push(Box({
+      paddingLeft: reasonPadding,
+      children: [Text({ children: [
+        Text({ dimColor: true, children: ['Effort: '] }),
+        ...(diverged
+          ? [Text({ color: 'red', children: [`${applied} (not the routed ${record.effort})`] })]
+          : [record.effort]),
+      ] })],
+    }))
+  }
   if (record.spawned) {
     const launched = record.spawned.model
     lines.push(Box({ paddingLeft: reasonPadding, children: [Text({
@@ -440,6 +459,9 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
         model: route.model,
         rationale: route.rationale,
         seconds,
+        // The card shows the effort only when the spawn's own input carries none.
+        ...(CLAUDE_EFFORT_LEVELS.includes(route.effort) && !input.effort
+          ? { effort: route.effort } : {}),
         ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
       })
     }
@@ -560,9 +582,19 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}) } : e)
+    // The routed effort rides the same spawn the model override does; an effort the
+    // spawn already carries (the caller's explicit choice) always wins over the
+    // router's, and the receipt records which one actually launched.
+    const effort = route?.effort && !e.effort ? { effort: route.effort } : {}
+    const result = await next(route ? { ...e, model: route.model, ...effort, ...(label ? { description: label } : {}) } : e)
     if (route && result.agentId && !result.deny) {
-      route.spawned = { agentId: result.agentId, model: result.model || undefined, background: e.background }
+      route.spawned = {
+        agentId: result.agentId,
+        model: result.model || undefined,
+        background: e.background,
+        // The effort the spawn carried: the router's, or the caller's own.
+        effort: effort.effort ?? e.effort,
+      }
       routedModels.started(route)
       $.ui.invalidate('ui.render')
     }
