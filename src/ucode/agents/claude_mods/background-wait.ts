@@ -1,7 +1,7 @@
 import type { On } from 'claude-code';
 
 const TOOL_DELIVERY_MS = 10_000;
-// Mirrors the inspection budget bound in register.ts; both are the same 60 seconds.
+// The wall-clock budget of one inspection turn; the step bound lives in register.ts.
 export const GRACE_MS = 60_000;
 
 type Child = { progress: number; tools: Map<string, number> };

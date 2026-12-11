@@ -151,7 +151,7 @@ async function tick($: EngineInterface, state: WaitState, epoch: number): Promis
   state.inspectionText = `Background work has made no observed progress within its inactivity window: ${due.map(d => d.id).join(', ')}. `
     + 'Inspect these existing agents once and report any incomplete work. If a result has arrived, use it. '
     + 'Do not restart work, spawn a monitor, or poll repeatedly. Preserve permissions, stops and the caller\'s budget. '
-    + 'This inspection has at most two parent model steps and 60 seconds; the native finite wait limit remains active.';
+    + `This inspection has at most ${MAX_INSPECTION_STEPS} parent model steps and ${GRACE_MS / 1000} seconds; the native finite wait limit remains active.`;
   void $.prompt.submit({ text: state.inspectionText }).catch(() => {});
 }
 
