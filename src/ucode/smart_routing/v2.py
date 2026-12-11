@@ -1869,9 +1869,16 @@ def launch_codex(
         "You are a child agent completing the task assigned by your parent. "
         "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
     )
-    app_server_directory = (
-        codex_app_server_session_directory() if app_server_launch and os.name != "nt" else None
-    )
+    app_server_directory = None
+    if app_server_launch and os.name != "nt":
+        try:
+            app_server_directory = codex_app_server_session_directory()
+        except OSError as exc:
+            metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+            print_warning(
+                "Could not use the app-server session directory; automatic cleanup is unavailable "
+                "for this launch."
+            )
     if app_server_directory is None:
         session_env_path = _prepare_smart_router_session("codex")
     else:
@@ -1944,7 +1951,7 @@ def launch_codex(
             # The caller owns this app-server's address, model and clients, so run its
             # command as is.
             codex_first_prompt_util.write_routing_file(state, available_models)
-            if os.name != "nt":
+            if app_server_directory is not None:
                 prune_stale_codex_app_server_sessions()
                 mark_codex_app_server_session(session_env_path)
             exec_or_spawn([binary, *config_args, *tool_args])
