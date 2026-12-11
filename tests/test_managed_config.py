@@ -2844,6 +2844,100 @@ class TestPolicyReceiptWithoutLogin:
         with pytest.raises(mc_mod.ManagedCredentialUnavailable, match="HTTP 401"):
             mc_mod.applied_policy_receipt(_state(), allow_login=False)
 
+    @staticmethod
+    def _sandbox_profile(monkeypatch, tmp_path, *, auth_type, token="dapi-sandbox-pat-0123456789"):
+        """The Sandbox's [DEFAULT] profile: the CLI's profile list is faked, the file is real."""
+        cfg = tmp_path / ".databrickscfg"
+        cfg.write_text(f"[DEFAULT]\nhost = {WORKSPACE}\ntoken = {token}\nauth_type = {auth_type}\n")
+        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(cfg))
+        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+        monkeypatch.setattr(
+            "ucode.databricks.list_profile_entries",
+            lambda **_: [{"name": "DEFAULT", "host": WORKSPACE, "auth_type": auth_type}],
+        )
+
+    @staticmethod
+    def _fail_on_oauth_or_login(monkeypatch):
+        def refuse(*_a, **_k):
+            pytest.fail("a PAT profile must not use `databricks auth token` or log in")
+
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", refuse)
+        monkeypatch.setattr(mc_mod, "get_databricks_token", refuse)
+        monkeypatch.setattr(
+            mc_mod,
+            "resolve_managed_coding_agent_config",
+            lambda *a, **k: (None, "HTTP 404 Not Found"),
+        )
+
+    def test_pat_profile_reads_the_policy_with_its_own_token(self, monkeypatch, tmp_path):
+        """Scenario: the Sandbox is configured `--use-pat`; `databricks auth token` knows no PAT.
+        Expected: the probe reads the policy with the profile's PAT and reports its receipt."""
+        self._sandbox_profile(monkeypatch, tmp_path, auth_type="pat")
+        self._fail_on_oauth_or_login(monkeypatch)
+        tokens: list[str] = []
+
+        def listing(ws, token, **_):
+            tokens.append(token)
+            return [RAW_MANIFEST], None
+
+        monkeypatch.setattr(mc_mod, "fetch_managed_coding_agent_configs", listing)
+        state = _state(profile="DEFAULT", use_pat=True)
+        manifest, receipt = mc_mod.applied_policy_receipt(state, allow_login=False)
+        assert tokens == ["dapi-sandbox-pat-0123456789"]
+        assert manifest == normalize_managed_config(RAW_MANIFEST)
+        assert receipt == TestPolicyReceipt._receipt(RAW_MANIFEST)
+
+    def test_pat_the_server_rejects_is_reported_as_an_expired_credential(
+        self, monkeypatch, tmp_path
+    ):
+        self._sandbox_profile(monkeypatch, tmp_path, auth_type="pat")
+        self._fail_on_oauth_or_login(monkeypatch)
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda *_a, **_kw: ([], "HTTP 401 Unauthorized: credential rejected"),
+        )
+        with pytest.raises(mc_mod.ManagedCredentialUnavailable, match="HTTP 401"):
+            mc_mod.applied_policy_receipt(
+                _state(profile="DEFAULT", use_pat=True), allow_login=False
+            )
+
+    def test_pat_profile_without_a_token_is_unavailable_not_expired(self, monkeypatch, tmp_path):
+        self._sandbox_profile(monkeypatch, tmp_path, auth_type="pat", token="")
+        self._fail_on_oauth_or_login(monkeypatch)
+        with pytest.raises(mc_mod.ManagedCredentialUnavailable, match="no personal access token"):
+            mc_mod.applied_policy_receipt(
+                _state(profile="DEFAULT", use_pat=True), allow_login=False
+            )
+
+    def test_oauth_profile_still_reads_with_its_cli_token_and_never_its_pat(
+        self, monkeypatch, tmp_path
+    ):
+        """Without `use_pat`, a profile's PAT is never picked up implicitly."""
+        self._sandbox_profile(monkeypatch, tmp_path, auth_type="databricks-cli")
+        monkeypatch.setattr(
+            mc_mod,
+            "get_databricks_token",
+            lambda *_a: pytest.fail("a probe must not start a login"),
+        )
+        monkeypatch.setattr(
+            mc_mod, "fetch_databricks_token_without_reauth", lambda ws, profile: "oauth-token"
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "resolve_managed_coding_agent_config",
+            lambda *a, **k: (None, "HTTP 404 Not Found"),
+        )
+        tokens: list[str] = []
+
+        def listing(ws, token, **_):
+            tokens.append(token)
+            return [RAW_MANIFEST], None
+
+        monkeypatch.setattr(mc_mod, "fetch_managed_coding_agent_configs", listing)
+        mc_mod.applied_policy_receipt(_state(profile="DEFAULT"), allow_login=False)
+        assert tokens == ["oauth-token"]
+
     def test_configure_path_still_logs_in_when_allowed(self, monkeypatch):
         logins: list[str] = []
 

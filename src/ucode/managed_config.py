@@ -46,6 +46,7 @@ from ucode.databricks import (
     fetch_model_recommendation,
     get_databricks_token,
     resolve_managed_coding_agent_config,
+    resolve_pat_token,
 )
 from ucode.env import env_bool
 from ucode.managed_files import (
@@ -1316,10 +1317,24 @@ def _policy_read_token(
         return get_databricks_token(host, profile)
     if allow_login:
         return fetch_databricks_token_without_reauth(host, profile)
-    return _token_without_login(host, profile)
+    return _token_without_login(host, profile, use_pat=state.get("use_pat") is True)
 
 
-def _token_without_login(host: str, profile: str | None) -> str:
+def _token_without_login(host: str, profile: str | None, *, use_pat: bool = False) -> str:
+    """The token a probe reads with, never logging in or refreshing.
+
+    A ``--use-pat`` profile's credential is its static PAT, which `databricks auth token` does
+    not know, so it is read the way a PAT launch exports it (environment bearer, else the
+    profile's PAT). A rejected PAT is reported by the server's 401, not here.
+    """
+    if use_pat:
+        bearer = os.environ.get("DATABRICKS_BEARER", "").strip()
+        pat = bearer or resolve_pat_token(profile)
+        if pat:
+            return pat
+        raise ManagedCredentialUnavailable(
+            f"The Databricks profile {profile or 'DEFAULT'} has no personal access token."
+        )
     try:
         return fetch_databricks_token_without_reauth(host, profile)
     except RuntimeError as exc:
@@ -1405,7 +1420,10 @@ def refresh_managed_config(
         if cached is not None:
             if fail_on_incompatible_spec:
                 _reject_incompatible_spec_on_cached_read(
-                    host, state_cli_profile(state), allow_login=allow_login
+                    host,
+                    state_cli_profile(state),
+                    allow_login=allow_login,
+                    use_pat=state.get("use_pat") is True,
                 )
             return cached
     try:
@@ -1523,14 +1541,14 @@ def _can_install_policy(explicit_configure: bool) -> bool:
 
 
 def _reject_incompatible_spec_on_cached_read(
-    host: str, profile: str | None, *, allow_login: bool = True
+    host: str, profile: str | None, *, allow_login: bool = True, use_pat: bool = False
 ) -> None:
     """Check a cached explicit configure against the current spec without installing policy.
 
     Only explicit configure reaches this check, so it keeps the full fetch with re-auth. Without
     login (a probe) a refused credential raises :class:`ManagedCredentialUnavailable` instead."""
     if not allow_login:
-        token = _token_without_login(host, profile)
+        token = _token_without_login(host, profile, use_pat=use_pat)
     else:
         try:
             token = get_databricks_token(host, profile)
@@ -1565,7 +1583,10 @@ def _refresh_user_cache(
         if cached is not None:
             if fail_on_incompatible_spec:
                 _reject_incompatible_spec_on_cached_read(
-                    host, state_cli_profile(state), allow_login=allow_login
+                    host,
+                    state_cli_profile(state),
+                    allow_login=allow_login,
+                    use_pat=state.get("use_pat") is True,
                 )
             return cached
     try:
