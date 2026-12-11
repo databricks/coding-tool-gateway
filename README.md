@@ -333,10 +333,11 @@ Relayed launches are unaffected.
 
 ### Launch-model reporting for Claude Code
 
-Every `ug claude` launch gets its session's launch model sent to the gateway as
-`default_model`, routed or not, so spend can be compared with the model the session
-would have used; `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts a launch out. The report is
-written by the managed recipe mod, so bare or `--global` `ug configure` installs it —
+A `ug claude` launch sends its session's launch model to the gateway as `default_model`,
+routed or not, when the managed recipe mod that writes the field is installed (bare or
+`--global` `ug configure`); a `--user` or `UG_SKIP_OS_SETTINGS=1` install, or a launch
+that pins no model, sends nothing. This lets spend be compared with the model the session
+would have used; `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts a launch out —
 see [docs/claude-mod.md](docs/claude-mod.md) for the field's rules.
 
 ### TLS certificates behind an inspection proxy

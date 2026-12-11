@@ -67,6 +67,16 @@ test('a non-ug launch keeps its request body', async ($, on) => {
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(body);
 });
 
+test('a non-ug session neither captures nor spends a snapshot ring entry', async ($, on) => {
+  // No routing flags and no launch-model marker: apply would ignore the capture, so it
+  // does not run and the shared store stays untouched.
+  const store: Record<string, unknown> = {};
+  setup(on, { SMART_ROUTER_NAME: 'task_v3', CLAUDE_CODE_EXTRA_BODY: body }, '2.1.290', {store});
+  on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
+  await $.session.start(start);
+  expect(store).toEqual({});
+});
+
 test('a never-routed body does not gain a disabled recipe', async ($, on) => {
   const env = setup(on, { ...routed, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0', CLAUDE_CODE_EXTRA_BODY: body });
   await $.session.start(start);

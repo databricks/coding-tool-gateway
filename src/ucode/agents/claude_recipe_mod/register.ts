@@ -79,14 +79,13 @@ function launchSnapshots(raw: unknown): LaunchSnapshot[] {
     : [];
 }
 
-async function captureLaunchModel($: EngineInterface, launch: LaunchModel): Promise<void> {
+async function captureLaunchModel($: EngineInterface, launch: LaunchModel, reported: unknown): Promise<void> {
   if (launch.read) return;
   launch.read = true;
   try {
     // The launch's own model beats the session's report: first-prompt routing switches the
     // session before the mod reads it. An Auto launch's marker already carries its main
     // model; an alias with no marker is omitted rather than guessed.
-    const reported = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
     if (typeof reported === 'string' && reported && !isAutoModel(reported)) {
       launch.value = reported;
       return;
@@ -103,10 +102,19 @@ async function captureLaunchModel($: EngineInterface, launch: LaunchModel): Prom
 // the session's stored snapshot, else one capture-once session read. session.start runs
 // this before the first apply; a module loaded after session.start (Cowork can) resolves
 // it lazily from apply instead, so the field is neither dropped nor captured twice.
-async function resolveLaunchModel($: EngineInterface, launch: LaunchModel): Promise<void> {
+async function resolveLaunchModel(
+  $: EngineInterface,
+  launch: LaunchModel,
+  flags?: Record<string, unknown> | null,
+): Promise<void> {
   // The gate is a launch property with no mid-session writer, unlike the routing flags.
   launch.gate = !envDisabled(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'));
   if (!launch.gate) return;
+  // The marker is read once here and threaded through the capture. A session that is not
+  // ug's never sends the field, so it neither captures nor spends a ring entry.
+  const reported = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
+  const knownFlags = flags === undefined ? await routingFlags($) : flags;
+  if (typeof reported !== 'string' && knownFlags === null) return;
   try {
     // Keyed by session id so reloads preserve the first capture; '' records no model.
     const id = await $.session.id();
@@ -114,7 +122,6 @@ async function resolveLaunchModel($: EngineInterface, launch: LaunchModel): Prom
     const saved = snapshots.find(snapshot => snapshot.id === id);
     // The marker names this launch's model, so it also updates a resume that kept
     // the id; without one (a reload) the snapshot keeps the first capture.
-    const reported = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
     if (typeof reported === 'string' && reported && !isAutoModel(reported)) {
       launch.read = true;
       launch.value = reported;
@@ -122,7 +129,7 @@ async function resolveLaunchModel($: EngineInterface, launch: LaunchModel): Prom
       launch.read = true;
       launch.value = saved.model || undefined;
     } else {
-      await captureLaunchModel($, launch);
+      await captureLaunchModel($, launch, reported);
     }
     // An unchanged newest entry skips the non-atomic read-modify-write entirely.
     const model = launch.value ?? '';
@@ -134,7 +141,7 @@ async function resolveLaunchModel($: EngineInterface, launch: LaunchModel): Prom
     }
   } catch {
     // A store that cannot answer still starts the session: capture plainly.
-    await captureLaunchModel($, launch);
+    await captureLaunchModel($, launch, reported);
   }
 }
 
@@ -187,7 +194,7 @@ async function apply(
   // session is not ug's, and its body is left alone. The marker is inherited by a plain
   // claude subprocess of a ug session, which counts as part of that session.
   if (flags === null && typeof launchModel !== 'string') return;
-  if (launch.gate === undefined) await resolveLaunchModel($, launch);
+  if (launch.gate === undefined) await resolveLaunchModel($, launch, flags);
   const current = await $.env.get('CLAUDE_CODE_EXTRA_BODY');
   let body: Record<string, unknown>;
   try {
