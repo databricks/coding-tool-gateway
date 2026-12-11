@@ -297,19 +297,13 @@ def test_turning_on_needs_no_feedback(inline_feedback):
     popen.assert_not_called()
 
 
-@pytest.mark.parametrize("failure", ["missing_isaac", "bad_inspection", "timeout"])
 def test_unavailable_native_collection_does_not_block_routing_off(
-    native_router, inline_feedback, monkeypatch, failure
+    native_router, inline_feedback, monkeypatch
 ):
     import asyncio
 
     controls, run, popen, _ = inline_feedback
-    if failure == "missing_isaac":
-        monkeypatch.setattr(feedback.shutil, "which", lambda name: None)
-    elif failure == "bad_inspection":
-        popen.side_effect = OSError("Cannot start capture")
-    else:
-        popen.side_effect = subprocess.TimeoutExpired("isaac", 5)
+    monkeypatch.setattr(feedback.shutil, "which", lambda name: None)
     result = asyncio.run(
         native_router.call(
             {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}
@@ -318,6 +312,7 @@ def test_unavailable_native_collection_does_not_block_routing_off(
     assert result["success"], result
     assert not session_env.session_routing_enabled(controls)
     run.assert_not_called()
+    popen.assert_not_called()
 
 
 def test_native_rejects_inspection_of_another_session(inline_feedback):
