@@ -1562,8 +1562,7 @@ test('the routed effort rides the spawn unless the caller already set one', asyn
   await $.tool.call({ tool: 'Agent', tool_use_id: 'no-effort-call', ...originalInput });
   await $.agent.spawn(spawnEvent('no-effort-call'));
   expect('effort' in spawns[1]).toBe(false);
-  // The caller's explicit effort wins over the router's, and the receipt keeps
-  // both truths: the effort the child launched with and the router's request.
+  // The spawn's explicit effort wins; the receipt records its value and source.
   routedEffort = 'high';
   await $.tool.call({ tool: 'Agent', tool_use_id: 'explicit-call', ...originalInput });
   await $.agent.spawn(spawnEvent('explicit-call', 'low'));
@@ -1633,4 +1632,27 @@ test('unknown router effort never reaches the spawn', async ($, on) => {
     permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
   });
   expect('effort' in spawned).toBe(false);
+});
+
+test('the spawn receipt belongs to the session that made the decision', async ($, on) => {
+  let sessionId = 'session-one';
+  const writes: any[] = [];
+  on('session.id', () => ({ value: sessionId }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_AGENT_LABELS_DIR' ? '/labels' : undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5', agentId: 'child' }));
+  on('fs.write', ($, e) => { writes.push(e); return { value: undefined }; });
+  on('ui.log', () => ({ value: undefined }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'call-session', ...originalInput });
+  sessionId = 'session-two';
+  await $.agent.spawn({
+    tool_use_id: 'call-session', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'claude-opus-4-8',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
+  });
+  expect(writes.some(w => w.path === '/labels/session-one/effort-call-session.json' && JSON.parse(w.text).session_id === 'session-one')).toBe(true);
 });

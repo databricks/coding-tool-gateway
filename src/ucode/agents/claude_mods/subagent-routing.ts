@@ -621,9 +621,9 @@ export const registerSubagentRouting = (
       }
       routedModels.started(route)
       // The decision predates the spawn; persist only the effort actually delivered.
-      if (route.effort) {
+      if (route.effort && route.sessionId) {
         try {
-          const sessionId = await $.session.id()
+          const sessionId = route.sessionId
           const root = routedDisplays.root ??= await $.env.get('UCODE_AGENT_LABELS_DIR')
           if (root) await $.fs.write(effortReceiptPath(root, sessionId, e.tool_use_id), JSON.stringify({
             session_id: sessionId, tool_use_id: e.tool_use_id, effort: route.spawned.effort,
