@@ -821,8 +821,9 @@ arguments include `app-server` as an app-server launch, so other Codex options b
 `app-server` comes first or follows `-c` settings. Set it only on the app-server command.
 
 Claude's `/smart-router off` and Codex's `$smart-router off` require no feedback
-text and do not wait for an upload. `ISAAC_SMART_ROUTER_FEEDBACK=1` enables the
-background handoff; Isaac still requires its existing sampling audience, evidence
+text and do not wait for an upload. Set `ISAAC_SMART_ROUTER_FEEDBACK` to `1`,
+`true`, `yes`, or `on` (case-insensitive, ignoring surrounding whitespace) to enable
+the background handoff. Isaac still requires its existing sampling audience, evidence
 permissions and launch opt-in. Set `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` before
 launch to disable automatic collection. An Omni `--feedback-collected` handoff
 does not create a duplicate observation. Isaac selects the preceding task from
