@@ -44,6 +44,7 @@ from ucode import agents, tls
 from ucode.agents import copilot as copilot_agent
 from ucode.cli import app
 from ucode.codex_config import CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR
+from ucode.constants import UG_SKIP_GATEWAY_PROBE_ENV_VAR
 from ucode.databricks import GatewayProbe
 from ucode.managed_config import ManagedConfigResult, normalize_managed_config
 from ucode.mcp import McpRevertResult
@@ -10808,7 +10809,14 @@ class TestWarmClaudeLaunchGatewayVerification:
 class TestExplicitConfigureGatewayVerification:
     """`ug configure` always probes, even when a fresh record for the workspace exists."""
 
-    def test_configure_command_probes_despite_a_fresh_record(self, gateways, monkeypatch):
+    @pytest.mark.parametrize("scope", [[], ["--global"], ["--user"]])
+    def test_configure_command_probes_despite_a_fresh_record(
+        self, gateways, monkeypatch, tmp_path, scope
+    ):
+        monkeypatch.setenv(UG_SKIP_GATEWAY_PROBE_ENV_VAR, "1")
+        monkeypatch.setattr(cli_mod, "_require_shared_installation", lambda: None)
+        install_profile_token_cli(monkeypatch, tmp_path, "DEFAULT")
+        monkeypatch.setattr("ucode.published_agent_config.fetch_published", lambda *a: None)
         gateway = gateways()
         real_save_state(
             {
@@ -10845,11 +10853,232 @@ class TestExplicitConfigureGatewayVerification:
 
         result = runner.invoke(
             app,
-            ["configure", "--agents", "claude", "--workspace", gateway.url, "--profile", "DEFAULT"],
+            [
+                "configure",
+                "--agents",
+                "claude",
+                "--workspace",
+                gateway.url,
+                "--profile",
+                "DEFAULT",
+                *scope,
+            ],
         )
 
         assert result.exit_code == 0, result.output
         assert len(gateway.probes()) == 1
+
+
+class TestLaunchGatewayProbeOptOut:
+    @pytest.fixture(autouse=True)
+    def _launch_environment(self, monkeypatch, tmp_path):
+        monkeypatch.setenv(UG_SKIP_GATEWAY_PROBE_ENV_VAR, "1")
+        monkeypatch.setattr(cli_mod, "save_state", real_save_state)
+        monkeypatch.setattr(cli_mod, "get_databricks_token", db_mod.get_databricks_token)
+        monkeypatch.setattr(
+            cli_mod, "fetch_databricks_token_untimed", db_mod.fetch_databricks_token_untimed
+        )
+        monkeypatch.setattr(cli_mod, "ensure_bootstrap_dependencies", lambda *a, **k: None)
+        managed = normalize_managed_config(CLAUDE_ONLY_CODING_AGENT_CONFIG)
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *a, **k: (managed, False))
+        monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *a, **k: None)
+        monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda tool: cli_mod.load_state())
+        monkeypatch.setattr(cli_mod, "configure_tool", lambda tool, state, *a, **k: state)
+        monkeypatch.setattr(
+            cli_mod,
+            "resolve_launch_model",
+            lambda tool, state, *a, **k: (state, "system.ai.claude-opus-4-8"),
+        )
+        monkeypatch.setattr(cli_mod, "launch_agent", MagicMock())
+        return install_profile_token_cli(monkeypatch, tmp_path, "DEFAULT")
+
+    @staticmethod
+    def _seed(
+        workspace, *, verified=None, web_search_model="system.ai.gpt-5", available_tools=("claude",)
+    ):
+        real_save_state(
+            {
+                "workspace": workspace,
+                "profile": "DEFAULT",
+                "available_tools": list(available_tools),
+                "claude_models": {"opus": "system.ai.claude-opus-4-8"},
+                "web_search_model": web_search_model,
+                **({"gateway_verified": verified} if verified is not None else {}),
+            }
+        )
+
+    @pytest.mark.parametrize("record", [None, {"version": "old", "at": 1}])
+    def test_discovery_skipped_launch_authenticates_without_probe_or_listing(
+        self, gateways, metrics_recorder, _launch_environment, record
+    ):
+        gateway = gateways()
+        self._seed(gateway.url, verified=record)
+
+        result = runner.invoke(app, ["claude"])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.requests == []
+        assert any(
+            line.split()[:2] == ["auth", "token"]
+            for line in _launch_environment.read_text().splitlines()
+        )
+        assert state_mod.load_state().get("gateway_verified") == record
+        assert (
+            metric_observations(
+                metrics_recorder, metrics_mod.MODEL_SERVICE_ACCESS_CHECK_DURATION_MS
+            )
+            == []
+        )
+        cli_mod.launch_agent.assert_called_once()
+
+    def test_missing_web_search_model_still_discovers(self, gateways):
+        gateway = gateways()
+        self._seed(gateway.url, web_search_model=None)
+
+        result = runner.invoke(app, ["claude"])
+
+        assert result.exit_code == 0, result.output
+        assert not gateway.probes()
+        assert len(gateway.requests) == 1
+        assert gateway.requests[0]["query"]["parent"] == ["schemas/system.ai"]
+        assert state_mod.load_state()["web_search_model"] == "system.ai.gpt-5"
+
+    @pytest.mark.parametrize(
+        "status, message",
+        [
+            (401, "rejected the access token"),
+            (403, "access could not be verified"),
+            (404, "not enabled"),
+        ],
+    )
+    def test_gate_off_discovery_enabled_launch_preserves_probe_errors(
+        self, gateways, monkeypatch, status, message
+    ):
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *a, **k: (None, False))
+        gateway = gateways()
+        monkeypatch.setenv(UG_SKIP_GATEWAY_PROBE_ENV_VAR, "0")
+        gateway.queued["probe"] = [(status, "permission denied")]
+        self._seed(gateway.url)
+
+        result = runner.invoke(app, ["claude"])
+
+        assert result.exit_code != 0
+        assert message in result.output
+        assert len(gateway.probes()) == 1
+        cli_mod.launch_agent.assert_not_called()
+
+    @pytest.mark.parametrize("tool", ["claude", "codex"])
+    def test_discovery_enabled_launch_skips_only_the_probe(self, gateways, monkeypatch, tool):
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *a, **k: (None, False))
+        gateway = gateways()
+        self._seed(gateway.url, available_tools=(tool,))
+
+        result = runner.invoke(app, [tool])
+
+        assert result.exit_code == 0, result.output
+        assert not gateway.probes()
+        assert any("parent" in request["query"] for request in gateway.requests)
+        assert "gateway_verified" not in state_mod.load_state()
+        cli_mod.launch_agent.assert_called_once()
+
+    @pytest.mark.parametrize("gate", [None, "0"])
+    def test_gate_off_retains_probe_and_listing(self, gateways, monkeypatch, gate):
+        if gate is None:
+            monkeypatch.delenv(UG_SKIP_GATEWAY_PROBE_ENV_VAR)
+        else:
+            monkeypatch.setenv(UG_SKIP_GATEWAY_PROBE_ENV_VAR, gate)
+        gateway = gateways()
+        self._seed(gateway.url)
+
+        result = runner.invoke(app, ["claude"])
+
+        assert result.exit_code == 0, result.output
+        assert len(gateway.probes()) == 1
+        assert any("parent" in request["query"] for request in gateway.requests)
+
+    def test_setup_needed_does_not_override_discovery_skipped_policy(self, gateways, monkeypatch):
+        gateway = gateways()
+        self._seed(gateway.url, available_tools=())
+        monkeypatch.setattr(cli_mod, "_auto_configure_tool", lambda *a, **k: None)
+
+        result = runner.invoke(app, ["claude"])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.requests == []
+
+    @pytest.mark.parametrize("tool", ["claude", "codex"])
+    @pytest.mark.parametrize("gate", ["0", "1"])
+    def test_initial_workspace_discovery_respects_probe_gate(
+        self, gateways, monkeypatch, tool, gate
+    ):
+        monkeypatch.setenv(UG_SKIP_GATEWAY_PROBE_ENV_VAR, gate)
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *a, **k: (None, False))
+        gateway = gateways()
+        monkeypatch.setattr(cli_mod, "configure_single_tool", lambda tool, state, **kw: state)
+        monkeypatch.setattr(
+            cli_mod, "_prompt_for_configuration", lambda tool: (gateway.url, "DEFAULT")
+        )
+
+        result = runner.invoke(app, [tool])
+
+        assert result.exit_code == 0, result.output
+        assert bool(gateway.probes()) == (gate == "0")
+        assert any("parent" in request["query"] for request in gateway.requests)
+        assert ("gateway_verified" in state_mod.load_state()) == (gate == "0")
+        cli_mod.launch_agent.assert_called_once()
+
+    @pytest.mark.parametrize("record", [None, {"version": "old", "at": 1}])
+    def test_server_side_search_skips_probe_and_discovery_without_verified_cache(
+        self, gateways, monkeypatch, record
+    ):
+        monkeypatch.setenv("UG_CLAUDE_SERVER_SIDE_WEB_SEARCH", "1")
+        gateway = gateways()
+        self._seed(gateway.url, verified=record, web_search_model=None)
+
+        result = runner.invoke(app, ["claude"])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.requests == []
+        assert state_mod.load_state().get("gateway_verified") == record
+
+    def test_workspace_switch_discovers_a_search_model_for_the_destination(self, gateways):
+        previous, destination = gateways(), gateways()
+        self._seed(destination.url)
+        cli_mod.configure_shared_state(destination.url, profile="DEFAULT", tools=["claude"])
+        destination.requests.clear()
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        self._seed(previous.url, web_search_model="other_catalog.schema.model")
+
+        state = cli_mod.configure_shared_state(
+            destination.url,
+            profile="DEFAULT",
+            tools=["claude"],
+            skip_model_discovery=True,
+            skip_gateway_probe=True,
+        )
+
+        assert not destination.probes()
+        assert len(destination.requests) == 1
+        assert state["web_search_model"] == "system.ai.gpt-5"
+
+    def test_external_bearer_skips_probe_without_marking_verified(
+        self, gateways, monkeypatch, metrics_recorder
+    ):
+        monkeypatch.setenv("DATABRICKS_BEARER", "external-token")
+        gateway = gateways()
+        self._seed(gateway.url)
+
+        result = runner.invoke(app, ["claude"])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.requests == []
+        assert "gateway_verified" not in state_mod.load_state()
+        token_fetches = metric_observations(
+            metrics_recorder, metrics_mod.DATABRICKS_TOKEN_FETCH_DURATION_MS
+        )
+        assert token_fetches
+        assert all(labels["token_source"] == "environment" for _, labels in token_fetches)
 
 
 class TestConfigureSharedStateCopilotCatalog:

@@ -77,6 +77,7 @@ from ucode.constants import (
     MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
     SMART_ROUTING_ENV_KEYS,
     UG_HEADERS_ENV_VAR,
+    UG_SKIP_GATEWAY_PROBE_ENV_VAR,
 )
 from ucode.custom_oauth import (
     CUSTOM_OAUTH_CLI_ENV_VAR,
@@ -674,6 +675,7 @@ def configure_shared_state(
     clear_custom_oauth: bool = False,
     claude_server_side_web_search: bool | None = None,
     allow_cached_gateway_verification: bool = False,
+    skip_gateway_probe: bool = False,
     require_web_search_model: bool = True,
 ) -> dict:
     """Log into Databricks, verify Unity Gateway, fetch model lists, persist state.
@@ -700,8 +702,10 @@ def configure_shared_state(
     and the web-search model lookup when one is already saved or this launch skips that lookup.
     Auth validation still runs. When a web-search lookup is needed, a missing saved model still
     forces the live probe.
-    Only CLI and custom OAuth launches use the cache: PAT and external-bearer launches always
-    probe live, because their auth validation never calls the workspace.
+    Only CLI and custom OAuth launches use the cache: without skip_gateway_probe, PAT and
+    external-bearer launches probe live because their auth validation never calls the workspace.
+    If skip_gateway_probe is True, agent launches omit the probe without
+    changing saved verification. Authentication and missing web-search model discovery still run.
     """
     workspace = normalize_workspace_url(workspace)
     if not split_workspace_key(workspace)[1]:
@@ -905,16 +909,21 @@ def configure_shared_state(
             prior_state.pop(GATEWAY_VERIFICATION_STATE_KEY)
             save_state(prior_state)
 
+    probe_needed = not gateway_verified and not skip_gateway_probe
     with (
         nullcontext()
-        if gateway_verified and cli_custom_oauth
-        else spinner("Authenticating..." if gateway_verified else "Verifying Unity Gateway...")
+        if not probe_needed and cli_custom_oauth
+        else spinner("Verifying Unity Gateway..." if probe_needed else "Authenticating...")
     ):
         if not cli_custom_oauth:
             token = get_databricks_token(workspace, profile)
-        # The listing is independent of the probe, so overlap the two round trips. The probe still
-        # gates the launch; its failure abandons the listing rather than waiting for it.
-        needs_web_search_model = search_model_required and not gateway_verified
+        # Overlap the independent listing and probe; a probe failure abandons the listing.
+        reuse_saved_web_search_model = (
+            skip_gateway_probe and previous_key == key and bool(state.get("web_search_model"))
+        )
+        needs_web_search_model = search_model_required and not (
+            gateway_verified or reuse_saved_web_search_model
+        )
         needs_model_listing = not skip_model_discovery or needs_web_search_model
         model_services_discovery = (
             _start_in_background(discover_model_services, workspace, token)
@@ -922,7 +931,7 @@ def configure_shared_state(
             else None
         )
         model_service_probe = None
-        if not gateway_verified:
+        if probe_needed:
             try:
                 model_service_probe = probe_unity_gateway_capabilities(workspace, token)
             except Exception:
@@ -4142,7 +4151,13 @@ def _first_run_workspace(tool: str, custom_oauth: CustomOAuthConfig | None) -> d
     if not workspace:
         workspace, profile = _prompt_for_configuration(tool)
     configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
-    return configure_shared_state(workspace, profile=profile, tools=[tool], **configure_kwargs)
+    return configure_shared_state(
+        workspace,
+        profile=profile,
+        tools=[tool],
+        skip_gateway_probe=env_bool(UG_SKIP_GATEWAY_PROBE_ENV_VAR),
+        **configure_kwargs,
+    )
 
 
 def _auto_configure_tool(
@@ -5195,6 +5210,7 @@ def _launch_tool(
             skip_model_discovery=skip_model_discovery,
             skip_preflight=skip_preflight,
             allow_cached_gateway_verification=not needs_auto_configure,
+            skip_gateway_probe=env_bool(UG_SKIP_GATEWAY_PROBE_ENV_VAR),
             require_web_search_model=not server_side_search,
             **configure_kwargs,
         )

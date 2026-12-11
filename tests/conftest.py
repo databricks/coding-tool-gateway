@@ -173,6 +173,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "UG_NO_POOLED_HTTP",
         "UG_ROUTE_VALIDATION",
         "UG_SKIP_OS_SETTINGS",
+        "UG_SKIP_GATEWAY_PROBE",
         "UG_TEST_METRICS_DIAGNOSTICS",
         "UG_TLS_TRUST_STORE",
         "UG_VSCODE_CODE",
