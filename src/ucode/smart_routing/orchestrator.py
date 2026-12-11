@@ -39,10 +39,6 @@ from ucode.os_compatibility.file_lock_cross_os import (
     release_file_lock,
 )
 from ucode.smart_routing.claude_routing import is_spawn_agent_tool
-from ucode.os_compatibility.file_lock_cross_os import (
-    acquire_exclusive_file_lock,
-    release_file_lock,
-)
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.hooks import sync_managed_hooks
 from ucode.smart_routing.session_env import (
