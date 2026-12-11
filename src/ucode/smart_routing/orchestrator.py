@@ -1761,19 +1761,6 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     return SELECTIVE_DECLINE_REASON
 
 
-def _mark_session(payload: dict, flag: str) -> None:
-    marker = _delegation_marker(payload)
-    if marker is None:
-        return
-    try:
-        state = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
-        state = state if isinstance(state, dict) else {}
-        state[flag] = True
-        atomic_write_json(marker, state, create_parent=False)
-    except (OSError, RuntimeError, ValueError):
-        return
-
-
 def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
