@@ -14,7 +14,7 @@ export type RoutingExplanation = {
 }
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
-  effort?: string
+  sessionId?: string; effort?: string
   spawned?: { agentId: string; model?: string; background: boolean; effort?: string }
   exactLaunch?: true
 }
@@ -23,6 +23,8 @@ const MAX_EXPLANATION_BYTES = 64 * 1024
 // Effort levels Claude's Agent input accepts; a router value outside this set is
 // dropped rather than risking the child launch with an unknown level.
 const CLAUDE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
+export const claudeEffort = (value: unknown): string | undefined =>
+  typeof value === 'string' && CLAUDE_EFFORT_LEVELS.includes(value) ? value : undefined
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
 export const safeText = (value: unknown, limit: number): string | undefined => {
@@ -294,8 +296,8 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
   })]
   // Only an applied effort is shown; a decision without one renders exactly as before.
   // A spawn that kept its own effort over the routed one is flagged like a differing launch.
-  if (record.effort) {
-    const applied = record.spawned?.effort
+  if (record.spawned && record.effort) {
+    const applied = record.spawned.effort
     const diverged = applied !== undefined && applied !== record.effort
     lines.push(Box({
       paddingLeft: reasonPadding,
@@ -348,6 +350,12 @@ const pending = new Map<string, number | undefined>()
 // A lone call keeps its decision under its own row.
 const grouped = new Set<string>()
 const records = new Map<string, RoutingRecord>()
+export const routedSpawnEffort = (sessionId: string, toolUseId: string): { effort?: string } | undefined => {
+  const record = records.get(toolUseId)
+  return record?.sessionId === sessionId ? record.spawned : undefined
+}
+export const effortReceiptPath = (root: string, sessionId: string, toolUseId: string): string =>
+  `${root}/${encodeURIComponent(sessionId)}/effort-${encodeURIComponent(toolUseId)}.json`
 // Calls the router has already been asked about, so a failed answer is not asked for again.
 const attempted = new Set<string>()
 // Refusals by tool_use_id, so a call the stream rewrite routed is still refused at tool.call;
@@ -391,6 +399,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   const { tool, tool_use_id, agentId, ...input } = e
   if (tool_use_id) attempted.add(tool_use_id)
   let route
+  let sessionId: string | undefined
   let refusal: string | undefined
   let spinner: { cancel: () => void } | undefined
   if (tool_use_id) {
@@ -422,6 +431,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   }
   try {
     const session_id = await $.session.id()
+    sessionId = session_id
     const result = await $.process.run(command, {
       stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input }),
       timeoutMs: 35000,
@@ -459,8 +469,10 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
         model: route.model,
         rationale: route.rationale,
         seconds,
-        // The card shows the effort only when the spawn's own input carries none.
-        ...(CLAUDE_EFFORT_LEVELS.includes(route.effort) && !input.effort
+        sessionId,
+        // Match the router's explicit-effort precedence for either input spelling.
+        ...(claudeEffort(route.effort) && ![input.effort, input.reasoning_effort]
+          .some(value => typeof value === 'string' && value.trim())
           ? { effort: route.effort } : {}),
         ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
       })
@@ -596,6 +608,18 @@ export const registerSubagentRouting = (
         effort: effort.effort ?? e.effort,
       }
       routedModels.started(route)
+      // The decision predates the spawn; persist only the effort actually delivered.
+      if (route.effort && route.spawned.effort) {
+        try {
+          const sessionId = await $.session.id()
+          const root = routedDisplays.root ??= await $.env.get('UCODE_AGENT_LABELS_DIR')
+          if (root) await $.fs.write(effortReceiptPath(root, sessionId, e.tool_use_id), JSON.stringify({
+            session_id: sessionId, tool_use_id: e.tool_use_id, effort: route.spawned.effort,
+          }))
+        } catch {
+          $.ui.log('Could not save the subagent effort receipt.', { to: 'debug' })
+        }
+      }
       $.ui.invalidate('ui.render')
     }
     if (showModel && route && result.agentId && !result.deny && !result.model) {
