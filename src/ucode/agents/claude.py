@@ -3730,8 +3730,8 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         }
         settings_override = _merge_claude_settings(settings_override or {}, {"env": fallback_env})
         os.environ.update(fallback_env)
-    # The recipe mod sends default_model for any ug-launched session with the opt-in, so it
-    # needs to tell a ug launch from a foreign one and to resolve Auto's alias; this marker,
+    # The recipe mod sends default_model for any ug-launched session, so it needs to
+    # tell a ug launch from a foreign one and to resolve Auto's alias; this marker,
     # empty when the launch pins no model, carries both. The relay forwards to the gateway,
     # so relayed launches carry it the same way. It lives in ug's own environment, so a
     # plain claude subprocess of this session inherits it and reports this launch's model;
