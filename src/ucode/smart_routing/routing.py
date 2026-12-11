@@ -28,11 +28,9 @@ from typing import Any
 from ucode import metrics
 from ucode.constants import (
     CODEX_HOSTED_MODEL_EFFORTS,
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     MODEL_PROVIDER_SERVICE_HEADER,
     ROUTER_POLICIES_VERSION_ENV_VAR,
 )
-from ucode.env import env_bool
 from ucode.smart_routing.rationale import format_rationale
 from ucode.string_utils import unqualified_model_name
 from ucode.telemetry import ucode_user_agent, ug_version
@@ -676,7 +674,7 @@ def select_route(
     attribution_headers: Mapping[str, str] | None = None,
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
-    accept_reasoning_effort: bool | None = None,
+    accept_reasoning_effort: bool = False,
 ) -> tuple[RoutingDecision | None, str | None]:
     """POST one ``routes:select`` request and return the router's pick.
 
@@ -757,13 +755,7 @@ def select_route(
         logging.getLogger(__name__).debug(
             "Discarded routing explanation: invalid schema or offered-model identities"
         )
-    accept_effort = (
-        env_bool(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR)
-        and all(harness == "codex" for _, harness in offered_routes)
-        if accept_reasoning_effort is None
-        else accept_reasoning_effort
-    )
-    reasoning_effort = _router_reasoning_effort(params) if accept_effort else None
+    reasoning_effort = _router_reasoning_effort(params) if accept_reasoning_effort else None
     return (
         RoutingDecision(
             model=model,
