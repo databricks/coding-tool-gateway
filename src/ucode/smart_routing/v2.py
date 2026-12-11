@@ -1080,7 +1080,9 @@ def route_claude_subagent(
     offered = [model for model, _ in route.decision.route_options]
     if routing.launches_as_bare_twin(route.routed_model, offered):
         output["requires_exact_launch"] = True
-    if route.tool_input is not brief_input and isinstance(route.tool_input.get("prompt"), str):
+    if payload.get("tool_input") is not brief_input and isinstance(
+        route.tool_input.get("prompt"), str
+    ):
         # The spawn carries the brief with the user's task attached.
         output["prompt"] = route.tool_input["prompt"]
     return output
