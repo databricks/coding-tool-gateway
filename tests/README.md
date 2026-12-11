@@ -1080,7 +1080,7 @@ parent-turn completion and routing toggles, existing tails are preserved, and ze
 the count. Each entry shows the helper's name, its launched model unless the display flag
 is `0`, and rounded elapsed time; entries past the budget fold into `+N more`.
 A mounted row updates on the one-second timer without another prompt or a
-redraw when the count is unchanged. This count has no live TUI coverage.
+redraw when the rendered text is unchanged. This count has no live TUI coverage.
 They also check the Agent `tool.describe` hook: a host `Usage notes` section is kept, and
 a host description with a missing or empty section still gets the fixed SendMessage
 continuation note, with the `fork` exception only when the host offers fork subagents.

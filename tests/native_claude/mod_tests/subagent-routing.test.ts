@@ -152,13 +152,16 @@ for (const show of ['1', '0'] as const) {
       model: 'system.ai.glm-5-3-flash', rationale: 'r',
     }) } }));
     on('tool.call', () => ({ result: 'ok' }));
-    on('agent.spawn', () => ({ agentId: 'child-1', model: 'system.ai.glm-5-3-flash' }));
+    // The launch receipt names a different model than the selection: the row reports
+    // what actually runs, not the selection the router made.
+    on('agent.spawn', () => ({ agentId: 'child-1', model: 'claude-sonnet-5' }));
     on('fs.write', () => ({ value: undefined }));
     on('clock.now', () => ({ value: 10_000 }));
     on('clock.every', () => ({ value: { cancel: () => {} } }));
     on('agent.list', () => ({ value: [
       { id: 'child-1', description: 'x', type: 'Explore', status: 'running' },
-      { id: 'plain', description: 'Explore docs', type: 'Explore', status: 'running' },
+      { id: 'plain', description: 'Explore \u001b[31mdocs\nnow', type: 'Explore', status: 'running' },
+      { id: 'blank', description: '', type: 'Explore', status: 'running' },
     ] }));
     on('ui.render', { component: 'PromptHint' }, ($, e) => {
       tails.push(e.props.tail);
@@ -172,11 +175,13 @@ for (const show of ['1', '0'] as const) {
     });
     await $.ui.mount({ ...panel, component: 'PromptHint', props: { tail: '' } });
     const tail = String(tails.at(-1));
-    // The unrouted helper lists by its description with no model in either mode.
+    // The unrouted helper lists by its description with no model in either mode; the
+    // description is stripped to one line and a blank one falls back to a bare label.
+    // The routed helper names the launched model, never the selected one.
     expect(tail).toMatch(show === '1'
-      ? /2 subagents running: [A-Z][a-z]+(?: 2)? glm-5-3-flash 0s, Explore docs 0s$/
-      : /2 subagents running: [A-Z][a-z]+(?: 2)? 0s, Explore docs 0s$/);
-    if (show === '0') expect(tail).not.toContain('glm');
+      ? /3 subagents running: [A-Z][a-z]+(?: 2)? claude-sonnet-5 0s, Explore docs now 0s, helper 0s$/
+      : /3 subagents running: [A-Z][a-z]+(?: 2)? 0s, Explore docs now 0s, helper 0s$/);
+    expect(tail).not.toContain('glm-5-3-flash');
   });
 }
 

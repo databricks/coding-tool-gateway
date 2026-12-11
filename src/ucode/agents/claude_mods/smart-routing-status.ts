@@ -5,7 +5,7 @@ import {
   VALIDATION_FAILED_WARNING,
 } from './constants.ts'
 import { isRoutingEnabled } from './routing-state.ts'
-import { routedModels, shortModel } from './subagent-routing.ts'
+import { routedModels, safeText, shortModel } from './subagent-routing.ts'
 
 const BANNER = 'unity gateway smart router'
 
@@ -155,8 +155,12 @@ async function describeRunning($: any, showModel: boolean): Promise<string> {
     const record = routedModels.record(agent.id)
     const started = firstSeen.get(agent.id)
     return {
-      name: record?.name ?? agent.description,
-      model: showModel && record?.spawned?.model ? shortModel(routedModels.model(agent.id)!) : undefined,
+      // A description is model-written, so it may carry newlines or ANSI codes into a
+      // one-line row; safeText strips those, and a blank one falls back to a bare label.
+      name: record?.name ?? safeText(agent.description, HELPER_NAME_LIMIT) ?? 'helper',
+      // The receipt's model, not the routing accessor: that one keeps the selected model for
+      // child inference when the launch differs, and this row reports what actually runs.
+      model: showModel && record?.spawned?.model ? shortModel(record.spawned.model) : undefined,
       seconds: now !== undefined && started !== undefined ? (now - started) / 1000 : undefined,
     }
   })
@@ -168,6 +172,8 @@ export const registerStatusBand = (on: On, auto?: AutoPicker, options?: PluginOp
   const showModel = options?.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0'
   let shown = ''
   let refresh: { cancel: () => void } | undefined
+  // A fresh registration starts the elapsed timers over, the way routedModels resets records.
+  firstSeen.clear()
 
   // The prompt hint row always carries the state as a plain tail, so it stays visible after
   // the band hides and flips as soon as a toggle succeeds.

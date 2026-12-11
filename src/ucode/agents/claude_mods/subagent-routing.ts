@@ -21,7 +21,7 @@ type RoutingRecord = {
 const MAX_EXPLANATION_BYTES = 64 * 1024
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
-const safeText = (value: unknown, limit: number): string | undefined => {
+export const safeText = (value: unknown, limit: number): string | undefined => {
   if (typeof value !== 'string') return undefined
   const clean = value
     .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
