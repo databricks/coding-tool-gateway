@@ -917,11 +917,11 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
     if path is None:
         return
     prompt = payload.get("prompt")
-    if not _orchestrating(agent):
+    if not _orchestrating(agent) or not isinstance(prompt, str) or not prompt.strip():
         with suppress(OSError):
             path.unlink(missing_ok=True)
         return
-    if not isinstance(prompt, str) or not prompt.strip() or synthetic_prompt(payload):
+    if synthetic_prompt(payload):
         return
     try:
         _write_private_text(path, prompt)

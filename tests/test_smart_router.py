@@ -88,8 +88,24 @@ def test_disabled_orchestrator_tolerates_prompt_cleanup_failure(monkeypatch, tmp
         return original_unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
+    spawn = {"session_id": "s1", "tool_input": {"subagent_type": "worker", "prompt": "implement"}}
+    assert orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE) is spawn
+
+
+@pytest.mark.parametrize("prompt", [None, "", "   ", 7])
+def test_empty_or_invalid_prompt_clears_previous_task(monkeypatch, tmp_path, prompt):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    payload = {"session_id": "s1", "prompt": "previous"}
+    orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
+    task = orchestrator._session_file(payload, "task")
     assert task.read_text() == "previous"
+
+    orchestrator._remember_user_task({**payload, "prompt": prompt}, agent=AGENT_CLAUDE)
+
+    assert not task.exists()
 
 
 def test_background_completion_does_not_replace_user_prompt(monkeypatch, tmp_path):
