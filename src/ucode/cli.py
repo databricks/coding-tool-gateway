@@ -4027,8 +4027,7 @@ def claude_router_hook_cmd(
 
     from ucode.smart_routing.claude_routing import (
         record_session_start,
-        record_subagent_result,
-        record_subagent_start,
+        subagent_hook_output,
     )
 
     try:
@@ -4062,30 +4061,9 @@ def claude_router_hook_cmd(
         record_session_start(payload)
         return
     if event in ("record-subagent", "record-subagent-result"):
-        record = (
-            record_subagent_start(payload)
-            if event == "record-subagent"
-            else record_subagent_result(payload)
-        )
-        if record is None:
-            return
-        matched = record.get("matches_router_decision")
-        if matched is True and smart_routing_config.subagent_model_visible(environment):
-            sys.stdout.write(
-                json.dumps(
-                    {
-                        "systemMessage": "Smart Routing verified. "
-                        f"Subagent is using {record.get('model')}."
-                    }
-                )
-            )
-        elif matched is False:
-            logging.getLogger(__name__).debug(
-                "Smart Routing mismatch: router requested %s, but Claude Code started %s",
-                record.get("requested_model"),
-                record.get("model"),
-            )
-        # Missing child identity or model evidence cannot verify routing.
+        output = subagent_hook_output(event, payload, environment)
+        if output is not None:
+            sys.stdout.write(json.dumps(output))
         return
     if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return

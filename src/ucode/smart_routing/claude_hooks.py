@@ -56,7 +56,14 @@ def sync_first_prompt_hook(doc: dict, executable: str) -> None:
 def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
     session_argv = routing_hook_argv(state, "session-start")
     subagent_argv = routing_hook_argv(state, "record-subagent")
-    result_argv = routing_hook_argv(state, "record-subagent-result")
+    result_argv = [
+        sys.executable,
+        "-P",
+        "-m",
+        "ucode.smart_routing.claude_routing",
+        ROUTING_HOOK_COMMAND_MARKER,
+        "record-subagent-result",
+    ]
     hold_argv = _poll_hook_argv(claude_poll_hold.HOLD_EVENT)
     recorder = _routing_command_hook(_poll_hook_argv(claude_poll_hold.RECORD_EVENT))
     # The recorder only writes state, so it runs in the background: a tool call

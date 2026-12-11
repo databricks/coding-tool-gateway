@@ -33,9 +33,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
 )
 from ucode.smart_routing.rationale import format_rationale
 from ucode.string_utils import unqualified_model_name
-from ucode.telemetry import ucode_user_agent, ug_version
 from ucode.ug_headers import parse_header_line, ug_headers
-from ucode.workspace import workspace_headers
 
 ROUTER_NAME = "stable"
 ROUTER_NAME_ENV_VAR = "SMART_ROUTER_NAME"
@@ -614,6 +612,8 @@ def attribution_headers(
     without a User-Agent there, it names ucode. Session and agent IDs come from the hook payload.
     Absent or unsendable values are omitted, never sent empty.
     """
+    from ucode.telemetry import ucode_user_agent, ug_version
+
     session_name, agent_name = _SESSION_HEADER_NAMES[harness]
     ids = {session_name: session_id, agent_name: agent_id}
     headers: dict[str, tuple[str, str]] = {}
@@ -648,6 +648,9 @@ def select_route(
     pick that was not offered is rejected. Returns ``(decision, error)``; a
     failed call yields ``(None, reason)`` so callers can fail open.
     """
+    # Local audit hooks also import this module; workspace UI belongs to network calls.
+    from ucode.workspace import workspace_headers
+
     metrics.annotate(routing_trigger=metrics.routing_trigger())
     offered_routes = tuple(route_options)
     body = {

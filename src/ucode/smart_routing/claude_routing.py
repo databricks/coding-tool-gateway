@@ -8,8 +8,11 @@ notice, and the artifact paths. :mod:`ucode.smart_routing.v2` builds the request
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -256,7 +259,63 @@ def record_subagent_result(payload: dict[str, Any]) -> dict[str, Any] | None:
     return routing.record_subagent_result(DECISIONS_PATH, AUDIT_PATH, payload)
 
 
+def subagent_hook_output(
+    event: str, payload: dict[str, Any], environment: Mapping[str, str]
+) -> dict[str, str] | None:
+    from ucode.smart_routing.config import subagent_model_visible
+
+    record = (
+        record_subagent_start(payload)
+        if event == "record-subagent"
+        else record_subagent_result(payload)
+    )
+    if record is None:
+        return None
+    matched = record.get("matches_router_decision")
+    if matched is True and subagent_model_visible(environment):
+        return {
+            "systemMessage": f"Smart Routing verified. Subagent is using {record.get('model')}."
+        }
+    if matched is False:
+        logging.getLogger(__name__).debug(
+            "Smart Routing mismatch: router requested %s, but Claude Code started %s",
+            record.get("requested_model"),
+            record.get("model"),
+        )
+    return None
+
+
+def main(argv: list[str]) -> None:
+    """Record a result without loading the CLI or launch-time routing code.
+
+    This hook only reads local controls and writes the audit; it makes no network
+    requests and does not initialize TLS.
+    """
+    if not argv or argv[-1] != "record-subagent-result":
+        return
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return
+    if not isinstance(payload, dict) or not is_spawn_agent_tool(payload.get("tool_name")):
+        return
+    from ucode.constants import AGENT_CLAUDE
+    from ucode.smart_routing.config import smart_routing_enabled
+    from ucode.smart_routing.session_env import effective_environment
+
+    environment = effective_environment(agent=AGENT_CLAUDE)
+    if not smart_routing_enabled(environment, default=False, agent=AGENT_CLAUDE):
+        return
+    output = subagent_hook_output(argv[-1], payload, environment)
+    if output is not None:
+        sys.stdout.write(json.dumps(output))
+
+
 def clear_routing_artifacts() -> None:
     """Remove ucode-owned routing canary, audit, decision, and session log files."""
     routing.clear_artifacts((CANARY_PATH, AUDIT_PATH, DECISIONS_PATH))
     session_log.clear_logs()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

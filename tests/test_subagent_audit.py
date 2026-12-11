@@ -1,7 +1,11 @@
 """Correlate native spawn results without guessing a child's identity."""
 
+import io
 import json
+import os
 import shlex
+import subprocess
+import sys
 
 import pytest
 
@@ -203,8 +207,15 @@ def test_generated_result_hook_records_native_identity(tmp_path, monkeypatch, ag
         "hook_event_name": "PostToolUse",
         "tool_response": response,
     }
-    result = CliRunner().invoke(cli.app, shlex.split(command)[1:], input=json.dumps(payload))
-    assert result.exit_code == 0, result.output
+    if agent == "claude":
+        from ucode.smart_routing import session_env
+
+        monkeypatch.setattr(session_env, "effective_environment", cli.effective_environment)
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        recorder.main(shlex.split(command)[4:])
+    else:
+        result = CliRunner().invoke(cli.app, shlex.split(command)[1:], input=json.dumps(payload))
+        assert result.exit_code == 0, result.output
     recorded = json.loads(audit.read_text().splitlines()[-1])
     assert recorded["agent_id"] == "child"
     assert recorded["tool_use_id"] == "call"
@@ -212,3 +223,82 @@ def test_generated_result_hook_records_native_identity(tmp_path, monkeypatch, ag
 
     hooks.sync_smart_routing_hooks(doc, {"workspace": "https://example.com"}, enabled=False)
     assert "record-subagent-result" not in json.dumps(doc)
+
+
+@pytest.mark.parametrize(
+    "controls,model,matched,notice",
+    [
+        ({}, "routed-model", True, True),
+        ({}, "wrong-model", False, False),
+        ({}, None, None, False),
+        ({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "0"}, "routed-model", True, False),
+        (
+            {"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
+            "routed-model",
+            None,
+            False,
+        ),
+    ],
+)
+def test_installed_claude_result_hook_honors_controls(tmp_path, controls, model, matched, notice):
+    from ucode.constants import SMART_ROUTING_ENV_KEYS
+    from ucode.smart_routing import claude_hooks
+
+    process_home = tmp_path / "subprocess-home"
+    app = process_home / ".ucode"
+    app.mkdir(parents=True)
+    _decision(app / "claude-smart-routing-decisions.jsonl", "call")
+    settings = tmp_path / "controls.json"
+    settings.write_text(json.dumps(controls))
+    # Project code must not shadow the installed hook package.
+    shadow = tmp_path / "ucode"
+    shadow.mkdir()
+    (shadow / "__init__.py").write_text("raise RuntimeError('project package imported')")
+    doc = {}
+    claude_hooks.sync_smart_routing_hooks(doc, {}, enabled=True)
+    command = next(
+        hook["command"]
+        for group in doc["hooks"]["PostToolUse"]
+        for hook in group["hooks"]
+        if "record-subagent-result" in hook["command"]
+    )
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in SMART_ROUTING_ENV_KEYS and not key.startswith("PYTHON")
+    }
+    environment.update(
+        HOME=str(process_home),
+        USERPROFILE=str(process_home),
+        UCODE_SESSION_ENV_FILE=str(settings),
+        ENABLE_SMART_ROUTING_V2="1",
+    )
+    result = subprocess.run(
+        shlex.split(command),
+        input=json.dumps(
+            {
+                "session_id": "parent",
+                "tool_use_id": "call",
+                "tool_name": "Agent",
+                "hook_event_name": "PostToolUse",
+                "tool_response": {"agentId": "child", "resolvedModel": model},
+            }
+        ),
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    audit = app / "claude-smart-routing-audit.jsonl"
+    if controls.get("ENABLE_SMART_ROUTING_V2") == "0":
+        assert not audit.exists()
+    else:
+        record = json.loads(audit.read_text().splitlines()[-1])
+        assert record["matches_router_decision"] is matched
+        assert record["agent_id"] == "child"
+    if notice:
+        assert "routed-model" in json.loads(result.stdout)["systemMessage"]
+    else:
+        assert not result.stdout
