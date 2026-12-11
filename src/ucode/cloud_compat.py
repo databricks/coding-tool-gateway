@@ -26,8 +26,10 @@ profile = cfg.defaults()
 host = sys.argv[1].rstrip('/')
 credential = bool(profile.get('token', '').strip()) and profile.get('host', '').rstrip('/') == host
 state = load_state()
-ready = credential and state.get('use_pat') is True and state.get('profile') == 'DEFAULT' and state.get('workspace', '').rstrip('/') == host
-print(json.dumps({'credential_available': credential, 'configured': ready, 'workspace': state.get('workspace') or None, 'profile': state.get('profile')}))
+workspace = state.get('workspace') if isinstance(state.get('workspace'), str) and state.get('workspace') else None
+saved_profile = state.get('profile') if isinstance(state.get('profile'), str) else None
+ready = credential and state.get('use_pat') is True and saved_profile == 'DEFAULT' and workspace is not None and workspace.rstrip('/') == host
+print(json.dumps({'credential_available': credential, 'configured': ready, 'workspace': workspace, 'profile': saved_profile}))
 """
 
 

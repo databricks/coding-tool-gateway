@@ -28,6 +28,7 @@ from typer.core import TyperCommand
 
 from ucode import cloud_compat, cloud_probe, ui
 from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
+from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import databricks_cli_path, list_profile_entries
 from ucode.launcher import exec_or_spawn
 from ucode.managed_files import OS, current_os
@@ -167,7 +168,7 @@ def target(
             and saved
             and resolve_workspace(saved) == resolve_workspace(workspace)
         ):
-            profile = state.get("profile")
+            profile = state_cli_profile(state)
             workspace = _saved_workspace_key(state)
     if not workspace:
         raise RuntimeError(
@@ -795,7 +796,7 @@ def _cloud_selection(t: Target) -> list[str]:
         isinstance(saved, str)
         and saved
         and resolve_workspace(saved) == t.key
-        and state.get("profile") == t.profile
+        and state_cli_profile(state) == t.profile
     ):
         return []
     return ["--profile", t.profile] if t.profile else ["--workspace", t.host]
