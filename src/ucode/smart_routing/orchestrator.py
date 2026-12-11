@@ -1215,7 +1215,9 @@ def explorer_route_models(payload: dict, models: list[str], *, agent: str) -> li
     Owner and reviewer spawns and unknown prices keep ``models``. An empty filtered menu
     keeps the explorer on the session's root model.
     """
-    if not _is_explorer_spawn(payload):
+    if not _is_explorer_spawn(payload) or installed_skill_active(payload):
+        # A skill invoked mid-turn owns the session's spawns; their menus stay as the
+        # skill directs instead of the delegation gates' price filter.
         return models
     if not _delegating_turn(payload, agent):
         return models
@@ -1321,7 +1323,9 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     """A reviewer pick at or above the root's rate is the root's own model, so the
     root reviews natively instead of paying for a second copy. Other spawns are never declined.
     """
-    if "reviewer" not in spawn_roles(payload):
+    if "reviewer" not in spawn_roles(payload) or installed_skill_active(payload):
+        # A skill invoked mid-turn owns the session's spawns; its reviewer is never
+        # declined for price while the skill's delegation rules supersede orchestration.
         return None
     if not _delegating_turn(payload, agent):
         return None
@@ -1334,19 +1338,6 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     if child < root_cost:
         return None
     return SELECTIVE_DECLINE_REASON
-
-
-def _mark_session(payload: dict, flag: str) -> None:
-    marker = _delegation_marker(payload)
-    if marker is None:
-        return
-    try:
-        state = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
-        state = state if isinstance(state, dict) else {}
-        state[flag] = True
-        atomic_write_json(marker, state, create_parent=False)
-    except (OSError, RuntimeError, ValueError):
-        return
 
 
 def hook_output(payload: object, *, agent: str) -> dict | None:

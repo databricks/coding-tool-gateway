@@ -178,14 +178,10 @@ def test_spawn_event_uses_the_pinned_owner_pick(monkeypatch, tmp_path):
         workspace="https://example.com",
         token="token",
         available_models=["pinned-model"],
-        hook_output=True,
     )
 
-    updated = output["hookSpecificOutput"]["updatedInput"]
-    assert updated["subagent_type"] == v2._routed_claude_agent_name("pinned-model")
-    assert updated["prompt"] == (
-        f"ship the release\n\n{orchestrator.VERBATIM_BRIEF_NOTE} implement"
-    )
+    assert output["model"] == "pinned-model"
+    assert output["prompt"] == (f"ship the release\n\n{orchestrator.VERBATIM_BRIEF_NOTE} implement")
     notification = (
         "<task-notification><task-id>t1</task-id><tool-use-id>toolu-w1</tool-use-id>"
         "done</task-notification>"
@@ -226,12 +222,9 @@ def test_spawn_event_declines_a_reviewer_at_or_above_root_cost(monkeypatch, tmp_
         workspace="https://example.com",
         token="token",
         available_models=["costly"],
-        hook_output=True,
     )
 
-    decision = output["hookSpecificOutput"]
-    assert decision["permissionDecision"] == "deny"
-    assert decision["permissionDecisionReason"] == orchestrator.SELECTIVE_DECLINE_REASON
+    assert output == {"deny": orchestrator.SELECTIVE_DECLINE_REASON}
 
 
 @pytest.mark.parametrize(
@@ -367,21 +360,6 @@ def test_explorer_filter_log_records_empty_menu_and_root_fallback(monkeypatch, t
     assert pick is not None and pick.model == "root"
 
 
-def test_session_marker_replaces_complete_json_atomically(monkeypatch, tmp_path):
-    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
-    payload = {"session_id": "s1"}
-    marker = orchestrator._delegation_marker(payload)
-    marker.write_text('{"existing": true}', encoding="utf-8")
-    files_before = {path.name for path in tmp_path.iterdir()}
-
-    with open_text_read_shared(marker) as previous:
-        orchestrator._mark_session(payload, "delegate")
-        assert json.load(previous) == {"existing": True}
-
-    assert json.loads(marker.read_text(encoding="utf-8")) == {"existing": True, "delegate": True}
-    assert {path.name for path in tmp_path.iterdir()} == files_before
-
-
 def test_unreadable_controls_leave_pricing_unavailable(monkeypatch):
     def unreadable(*_args, **_kwargs):
         raise OSError("controls unreadable")
@@ -389,6 +367,79 @@ def test_unreadable_controls_leave_pricing_unavailable(monkeypatch):
     monkeypatch.setattr(orchestrator, "effective_environment", unreadable)
     assert orchestrator._session_root_model({"session_id": "s1"}, AGENT_CLAUDE) == ""
     assert orchestrator._orchestrator_context({"session_id": "s1"}, AGENT_CLAUDE) == ("", {})
+
+
+def test_legacy_hook_follows_session_controls(monkeypatch, tmp_path):
+    from ucode.smart_routing import routing
+
+    controls = tmp_path / "env.json"
+    controls.write_text(json.dumps({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "0"}))
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    monkeypatch.setattr(
+        v2,
+        "_request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="routed-model"), None),
+    )
+
+    output = v2.route_claude_subagent(
+        {"tool_name": "Task", "tool_input": {"prompt": "Inspect the parser"}},
+        workspace="https://example.com",
+        token="token",
+        available_models=["routed-model"],
+        hook_output=True,
+    )
+
+    assert output["hookSpecificOutput"]["permissionDecision"] == "allow"
+
+
+def test_legacy_hook_deferral_still_notes_the_spawn(monkeypatch, tmp_path):
+    controls = tmp_path / "env.json"
+    controls.write_text(json.dumps({"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"}))
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    payload = {
+        "session_id": "s1",
+        "tool_name": "Task",
+        "tool_use_id": "toolu-g1",
+        "tool_input": {"prompt": "Inspect the parser"},
+    }
+
+    output = v2.route_claude_subagent(
+        payload,
+        workspace="https://example.com",
+        token="token",
+        available_models=["routed-model"],
+        hook_output=True,
+    )
+
+    assert output is None
+    notification = (
+        "<task-notification><task-id>t1</task-id><tool-use-id>toolu-g1</tool-use-id>"
+        "done</task-notification>"
+    )
+    assert orchestrator.synthetic_prompt({"session_id": "s1", "prompt": notification})
+
+
+def test_skill_takeover_stops_the_price_gates(monkeypatch, tmp_path):
+    def price(rate):
+        value = Decimal(rate)
+        return pricing.ModelPrice(input=value, output=value, cache_read=value, cache_write_5m=value)
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: True)
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price(10), "costly": price(11)}),
+    )
+    reviewer = {"session_id": "s1", "tool_input": {"subagent_type": "reviewer"}}
+    assert orchestrator.selective_decline(reviewer, "costly", agent=AGENT_CLAUDE) is None
+    explorer = {"session_id": "s1", "tool_input": {"subagent_type": "explorer"}}
+    assert orchestrator.explorer_route_models(explorer, ["costly"], agent=AGENT_CLAUDE) == [
+        "costly"
+    ]
 
 
 @pytest.mark.parametrize(

@@ -30,7 +30,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
 import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback } from './isaac-feedback.ts';
-import { isRoutingEnabled } from './routing-state.ts';
+import { canReviewRewrittenSpawn, isRoutingEnabled } from './routing-state.ts';
 import {
   AUTO_RETRY_HINT,
   LOGS_COMMAND_TIMEOUT_MS,
@@ -409,6 +409,19 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
     }
   }
   return current;
+}
+
+async function reviewableSpawn($: EngineInterface): Promise<boolean> {
+  try {
+    return canReviewRewrittenSpawn({
+      serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
+      nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
+      telemetry: await $.env.get('DISABLE_TELEMETRY'),
+      doNotTrack: await $.env.get('DO_NOT_TRACK'),
+    });
+  } catch {
+    return false;
+  }
 }
 
 async function readSessionEnvironment($: EngineInterface): Promise<Environment> {
@@ -1011,13 +1024,7 @@ export function register(on: On, options: PluginOptions): void {
     // The stream router takes the few calls it needs, as the validator follows `$` no further.
     const routing = {
       session: {id: () => $.session.id(), model: () => $.session.model()},
-      // A server-side auto-mode verdict covers the call as the model wrote it.
-      serverReview: async () => await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER') === '1',
-      // Claude's local auto-mode fallback check is off when any of these is set, mirroring its
-      // own CT(): any non-empty value for the first two, 1/true/yes/on for DO_NOT_TRACK.
-      fallbackOff: async () => Boolean(await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'))
-        || Boolean(await $.env.get('DISABLE_TELEMETRY'))
-        || ['1', 'true', 'yes', 'on'].includes(`${await $.env.get('DO_NOT_TRACK') ?? ''}`.toLowerCase().trim()),
+      reviewableSpawn: () => reviewableSpawn($),
       routingEnabled: async () => isRoutingEnabled({
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
@@ -1133,6 +1140,9 @@ export function register(on: On, options: PluginOptions): void {
               await syncAutoRouting($, options, auto, routingSync, 'picked');
               if (autoSave !== request) return;
               await recordSavingsModelSwitch($, auto);
+              // A static chooser save updates auto.variant without a native Set-model
+              // append, so the root is recorded here or it stays on the previous model.
+              if (options.orchestratorInstructions) await recordOrchestratorRoot($, auto);
               $.ui.invalidate('ui.render');
               await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => {
                 $.ui.toast('Auto saved. Press Esc to close the main model chooser.');
@@ -2221,6 +2231,26 @@ function flush($: EngineInterface): Promise<void> {
   return flushing;
 }
 
+// Record the selected root through UG using the same session key the gates read.
+async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker): Promise<void> {
+  try {
+    // $.session.model() reports the synthetic picker alias under Auto; the serving
+    // main model is what root-dependent routing and pricing need on record.
+    const model = await savingsMainModel($, auto);
+    if (!model) return;
+    const payload = JSON.stringify({ session_id: await $.session.id() });
+    const python = (await $.env.get('UCODE_SMART_ROUTER_PYTHON')) || 'python3';
+    // The record only touches a local session file, so the /model path never waits on
+    // the interpreter startup; a failure is logged, not silently dropped.
+    void $.process.run(
+      [python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
+      { stdin: payload, timeoutMs: 5000 },
+    ).catch(() => {
+      $.ui.log('Smart Router could not record the orchestrator root model.');
+    });
+  } catch {}
+}
+
 async function recordSavingsModelSwitch($: EngineInterface, auto?: AutoPicker): Promise<void> {
   try {
     await ready($);
@@ -2387,6 +2417,19 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     return { text: `${reason} Use /usage for Claude usage and limits.` };
   });
 
+  // Native confirmations retain switches away and back between model requests.
+  on('session.append', { door: 'command' }, async ($, e, next) => {
+    const content = e.message?.content;
+    const setModel = Array.isArray(content) && content.some(block =>
+      block.type === 'text' && block.text.startsWith(MODEL_SET_PREFIX));
+    const result = await next(e);
+    if (!e.agentId && setModel) {
+      if (options.ENABLE_SMART_ROUTING_SAVINGS === '1') await recordSavingsModelSwitch($, auto);
+      if (options.orchestratorInstructions) await recordOrchestratorRoot($, auto);
+    }
+    return result;
+  });
+
   if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') return;
   const raw = options as Record<string, unknown>;
   pricer =
@@ -2461,16 +2504,6 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       ] }),
       ...(usage ? [renderUsageRequests(ui, usage, columns, now), renderUsageModels(ui, usage)] : []),
     ] });
-  });
-
-  // Native confirmations retain switches away and back between model requests.
-  on('session.append', { door: 'command' }, async ($, e, next) => {
-    const content = e.message?.content;
-    const setModel = Array.isArray(content) && content.some(block =>
-      block.type === 'text' && block.text.startsWith(MODEL_SET_PREFIX));
-    const result = await next(e);
-    if (!e.agentId && setModel) await recordSavingsModelSwitch($, auto);
-    return result;
   });
 
   // Flush completed turns too, off the turn's critical path. The status band holds the

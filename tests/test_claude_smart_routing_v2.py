@@ -1044,6 +1044,8 @@ class TestFirstPromptHook:
 
 class TestSmartRoutingEnvVars:
     def test_either_flag_enables_smart_routing(self, monkeypatch):
+        monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+        monkeypatch.delenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, raising=False)
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.delenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, raising=False)
         assert not v2.smart_routing_enabled(None, default=False, agent=AGENT_CLAUDE)
@@ -1053,6 +1055,8 @@ class TestSmartRoutingEnvVars:
         assert v2.smart_routing_enabled(None, default=False, agent=AGENT_CLAUDE)
 
     def test_subagent_only_flag_suppresses_first_prompt_routing(self, monkeypatch):
+        monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+        monkeypatch.delenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, raising=False)
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
         assert not v2.first_prompt_routing_enabled(agent=AGENT_CLAUDE)
@@ -1222,6 +1226,7 @@ class TestV2Launch:
         monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
         monkeypatch.setattr(claude, "_ensure_subscription_login", Mock())
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         server = Mock(server_address=("127.0.0.1", 12345))
         cache, client = Mock(), Mock()
         proxy = Mock(return_value=(server, cache, client))
@@ -1279,6 +1284,7 @@ class TestV2Launch:
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
         monkeypatch.setattr(
             v2, "launch_claude", Mock(side_effect=v2.ClaudeRoutingSetupError("setup failed"))
         )
@@ -2043,6 +2049,7 @@ class TestV2Launch:
                 binary="claude",
                 user_settings_path=tmp_path / "settings.json",
                 launch_model=launch_model,
+                orchestrator_root_model=models[0],
                 compose_settings=lambda args: ({}, list(args)),
                 launch_model_args=claude._launch_model_args,
                 model_name=claude._maybe_add_1m_suffix,
@@ -4060,3 +4067,102 @@ def test_claude_subagent_effort_uses_session_override(monkeypatch, tmp_path, ove
     )
     assert error is None
     assert first.reasoning_effort is None
+
+
+@pytest.mark.parametrize("auto_mode", [False, True])
+@pytest.mark.parametrize(
+    ("managed_model", "expected"),
+    [("system.ai.claude-opus-5-5", "system.ai.claude-opus-5-5"), (123, None)],
+)
+def test_launch_uses_managed_settings_root_model(
+    tmp_path, monkeypatch, auto_mode, managed_model, expected
+):
+    managed = tmp_path / "managed-settings.json"
+    managed.write_text(json.dumps({"env": {"ANTHROPIC_MODEL": managed_model}}))
+    user_settings = tmp_path / "settings.json"
+    user_settings.write_text("{}")
+    captured = {}
+
+    def fake_launch(_state, _tool_args, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", user_settings)
+    monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
+    monkeypatch.setattr(claude, "auto_mode_enabled", lambda: auto_mode)
+    monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
+    monkeypatch.setattr(claude, "recipe_mod_active", lambda: True)
+    monkeypatch.setattr(claude, "header_mod_active", lambda **_kwargs: True)
+    monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
+    monkeypatch.setattr(claude, "use_server_side_web_search", lambda _state: False)
+    monkeypatch.setattr(claude, "_refresh_gateway_models_cache", lambda _state, _catalog: None)
+    monkeypatch.setattr(v2, "launch_claude", fake_launch)
+
+    claude._launch_configured_claude(
+        {"workspace": "https://example.com"},
+        [],
+        options=LaunchOptions(launch_smart_routing=True),
+    )
+    assert captured["default_model"] is None
+    assert captured["orchestrator_root_model"] == expected
+
+
+@pytest.mark.parametrize(
+    "model_args", [["--model", "system.ai.gpt-6-luna"], ["--model=system.ai.gpt-6-luna"]]
+)
+def test_explicit_root_is_included_in_price_refresh(tmp_path, monkeypatch, model_args):
+    monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+    monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        v2,
+        "list_anthropic_model_catalog",
+        lambda *_args, **_kwargs: AnthropicModelCatalog(
+            model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
+        ),
+    )
+    monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
+    monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["/bin/ug"])
+    refresh = Mock()
+    monkeypatch.setattr(v2, "_start_savings_price_refresh", refresh)
+    monkeypatch.setattr(
+        v2.subprocess_cross_os, "popen", lambda *_args, **_kwargs: Mock(wait=lambda: 0)
+    )
+
+    with pytest.raises(SystemExit):
+        v2.launch_claude(
+            {"workspace": "https://example.com"},
+            model_args,
+            binary="claude",
+            user_settings_path=tmp_path / "settings.json",
+            launch_model=None,
+            compose_settings=lambda args: ({"env": {}}, list(args)),
+            launch_model_args=claude._launch_model_args,
+            model_name=claude._maybe_add_1m_suffix,
+        )
+
+    assert "system.ai.gpt-6-luna" in refresh.call_args.args[2]
+
+
+def test_legacy_hook_leaves_single_registry_spawns_to_the_mod(monkeypatch):
+    """Claude's Agent schema accepts only family aliases in updatedInput.model."""
+    monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+    calls = []
+    monkeypatch.setattr(
+        v2,
+        "_request_claude_routing_decision",
+        lambda *_a, **_k: (
+            calls.append(1) or (routing.RoutingDecision(model="system.ai.claude-sonnet-5"), None)
+        ),
+    )
+    payload = {"tool_name": "Agent", "tool_input": {"prompt": "Inspect the parser"}}
+    kwargs = {"workspace": "https://example.com", "token": "t"}
+    kwargs["available_models"] = ["system.ai.claude-sonnet-5"]
+    assert v2.route_claude_subagent(payload, hook_output=True, **kwargs) is None
+    assert calls == []
+    # The mod path still routes the same spawn.
+    assert v2.route_claude_subagent(payload, **kwargs)["model"] == "system.ai.claude-sonnet-5"

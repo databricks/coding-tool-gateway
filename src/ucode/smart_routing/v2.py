@@ -50,6 +50,8 @@ from ucode.constants import (
     LOOPBACK_HOST,
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
     TRUE_ENV_VALUES,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
@@ -962,14 +964,15 @@ def route_claude_subagent(
     ``hook_output`` returns the legacy PreToolUse hook response instead, with its plain-text
     notice, for hooks that earlier UG versions persisted in settings files.
     """
-    if hook_output and orchestrator.single_agent_registry():
-        # Without per-model agent definitions the legacy response could only name the
-        # model in updatedInput.model, which Claude's Agent schema rejects for full ids;
-        # the routing mod applies the model at spawn, so this hook leaves the call alone.
-        return None
     started = time.monotonic()
     brief_input = payload.get("tool_input")
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
+    if hook_output and orchestrator._orchestrating(AGENT_CLAUDE):
+        # Without per-model agent definitions the legacy response could only name the
+        # model in updatedInput.model, which Claude's Agent schema rejects for full ids;
+        # the routing mod applies the model at spawn, so this hook leaves the call alone.
+        # Session controls decide: a user who turns the orchestrator off keeps this hook.
+        return None
     payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)
     available_models = orchestrator.explorer_route_models(
         payload, available_models, agent=AGENT_CLAUDE
@@ -1162,12 +1165,17 @@ def launch_claude(
     launch_model_args: Callable[[list[str], str | None], list[str]],
     model_name: Callable[[str], str],
     default_model: str | None = None,
+    orchestrator_root_model: str | None = None,
     relayed: bool = False,
     discovery_catalog: AnthropicModelCatalog | None = None,
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper."""
-    from ucode.agents.args import has_explicit_model_arg
-    from ucode.agents.claude import GATEWAY_MODEL_DISCOVERY_ENV_VAR, relayed_launch_args
+    from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
+    from ucode.agents.claude import (
+        GATEWAY_MODEL_DISCOVERY_ENV_VAR,
+        relayed_launch_args,
+        resolve_picker_model_id,
+    )
     from ucode.agents.claude_auto import AUTO_CUSTOM_MODEL_ENV_KEYS, AUTO_MODEL, picker_config
 
     if os.name != "nt":
@@ -1442,22 +1450,6 @@ def launch_claude(
             settings.setdefault("pluginConfigs", {}).setdefault(CLAUDE_ROUTING_PLUGIN_NAME, {})[
                 "options"
             ] = mod_options
-            if savings_enabled():
-                mod_options["savings_statusline_receipt"] = str(
-                    claude_statusline.receipt_path(session_path)
-                )
-                _start_savings_price_refresh(
-                    state_workspace_key(state) or workspace,
-                    token,
-                    _savings_model_services([*model_ids, launch_model], settings),
-                    price_cache,
-                    file_writes=file_writes,
-                )
-            try:
-                write_json_file(settings_path, settings)
-                _write_routed_claude_plugin(plugin_dir)
-            except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
-                raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
             start_model = routed_model or launch_model
             native_args = remaining[: remaining.index("--")] if "--" in remaining else remaining
             resuming = any(
@@ -1473,6 +1465,52 @@ def launch_claude(
                 start_model = auto_config["model"]
             if auto_picker and start_model == AUTO_MODEL:
                 start_model = auto_config["model"]
+            if orchestrator.feature_enabled(agent=AGENT_CLAUDE):
+                # The orchestrator's price rules read this launch's live rates and the
+                # model Claude actually starts with; a launch without a known model
+                # leaves them unset and every pick stays on the main model.
+                env[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR] = str(price_cache)
+                # A caller-pinned --model takes precedence over the launch default. Clear
+                # the value when no root is known rather than inherit a stale parent value.
+                root_model = (
+                    explicit_model_arg_value(remaining)
+                    or start_model
+                    or default_model
+                    or orchestrator_root_model
+                )
+                env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = (
+                    # A family alias prices as the model its default-model env names.
+                    resolve_picker_model_id(root_model, settings.get("env") or {})
+                    if root_model and root_model != AUTO_MODEL
+                    else ""
+                )
+            if savings_enabled() or orchestrator.feature_enabled(agent=AGENT_CLAUDE):
+                if savings_enabled():
+                    mod_options["savings_statusline_receipt"] = str(
+                        claude_statusline.receipt_path(session_path)
+                    )
+                _start_savings_price_refresh(
+                    state_workspace_key(state) or workspace,
+                    token,
+                    _savings_model_services(
+                        [
+                            *model_ids,
+                            launch_model,
+                            start_model,
+                            explicit_model_arg_value(remaining),
+                            default_model,
+                            orchestrator_root_model,
+                        ],
+                        settings,
+                    ),
+                    price_cache,
+                    file_writes=file_writes,
+                )
+            try:
+                write_json_file(settings_path, settings)
+                _write_routed_claude_plugin(plugin_dir)
+            except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
+                raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
             model_args = launch_model_args(remaining, start_model)
             argv = [
                 binary,
