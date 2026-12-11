@@ -45,11 +45,11 @@ TIMEOUT_SECONDS = 15
 PSQL_ATTEMPTS = 3
 
 
-def retry_on_timeout(call, attempts=PSQL_ATTEMPTS, sleep=time.sleep):
-    """Run a read-only psql call, retrying TimeoutExpired with 2s/4s backoff: the Lakebase
-    pooler's cold connect sometimes exceeds TIMEOUT_SECONDS, and one 15s timeout must not
-    fail a --required run. Only --required runs retry (fail-open runs pass attempts=1) so
-    a Lakebase outage cannot stall PR CI. A timed-out read is always safe to rerun."""
+def retry_on_timeout(call, attempts=PSQL_ATTEMPTS, sleep=None):
+    """Run a read-only psql call, retrying TimeoutExpired with 2s/4s backoff: a timed-out
+    read has no side effects, so rerunning it is always safe."""
+    if sleep is None:
+        sleep = time.sleep
     for attempt in range(1, attempts + 1):
         try:
             return call()

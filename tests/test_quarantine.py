@@ -142,10 +142,11 @@ def test_parse_rows_empty_and_bare_output():
 
 
 def _fake_psql(monkeypatch, stdout="", returncode=0, timeouts=0):
-    calls = {}
+    calls = {"runs": 0}
 
     def fake_run(command, input, capture_output, text, timeout, env, check):  # noqa: A002
         nonlocal timeouts
+        calls["runs"] += 1
         if timeouts > 0:  # leading attempts time out: pooler cold start
             timeouts -= 1
             raise subprocess.TimeoutExpired(command, timeout)
@@ -216,6 +217,8 @@ def test_run_query_raises_on_psql_failure(monkeypatch):
 def test_run_query_survives_a_timed_out_psql_attempt(monkeypatch):
     # A Lakebase pooler cold start once exceeded the 15s per-attempt timeout and failed a
     # --required run; the read-only query is retried instead (the rows prove the retry ran).
+    # retry_on_timeout looks sleep up at call time, so the backoff stub actually applies.
+    monkeypatch.setattr(quarantine_fetch.time, "sleep", lambda _seconds: None)
     _fake_psql(monkeypatch, stdout="test_id,reason,failing_lanes\ntests/t.py::a,r,{}\n", timeouts=1)
     rows = quarantine_fetch.run_query(
         {
@@ -382,6 +385,39 @@ def test_required_fails_loudly_when_the_fetch_fails(tmp_path, monkeypatch):
     output = tmp_path / "q.json"
     assert quarantine_fetch.main([str(output), "--required"]) == 1
     assert not output.exists()
+
+
+def test_main_retries_psql_only_in_required_mode(tmp_path, monkeypatch):
+    # Fail-open PR CI passes attempts=1 so a Lakebase outage costs one 15s timeout, not
+    # ~100s of retries across the credential sources; only --required retries.
+    for name in (
+        "LAKEBASE_WORKSPACE_HOST",
+        "LAKEBASE_ENDPOINT",
+        "LAKEBASE_PG_HOST",
+        "LAKEBASE_PG_DATABASE",
+        "QUARANTINE_TABLE",
+        "QUARANTINE_REPO",
+    ):
+        monkeypatch.setenv(name, name)
+    monkeypatch.setenv("DATABRICKS_BEARER", "tok")
+    _capture_urlopen(monkeypatch, {"userName": "u", "token": "pg"})
+    monkeypatch.setattr(quarantine_fetch.time, "sleep", lambda _seconds: None)
+
+    calls = _fake_psql(monkeypatch, timeouts=2)
+    output = tmp_path / "fail-open.json"
+    assert quarantine_fetch.main([str(output)]) == 0
+    assert calls["runs"] == 1  # without --required the timeout surfaces, unretried
+    assert json.loads(output.read_text()) == {"tests": []}
+
+    calls = _fake_psql(
+        monkeypatch, stdout="test_id,reason,failing_lanes\ntests/t.py::a,r,{}\n", timeouts=1
+    )
+    output = tmp_path / "required.json"
+    assert quarantine_fetch.main([str(output), "--required"]) == 0
+    assert calls["runs"] == 2  # one cold-start timeout, then the retry succeeds
+    assert json.loads(output.read_text()) == {
+        "tests": [{"test_id": "tests/t.py::a", "reason": "r", "failing_lanes": []}]
+    }
 
 
 _INNER_SUITE = textwrap.dedent(
