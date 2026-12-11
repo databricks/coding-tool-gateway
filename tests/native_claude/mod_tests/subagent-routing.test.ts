@@ -1531,6 +1531,7 @@ test('a consumer that stops reading closes the reply stream beneath', async ($, 
 });
 
 test('the routed effort rides the spawn unless the caller already set one', async ($, on) => {
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['Native content'] }));
   const spawns: any[] = [];
   const receipts: any[] = [];
   on('env.get', ($, e) => ({ value: e.name === 'UCODE_AGENT_LABELS_DIR' ? '/labels' : undefined }));
@@ -1595,6 +1596,7 @@ test('explicit reasoning_effort prevents a routed override', async ($, on) => {
 });
 
 test('effort is shown only after a successful spawn', async ($, on) => {
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['Native content'] }));
   on('session.id', () => ({ value: 'effort-pending' }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
     model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high',
