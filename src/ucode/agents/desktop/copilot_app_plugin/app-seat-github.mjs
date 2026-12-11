@@ -159,6 +159,12 @@ export async function githubToken(account, { gh = "gh", env = process.env, run =
         `the GitHub CLI (gh) isn't installed. ${install ?? "Install it from https://cli.github.com"}, run \`${signIn}\` as ${account.login}, then ${RETRY}.`,
       );
     }
+    if (error.code === "TIMEOUT") {
+      throw new SeatError(
+        "gh_timeout",
+        `the GitHub CLI didn't answer within ${GH_TIMEOUT_MS / 1000} s (it may be waiting for the keychain to unlock). Run \`gh auth status\` in a terminal, then ${RETRY}.`,
+      );
+    }
     if (/unknown flag:? --user/.test(`${error.stderr ?? ""} ${error.message}`)) {
       throw new SeatError(
         "gh_outdated",
@@ -493,8 +499,12 @@ async function serveAccount(session, account, { config, token, invalidate, state
           try {
             github = await githubToken(account, { ...lookup, checked: () => false });
           } catch (error) {
-            onError(error);
-            throw error;
+            // A blip at GitHub mustn't hold back the Databricks token's re-sync.
+            if (!TRANSIENT_CHECKS.includes(error?.code)) {
+              onError(error);
+              throw error;
+            }
+            debug("seat.recheck_skipped", { code: error.code });
           }
         }
         checked = false;

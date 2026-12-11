@@ -427,3 +427,31 @@ test("a later sync checks the token with GitHub again, even one confirmed before
     served.sync.stop();
   }
 });
+
+test("a later sync keeps the GitHub token when GitHub doesn't answer its check, so the Databricks token still rotates", async () => {
+  let offline = false;
+  const fetchImpl = async (url, init) => {
+    if (offline && String(url).endsWith("/user")) return new Response("{}", { status: 503 });
+    return fakeFetch()(url, init);
+  };
+  const errors = [];
+  const s = session();
+  const served = await serveSeatModels(s, serveOptions({ fetchImpl, onError: (error) => errors.push(error.code) }));
+  try {
+    offline = true;
+    assert.equal(await served.sync.refresh("expiry"), true);
+    assert.equal(s.syncs.length, 2);
+    assert.equal(s.syncs[1].providers[0].bearerToken, GH_TOKEN);
+    assert.notEqual(s.syncs[1].providers[0].headers["x-databricks-ai-gateway-token"], s.syncs[0].providers[0].headers["x-databricks-ai-gateway-token"]);
+    assert.deepEqual(errors, []);
+  } finally {
+    served.sync.stop();
+  }
+});
+
+test("a gh that hangs says so instead of asking for a new sign-in", async () => {
+  const hangs = async () => {
+    throw Object.assign(new Error("timed out"), { code: "TIMEOUT" });
+  };
+  await assert.rejects(githubToken(account, { run: hangs }), { code: "gh_timeout", message: /didn't answer within 15 s/ });
+});
