@@ -1535,9 +1535,8 @@ class TestV2Launch:
         else:
             refresh_prices.assert_not_called()
         assert captured["argv"][3:5] == ["--model", "opus"]
-        # The recipe mod resolves Auto's alias with this marker; a plain launch reports
-        # its start model unchanged.
-        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == "opus"
+        # The user's own `--model` never becomes the configured default in the marker.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == ""
         assert captured["argv"][-1] == "--debug"
         assert captured["routed_model"] == claude_pty.FirstPromptRoute(
             model="system.ai.claude-sonnet-5[1m]",
@@ -3016,9 +3015,9 @@ class TestV2HeadlessClaude:
         assert argv[argv.index("--model") + 1] == "system.ai.claude-sonnet-5[1m]"
         assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == "system.ai.claude-opus-4-8"
 
-    def test_forwarded_model_names_the_launch_marker(self, tmp_path, monkeypatch):
-        """A caller's `--model` drops ug's own on the routed path too, so the marker names
-        it — a resume then overwrites the stored snapshot instead of restoring it."""
+    def test_forwarded_model_does_not_override_the_launch_marker(self, tmp_path, monkeypatch):
+        """A caller's `--model` drops ug's own on the routed path too, but the configured
+        default still rides the marker — a resume then overwrites the stored snapshot."""
         launched, _prompts = self._launch(
             monkeypatch,
             tmp_path,
@@ -3027,7 +3026,7 @@ class TestV2HeadlessClaude:
         )
         assert launched["argv"].count("--model") == 1
         assert launched["argv"][launched["argv"].index("--model") + 1] == "caller-model"
-        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == "caller-model"
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == "system.ai.claude-opus-4-8"
 
     def test_router_failure_launches_on_claude_default(self, tmp_path, monkeypatch, capsys, caplog):
         caplog.set_level("DEBUG", logger="ucode.smart_routing.v2")

@@ -156,7 +156,7 @@ from ucode.workspace import (
     workspace_id_args,
 )
 
-from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
+from .args import LaunchOptions, has_explicit_model_arg
 from .request_tags import request_tags_header_value
 
 GATEWAY_MODEL_DISCOVERY_ENV_VAR = "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY"
@@ -3587,9 +3587,11 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         relayed_start_model = options.user_pinned_model or options.launch_model
         if relayed_start_model:
             relayed_start_model = maybe_add_gpt_1m_suffix(relayed_start_model)
-        # A forwarded `--model` wins on the argv, so the marker names it.
+        # The marker carries ug's configured default for the session; a caller's `--model`
+        # never changes it, and an empty marker lets the mod report what the session
+        # actually starts on.
         os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = (
-            explicit_model_arg_value(tool_args) or relayed_start_model or ""
+            maybe_add_gpt_1m_suffix(options.launch_model) if options.launch_model else ""
         )
         _launch_relayed(
             state, binary, [*_launch_model_args(tool_args, relayed_start_model), *tool_args]
@@ -3736,13 +3738,12 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         }
         settings_override = _merge_claude_settings(settings_override or {}, {"env": fallback_env})
         os.environ.update(fallback_env)
-    # Empty means the launch pins no model; a plain claude subprocess inherits it and a
-    # nested `ug claude` sets its own, so the mod can always tell whose session it reads.
-    # A forwarded `--model` (e.g. `ug claude -- --model X`) drops ug's own `--model`, so
-    # the marker names the forwarded model the session starts on.
-    os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = (
-        explicit_model_arg_value(tool_args) or start_model or ""
-    )
+    # The marker carries ug's configured default for the session — the model it would
+    # start on with no user model choice; an empty marker lets the mod report what the
+    # session actually starts on. A plain claude subprocess inherits a non-empty marker
+    # and a nested `ug claude` sets its own, so the mod can always tell whose session it
+    # reads; the user's `--model`, ug's option or one forwarded after `--`, never changes it.
+    os.environ[CLAUDE_LAUNCH_MODEL_ENV_VAR] = session_model or ""
     if relayed:
         _launch_relayed(
             state,

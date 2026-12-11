@@ -331,18 +331,20 @@ omitting the flag keeps the saved choice). An explicit `ug configure` then also 
 restores it only if that deny list wasn't edited since. ug never writes the deny to the managed file.
 Relayed launches are unaffected.
 
-### Launch-model reporting for Claude Code
+### Default-model reporting for Claude Code
 
-A `ug claude` launch sends its session's launch model to the gateway as `default_model`,
-routed or not, when the managed recipe mod that writes the field is installed (bare or
-`--global` `ug configure`; on a machine carrying the published-config marker, a bare run
-skips the machine-wide files, so only the administrator's managed or `--global` run
-installs it). A `--user` or `UG_SKIP_OS_SETTINGS=1` install sends nothing. A launch whose
-marker pins no model reports the model the session itself starts on; the mod omits the
-field for a static-Auto launch without a model, an Auto alias report, an empty report, or
-a failed one. This lets spend be compared with the model the session would have used;
-`UG_CLAUDE_SEND_DEFAULT_MODEL=0` (any false value: `0`, `false`, `no`, `off`) opts a
-launch out — see [docs/claude-mod.md](docs/claude-mod.md) for the field's rules.
+A `ug claude` launch sends the session's configured default model to the gateway as
+`default_model` — what it would start on with no user model choice; Auto's main model
+under Auto — routed or not, when the managed recipe mod that writes the field is
+installed (bare or `--global` `ug configure`; on a machine carrying the published-config
+marker, a bare run skips the machine-wide files, so only the administrator's managed or
+`--global` run installs it). A `--user` or `UG_SKIP_OS_SETTINGS=1` install sends nothing.
+A user's `--model` never overrides a configured default; with none configured, the field
+names what the session actually starts on, and the mod omits it for a static-Auto launch
+without a model, an Auto alias report, an empty report, or a failed one. This lets spend
+be compared with the session's baseline; `UG_CLAUDE_SEND_DEFAULT_MODEL=0` (any false
+value: `0`, `false`, `no`, `off`) opts a launch out —
+see [docs/claude-mod.md](docs/claude-mod.md) for the field's rules.
 
 ### TLS certificates behind an inspection proxy
 

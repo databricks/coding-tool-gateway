@@ -324,9 +324,12 @@ A failed write attempts to restore prior values and reports failure; the native 
 The launch and explicit toggles replace any existing `smart_router_recipe_name` body field.
 The gateway must support body-recipe parsing.
 
-Every ug launch — a nested `ug claude` included — gets its session's launch model merged
-into the body as `default_model`, routed or not, so the gateway can compare spend with the
-model the session would have used. The mod reads the model once, at session start:
+Every ug launch — a nested `ug claude` included — gets the session's configured default
+model merged into the body as `default_model`, routed or not: the model ug would start it
+on with no user model choice (Auto's main model under Auto), so the gateway can compare
+spend with that baseline. When nothing is configured, the field names what the session
+actually starts on. A user's `--model` — ug's own option or one forwarded after `--` —
+never overrides a configured default. The mod reads the model once, at session start:
 
 - `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts a launch out; a launch the mod manages that opted
   out drops the field, inherited or not.
@@ -340,9 +343,9 @@ model the session would have used. The mod reads the model once, at session star
   non-empty marker and reports the parent's launch model; a parent that pinned no model
   leaves an empty marker, so the child captures its own `session.model()`. A nested
   `ug claude` sets its own.
-- A resume is a launch of its own: its marker names the model this resume starts on,
-  while one that pins no model, like a settings reload, keeps the stored snapshot of the
-  session's first launch.
+- A resume is a launch of its own: its marker carries the configured default, which
+  overwrites the stored snapshot, while one without a configured default, like a settings
+  reload, keeps the snapshot of the session's first launch.
 
 The managed mod files changed, so run bare or `--global` `ug configure` once after
 upgrading (`--user` and `UG_SKIP_OS_SETTINGS=1` runs don't install the recipe mod). On a

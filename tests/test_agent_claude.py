@@ -24,7 +24,6 @@ from tests.conftest import (
 from ucode import databricks as db_mod
 from ucode import gateway_proxy, managed_files
 from ucode.agents import LaunchOptions, claude
-from ucode.agents.args import explicit_model_arg_value
 from ucode.databricks import RelayLookup
 from ucode.smart_routing import claude_routing, v2
 from ucode.state import (
@@ -4026,13 +4025,9 @@ class TestClaudeLaunch:
         )
         argv = next(call[1] for call in calls if call[0] == "popen")
         # The relay forwards to the gateway, so the relayed launch carries the marker like
-        # any other: the model it launches with, which is the caller's forwarded one when
-        # given, since that model wins on the argv.
+        # any other: ug's configured default, which a caller's `--model` never overrides.
         assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == (
-            explicit_model_arg_value(tool_args)
-            or options.user_pinned_model
-            or options.launch_model
-            or ""
+            claude.maybe_add_gpt_1m_suffix(options.launch_model) if options.launch_model else ""
         )
         model_flags = [arg for arg in argv if arg == "--model"]
         assert len(model_flags) == (1 if model_args or "--model" in tool_args else 0)
@@ -4171,7 +4166,8 @@ class TestClaudeLaunch:
         )
 
         assert os.environ["ANTHROPIC_MODEL"] == custom_model
-        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == custom_model
+        # The user's own `--model` never becomes the configured default in the marker.
+        assert os.environ["UG_CLAUDE_LAUNCH_MODEL"] == ""
         assert calls[0][0:2] == ["claude", "--settings"]
         settings = json.loads(calls[0][2])
         assert settings["model"] == saved_model
@@ -4195,9 +4191,9 @@ class TestClaudeLaunch:
         assert calls[0][3:] == ["--model", "system.ai.claude-haiku-4-5", "--debug"]
         assert os.environ["ANTHROPIC_MODEL"] == "system.ai.claude-haiku-4-5"
 
-    def test_forwarded_model_names_the_launch_marker(self, monkeypatch):
-        """A caller's `--model` wins on the argv, so the marker names it — a resume then
-        overwrites the stored snapshot instead of restoring the older capture."""
+    def test_forwarded_model_does_not_override_the_launch_marker(self, monkeypatch):
+        """A caller's `--model` wins on the argv but never the marker: the configured
+        default still rides it, so a resume overwrites the stored snapshot with it."""
         calls: list[list[str]] = []
         monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
         monkeypatch.delenv(claude.CLAUDE_LAUNCH_MODEL_ENV_VAR, raising=False)
@@ -4210,7 +4206,7 @@ class TestClaudeLaunch:
             options=LaunchOptions(launch_model="system.ai.claude-haiku-4-5"),
         )
 
-        assert os.environ[claude.CLAUDE_LAUNCH_MODEL_ENV_VAR] == "caller-model"
+        assert os.environ[claude.CLAUDE_LAUNCH_MODEL_ENV_VAR] == "system.ai.claude-haiku-4-5"
         # ug's own model flag is dropped; the forwarded one reaches Claude.
         assert calls[0][3:] == ["--model", "caller-model", "--debug"]
 
