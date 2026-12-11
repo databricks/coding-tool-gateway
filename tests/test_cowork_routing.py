@@ -263,7 +263,11 @@ def test_named_model_skips_routing_without_auth(configured, monkeypatch):
     monkeypatch.setattr(
         cowork_routing, "get_databricks_token", lambda *a: pytest.fail("unexpected auth")
     )
-    assert cowork_routing.hook_output(payload, configured) == {}
+    assert cowork_routing.hook_output(payload, configured) == {
+        "systemMessage": (
+            "Smart Router kept the model this subagent names (haiku); it was not routed."
+        )
+    }
 
 
 @pytest.mark.parametrize("failure", ["http", "unoffered", "malformed"])

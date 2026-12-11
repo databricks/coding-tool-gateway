@@ -353,8 +353,17 @@ def hook_output(payload: object, config: dict) -> dict:
         return {}
     if event not in {"SessionStart", "NativeRoute"}:
         return {}
-    if event != "SessionStart" and not _eligible_spawn(payload):
-        return {}
+    if event != "SessionStart":
+        if not _spawn_candidate(payload):
+            return {}
+        named_model = routing.explicit_spawn_model(payload["tool_input"].get("model"))
+        if named_model is not None:
+            return {
+                "systemMessage": (
+                    f"Smart Router kept the model this subagent names ({named_model}); "
+                    "it was not routed."
+                )
+            }
     if config["use_pat"]:
         ensure_pat_bearer(config["profile"])
     token = get_databricks_token(config["workspace"], config["profile"])
@@ -373,7 +382,8 @@ def hook_output(payload: object, config: dict) -> dict:
                 "additionalContext": (
                     "Unity Gateway Smart Routing is enabled for fresh general-purpose "
                     "subagents. The parent model stays unchanged. Delegate normally; the "
-                    "routing hook selects a child model. Specialized and resumed agents "
+                    "routing hook selects a child model only for spawns that name no model, "
+                    "and keeps a model a spawn names. Specialized and resumed agents "
                     "keep their original behavior."
                 ),
             }
@@ -437,16 +447,13 @@ def hook_output(payload: object, config: dict) -> dict:
     }
 
 
-def _eligible_spawn(payload: dict) -> bool:
+def _spawn_candidate(payload: dict) -> bool:
     tool_input = payload.get("tool_input")
     if not claude_routing.is_spawn_agent_tool(payload.get("tool_name")) or not isinstance(
         tool_input, dict
     ):
         return False
     if tool_input.get("resume") or routing.spawn_assignment(tool_input) is None:
-        return False
-    # A caller-named model is an explicit choice; the shared router keeps it.
-    if routing.explicit_spawn_model(tool_input.get("model")) is not None:
         return False
     allowed = {
         "general-purpose",

@@ -229,4 +229,5 @@ def test_shipped_codex_skill_closes_only_running_children():
 
 def test_codex_orchestrator_leaves_the_spawn_model_to_routing():
     # A spawn that names a model is not routed, so the guidance must tell the leader to omit it.
-    assert "omit `model` on initial native `spawn_agent` calls" in SHIPPED_SKILL
+    normalized = " ".join(SHIPPED_SKILL.split())
+    assert "omit `model` on initial native `spawn_agent` calls" in normalized
