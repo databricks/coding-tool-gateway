@@ -46,7 +46,7 @@ from ucode.os_compatibility import subprocess_cross_os as process  # noqa: E402
 E2E_CLASSES: dict[str, tuple[str, str]] = {
     "TestClaudeLaunch": ("claude", "@anthropic-ai/claude-code"),
     "TestConfigureSubset": ("claude", "@anthropic-ai/claude-code"),
-    "TestCodexLaunch": ("codex", "@openai/codex@0.171.0"),
+    "TestCodexLaunch": ("codex", "@openai/codex@0.172.0"),
     "TestGeminiLaunch": ("gemini", "@google/gemini-cli"),
     "TestGeminiFreshInstall": ("gemini", "@google/gemini-cli"),
     "TestGeminiAuthRecovery": ("gemini", "@google/gemini-cli"),

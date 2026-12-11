@@ -76,7 +76,7 @@ def test_e2e_groups_follow_ci_ymls_launch_lanes(test_id, group):
         flaky_plan.e2e_group(test_id)[2]
         == {
             "claude": "@anthropic-ai/claude-code",
-            "codex": "@openai/codex@0.171.0",
+            "codex": "@openai/codex@0.172.0",
             "gemini": "@google/gemini-cli",
             "opencode": "opencode-ai@1",
             "copilot": "@github/copilot@1.0.91",
