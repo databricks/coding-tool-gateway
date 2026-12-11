@@ -421,8 +421,17 @@ def test_registers_roles_only_and_routes_the_model_at_spawn(monkeypatch, tmp_pat
     from ucode.smart_routing import v2
 
     _feature_on(monkeypatch)
-    v2._write_routed_claude_plugin(
-        tmp_path, ["databricks-gpt-6-luna", "databricks-claude-opus-5-5"]
-    )
-    agents = sorted(path.stem for path in (tmp_path / "agents").glob("*.md"))
-    assert agents == sorted(orchestrator.SINGLE_REGISTRY_ROLES)
+    v2._write_routed_claude_plugin(tmp_path)
+    agents = sorted((tmp_path / "agents").glob("*.md"))
+    assert [path.stem for path in agents] == [
+        "explorer",
+        "researcher",
+        "reviewer",
+        "tester",
+        "worker",
+    ]
+    for path in agents:
+        assert (
+            path.read_bytes()
+            == (orchestrator.skill_directory() / "agents" / path.name).read_bytes()
+        )

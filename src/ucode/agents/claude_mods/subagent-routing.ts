@@ -1,6 +1,6 @@
 import type { On, PluginOptions } from 'claude-code'
 import { matchesAutoModel } from './auto-model.ts'
-import { isRoutingEnabled } from './routing-state.ts'
+import { canReviewRewrittenSpawn, isRoutingEnabled } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
 export type ExplanationModel = {
@@ -16,29 +16,21 @@ type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
   // The brief Smart Router composed for the child, when it replaces the parent's prompt.
   prompt?: string
-  reviewedPrompt?: string
+  originalPrompt?: string
   spawned?: { agentId: string; model?: string; background: boolean }
   exactLaunch?: true
+}
+
+function discardBrief(record: RoutingRecord | undefined): void {
+  if (!record) return
+  delete record.prompt
+  delete record.originalPrompt
 }
 
 const MAX_EXPLANATION_BYTES = 64 * 1024
 // A routed brief only prepends the user's task to the parent's own assignment, so one that
 // drops that assignment or outgrows the cap is not a brief and the spawn keeps its prompt.
 const MAX_BRIEF_CHARS = 200_000
-// The server-side auto-mode verdict covers the call as the model wrote it; the flag is the
-// launch one register.ts reads (its engine noun exists only where that module binds $).
-const serverReviewOn = async ($: any): Promise<boolean> =>
-  (await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER')) === '1'
-// The local fallback check is off when any of these is set, mirroring Claude's own CT():
-// any non-empty value for the first two, 1/true/yes/on for DO_NOT_TRACK.
-const localFallbackOff = async ($: any): Promise<boolean> =>
-  Boolean(await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'))
-    || Boolean(await $.env.get('DISABLE_TELEMETRY'))
-    || ['1', 'true', 'yes', 'on'].includes(`${await $.env.get('DO_NOT_TRACK') ?? ''}`.toLowerCase().trim())
-// A rewritten call would run with no usable verdict, so the brief rides only a call that
-// gets one: no server-side verdict, and the local fallback check still on.
-const reviewableSpawn = async ($: any): Promise<boolean> =>
-  !(await serverReviewOn($)) && !(await localFallbackOff($))
 const routedBrief = (brief: unknown, original: unknown): string | undefined =>
   typeof brief === 'string' && brief && brief.length <= MAX_BRIEF_CHARS
     && typeof original === 'string' && original.trim() !== ''
@@ -478,11 +470,11 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
 // The recorded call is what auto mode reviews and what the grouped heading draws, so only
 // the label-only description is rewritten, before either sees it.
 export async function* routeAgentStream($: any, step: any, source: AsyncGenerator<any, any>): AsyncGenerator<any, any> {
-  // Rewriting the reply would void a server-side auto-mode verdict, so that review keeps its input.
-  if (await $.serverReview()) return yield* source
-  // With the local fallback check off, a rewrite would leave the call with no usable verdict
-  // and auto mode blocks it, so the stream passes through untouched; tool.call routes instead.
-  if (await $.fallbackOff()) return yield* source
+  let reviewable = false
+  try {
+    reviewable = typeof $.reviewableSpawn === 'function' && await $.reviewableSpawn()
+  } catch {}
+  if (!reviewable) return yield* source
   // Nothing to head when routing is off, so the reply streams untouched. An Auto launch keeps
   // the model's heading too: its session model is a picker alias, which cannot stand in as
   // the fallback reviewer once the server-side verdict is void.
@@ -563,16 +555,24 @@ export const registerSubagentRouting = (
       ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
     }, e)
     const { tool_use_id } = e
+    const record = tool_use_id ? records.get(tool_use_id) : undefined
     // The stream rewrite may have routed this call and recorded the refusal already.
     const denied = refusal ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
-    if (denied !== undefined) return { deny: denied }
-    // The routed brief rides this call, so the reviewed input is the text the child runs;
-    // model identity belongs in the result, not its arguments. A server-side verdict
-    // reviewed the spawn's own input, so the brief steps aside for it here too.
-    const record = tool_use_id ? records.get(tool_use_id) : undefined
-    const brief = record?.prompt && (await reviewableSpawn($)) ? routedBrief(record.prompt, e.prompt) : undefined
-    if (brief && record) record.reviewedPrompt = e.prompt
-    const result = await next(brief ? { ...e, prompt: brief } : e)
+    if (denied !== undefined) {
+      discardBrief(record)
+      return { deny: denied }
+    }
+    const brief = record?.prompt && (await canReviewRewrittenSpawn($)) ? routedBrief(record.prompt, e.prompt) : undefined
+    if (brief && record) record.originalPrompt = e.prompt
+    else discardBrief(record)
+    let result
+    try {
+      result = await next(brief ? { ...e, prompt: brief } : e)
+    } catch (error) {
+      discardBrief(record)
+      throw error
+    }
+    if (result.deny !== undefined || result.isError) discardBrief(record)
     if (result.deny !== undefined || result.isError || !record?.spawned) return result
     const identity = JSON.stringify({
       agent_id: record.spawned.agentId,
@@ -591,20 +591,18 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    // A server-side verdict reviewed the spawn's own input; the stream rewrite steps
-    // aside for it, and so does the brief, so the reviewed text is what runs.
-    // The server-review flag is the one the stream rewrite reads (register.ts serverReview).
-    // The spawn keeps its own prompt unless it is exactly the reviewed input, so a hook
-    // edit between the review and this spawn is never overwritten by the recorded brief.
-    const swapBrief = Boolean(route?.prompt) && (await reviewableSpawn($))
-      && route?.reviewedPrompt === e.prompt
+    // Never overwrite an edit made after the original input was reviewed.
+    const swapBrief = Boolean(route?.prompt) && (await canReviewRewrittenSpawn($))
+      && route?.originalPrompt === e.prompt
     const brief = swapBrief ? route?.prompt : undefined
-    const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}),
-      ...(brief ? { prompt: brief } : {}) } : e)
+    let result
+    try {
+      result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}),
+        ...(brief ? { prompt: brief } : {}) } : e)
+    } finally {
+      discardBrief(route)
+    }
     if (route && result.agentId && !result.deny) {
-      // The brief has been used; a session-long record need not hold up to 200k chars of it.
-      delete route.prompt
-      delete route.reviewedPrompt
       route.spawned = { agentId: result.agentId, model: result.model || undefined, background: e.background }
       routedModels.started(route)
       $.ui.invalidate('ui.render')
