@@ -62,8 +62,13 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
       const text = Array.isArray(content) ? content.filter(b => b.type === 'text').map(b => b.text).join('\n') : '';
       // Native wraps plugin prompts before turn.start. Bind the inspection to
       // its authenticated append, so copied text in a person's turn is untouched.
-      state.inspectionAdmitted = Boolean(state.inspectionText && text.includes(state.inspectionText)
-        && e.origin?.kind === 'plugin' && 'name' in e.origin && e.origin.name === 'ug-smart-router');
+      const carries = state.inspectionText !== undefined && text.includes(state.inspectionText);
+      const admitted = carries && e.origin?.kind === 'plugin' && 'name' in e.origin && e.origin.name === 'ug-smart-router';
+      // An append that does not carry the inspection text cannot be a copy of
+      // it, so unrelated queued prompts keep the admission until the
+      // inspection's own turn starts; a copy revokes it.
+      if (admitted) state.inspectionAdmitted = true;
+      else if (carries) state.inspectionAdmitted = false;
     }
     return next(e);
   });
@@ -95,8 +100,8 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
         state.inspection = state.inspectionAdmitted && state.inspectionText && e.text?.includes(state.inspectionText)
           ? { turnId: e.turnId, started: state.inspectionAt ?? 0, steps: 0 }
           : undefined;
-        state.inspectionAdmitted = false;
         if (state.inspection) {
+          state.inspectionAdmitted = false;
           state.inspectionText = undefined;
           state.inspection.started = await $.clock.now();
         }

@@ -62,12 +62,12 @@ async function step($: EngineInterface, agentId?: string) {
   return chunks;
 }
 
-async function appendInspection($: EngineInterface, text: string, origin: PromptOrigin | null, door: 'prompt' | 'attachment' = 'prompt') {
+async function appendInspection($: EngineInterface, text: string, origin: PromptOrigin | null, door: 'prompt' | 'attachment' = 'prompt', uuid = `inspection-${door}`) {
   const wrapped = `Native plugin attribution\n${text}\nNative delivery instructions`;
   try {
     await $.session.append({
       // null exercises a host event that arrives without prompt provenance.
-      door, origin: (origin ?? undefined) as PromptOrigin, uuid: `inspection-${door}`,
+      door, origin: (origin ?? undefined) as PromptOrigin, uuid,
       message: { type: 'user', content: [{ type: 'text', text: wrapped }] },
     });
   } catch (error) {
@@ -280,6 +280,26 @@ test('an intervening attachment preserves the authenticated inspection limit', a
   expect(state.modelSteps).toBe(2);
   expect(state.aborted).toEqual(['inspection']);
 });
+
+for (const [name, origin] of [
+  ['queued input', { kind: 'person' }],
+  ['another plugin', { kind: 'plugin', name: 'other-plugin' }],
+] as const) {
+  test(`unrelated ${name} before the inspection turn preserves the authenticated limit`, async ($, on) => {
+    const { state, clock } = setup(on);
+    await start($);
+    await clock.advance(5000);
+    const text = await appendInspection($, state.prompts[0], { kind: 'plugin', name: 'ug-smart-router' });
+    const queued = await appendInspection($, 'unrelated queued message', origin, 'prompt', `unrelated-${name}`);
+    await $.turn.start({ turnId: 'queued', text: queued });
+    await $.turn.start({ turnId: 'inspection', text });
+    await step($);
+    await step($);
+    expect(await step($)).toEqual([]);
+    expect(state.modelSteps).toBe(2);
+    expect(state.aborted).toEqual(['inspection']);
+  });
+}
 
 for (const cutoff of ['step budget', 'wall clock'] as const) {
   test(`an abort failure at the ${cutoff} keeps the watchdog finite without failing the step`, async ($, on) => {
