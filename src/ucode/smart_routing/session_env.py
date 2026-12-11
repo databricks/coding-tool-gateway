@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from ucode import metrics
 from ucode.config_io import atomic_write_json
 from ucode.constants import (
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
@@ -119,6 +120,9 @@ def prune_stale_codex_app_server_sessions() -> None:
                 shutil.rmtree(directory)
             except FileNotFoundError:
                 pass
+            except OSError as exc:
+                metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+                logging.getLogger(__name__).warning("Could not remove a stale app-server session")
         except (OSError, ValueError, OverflowError):
             continue
 
