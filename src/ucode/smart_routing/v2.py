@@ -1655,7 +1655,7 @@ def launch_codex(
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
 ) -> NoReturn:
-    from ucode.agents.args import has_explicit_model_arg, has_profile_arg
+    from ucode.agents.args import has_profile_arg
 
     workspace = state.get("workspace")
     if not workspace:
@@ -1696,8 +1696,10 @@ def launch_codex(
     # The model this session starts on, so the gateway can compare routed spend with it: the
     # TUI carries ug's own `--model` unless the caller picked one, and an app-server launch
     # never does, so the overlay's model applies there; the two cannot diverge from the argv.
+    # The caller's model includes Codex's attached `-mfoo` forms.
+    caller_model = _codex_explicit_model(tool_args)
     launch_model = (
-        start_model if not app_server_launch and not has_explicit_model_arg(tool_args) else None
+        start_model if not app_server_launch and not caller_model else None
     ) or codex_launch_model(overlay, tool_args)
     # A `-p` profile resolves its model outside these layers, so nothing is reported then.
     if launch_model and not has_profile_arg(tool_args):
@@ -1718,7 +1720,7 @@ def launch_codex(
     auto_picker = (
         selected_version() in CODEX_AUTO_VERSIONS
         and not app_server_launch
-        and not has_explicit_model_arg(tool_args)
+        and not caller_model
         and tool_args[:1] != ["resume"]
     )
     try:
@@ -1858,7 +1860,7 @@ def launch_codex(
                         if key in overlay
                     }
                 )
-            model_args = [] if has_explicit_model_arg(tool_args) else ["--model", start_model]
+            model_args = [] if caller_model is not None else ["--model", start_model]
             tui = subprocess_cross_os.popen(
                 [
                     binary,

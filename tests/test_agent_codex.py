@@ -1207,6 +1207,9 @@ class TestCodexLaunch:
             # A `-p` profile's model is invisible to the launch's resolution, so a launch
             # that selects one reports nothing rather than a model Codex may not start on.
             ('model = "gpt-profile"', None, ["-p", "work"], None),
+            ('model = "gpt-profile"', None, ["-pwork"], None),
+            ('model = "gpt-profile"', None, ["-p=work"], None),
+            ('model = "gpt-profile"', None, ["--profile=work"], None),
         ],
         ids=[
             "profile-model-exec",
@@ -1217,6 +1220,9 @@ class TestCodexLaunch:
             "attached-short-eq-model",
             "caller-config-model",
             "profile-arg",
+            "profile-arg-attached",
+            "profile-arg-attached-eq",
+            "profile-arg-equals",
         ],
     )
     def test_launch_reports_the_model_codex_starts_on(

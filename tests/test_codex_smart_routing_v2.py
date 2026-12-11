@@ -330,6 +330,9 @@ class TestLaunchCodex:
             # A `-p` profile's model is invisible to the launch's resolution, so a launch
             # that selects one reports nothing rather than a model Codex may not start on.
             (["-p", "work"], None),
+            (["-pwork"], None),
+            (["-p=work"], None),
+            (["--profile=work"], None),
             (["-p", "work", "--model", "gpt-caller"], None),
             (["--model", "gpt-5.6-sol"], "gpt-5.6-sol"),
             (["--model", "gpt-5.6-sol", "--", "fix this"], "gpt-5.6-sol"),
@@ -494,8 +497,23 @@ class TestLaunchCodex:
     @pytest.mark.parametrize("first_prompt", [False, True])
     @pytest.mark.parametrize(
         "model_args",
-        [[], ["--model", "gpt-caller"], ["--model=gpt-caller"], ["-m", "gpt-caller"]],
-        ids=["default-model", "split-model", "equals-model", "short-model"],
+        [
+            [],
+            ["--model", "gpt-caller"],
+            ["--model=gpt-caller"],
+            ["-m", "gpt-caller"],
+            # Codex's attached short forms must keep ug's own `--model` out of the TUI.
+            ["-mgpt-caller"],
+            ["-m=gpt-caller"],
+        ],
+        ids=[
+            "default-model",
+            "split-model",
+            "equals-model",
+            "short-model",
+            "attached-short-model",
+            "attached-short-eq-model",
+        ],
     )
     def test_owns_app_server_interposer_and_tui_lifecycle(
         self, tmp_path, monkeypatch, platform_name, first_prompt, model_args, omnigent

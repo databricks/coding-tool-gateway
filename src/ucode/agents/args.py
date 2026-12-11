@@ -58,4 +58,7 @@ def has_profile_arg(tool_args: list[str]) -> bool:
             return False
         if arg in {"-p", "--profile"} or arg.startswith("--profile="):
             return True
+        if arg.startswith("-p") and len(arg) > 2 and not arg.startswith("--"):
+            # Attached short form; Codex (clap) accepts `-pwork` and `-p=work` too.
+            return True
     return False
