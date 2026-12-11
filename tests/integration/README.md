@@ -11,7 +11,15 @@ Recognized native startup failures permit five launch attempts within a 1,500-se
 functional failures are never retried. Component coverage checks recovery, exhaustion,
 cleanup failures, stale readiness, MCP gate ordering and onboarding appearing after a
 transient task screen.
-Native repeated-run validation is pending.
+Each macOS source keeps one Desktop/VM alive across its separately reported checks,
+with a readiness check before each task and at handoff. A completed task that fails its
+assertion keeps a healthy session available to later checks while preserving its own failure.
+Incomplete, missing, corrupt, dead or unhealthy saved state is stopped and replaced before the
+current independent check starts; an already-started functional task is never replayed.
+Follow-up commands must finish before the session counts as idle. Component cases cover those
+paths, MCP checkpoint handoff, cleanup after
+saved-state load failure and policy restoration only after confirmed shutdown. A real subprocess
+check verifies process identity with launch arguments. Native repeated-run validation is pending.
 
 Host lanes select Node, uv, and the Databricks CLI through `.github/actions/setup-test-tools`,
 loaded from the workflow revision. The integration container installs the CLI in its image
@@ -94,7 +102,11 @@ stale rejection and fresh pending/completed sessions, not a new native Desktop p
 
 The macOS Cowork harness binds follow-up prompts and commands to the completed task's
 page before typing. All initial macOS Cowork input requires the new-task AXWebArea;
-same-task recovery refuses duplicate Recents titles. Component checks cover returning through
+follow-ups focus the original task, type or paste the input, then submit once with Return.
+Shared routing jobs install the plugin after native onboarding, then reopen Desktop
+before warming the VM so its command catalog includes the plugin. Component checks
+cover setup before VM work, cleanup on setup failure, and reuse across later checks.
+Same-task recovery refuses duplicate Recents titles. Component checks cover returning through
 Recents and failure before input if the original task is unavailable or ambiguous. An exact
 window/process matcher distinguishes kinds, covers bare and AX-annotated errors, and rejects
 unrelated errors. This does not establish fresh macOS UI coverage.
