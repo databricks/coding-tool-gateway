@@ -3,6 +3,7 @@ import { expect, mock, test } from 'claude-code/testing';
 import { mergeExtraBody } from '../hooks/extra-body.ts';
 import { parseSmartRouterCommand } from '../hooks/isaac-feedback.ts';
 import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
+import { formatElapsed, helperSummary } from '../hooks/smart-routing-status.ts';
 
 const CALLER_BODY = '{"caller_field":"keep"}';
 const ROUTED = {
@@ -246,21 +247,75 @@ test('the hint row counts running subagents across parent turns and routing togg
   expect(tails.length).toBe(renders);
 
   agents.push({ id: 'a', description: 'First', type: 'Explore', status: 'running' });
-  expect(await hint()).toBe('theirs · smart router ON · 1 subagent running');
+  expect(await hint()).toMatch(/^theirs · smart router ON · 1 subagent running: First \d+s$/);
   agents.push({ id: 'b', description: 'Second', type: 'general-purpose', status: 'running' });
-  expect(await hint()).toBe('theirs · smart router ON · 2 subagents running');
+  expect(await hint()).toMatch(/^theirs · smart router ON · 2 subagents running: First \d+s, Second \d+s$/);
 
   await $.prompt.submit({ text: 'Wait for the background agents.' });
   await $.turn.complete({ answer: 'Waiting.' });
-  expect(await hint()).toBe('theirs · smart router ON · 2 subagents running');
+  expect(await hint()).toMatch(/^theirs · smart router ON · 2 subagents running: First \d+s, Second \d+s$/);
   await $.command.run({ command: 'smart-router', args: 'off' });
-  expect(await hint()).toBe('theirs · smart router OFF · 2 subagents running');
+  expect(await hint()).toMatch(/^theirs · smart router OFF · 2 subagents running: First \d+s, Second \d+s$/);
 
   agents[agents.length - 1].status = 'completed';
-  expect(await hint()).toBe('theirs · smart router OFF · 1 subagent running');
+  expect(await hint()).toMatch(/^theirs · smart router OFF · 1 subagent running: First \d+s$/);
   agents[agents.length - 2].status = 'killed';
   expect(await hint()).toBe('theirs · smart router OFF');
   await row.unmount();
+});
+
+test('the hint row lists each running helper with its elapsed time', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  const agents: AgentInfo[] = [
+    { id: 'a', description: 'Alpha', type: 'Explore', status: 'running' },
+    { id: 'b', description: 'Beta', type: 'Explore', status: 'running' },
+    { id: 'c', description: 'Gamma', type: 'Explore', status: 'running' },
+  ];
+  const { tails, clock } = engine(on, env, agents);
+  const row = await $.ui.mount({ ...ABOVE_PROMPT, component: 'PromptHint', props: { tail: '' } });
+  const hint = async () => {
+    await clock.advance(1000);
+    await row.drawn();
+    return String(tails.at(-1));
+  };
+  expect(await hint()).toMatch(/3 subagents running: Alpha 0s, Beta 0s, Gamma 0s$/);
+  await clock.advance(64_000);
+  expect(await hint()).toMatch(/3 subagents running: Alpha 1m, Beta 1m, Gamma 1m$/);
+  agents[0].status = 'completed';
+  expect(await hint()).toMatch(/2 subagents running: Beta 1m, Gamma 1m$/);
+  expect(await hint()).not.toContain('Alpha');
+  await row.unmount();
+});
+
+test('the hint row folds helpers past the width budget into +N more', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  const long = 'N'.repeat(20);
+  const agents: AgentInfo[] = Array.from({ length: 8 }, (_, index): AgentInfo => ({
+    id: `wide-${index}`, description: `${long}${index}`, type: 'Explore', status: 'running',
+  }));
+  const { tails, clock } = engine(on, env, agents);
+  const row = await $.ui.mount({ ...ABOVE_PROMPT, component: 'PromptHint', props: { tail: '' } });
+  await clock.advance(1000);
+  await row.drawn();
+  const tail = String(tails.at(-1));
+  expect(tail).toContain('8 subagents running');
+  expect(tail).toContain(`${long}0`);
+  expect(tail).toMatch(/\+\d+ more/);
+  const listed = tail.slice(tail.indexOf('running: ') + 'running: '.length);
+  expect(listed.length).toBeLessThanOrEqual(90 + 12);
+  await row.unmount();
+});
+
+test('formatElapsed rounds down so the row stays still', () => {
+  expect(formatElapsed(0)).toBe('0s');
+  expect(formatElapsed(7)).toBe('5s');
+  expect(formatElapsed(59)).toBe('55s');
+  expect(formatElapsed(60)).toBe('1m');
+  expect(formatElapsed(3599)).toBe('59m');
+  expect(formatElapsed(3600)).toBe('1h00m');
+  expect(formatElapsed(-3)).toBe('0s');
+  expect(helperSummary([{ name: 'Otter', model: 'glm-5', seconds: 12 }])).toBe('Otter glm-5 10s');
+  expect(helperSummary([{ name: 'Alone' }])).toBe('Alone');
 });
 
 test('the band is gone by the second turn after either toggle', { options: ROUTED }, async ($, on) => {

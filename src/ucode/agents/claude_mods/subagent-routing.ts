@@ -183,7 +183,7 @@ export const ANIMALS: readonly string[] = [
   'Toucan', 'Vole', 'Walrus', 'Warthog', 'Weasel', 'Whale', 'Wildebeest', 'Wombat', 'Yak', 'Zebra',
 ]
 
-const shortModel = (model: string): string => {
+export const shortModel = (model: string): string => {
   const unwrapped = unwrapGatewayModel(model)
   const parts = unwrapped.split('.')
   const name = parts.length > 3 ? parts.slice(3).join('.')
