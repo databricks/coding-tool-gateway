@@ -588,7 +588,13 @@ def _claude_resume_note(payload: Mapping[str, Any]) -> str:
         return ""
     native_epoch = os.environ.get(CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR)
     if native_epoch:
-        return f"Resume epoch: {hashlib.sha256(native_epoch.encode('utf-8')).hexdigest()[:12]}.\n"
+        # Either generation can invalidate an old delivery if the other cannot be updated.
+        try:
+            disk_epoch = path.read_bytes()
+        except OSError:
+            disk_epoch = b""
+        epoch = native_epoch.encode("utf-8") + b"\0" + disk_epoch
+        return f"Resume epoch: {hashlib.sha256(epoch).hexdigest()[:12]}.\n"
     try:
         # An epoch that cannot be invalidated must not acknowledge a resumed delivery.
         with path.open("r+b") as handle:

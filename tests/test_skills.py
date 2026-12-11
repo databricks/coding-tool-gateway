@@ -338,6 +338,68 @@ def test_orchestrator_native_generation_survives_permission_recovery_in_the_same
     assert _submit(transcript) == _reminder(resumed)
 
 
+def test_new_session_discards_inherited_native_generation(
+    orchestrator_session, tmp_path, monkeypatch
+):
+    transcript = tmp_path / "transcript.jsonl"
+    monkeypatch.setenv("UCODE_CLAUDE_ORCHESTRATOR_EPOCH", "parent-generation")
+    previous = _submit(transcript)
+    _record(transcript, _injected(previous), REPLY)
+    env = {"UCODE_CLAUDE_ORCHESTRATOR_EPOCH": "parent-generation"}
+    session_env.start_session(env, directory=tmp_path)
+    assert "UCODE_CLAUDE_ORCHESTRATOR_EPOCH" not in env
+    monkeypatch.delenv("UCODE_CLAUDE_ORCHESTRATOR_EPOCH")
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    assert (
+        orchestrator.hook_output(
+            {"hook_event_name": "SessionStart", "source": "resume"}, agent="claude"
+        )
+        is None
+    )
+    resumed = _submit(transcript)
+    assert resumed.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert resumed != previous
+    _record(transcript, _injected(resumed), REPLY)
+    assert _submit(transcript) == _reminder(resumed)
+
+
+def test_orchestrator_resume_invalidates_when_native_generation_cannot_rotate(
+    orchestrator_session, tmp_path, monkeypatch
+):
+    transcript = tmp_path / "transcript.jsonl"
+    resume = {"hook_event_name": "SessionStart", "source": "resume"}
+    monkeypatch.setenv("UCODE_CLAUDE_ORCHESTRATOR_EPOCH", "unchanged-native-generation")
+    assert orchestrator.hook_output(resume, agent="claude") is None
+    previous = _submit(transcript)
+    _record(transcript, _injected(previous), REPLY)
+    assert orchestrator.hook_output(resume, agent="claude") is None
+    resumed = _submit(transcript)
+    assert resumed.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert resumed != previous
+    _record(transcript, _injected(resumed), REPLY)
+    assert _submit(transcript) == _reminder(resumed)
+
+
+def test_orchestrator_native_generation_stays_stable_when_marker_is_unreadable(
+    orchestrator_session, tmp_path, monkeypatch
+):
+    transcript = tmp_path / "transcript.jsonl"
+    monkeypatch.setenv("UCODE_CLAUDE_ORCHESTRATOR_EPOCH", "native-generation")
+
+    def deny(*_args, **_kwargs):
+        raise PermissionError("unreadable session controls")
+
+    monkeypatch.setattr(type(transcript), "read_bytes", deny)
+    first = _submit(transcript)
+    _record(transcript, _injected(first), REPLY)
+    assert _submit(transcript) == _reminder(first)
+    monkeypatch.setenv("UCODE_CLAUDE_ORCHESTRATOR_EPOCH", "resumed-generation")
+    resumed = _submit(transcript)
+    assert resumed.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert resumed != first
+
+
 def test_orchestrator_unreadable_resume_state_never_suppresses_the_workflow(
     orchestrator_session, tmp_path
 ):
