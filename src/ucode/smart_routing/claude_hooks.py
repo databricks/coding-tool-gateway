@@ -17,6 +17,7 @@ from ucode.smart_routing import claude_poll_hold, claude_routing, hooks
 from ucode.workspace import workspace_id_args
 
 ROUTING_HOOK_COMMAND_MARKER = "claude-router-hook"
+SPAWN_TOOL_MATCHER = "|".join(claude_routing.SPAWN_AGENT_TOOL_NAMES)
 ROUTE_FIRST_PROMPT_EVENT = "route-first-prompt"
 ROUTE_SUBAGENT_MOD_EVENT = "route-subagent-mod"
 ROUTE_VALIDATION_MOD_EVENT = "route-validation-mod"
@@ -81,10 +82,10 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
                 "matcher": claude_poll_hold.POLL_TOOL_MATCHER,
                 "hooks": [recorder],
             },
-            {"matcher": "Agent|Task", "hooks": [_routing_command_hook(result_argv)]},
+            {"matcher": SPAWN_TOOL_MATCHER, "hooks": [_routing_command_hook(result_argv)]},
         ],
         "PostToolUseFailure": [
-            {"matcher": "Agent|Task", "hooks": [_routing_command_hook(result_argv)]}
+            {"matcher": SPAWN_TOOL_MATCHER, "hooks": [_routing_command_hook(result_argv)]}
         ],
         "SessionStart": [
             {

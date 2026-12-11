@@ -4032,7 +4032,7 @@ def claude_router_hook_cmd(
 
     from ucode.smart_routing.claude_routing import (
         record_session_start,
-        subagent_hook_output,
+        record_subagent_hook_output,
     )
 
     try:
@@ -4066,7 +4066,7 @@ def claude_router_hook_cmd(
         record_session_start(payload)
         return
     if event in ("record-subagent", "record-subagent-result"):
-        output = subagent_hook_output(event, payload, environment)
+        output = record_subagent_hook_output(event, payload, environment)
         if output is not None:
             sys.stdout.write(json.dumps(output))
         return

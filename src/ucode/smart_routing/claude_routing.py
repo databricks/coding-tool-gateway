@@ -19,7 +19,7 @@ from ucode.config_io import APP_DIR
 from ucode.smart_routing import routing, session_log
 
 # Claude Code's subagent-spawn tool (renamed Task -> Agent); match both.
-SPAWN_AGENT_TOOL_NAMES = ("agent", "task")
+SPAWN_AGENT_TOOL_NAMES = ("Agent", "Task")
 CANARY_PATH = APP_DIR / "claude-smart-routing-canary.json"
 AUDIT_PATH = APP_DIR / "claude-smart-routing-audit.jsonl"
 DECISIONS_PATH = APP_DIR / "claude-smart-routing-decisions.jsonl"
@@ -74,7 +74,7 @@ def is_spawn_agent_tool(tool_name: Any) -> bool:
     """Return whether a hook payload names Claude Code's subagent spawn tool."""
     if not isinstance(tool_name, str):
         return False
-    return tool_name.strip().lower() in SPAWN_AGENT_TOOL_NAMES
+    return tool_name.strip().lower() in (name.lower() for name in SPAWN_AGENT_TOOL_NAMES)
 
 
 # Hooks run on every spawn and transcripts grow unbounded, so only the tail is read.
@@ -258,7 +258,7 @@ def record_subagent_result(payload: dict[str, Any]) -> dict[str, Any] | None:
     return routing.record_subagent_result(DECISIONS_PATH, AUDIT_PATH, payload)
 
 
-def subagent_hook_output(
+def record_subagent_hook_output(
     event: str, payload: dict[str, Any], environment: Mapping[str, str]
 ) -> dict[str, str] | None:
     from ucode.smart_routing.config import subagent_model_visible
@@ -294,7 +294,7 @@ def main(argv: list[str]) -> None:
     environment = effective_environment(agent=AGENT_CLAUDE)
     if not smart_routing_enabled(environment, default=False, agent=AGENT_CLAUDE):
         return
-    output = subagent_hook_output(argv[-1], payload, environment)
+    output = record_subagent_hook_output(argv[-1], payload, environment)
     if output is not None:
         sys.stdout.write(json.dumps(output))
 

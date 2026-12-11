@@ -109,9 +109,7 @@ from ucode.smart_routing.config import (
     first_prompt_routing_enabled,
     resolve_environment,
     selected_version,
-)
-from ucode.smart_routing.config import (
-    smart_routing_enabled as smart_routing_enabled,
+    smart_routing_enabled,
 )
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
