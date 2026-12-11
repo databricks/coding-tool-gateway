@@ -2340,11 +2340,14 @@ def test_an_enabled_codex_launch_registers_prompt_hooks_despite_disabled_inherit
     monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(inherited))
     # The inherited controls mask the launch's routing at runtime resolution...
     assert orchestrator.prompt_route_active(AGENT_CODEX) is False
-    # ...but the launch's own capability registers the prompt and delivery hooks.
+    # ...but the launch's own capability registers its prompt hooks. The deliver
+    # group rides the async worker, which needs a forking platform; Windows keeps
+    # the prompt hook without it.
     groups = codex_hooks.prompt_route_hook_groups(
         {"workspace": "https://w.example.com"}, available_models=["m"]
     )
-    assert "UserPromptSubmit" in groups and "PreToolUse" in groups
+    assert "UserPromptSubmit" in groups
+    assert ("PreToolUse" in groups) == orchestrator.async_route_enabled(AGENT_CODEX)
 
 
 def test_loss_publication_and_delivery_share_the_turn_reset_lock(monkeypatch):
