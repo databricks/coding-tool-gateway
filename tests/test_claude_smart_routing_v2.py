@@ -4282,7 +4282,7 @@ def test_the_prompt_route_defers_the_held_first_prompt_to_the_hold(tmp_path, mon
 
     # Before the hold claims, and while it holds this prompt: no second router call.
     cli._orchestrator_prompt_route({"session_id": "s", "prompt": "fix it"}, **args)
-    record.write_text("fix it", encoding="utf-8")
+    record.write_text(claude_hooks.held_prompt_digest("fix it"), encoding="utf-8")
     cli._orchestrator_prompt_route({"session_id": "s", "prompt": "fix it"}, **args)
     assert decisions == []
     # A different prompt, a slash command, and any prompt after the replay route normally.

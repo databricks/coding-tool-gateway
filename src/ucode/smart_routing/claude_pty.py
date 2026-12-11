@@ -333,7 +333,6 @@ def serve_first_prompt_socket(
                                 }
                                 response["display_model"] = display_model
                                 blocked = (prompt, model)
-                                held_prompt_record(path).write_text(prompt, encoding="utf-8")
                         elif (
                             is_route
                             and claimed
