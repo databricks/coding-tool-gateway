@@ -945,12 +945,12 @@ def allow_prompt_route_replay(payload: dict) -> None:
 
 
 def pinned_pick(payload: dict, *, agent: str) -> tuple[str, str] | None:
-    """The prompt-time (model, rationale) an owner spawn uses instead of re-routing.
+    """The prompt-time (model, rationale) the turn's owner spawns reuse without re-routing.
 
-    Explorers keep the filtered menu and reviewers the router's pick, so only the
-    turn's owner rides the pin — a worker, or an untyped spawn, which the delegation
-    workflow treats as a worker. A child's own spawns route independently, and
-    `selective_decline` still gates the router's reviewer.
+    Every top-level worker or untyped spawn on a delegating turn — the first and the
+    repeated ones — rides the same pick, so a turn's owner work never re-routes.
+    Explorers keep the filtered menu and reviewers the router's pick (declined when
+    not cheaper), and a child's own spawns route independently.
     """
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
@@ -1091,8 +1091,19 @@ _SPAWN_ROLE_RE = re.compile(
 
 
 def spawn_roles(payload: dict) -> list[str]:
-    """Role names a spawn requests, from direct input or a nested code-mode ``exec`` script."""
+    """Role names a spawn requests: its role fields, or a code-mode ``exec`` script's text.
+
+    Free text in a prompt or message is never scanned — a pasted diff that mentions
+    ``agent_type: "reviewer"`` must not turn a worker into a reviewer.
+    """
     tool_input = payload.get("tool_input")
+    if isinstance(tool_input, dict):
+        roles = []
+        for field in ("subagent_type", "agent_type"):
+            value = tool_input.get(field)
+            if isinstance(value, str) and value.strip():
+                roles.append(value.rsplit(":", 1)[-1].strip().lower())
+        return roles
     try:
         text = tool_input if isinstance(tool_input, str) else json.dumps(tool_input)
     except (TypeError, ValueError):

@@ -528,6 +528,23 @@ def test_child_and_repeated_codex_spawns_route_without_the_owner_pin(monkeypatch
         assert ((out.get("hookSpecificOutput") or {}).get("updatedInput") or {}).get(
             "model"
         ) == "databricks-claude-opus-5-5"
+    # A repeated TOP-LEVEL owner spawn rides the turn's pick without re-routing.
+    owner = {
+        "session_id": "s1",
+        "tool_use_id": "t2",
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "worker", "message": "next step"},
+    }
+    out = (
+        codex_routing.route_pre_tool_use(
+            owner, workspace="https://w", token="t", available_models=[]
+        )
+        or {}
+    )
+    assert (out.get("hookSpecificOutput") or {}).get("permissionDecision") != "deny"
+    assert ((out.get("hookSpecificOutput") or {}).get("updatedInput") or {}).get(
+        "model"
+    ) == "databricks-claude-opus-5-5"
 
 
 def test_live_price_noise_and_missing_cache_creation(monkeypatch):
