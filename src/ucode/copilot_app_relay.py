@@ -133,7 +133,8 @@ def probe(config: RelayConfig, *, timeout: float = 2.0) -> ProbeResult:
     try:
         with httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False) as client:
             response = client.get(url, params={"nonce": nonce})
-    except httpx.ConnectError:
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        # Windows retries a refused connection until the connect timeout.
         return "down"
     except httpx.HTTPError:
         return "other"
