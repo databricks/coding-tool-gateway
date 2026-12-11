@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 from typer.testing import CliRunner
 
-from ucode import cli
+from ucode import cli, config_io
 from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
 from ucode.smart_routing.codex_feedback import (
@@ -103,7 +103,46 @@ def test_cli_feedback_rule_by_agent_and_launch_mode(inline_feedback, monkeypatch
     assert [json.loads(call[1]["input"])["stage"] for call in calls] == OBSERVATION_CONTRACT[
         "stages"
     ]
+    assert json.loads(calls[0][1]["input"])["feedback_id"] == event["feedback_id"]
+    assert all(call[1]["env"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1" for call in calls)
+    assert all(call[1]["env"][session_env.SESSION_ENV_VAR] == "" for call in calls)
     assert "message" not in event
+    assert off(agent=agent).exit_code == 0
+    assert popen.call_count == 2
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("outcome", ["write_failure", "concurrent_off"])
+def test_cli_commits_only_its_successful_control_change(
+    inline_feedback, monkeypatch, agent, outcome
+):
+    controls, run, popen, calls = inline_feedback
+    if outcome == "write_failure":
+        replace = config_io.replace_file
+
+        def denied(source, destination, *args, **kwargs):
+            if Path(destination) == controls:
+                raise PermissionError("Session controls are read-only")
+            return replace(source, destination, *args, **kwargs)
+
+        monkeypatch.setattr(config_io, "replace_file", denied)
+    else:
+        upload = popen.side_effect
+
+        def concurrent_off(args, **kwargs):
+            result = upload(args, **kwargs)
+            # Another off wins while this command is handing off its preparation.
+            controls.write_text(json.dumps(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0")))
+            return result
+
+        popen.side_effect = concurrent_off
+
+    result = off(agent=agent)
+
+    assert result.exit_code == (1 if outcome == "write_failure" else 0), result.output
+    assert session_env.session_routing_enabled(controls) is (outcome == "write_failure")
+    assert [json.loads(options["input"])["stage"] for _, options in calls] == ["prepare"]
+    run.assert_not_called()
 
 
 @pytest.mark.parametrize(

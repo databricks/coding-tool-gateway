@@ -1969,7 +1969,8 @@ same native session/run and routing snapshot.
 
 `ISAAC_SMART_ROUTER_FEEDBACK` controls evidence collection. The prompt-only
 `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` exemption does not suppress
-automatic observations. Isaac applies the sampling audience and capture limits.
+automatic observations from explicit off commands. The model picker retains its
+manual-feedback path. Isaac applies the sampling audience and capture limits.
 An Omni `--feedback-collected` marker skips an additional automatic report when
 its existing UI already submitted manual feedback. The Codex CLI still requires
 that marker in Omni to keep its model menu synchronized; plain off leaves routing
@@ -1986,6 +1987,9 @@ Selector transport checks exercise the real manual model-picker flow with
 controlled transcript inspection and upload. Cancel, interrupts, disconnects,
 invalid replies and stale replies preserve the original model and routing state;
 an inference turn completing does not dismiss the picker. These are component checks.
+Manual model-selection delivery tests hold uploads and UI notifications pending:
+the model switch finishes independently, each report retains its own completion,
+and failures surface as unconfirmed delivery without another model or shell call.
 
 `mod_tests/register.test.ts` runs the Claude command through native event handlers.
 It checks that off queues the observation before changing controls, confirms only
@@ -1998,10 +2002,12 @@ preparation remains pending or fails, with the same feedback ID and pre-switch
 routing context. The native and Python payloads share a JSON contract fixture.
 Saved-control cases model a CLI toggle with stale parent-process flags: saved OFF
 suppresses both handoffs, while saved ON still captures the pre-switch context.
-Resumed-session cases hold target inspection pending while off completes, then
-require prepare and commit to use the inspected prior task even after a new prompt.
-An empty or failed inspection retains a null target without blocking collection;
-an already observed prompt bypasses inspection.
+Resumed-session coverage requires both handoffs before off returns, even when
+target inspection would stall. Isaac selects the prior task from its captured
+transcript; an unobserved prompt leaves correlation metadata null. A later prompt
+cannot change the dispatched observation. Control-write failures retain the CLI's
+actionable error and send no commit. CLI cases also reject confirmation when a
+concurrent off wins the control write.
 `native_claude/test_mod.py` runs the module in the pinned native Claude binary.
 Claude 2.1.290 validation also guards against passing the engine object across
 module imports. Codex and CLI handoffs leave task lookup to Isaac rather than

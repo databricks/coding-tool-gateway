@@ -835,10 +835,11 @@ routing to turn off, but do not capture these observations. Capture is best
 effort: a client exit before handoff or a failed collector can leave no report.
 
 `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips the feedback prompt when
-leaving Auto through the model picker. Older clients also used it to skip feedback
-on explicit off commands. With automatic observations, use
+leaving Auto through the model picker. The picker retains its manual-feedback
+path and emits no automatic observation. Older clients also used this flag to skip
+feedback on explicit off commands. For automatic capture on explicit off, use
 `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` to opt out of automatic capture; the prompt-skip
-flag alone does not disable it. The default for the prompt-skip flag is `0`:
+flag alone does not disable that capture. The default for the prompt-skip flag is `0`:
 unset or any value other than exactly `1` keeps the model-picker feedback prompt.
 Manual `/isaac-feedback` remains available. This setting and
 `ISAAC_SMART_ROUTER_FEEDBACK` are independent of routing presets and session

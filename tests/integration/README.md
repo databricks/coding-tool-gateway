@@ -911,12 +911,18 @@ while preparation remains pending or fails. They do not establish live Isaac del
 Saved-control component cases require native off to honor an earlier CLI toggle
 despite stale parent-process flags, avoiding duplicate capture after off and
 preserving capture after re-enable. The controls-file reads use fixture data.
-Resumed-session component cases require background target inspection to preserve
-the prior task across a later prompt, while off finishes before inspection settles.
-Empty and failed inspections remain nonblocking; these use a controlled inspector,
-not a live resumed Isaac session.
+Resumed-session component coverage requires both handoffs before off returns,
+without waiting for target inspection; Isaac selects the prior task from its
+captured transcript. Control failures retain their actionable CLI error. CLI
+cases cover a failed write and a concurrent off suppressing confirmation.
+These are component checks, not a live resumed Isaac session.
 Prompt-skip cases retain automatic capture when evidence collection is enabled
 and continue to suppress capture when evidence collection is disabled.
+
+Manual model-picker component tests retain successful, unconfirmed and failed
+delivery coverage. Pending uploads and slow native notifications leave model
+switches usable and preserve both reports without starting model or shell work.
+These checks do not establish live upload delivery.
 
 Live acceptance of the automatic observation still requires an approved session
 running the matching UG and Isaac changes. Trigger off, open its feedback ID on

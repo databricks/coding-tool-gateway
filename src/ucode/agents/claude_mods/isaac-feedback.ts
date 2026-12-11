@@ -259,21 +259,12 @@ async function prepareRoutingOffObservation(
           // A closing native engine can also refuse process dispatch synchronously.
         }
       };
-      const targetReady = (async () => {
-        if (promptId === undefined) {
-          try {
-            // Resume has no prompt event yet. Inspect without delaying off, and do
-            // not let a later prompt overwrite this transition's captured target.
-            payload.run_id = await inspectFeedbackTarget($, isaacExecutable, env.CLAUDE_CODE_SESSION_ID);
-          } catch {
-            // Optional target lookup cannot prevent the observation or routing off.
-          }
-        }
-        void send('prepare');
-      })();
+      // Isaac selects the prior task from the captured transcript, including on
+      // resume. Optional correlation must not postpone handoff until after exit.
+      void send('prepare');
       // Dispatch confirmation even if the preparation process is still running.
       // Isaac coalesces either arrival order using the same event and frozen controls.
-      return { confirm: () => { void targetReady.then(() => send('commit')); } };
+      return { confirm: () => { void send('commit'); } };
     }
   } catch {
     // Optional collection cannot block the routing control.
@@ -362,8 +353,9 @@ export function registerIsaacFeedback(
       await state.disableRouting([]);
       // Confirm the control write, independently of later hooks' presentation.
       observation?.confirm();
-    } catch {
-      return { text: 'Could not update Smart Router. Check the environment permissions; retry or restart through UG.' };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return { text: `Could not update Smart Router. ${detail} Retry /smart-router off or restart through UG.` };
     }
     return { text: SMART_ROUTER_OFF_REPLY };
   });

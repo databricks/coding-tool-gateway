@@ -292,8 +292,10 @@ commands. The optional `run_id` is correlation metadata, not the report's task
 selector; a missing value does not prevent that lookup.
 
 Set `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` before launch to skip the
-feedback prompt when leaving Auto through `/model`. It does not opt out of
-automatic capture or disable manual `/isaac-feedback` submissions. Isaac's
+feedback prompt when leaving Auto through `/model`. The model picker retains its
+manual-feedback path and emits no automatic observation. This setting does not
+disable automatic capture on explicit `/smart-router off` commands or manual
+`/isaac-feedback` submissions. Isaac's
 collection permissions and opt-outs still apply. The default is `0`; unset and
 all values other than exactly `1` preserve the model-picker form below.
 
