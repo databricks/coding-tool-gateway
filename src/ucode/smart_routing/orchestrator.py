@@ -158,10 +158,11 @@ returns, make one final turn that relays its result. Run at most one verificatio
 only when the task requires checking an artifact; do not re-read or re-run the child's work."""
 
 
-FAST_DISPATCH_GUIDANCE = """Fast dispatch: make the dispatch your first action instead of reading,
-searching, or running commands yourself; the owner has the full toolset and does that work. Brief the
-owner with every named path, the acceptance criteria, and the exact path of each required output
-artifact. When it returns, check that any required artifact exists and do not redo its work."""
+FAST_DISPATCH_GUIDANCE = """Fast dispatch: once the delegation gate says delegate, make the dispatch your first action
+instead of reading, searching, or running commands yourself; the owner has the full toolset and does
+that work. Brief the owner with every named path, the acceptance criteria, and the exact path of each
+required output artifact. When it returns, check that any required artifact exists and do not redo
+its work."""
 VERBATIM_BRIEF_GUIDANCE = """Verbatim brief: on a turn where Smart Router tells you to delegate, it attaches
 the user's current request verbatim to the owner's brief, so do not restate it; add only what the request
 leaves implicit (the part to own and any constraint). On any other turn, write the full brief yourself."""
