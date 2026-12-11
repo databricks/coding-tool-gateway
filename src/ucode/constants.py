@@ -68,6 +68,7 @@ AI_GATEWAY_REQUEST_TAGS_ENV_VAR = "AI_GATEWAY_REQUEST_TAGS"
 UG_HEADERS_ENV_VAR = "UG_HEADERS"
 # Launch-scoped opt-in to the Unity Gateway's server-side Anthropic web search for Claude Code.
 UG_CLAUDE_SERVER_SIDE_WEB_SEARCH_ENV_VAR = "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH"
+# Launch-only opt-out of the gateway probe; authentication and required discovery still run.
 UG_SKIP_GATEWAY_PROBE_ENV_VAR = "UG_SKIP_GATEWAY_PROBE"
 # Opt-in to pulling workspace coding agent configs marked opt_in_only=true.
 UG_FORCE_AGENT_CONFIG_ENV_VAR = "UG_FORCE_AGENT_CONFIG"

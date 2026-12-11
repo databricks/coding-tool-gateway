@@ -7,7 +7,8 @@ UG environment gates (`1`, `true`, `yes`, or `on`).
 
 `ug configure` always probes. Agent launches skip only the probe; required model
 discovery still runs. Authentication, OAuth refresh, and managed configuration
-processing are unchanged. Skipping does not create, refresh, or clear a saved gateway verification record, and emits no access-check duration.
+processing are unchanged. Skipping does not create, refresh, or clear a saved
+gateway verification record, and emits no access-check duration.
 
 Claude still discovers a web-search model if its search MCP needs one and none is
 saved. Effective server-side web search omits that lookup.
