@@ -896,6 +896,8 @@ Claude module tests. These check root identity, correlated command authorization
 pre-switch context, one feedback ID across prepare/commit, failed switches,
 permissions and collection failures without a form or upload wait. Manual
 model-selection feedback retains its existing form and delivery handling.
+Component selector checks cover Cancel, interrupts, disconnects, invalid and stale
+replies, and an inference turn completing while the manual picker remains open.
 The Omni Codex CLI retains its menu-state guard, including when feedback is
 disabled; a marked menu action and a repeated off still succeed. These are
 component checks, not an Omni UI synchronization test.
@@ -905,7 +907,7 @@ Native off confirms collection from successful controls, not reply wording;
 component coverage rejects a failed off borrowing a prior off/on cycle's success.
 Native Claude component cases hold preparation pending while off completes, then
 require the background commit to retain the same feedback ID and routing snapshot
-after preparation completes or rejects. They do not establish live Isaac delivery.
+while preparation remains pending or fails. They do not establish live Isaac delivery.
 Saved-control component cases require native off to honor an earlier CLI toggle
 despite stale parent-process flags, avoiding duplicate capture after off and
 preserving capture after re-enable. The controls-file reads use fixture data.
@@ -925,11 +927,10 @@ checks.
 
 The live skill-toggle and metadata journeys require completed native results,
 actual controls, and completed root answers; shell approval dialogs fail the journey.
-The attached TUI recording covers the menu, short input, explicit retry, and Cancel.
-It does not establish submission through the simplified background command.
-Manual validation should submit an authorized reason, verify original-task and routing
+Manual model-picker validation should submit an authorized reason, verify original-task and routing
 context, confirm the delivery result, and retry the saved report after a delivery
-failure. In Omnigent, off must skip collection. Updated submission and Omnigent behavior
+failure. In Omnigent, an already-collected marker must prevent an additional report.
+Updated submission and Omnigent behavior
 have not been rerun live. Existing threads created without the native tool still need
 an updated launch/new thread, with no shell fallback or automatic conversation restart.
 

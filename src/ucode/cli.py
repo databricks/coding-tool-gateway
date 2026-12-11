@@ -4378,7 +4378,6 @@ _SMART_ROUTER_UNCHANGED_REPLY = "Smart Router is already {state} for this sessio
 
 def _toggle_current_smart_routing_session(
     enabled: bool | None,
-    reason: str | None = None,
     *,
     agent: str,
     feedback_collected: bool = False,
@@ -5856,9 +5855,13 @@ def codex_cmd(
         bool,
         typer.Option("--disable-smart-routing", help="Disable smart routing for this session."),
     ] = False,
-    smart_router_feedback: Annotated[
+    legacy_smart_router_feedback: Annotated[
         str | None,
-        typer.Option("--smart-router-feedback", hidden=True),
+        typer.Option(
+            "--smart-router-feedback",
+            hidden=True,
+            help="Ignored compatibility option for older native clients.",
+        ),
     ] = None,
     feedback_collected: Annotated[
         bool,
@@ -5873,7 +5876,6 @@ def codex_cmd(
     )
     if _toggle_current_smart_routing_session(
         enable_smart_routing_flag,
-        smart_router_feedback,
         agent=AGENT_CODEX,
         feedback_collected=feedback_collected,
     ):
@@ -5974,16 +5976,18 @@ def claude_cmd(
             "Orchestrator for this Claude Code launch or session.",
         ),
     ] = None,
-    smart_router_feedback: Annotated[
+    legacy_smart_router_feedback: Annotated[
         str | None,
-        typer.Option("--smart-router-feedback", hidden=True),
+        typer.Option(
+            "--smart-router-feedback",
+            hidden=True,
+            help="Ignored compatibility option for older native clients.",
+        ),
     ] = None,
 ) -> None:
     """Launch Claude Code via Databricks."""
     _enable_force_agent_config(ctx, force_agent_config)
-    if _toggle_current_smart_routing_session(
-        enable_smart_routing_flag, smart_router_feedback, agent=AGENT_CLAUDE
-    ):
+    if _toggle_current_smart_routing_session(enable_smart_routing_flag, agent=AGENT_CLAUDE):
         return
     try:
         custom_oauth = _custom_oauth_config(client_id, redirect_url, scopes)

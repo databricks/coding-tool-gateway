@@ -1392,14 +1392,13 @@ export function register(on: On, options: PluginOptions): void {
     return next(e);
   });
   registerIsaacFeedback(on, feedback, options.isaacExecutable as string, options.isaacFeedbackDirectory as string);
-  // External integrations match the "smart-router" command name exactly.
+  // The feedback handler consumes off; only on reaches this validation path.
   on('command.run', {command: 'smart-router'}, async ($, e) => {
-    const action = parseSmartRouterCommand(e.args)?.action;
     const validateCommand = options.validateCommand as string[] | undefined;
-    let enabled = action === 'on';
+    let enabled = true;
     try {
-      const verdict = enabled && validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
-      enabled &&= !verdict?.disabled;
+      const verdict = validateCommand?.length ? await validateToggle($, validateCommand) : undefined;
+      enabled = !verdict?.disabled;
       await setRouting($, options, enabled, 'manual');
       showStatusBand();
       if (verdict?.disabled) {

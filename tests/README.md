@@ -1025,7 +1025,9 @@ benchmark quality or dollar savings.
 
 Manual `/isaac-feedback` and manual model-selection forms retain their existing
 validation and background delivery behavior. `/smart-router off` uses an automatic
-observation without a form or comment. Released-client validation must exercise it
+observation without a form or comment. Native and Python handoffs share the
+`fixtures/routing_off_observation.json` contract. Native tests require confirmation
+dispatch while preparation is pending or failing. Released-client validation must exercise it
 in an approved session, open the resulting feedback ID and verify the native trace,
 surrounding context and analysis eligibility. Check permission denials, a failed
 switch, repeated events, re-enable/off, and capture failures. The routing control
@@ -1968,8 +1970,10 @@ Smart Router skill and contained the exact off command. A command is consumed
 once; quoted text, model-provided reasons, child threads and unrelated turns do
 not authorize it. `test_codex_metadata.py` checks the real interposer's forwarding,
 control state, interrupt handling and preserved manual model-selection form.
-Its legacy delivery and selector transport tests use controlled requests and
-process boundaries; they do not prove live uploads.
+Selector transport checks exercise the real manual model-picker flow with
+controlled transcript inspection and upload. Cancel, interrupts, disconnects,
+invalid replies and stale replies preserve the original model and routing state;
+an inference turn completing does not dismiss the picker. These are component checks.
 
 `mod_tests/register.test.ts` runs the Claude command through native event handlers.
 It checks that off queues the observation before changing controls, confirms only
@@ -1977,9 +1981,9 @@ success, opens no feedback pane and still completes when dispatch fails. Manual
 `/isaac-feedback` and `/model` forms remain covered separately.
 Confirmation belongs to the successful control operation, independently of its
 reply text. A failed off after a successful off/on cycle cannot reuse that success.
-Delayed-collector cases require off to finish before preparation settles, then
-commit the same feedback ID with the pre-switch routing context after preparation
-completes or rejects. The commit cannot overtake the preparation process.
+Delayed-collector cases require off to finish and dispatch the commit while
+preparation remains pending or fails, with the same feedback ID and pre-switch
+routing context. The native and Python payloads share a JSON contract fixture.
 Saved-control cases model a CLI toggle with stale parent-process flags: saved OFF
 suppresses both handoffs, while saved ON still captures the pre-switch context.
 Resumed-session cases hold target inspection pending while off completes, then

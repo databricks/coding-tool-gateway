@@ -99,6 +99,12 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
     test_path = path / "tests" / test_file.relative_to(_MOD_TEST_ROOT)
     test_path.parent.mkdir(parents=True)
     shutil.copyfile(test_file, test_path)
+    if test_file.name == "register.test.ts":
+        # Both native and Python handoffs use this wire contract fixture.
+        contract = Path(__file__).parents[1] / "fixtures" / "routing_off_observation.json"
+        (test_path.parent / "observation-contract.ts").write_text(
+            "export const observationContract = " + contract.read_text().strip() + ";\n"
+        )
     for command in ("validate", "test"):
         started = time.monotonic()
         try:

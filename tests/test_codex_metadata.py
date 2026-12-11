@@ -1172,18 +1172,13 @@ def test_turn_completed_prunes_feedback_turn_state(running_interposer, monkeypat
 
     monkeypatch.setattr(codex_interposer, "CodexFeedbackInput", SpyInput)
 
-    def execute(self, _params):
-        return {"needs_reason": True}
-
-    monkeypatch.setattr(codex_interposer.CodexSmartRouter, "execute", execute)
-
     async def run():
         async with running_interposer() as (_, upstream, tui, _):
             thread_id = await register_native_router(upstream, tui)
-            upstream.incoming.put_nowait(native_tool_request(thread_id))
-            assert (await asyncio.wait_for(tui.outgoing.get(), 2))["method"] == (
-                "item/tool/requestUserInput"
-            )
+            upstream.incoming.put_nowait(native_tool_request(thread_id, action="cancel"))
+            response = await asyncio.wait_for(upstream.outgoing.get(), 2)
+            assert response["id"] == "native-call"
+            assert response["result"]["success"]
             interrupt = {
                 "id": "interrupt",
                 "method": "turn/interrupt",
@@ -1193,11 +1188,6 @@ def test_turn_completed_prunes_feedback_turn_state(running_interposer, monkeypat
             assert await asyncio.wait_for(upstream.outgoing.get(), 2) == interrupt
             feedback_input = inputs[0]
             assert feedback_input.canceled_turns == {(thread_id, "turn")}
-            resolved = await asyncio.wait_for(tui.outgoing.get(), 2)
-            assert resolved == {
-                "method": "serverRequest/resolved",
-                "params": {"threadId": thread_id, "requestId": resolved["params"]["requestId"]},
-            }
             for _ in range(2):
                 completed = {
                     "method": "turn/completed",
@@ -1216,26 +1206,21 @@ def test_turn_completed_prunes_feedback_turn_state(running_interposer, monkeypat
 def test_native_selector_replies_stay_local_and_cancel_cleanly(
     running_interposer, monkeypatch, ending
 ):
-    calls = []
+    from ucode.smart_routing import feedback
 
-    def execute(self, params):
-        calls.append(params["arguments"])
-        return (
-            {"needs_reason": True}
-            if params["arguments"]["action"] == "off"
-            else {"message": "Canceled"}
-        )
-
-    monkeypatch.setattr(codex_interposer.CodexSmartRouter, "execute", execute)
+    monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", "1")
+    monkeypatch.delenv("ISAAC_LAUNCH_MODE", raising=False)
+    # Only transcript inspection and upload are outside this in-memory wire test.
+    monkeypatch.setattr(feedback, "prepare_codex_feedback", Mock(return_value=None))
+    submit = Mock()
+    monkeypatch.setattr(feedback, "submit_codex_feedback", submit)
 
     async def run():
-        async with running_interposer() as (task, upstream, tui, controls):
-            thread_id = await register_native_router(upstream, tui)
-            upstream.incoming.put_nowait(native_tool_request(thread_id))
-            prompt = await asyncio.wait_for(tui.outgoing.get(), 2)
+        async with running_interposer(auto_picker=True) as (task, upstream, tui, controls):
+            thread_id, _ = await register_auto_picker(upstream, tui)
+            prompt = await open_auto_selection(upstream, tui, thread_id, "gpt-two", "high")
             assert prompt["method"] == "item/tool/requestUserInput"
             assert prompt["params"]["threadId"] == thread_id
-            assert prompt["params"]["turnId"] == "turn"
             question = prompt["params"]["questions"][0]
             assert [option["label"] for option in question["options"]] == [
                 "Provide a reason",
@@ -1247,7 +1232,8 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
             if ending == "disconnect":
                 tui.incoming.put_nowait(None)
                 await asyncio.wait_for(task, 2)
-                assert calls == [{"action": "off"}]
+                submit.assert_not_called()
+                assert json.loads(controls.read_text()) == {}
                 assert upstream.outgoing.empty()
                 return
             if ending == "interrupt":
@@ -1265,11 +1251,13 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
                 }
                 upstream.incoming.put_nowait(message)
                 assert await asyncio.wait_for(tui.outgoing.get(), 2) == message
-            else:
+                # Finishing an inference turn must not dismiss the model picker.
+                assert tui.outgoing.empty()
+            if ending != "interrupt":
                 result = {"answers": {question["id"]: {"answers": ["Cancel"]}}}
                 reply = (
                     {"id": prompt["id"], "result": result}
-                    if ending == "cancel"
+                    if ending != "error"
                     else {"id": prompt["id"], "error": {"code": -32601, "message": "unsupported"}}
                 )
                 tui.incoming.put_nowait(reply)
@@ -1278,14 +1266,22 @@ def test_native_selector_replies_stay_local_and_cancel_cleanly(
                 "method": "serverRequest/resolved",
                 "params": {"threadId": thread_id, "requestId": prompt["id"]},
             }
-            reply = await asyncio.wait_for(upstream.outgoing.get(), 2)
-            assert reply["id"] == "native-call"
-            assert reply["result"]["success"] == (ending != "error")
-            assert calls == (
-                [{"action": "off"}]
-                if ending == "error"
-                else [{"action": "off"}, {"action": "cancel"}]
-            )
+            if ending == "error":
+                rollback = await asyncio.wait_for(upstream.outgoing.get(), 2)
+                assert rollback["params"] == {
+                    "threadId": thread_id,
+                    "model": "gpt-one",
+                    "effort": "medium",
+                }
+                upstream.incoming.put_nowait({"id": rollback["id"], "result": {}})
+                warning = await asyncio.wait_for(tui.outgoing.get(), 2)
+                assert warning["method"] == "warning"
+                assert "feedback prompt" in warning["params"]["message"]
+            updated = await asyncio.wait_for(tui.outgoing.get(), 2)
+            assert updated["method"] == "thread/settings/updated"
+            assert updated["params"]["threadSettings"]["model"] == AUTO_MODEL
+            assert updated["params"]["threadSettings"]["effort"] == "medium"
+            submit.assert_not_called()
             assert json.loads(controls.read_text()) == {}
             tui.incoming.put_nowait({"id": prompt["id"], "result": {"answers": {}}})
             sentinel = {"id": "after-stale", "method": "ping"}

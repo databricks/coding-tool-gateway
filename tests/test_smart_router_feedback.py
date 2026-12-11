@@ -26,6 +26,9 @@ SESSION_ID = "1cbd36a0-177f-4df1-a5c2-5495a86a04a7"
 OFF_TURN_ID = "off-command-turn"
 TASK_ID = "44160a3a-e643-4259-bc9d-3a40b1803704"
 REASON = "  The routed model didn't finish my task.\nPlease check its tool use.  "
+OBSERVATION_CONTRACT = json.loads(
+    (Path(__file__).parent / "fixtures" / "routing_off_observation.json").read_text()
+)
 
 
 @pytest.fixture
@@ -92,9 +95,14 @@ def test_cli_feedback_rule_by_agent_and_launch_mode(inline_feedback, monkeypatch
     run.assert_not_called()
     assert popen.call_count == 2
     event = json.loads(calls[-1][1]["input"])
+    assert set(event) == set(OBSERVATION_CONTRACT["fields"])
+    assert event["schema_version"] == OBSERVATION_CONTRACT["schema_version"]
     assert event["harness"] == agent
     assert event["session_id"] == SESSION_ID
-    assert event["trigger"] == "smart_router_off"
+    assert event["trigger"] == OBSERVATION_CONTRACT["trigger"]
+    assert [json.loads(call[1]["input"])["stage"] for call in calls] == OBSERVATION_CONTRACT[
+        "stages"
+    ]
     assert "message" not in event
 
 
@@ -367,9 +375,6 @@ def test_native_usage_does_not_block_routing_changes(native_router, inline_feedb
                 raise RuntimeError("Usage report was not released")
             return expected_report
 
-        async def ask(_):
-            return ["Provide a reason", f"user_note: {REASON}"]
-
         native_router.usage_report = report
         task = asyncio.create_task(
             native_router.call(
@@ -385,7 +390,6 @@ def test_native_usage_does_not_block_routing_changes(native_router, inline_feedb
                         "turnId": OFF_TURN_ID,
                         "arguments": {"action": action},
                     },
-                    ask,
                 ),
                 2,
             )
@@ -467,7 +471,6 @@ def test_native_prompt_exemptions_preserve_collection_permissions(
     inline_feedback, monkeypatch, flag, mode, skip
 ):
     import asyncio
-    from unittest.mock import AsyncMock
 
     controls, run, popen, _ = inline_feedback
     monkeypatch.setenv("ISAAC_SMART_ROUTER_FEEDBACK", flag)
@@ -476,12 +479,9 @@ def test_native_prompt_exemptions_preserve_collection_permissions(
     router = CodexSmartRouter(controls)
     router.threads[SESSION_ID] = ThreadOwnership.ROOT
     register_off_command(router)
-    ask = AsyncMock()
 
     response = asyncio.run(
-        router.call(
-            {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}, ask
-        )
+        router.call({"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}})
     )
     assert response["success"], response
     assert "is off" in response["contentItems"][0]["text"]
@@ -492,7 +492,6 @@ def test_native_prompt_exemptions_preserve_collection_permissions(
     assert "is off" in native_call(router, "off")["message"]
     assert not router.pending_feedback
     assert not router.uploads
-    ask.assert_not_called()
     run.assert_not_called()
     assert popen.call_count == (4 if flag == "1" else 0)
 
@@ -681,88 +680,43 @@ def test_native_toggle_failure_does_not_commit_feedback_or_request_approval(
     native_router, inline_feedback, monkeypatch
 ):
     import asyncio
-    from unittest.mock import AsyncMock
 
     controls, _, popen, calls = inline_feedback
     monkeypatch.setattr(
         session_env, "atomic_write_json", Mock(side_effect=PermissionError("denied"))
     )
-    ask = AsyncMock()
     response = asyncio.run(
         native_router.call(
-            {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}, ask
+            {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}
         )
     )
     assert not response["success"]
     assert session_env.session_routing_enabled(controls)
-    ask.assert_not_called()
     popen.assert_called_once()
     assert json.loads(calls[0][1]["input"])["stage"] == "prepare"
 
 
-@pytest.mark.parametrize(
-    "answers,reason",
-    [
-        ([["Provide a reason", "user_note: " + REASON]], REASON),
-        ([["Provide a reason"], ["user_note: " + REASON]], REASON),
-        ([["Provide a reason"], ["user_note: " + "界" * 16]], "界" * 16),
-        ([["Cancel", "user_note: " + REASON]], None),
-        ([None], None),
-        ([["Provide a reason"], []], None),
-    ],
-)
-def test_native_off_never_opens_a_selector(native_router, inline_feedback, answers, reason):
+def test_native_off_handoffs_have_no_manual_text(native_router, inline_feedback):
     import asyncio
-    from unittest.mock import AsyncMock
 
     controls, run, popen, calls = inline_feedback
-    ask = AsyncMock(side_effect=answers)
     response = asyncio.run(
         native_router.call(
-            {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}, ask
+            {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}
         )
     )
     assert response["success"], response
     assert not session_env.session_routing_enabled(controls)
-    ask.assert_not_called()
     run.assert_not_called()
     assert popen.call_count == 2
     assert "message" not in json.loads(calls[-1][1]["input"])
 
 
-@pytest.mark.parametrize(
-    "answer",
-    [
-        ["unknown"],
-        ["Provide a reason", "invented text"],
-        ["Provide a reason", "user_note: first", "user_note: second"],
-    ],
-)
-def test_native_off_does_not_consume_stale_selector_answers(native_router, inline_feedback, answer):
-    import asyncio
-    from unittest.mock import AsyncMock
-
-    controls, run, popen, _ = inline_feedback
-    ask = AsyncMock(return_value=answer)
-    response = asyncio.run(
-        native_router.call(
-            {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}, ask
-        )
-    )
-    assert response["success"], response
-    assert not session_env.session_routing_enabled(controls)
-    ask.assert_not_called()
-    run.assert_not_called()
-    assert popen.call_count == 2
-
-
 @pytest.mark.parametrize("reason", [REASON, "slow"])
 def test_native_model_supplied_reason_cannot_bypass_prompt(native_router, inline_feedback, reason):
     import asyncio
-    from unittest.mock import AsyncMock
 
     controls, run, popen, _ = inline_feedback
-    ask = AsyncMock()
     response = asyncio.run(
         native_router.call(
             {
@@ -770,74 +724,29 @@ def test_native_model_supplied_reason_cannot_bypass_prompt(native_router, inline
                 "turnId": OFF_TURN_ID,
                 "arguments": {"action": "off", "reason": reason},
             },
-            ask,
         )
     )
     assert not response["success"]
     assert "accept no reason" in response["contentItems"][0]["text"]
-    ask.assert_not_called()
     run.assert_not_called()
     popen.assert_not_called()
     assert session_env.session_routing_enabled(controls)
 
 
-def test_native_off_does_not_wait_for_collection(native_router, inline_feedback):
-    import asyncio
-    from unittest.mock import AsyncMock
-
-    controls, run, popen, _ = inline_feedback
-    ask = AsyncMock(side_effect=asyncio.CancelledError())
-    result = asyncio.run(
-        native_router.call(
-            {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}, ask
-        )
-    )
-    assert result["success"], result
-    assert not native_router.collecting_threads
-    assert not session_env.session_routing_enabled(controls)
-    ask.assert_not_called()
-    run.assert_not_called()
-    assert popen.call_count == 2
-
-
 def test_native_duplicate_off_is_consumed_once(native_router, inline_feedback):
     import asyncio
-    from unittest.mock import AsyncMock
 
     controls, run, popen, _ = inline_feedback
 
     async def run_test():
         params = {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}
-        return await asyncio.gather(
-            native_router.call(params, AsyncMock()), native_router.call(params, AsyncMock())
-        )
+        return await asyncio.gather(native_router.call(params), native_router.call(params))
 
     replies = asyncio.run(run_test())
     assert sum(reply["success"] for reply in replies) == 1
     assert not session_env.session_routing_enabled(controls)
     run.assert_not_called()
     assert popen.call_count == 2
-
-
-@pytest.mark.parametrize("reason", ["", "slow", "   slow   ", "界" * 15])
-@pytest.mark.parametrize("entry", ["text", "option_note"])
-def test_native_off_does_not_require_text_entry(native_router, inline_feedback, reason, entry):
-    import asyncio
-    from unittest.mock import AsyncMock
-
-    controls, run, popen, calls = inline_feedback
-    ask = AsyncMock(return_value=[entry, "user_note: " + reason])
-    result = asyncio.run(
-        native_router.call(
-            {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}, ask
-        )
-    )
-    assert result["success"], result
-    assert not session_env.session_routing_enabled(controls)
-    ask.assert_not_called()
-    run.assert_not_called()
-    assert popen.call_count == 2
-    assert "message" not in json.loads(calls[-1][1]["input"])
 
 
 @pytest.mark.parametrize(
@@ -858,7 +767,6 @@ def test_native_off_requires_explicit_skill_command_in_current_turn(
     native_router, inline_feedback, text, selected_skill, allowed
 ):
     import asyncio
-    from unittest.mock import AsyncMock
 
     controls, run, upload, _ = inline_feedback
     native_router.off_turns.clear()
@@ -875,14 +783,12 @@ def test_native_off_requires_explicit_skill_command_in_current_turn(
         }
     )
     native_router.observe({"id": "command-check", "result": {"turn": {"id": "current-turn"}}})
-    ask = AsyncMock(return_value=["Cancel"])
     response = asyncio.run(
         native_router.call(
-            {"threadId": SESSION_ID, "turnId": "current-turn", "arguments": {"action": "off"}}, ask
+            {"threadId": SESSION_ID, "turnId": "current-turn", "arguments": {"action": "off"}}
         )
     )
     assert response["success"] == allowed
-    ask.assert_not_called()
     run.assert_not_called()
     assert session_env.session_routing_enabled(controls) == (not allowed)
     assert upload.call_count == 2 * int(allowed)
@@ -893,11 +799,9 @@ def test_native_off_requires_explicit_skill_command_in_current_turn(
 @pytest.mark.parametrize("ending", ["used", "completed", "foreign_turn", "foreign_thread"])
 def test_native_off_command_authorization_cannot_be_reused(native_router, inline_feedback, ending):
     import asyncio
-    from unittest.mock import AsyncMock
 
     controls, run, upload, _ = inline_feedback
     params = {"threadId": SESSION_ID, "turnId": OFF_TURN_ID, "arguments": {"action": "off"}}
-    ask = AsyncMock(return_value=["Cancel"])
     if ending == "completed":
         native_router.observe(
             {
@@ -910,12 +814,11 @@ def test_native_off_command_authorization_cannot_be_reused(native_router, inline
     elif ending == "foreign_thread":
         params["threadId"] = str(uuid4())
     else:
-        assert asyncio.run(native_router.call(params, ask))["success"]
+        assert asyncio.run(native_router.call(params))["success"]
     before = run.call_count
-    response = asyncio.run(native_router.call(params, ask))
+    response = asyncio.run(native_router.call(params))
     assert not response["success"]
     assert run.call_count == before
-    ask.assert_not_called()
     assert session_env.session_routing_enabled(controls) == (ending != "used")
     assert upload.call_count == 2 * int(ending == "used")
 
@@ -925,7 +828,6 @@ def test_native_off_waits_for_correlated_turn_start_reply(
     native_router, inline_feedback, reply_error
 ):
     import asyncio
-    from unittest.mock import AsyncMock
 
     controls, run, upload, _ = inline_feedback
 
@@ -947,11 +849,9 @@ def test_native_off_waits_for_correlated_turn_start_reply(
                 },
             }
         )
-        ask = AsyncMock(return_value=["Cancel"])
         task = asyncio.create_task(
             native_router.call(
                 {"threadId": SESSION_ID, "turnId": "delayed-turn", "arguments": {"action": "off"}},
-                ask,
             )
         )
         await asyncio.sleep(0)
@@ -969,7 +869,6 @@ def test_native_off_waits_for_correlated_turn_start_reply(
         native_router.observe({"id": "delayed-command", **reply})
         response = await asyncio.wait_for(task, 2)
         assert response["success"] == (not reply_error)
-        ask.assert_not_called()
 
     asyncio.run(scenario())
     run.assert_not_called()

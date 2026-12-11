@@ -10,6 +10,17 @@ type FeedbackCategory = 'smart-routing' | 'other';
 
 type SmartRouterCommand = { action: 'on' | 'off'; feedbackCollected: boolean };
 
+export type RoutingOffObservation = {
+  schema_version: 1;
+  feedback_id: string;
+  harness: 'claude';
+  session_id: string;
+  trigger: 'smart_router_off';
+  occurred_at: string;
+  run_id: string | null;
+  stage: 'prepare' | 'commit';
+};
+
 export function offFeedbackRequired(feedback: string | undefined, skip: string | undefined): boolean {
   return envBool(feedback) && skip !== '1';
 }
@@ -74,9 +85,13 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
   if (controls) {
     try {
       const overrides = JSON.parse(await $.fs.read(controls));
-      const keys = ['ENABLE_SMART_ROUTING_V2', 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY', 'ENABLE_SMART_ROUTER_ORCHESTRATOR'];
+      const keys = [
+        'ENABLE_SMART_ROUTING_V2', 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY', 'ENABLE_SMART_ROUTER_ORCHESTRATOR',
+        'ENABLE_SMART_ROUTING_SAVINGS', 'ENABLE_SMART_ROUTER_AUTO_MODE',
+        'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI', 'ROUTER_POLICIES_VERSION',
+      ];
       if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)
-          || Object.entries(overrides).some(([key, value]) => !keys.includes(key) || (value !== '0' && value !== '1'))) {
+          || Object.entries(overrides).some(([key, value]) => !keys.includes(key) || typeof value !== 'string')) {
         throw new Error('Invalid routing controls.');
       }
       Object.assign(env, overrides);
@@ -228,7 +243,7 @@ async function prepareRoutingOffObservation(
         && await state.readRoutingEnabled?.()) {
       const promptId = state.lastPromptId;
       const env = await feedbackEnvironment($);
-      const payload = {
+      const payload: Omit<RoutingOffObservation, 'stage'> = {
         schema_version: 1, feedback_id: crypto.randomUUID(),
         harness: 'claude', session_id: env.CLAUDE_CODE_SESSION_ID,
         trigger: 'smart_router_off', occurred_at: new Date().toISOString(),
@@ -244,7 +259,7 @@ async function prepareRoutingOffObservation(
           // A closing native engine can also refuse process dispatch synchronously.
         }
       };
-      const prepared = (async () => {
+      const targetReady = (async () => {
         if (promptId === undefined) {
           try {
             // Resume has no prompt event yet. Inspect without delaying off, and do
@@ -254,10 +269,11 @@ async function prepareRoutingOffObservation(
             // Optional target lookup cannot prevent the observation or routing off.
           }
         }
-        await send('prepare');
+        void send('prepare');
       })();
-      // Keep the handoffs ordered without delaying the routing control or its reply.
-      return { confirm: () => { void prepared.then(() => send('commit')); } };
+      // Dispatch confirmation even if the preparation process is still running.
+      // Isaac coalesces either arrival order using the same event and frozen controls.
+      return { confirm: () => { void targetReady.then(() => send('commit')); } };
     }
   } catch {
     // Optional collection cannot block the routing control.

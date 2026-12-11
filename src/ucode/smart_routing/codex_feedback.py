@@ -182,7 +182,6 @@ class CodexSmartRouter:
         self.environment = {**os.environ, SESSION_ENV_VAR: str(controls)}
         self.feedback_required = feedback.smart_router_feedback_required()
         self.pending_feedback: dict[str, str | None] = {}
-        self.collecting_threads: set[str] = set()
         self.threads: dict[str, ThreadOwnership] = {}
         self.thread_requests: dict[str | int, bool] = {}
         self.off_requests: dict[str | int, tuple[str, asyncio.Event]] = {}
@@ -313,7 +312,7 @@ class CodexSmartRouter:
         self.off_turns.remove(key)
         return True
 
-    async def call(self, params: dict, ask: AskFeedback | None = None) -> dict:
+    async def call(self, params: dict) -> dict:
         try:
             arguments = params.get("arguments", {})
             if isinstance(arguments, dict) and arguments.get("action") == "off":
@@ -332,32 +331,7 @@ class CodexSmartRouter:
                 else self.lock
             )
             async with guard:
-                thread_id = params.get("threadId")
-                if (
-                    isinstance(thread_id, str)
-                    and thread_id in self.collecting_threads
-                    and isinstance(arguments, dict)
-                    and arguments.get("action") == "off"
-                ):
-                    raise ValueError("A Smart Router feedback prompt is already open.")
                 result = await asyncio.to_thread(self.execute, params)
-            if result.get("needs_reason") and ask is not None:
-                thread_id = params["threadId"]
-                self.collecting_threads.add(thread_id)
-                try:
-                    reason = await collect_feedback(ask)
-                except BaseException:
-                    self.pending_feedback.pop(thread_id, None)
-                    raise
-                finally:
-                    self.collecting_threads.discard(thread_id)
-                arguments = (
-                    {"action": "cancel"} if reason is None else {"action": "off", "reason": reason}
-                )
-                async with self.lock:
-                    result = await asyncio.to_thread(
-                        self.execute, {**params, "arguments": arguments}
-                    )
             return {
                 "contentItems": [{"type": "inputText", "text": json.dumps(result)}],
                 "success": True,

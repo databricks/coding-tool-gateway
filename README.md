@@ -821,13 +821,24 @@ arguments include `app-server` as an app-server launch, so other Codex options b
 `app-server` comes first or follows `-c` settings. Set it only on the app-server command.
 
 Claude's `/smart-router off` and Codex's `$smart-router off` require no feedback
-text and do not wait for an upload. When Isaac collection is permitted, they
-capture an automatic observation in the background. Isaac selects the preceding
-task from the captured session, excluding routing commands.
+text and do not wait for an upload. `ISAAC_SMART_ROUTER_FEEDBACK=1` enables the
+background handoff; Isaac still requires its existing sampling audience, evidence
+permissions and launch opt-in. Set `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` before
+launch to disable automatic collection. An Omni `--feedback-collected` handoff
+does not create a duplicate observation. Isaac selects the preceding task from
+the captured session, excluding routing commands.
+
+Collection requires `isaac feedback --automatic-observation` from the
+[companion Isaac change](https://3.gitspoke.cloud.databricks.com/databricks-eng-ghes/universe/pull/30030721).
+No released minimum version is available yet. Older Isaac versions still allow
+routing to turn off, but do not capture these observations. Capture is best
+effort: a client exit before handoff or a failed collector can leave no report.
 
 `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips the feedback prompt when
-leaving Auto through the model picker. It does not opt out of automatic capture;
-Isaac's collection permissions and opt-outs still apply. The default is `0`:
+leaving Auto through the model picker. Older clients also used it to skip feedback
+on explicit off commands. With automatic observations, use
+`ISAAC_FEEDBACK_SAMPLING_DISABLED=1` to opt out of automatic capture; the prompt-skip
+flag alone does not disable it. The default for the prompt-skip flag is `0`:
 unset or any value other than exactly `1` keeps the model-picker feedback prompt.
 Manual `/isaac-feedback` remains available. This setting and
 `ISAAC_SMART_ROUTER_FEEDBACK` are independent of routing presets and session
