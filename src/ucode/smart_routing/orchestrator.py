@@ -97,6 +97,7 @@ _BUILTIN_AGENT_TYPES = frozenset(
 )
 _SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _SKILL_STATE_SUFFIX = ".installed-skills.json"
+_PLUGIN_ROOTS_SUFFIX = ".caller-plugin-roots.json"
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
 # Byte markers for the entries that can activate a skill or name a spawn's agent type; only
 # these lines are parsed.
@@ -186,6 +187,34 @@ def add_claude_agents(plugin_dir: Path) -> None:
     """Load roles alongside the router's exact-model agents, only for this launch."""
     if feature_enabled(agent=AGENT_CLAUDE):
         shutil.copytree(skill_directory() / "agents", plugin_dir / "agents", dirs_exist_ok=True)
+
+
+def record_caller_plugin_roots(controls: Path, native_args: list[str]) -> None:
+    """Record the plugin roots a launch supplies to Claude through ``--plugin-dir``.
+
+    Claude Code loads these plugins outside its cache, so recognition of their agents
+    reads the roots from this sidecar beside the session controls. Both spellings count;
+    after Claude's ``--`` separator every token is prompt text.
+    """
+    args = native_args[: native_args.index("--")] if "--" in native_args else native_args
+    roots: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--plugin-dir" and index + 1 < len(args):
+            roots.append(str(Path(args[index + 1]).resolve()))
+            index += 2
+            continue
+        if arg.startswith("--plugin-dir="):
+            roots.append(str(Path(arg.partition("=")[2]).resolve()))
+        index += 1
+    if not roots:
+        return
+    try:
+        atomic_write_json(caller_plugin_roots_path(controls), {"roots": roots}, create_parent=False)
+    except (OSError, RuntimeError):
+        # Recording must not disturb the launch; recognition falls back to the plugin cache.
+        pass
 
 
 def sync_hooks(doc: dict, *, agent: str) -> None:
@@ -384,6 +413,30 @@ def _caller_agent(name: object, cwd: str) -> bool:
     return name.endswith(".") and _caller_agent_defined(name[:-1], cwd)
 
 
+def _caller_plugin_roots() -> list[Path]:
+    """The plugin roots this launch loaded through ``--plugin-dir``, outside the plugin cache."""
+    try:
+        recorded = json.loads(
+            caller_plugin_roots_path(session_env_path()).read_text(encoding="utf-8")
+        )
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return []
+    roots = recorded.get("roots") if isinstance(recorded, dict) else None
+    if not isinstance(roots, list):
+        return []
+    return [Path(root) for root in roots if isinstance(root, str) and root.strip()]
+
+
+def _plugin_manifest_name(root: Path) -> str | None:
+    """The plugin name in a root's manifest, or None when it cannot be read."""
+    try:
+        manifest = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    name = manifest.get("name") if isinstance(manifest, dict) else None
+    return name if isinstance(name, str) and name else None
+
+
 def _caller_agent_defined(name: str, cwd: str) -> bool:
     plugin, separator, agent = name.partition(":")
     try:
@@ -395,7 +448,14 @@ def _caller_agent_defined(name: str, cwd: str) -> bool:
         if _SKILL_NAME.fullmatch(plugin) is None or _SKILL_NAME.fullmatch(agent) is None:
             return False
         cache = _claude_config_dir() / "plugins" / "cache"
-        return any(cache.glob(f"*/{plugin}/*/agents/{agent}.md"))
+        if any(cache.glob(f"*/{plugin}/*/agents/{agent}.md")):
+            return True
+        # A plugin the caller loaded through --plugin-dir lives outside the cache; the
+        # launch recorded its root beside the session controls.
+        return any(
+            _plugin_manifest_name(root) == plugin and (root / "agents" / f"{agent}.md").is_file()
+            for root in _caller_plugin_roots()
+        )
     except (OSError, RuntimeError):
         # A filesystem that rejects the lookup answers no; the scan goes on.
         return False
@@ -559,6 +619,11 @@ def installed_skill_record_path(controls: Path) -> Path:
     """The sidecar that records this session's installed skill and caller agents beside the
     session controls."""
     return controls.with_suffix(_SKILL_STATE_SUFFIX)
+
+
+def caller_plugin_roots_path(controls: Path) -> Path:
+    """The sidecar that records the plugin roots a launch passed through ``--plugin-dir``."""
+    return controls.with_suffix(_PLUGIN_ROOTS_SUFFIX)
 
 
 def _session_transcript(session_id: object) -> str | None:
