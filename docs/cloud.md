@@ -96,9 +96,10 @@ update time (`rev`), and a short hash of its content. A matching Sandbox prints 
 
     Sandbox applied coding agent config rev 2026-12-01T09:00:00Z (0123456789ab), matches local
 
-Every local agent launch also prints `Coding agent config: <workspace> rev ... (...)`, or
-`Coding agent config: none` when the workspace publishes none. The Sandbox's ug prints the same line
-even with quiet startup, so its startup output shows which config it applies.
+A local agent launch that applies a workspace config prints `Coding agent config: <workspace> rev ...
+(...)`; a launch with no config prints only the existing "using your own settings" note. The
+Sandbox's ug prints its line even with quiet startup, so its startup output shows which config it
+applies.
 
 The launch is refused before the agent starts when:
 

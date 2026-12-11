@@ -5234,12 +5234,10 @@ def _launch_tool(
             )
         elif not coding_agent_config_feature_disabled:
             _note_no_managed_config()
-        if applied_receipt is None:
-            print_receipt("Coding agent config: none")
-        else:
-            workspace_label = applied_receipt["workspace"]
+        if applied_receipt is not None:
             print_receipt(
-                f"Coding agent config: {workspace_label} {receipt_revision(applied_receipt)}"
+                f"Coding agent config: {applied_receipt['workspace']} "
+                f"{receipt_revision(applied_receipt)}"
             )
         if family_defaults is not None:
             # Launch on the picker owner's models; the overlay keeps the cached ones in state.json.
