@@ -4069,17 +4069,19 @@ class TestCallerAgentYield:
             handle.write(json.dumps(_user_line("more")) + "\n")
         assert orchestrator.caller_agents_active(payload) is True
 
-    def test_a_prompt_naming_a_caller_agent_keeps_the_step_aside(self, skill_session):
+    def test_a_prompt_mention_of_a_caller_agent_is_turn_only(self, skill_session):
         _install_plugin_agent(skill_session)
         transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
         payload = _prompt_payload(
             transcript, prompt=f"Run the factory: {_CALLER_PLUGIN_AGENT} for each case."
         )
         assert _context(payload) == _caller_agents_context()
-        # The model asked a clarifying question instead of spawning; the next prompt keeps
-        # the step-aside because the prompt's named agent settled the record.
+        # A mention that never becomes a spawn is a question or a pasted log, not the
+        # caller's protocol: the next prompt keeps today's standing context, and only a
+        # recorded spawn settles the signal.
         followup = _prompt_payload(transcript, prompt="the first case, please")
-        assert _context(followup) == _caller_agents_context()
+        assert _context(followup) == _todays_context()
+        assert orchestrator.caller_agents_active(followup) is False
 
     def test_a_record_from_before_the_caller_agent_signal_is_rescanned(self, skill_session):
         _install_plugin_agent(skill_session)
