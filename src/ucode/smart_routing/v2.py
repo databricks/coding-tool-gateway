@@ -1651,9 +1651,9 @@ def launch_codex(
     overlay["hooks"] = _v2_hooks(state, available_models)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
     # The configured default for the gateway's spend comparison; the caller's `-m` only
-    # when nothing is configured, and a managed default alone under an app-server launch.
+    # when nothing is configured, and no caller model at all under an app-server launch.
     if app_server_launch:
-        default_model = state.get("codex_default_model")
+        default_model = state.get("codex_default_model") or configured_model
     else:
         default_model = configured_model or codex_caller_model(tool_args) or start_model
     if isinstance(default_model, str) and default_model:
