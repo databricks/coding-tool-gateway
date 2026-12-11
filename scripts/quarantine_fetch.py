@@ -19,6 +19,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -41,6 +42,21 @@ QUERY = (
 )
 DEFAULT_BRANCH = "main"
 TIMEOUT_SECONDS = 15
+PSQL_ATTEMPTS = 3
+
+
+def retry_on_timeout(call, attempts=PSQL_ATTEMPTS, sleep=time.sleep):
+    """Run a read-only psql call, retrying TimeoutExpired with 2s/4s backoff: the Lakebase
+    pooler's cold connect sometimes exceeds TIMEOUT_SECONDS, and one 15s timeout must not
+    fail a --required run. A timed-out read is always safe to rerun."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return call()
+        except subprocess.TimeoutExpired:
+            if attempt == attempts:
+                raise
+            print(f"quarantine: psql timed out (attempt {attempt} of {attempts}), retrying")
+            sleep(2 * attempt)
 
 
 def workspace_base(host: str) -> str:
@@ -171,18 +187,22 @@ def run_query(env: dict[str, str], user: str, password: str) -> list[dict[str, o
         "--set",
         f"branch={env.get('QUARANTINE_BRANCH') or DEFAULT_BRANCH}",
     ]
+
     # Runs in the ubuntu-only quarantine-list job with stdlib only, before UG is installed.
     # libpq defaults to sslmode=prefer, which an active MITM could downgrade to plaintext and
     # capture the minted token; require TLS for this connection.
-    result = subprocess.run(  # noqa: TID251
-        command,
-        input=QUERY.format(table=env["QUARANTINE_TABLE"]),
-        capture_output=True,
-        text=True,
-        timeout=TIMEOUT_SECONDS,
-        env={**os.environ, "PGPASSWORD": password, "PGSSLMODE": "require"},
-        check=False,
-    )
+    def _attempt():
+        return subprocess.run(  # noqa: TID251
+            command,
+            input=QUERY.format(table=env["QUARANTINE_TABLE"]),
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT_SECONDS,
+            env={**os.environ, "PGPASSWORD": password, "PGSSLMODE": "require"},
+            check=False,
+        )
+
+    result = retry_on_timeout(_attempt)
     if result.returncode != 0:
         raise ValueError(
             f"psql on {env['LAKEBASE_PG_HOST']} -> exit {result.returncode}: {result.stderr.strip()}"

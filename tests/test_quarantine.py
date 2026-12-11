@@ -141,10 +141,14 @@ def test_parse_rows_empty_and_bare_output():
     assert quarantine_fetch.parse_rows("test_id,reason,failing_lanes\n") == []
 
 
-def _fake_psql(monkeypatch, stdout="", returncode=0):
+def _fake_psql(monkeypatch, stdout="", returncode=0, timeouts=0):
     calls = {}
 
     def fake_run(command, input, capture_output, text, timeout, env, check):  # noqa: A002
+        nonlocal timeouts
+        if timeouts > 0:  # leading attempts time out: pooler cold start
+            timeouts -= 1
+            raise subprocess.TimeoutExpired(command, timeout)
         calls.update(command=command, input=input, env=env, timeout=timeout)
         return subprocess.CompletedProcess(command, returncode, stdout, "boom")
 
@@ -207,6 +211,46 @@ def test_run_query_raises_on_psql_failure(monkeypatch):
             "u",
             "p",
         )
+
+
+def test_run_query_survives_a_timed_out_psql_attempt(monkeypatch, capsys):
+    # A Lakebase pooler cold start once exceeded the 15s per-attempt timeout and failed a
+    # --required run; the read-only query is retried instead.
+    _fake_psql(monkeypatch, stdout="test_id,reason,failing_lanes\ntests/t.py::a,r,{}\n", timeouts=1)
+    rows = quarantine_fetch.run_query(
+        {
+            "LAKEBASE_PG_HOST": "pg.example.com",
+            "LAKEBASE_PG_DATABASE": "db",
+            "QUARANTINE_TABLE": "t",
+            "QUARANTINE_REPO": "o/r",
+        },
+        "u",
+        "p",
+    )
+    assert rows == [{"test_id": "tests/t.py::a", "reason": "r", "failing_lanes": []}]
+    assert "psql timed out (attempt 1 of 3), retrying" in capsys.readouterr().out
+
+
+def test_retry_on_timeout_backs_off_then_succeeds():
+    sleeps = []
+    attempts = []
+
+    def flaky_call():
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise subprocess.TimeoutExpired(["psql"], 15)
+        return "rows"
+
+    assert quarantine_fetch.retry_on_timeout(flaky_call, sleep=sleeps.append) == "rows"
+    assert sleeps == [2, 4]  # bounded backoff, not a tight retry loop
+
+
+def test_retry_on_timeout_gives_up_after_the_last_attempt():
+    def always_times_out():
+        raise subprocess.TimeoutExpired(["psql"], 15)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        quarantine_fetch.retry_on_timeout(always_times_out, attempts=3, sleep=lambda _s: None)
 
 
 def _fetch_env(**overrides):
