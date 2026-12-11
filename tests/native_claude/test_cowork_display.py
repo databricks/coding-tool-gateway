@@ -5,6 +5,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 from session import Session, install_header_mod
 
 from tests.native_claude.messages_api import messages_api
@@ -37,13 +38,30 @@ def test_native_cowork_stream_display(native_binary, tmp_path):
         assert "(fail)" not in result.stdout + result.stderr, result.stdout + result.stderr
 
 
-def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_path):
-    """Inspect native parent and child requests across local off/on commands.
+@pytest.mark.parametrize(
+    ("selector", "show_model"),
+    [(None, False), ("subagent_orch_v0", True)],
+    ids=["blind", "visible"],
+)
+@pytest.mark.parametrize("fallback", [False, True], ids=["stream", "fallback"])
+def test_native_cowork_toggles_attribute_messages_requests(
+    native_binary, tmp_path, monkeypatch, selector, show_model, fallback
+):
+    """Exercise configured presets and native off/on controls through real routed spawns.
 
     The upstream model is controlled; this is protocol coverage, not Desktop UI
     or live gateway inference. The managed mod runs in an isolated policy directory.
     An inherited CLI routing flag must not override Cowork controls.
     """
+    for name in (
+        "SMART_ROUTER_CONFIG_VERSION",
+        "ROUTER_POLICIES_VERSION",
+        "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    if selector is not None:
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", selector)
+    monkeypatch.setenv("SMART_ROUTER_NAME", "task_v3")
     selected = "claude-haiku-4-5"
     parent = "claude-sonnet-4-6"
     usage = {"input_tokens": 10, "output_tokens": 2}
@@ -68,32 +86,27 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
         (plugin / ".claude-plugin/plugin.json").write_text(
             json.dumps({"name": "ug", "version": "1.0.0"})
         )
-        config = {
-            "version": 1,
-            "workspace": base,
-            "profile": "fixture",
-            "use_pat": False,
-            "models": [selected, parent],
-            "headers": {},
-            "router_name": "task_v3",
-        }
-        cowork_routing.write_plugin(plugin, config, None)
-        app = root / ".ucode"
-        app.mkdir(parents=True)
-        (app / "state.json").write_text(
-            json.dumps(
-                {"state_version": 3, "workspaces": {base: {cowork_routing.ENABLED_STATE_KEY: True}}}
-            )
-        )
-        directory = desktop.claude_desktop_directory(home=root)
-        assert directory is not None
-        directory.mkdir(parents=True)
+        saved = {"workspace": base, "profile": "fixture", cowork_routing.ENABLED_STATE_KEY: True}
         profile = desktop.render_profile(
             model_ids=[selected, parent],
             base_url=base + "/ai-gateway/anthropic",
             helper_command="/runtime/python",
             helper_args=["headers"],
         )
+        config = cowork_routing.configuration(saved, profile)
+        cowork_routing.write_plugin(plugin, config, None)
+        assert (
+            json.loads((plugin / cowork_routing.CONFIG_FILENAME).read_text())["show_model"]
+            is show_model
+        )
+        app = root / ".ucode"
+        app.mkdir(parents=True)
+        (app / "state.json").write_text(
+            json.dumps({"state_version": 3, "workspaces": {base: saved}})
+        )
+        directory = desktop.claude_desktop_directory(home=root)
+        assert directory is not None
+        directory.mkdir(parents=True)
         (directory / f"{desktop.PROFILE_ID}.json").write_text(json.dumps(profile))
         (directory / desktop.META_FILENAME).write_text(
             json.dumps({"appliedId": desktop.PROFILE_ID})
@@ -104,7 +117,8 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
             "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
             "DATABRICKS_BEARER": "fixture-token",
             "ENABLE_SMART_ROUTING_V2": "1",
-            "ANTHROPIC_DEFAULT_HAIKU_MODEL": selected,
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": parent,
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1" if fallback else "",
         }
         with Session(
             native_binary,
@@ -153,9 +167,31 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                         reply("parent done"),
                     ]
                 )
+                before = len(routing_requests)
                 result = session.send("Delegate to the child, then say parent done.")
                 assert result["result"] == "parent done", result
-                assert [request["model"] for request in requests[-3:]] == [parent, selected, parent]
+                routed = action != "off"
+                assert [request["model"] for request in requests[-3:]] == [
+                    parent,
+                    selected if routed else parent,
+                    parent,
+                ]
+                decisions = routing_requests[before:]
+                assert bool(decisions) is routed
+                for decision in decisions:
+                    route_selector = decision["route_selector"]
+                    assert route_selector["router_name"] == "task_v3"
+                    if selector is None:
+                        assert route_selector["config"]["smart_router"]["policy_version"] == (
+                            "router-policies-v1"
+                        )
+                    else:
+                        assert "config" not in route_selector
+                assert [request.get("smart_router_recipe_name") for request in requests[-3:]] == [
+                    recipe,
+                    recipe,
+                    recipe,
+                ]
                 expected_recipes.extend([recipe, recipe, recipe])
                 records = [
                     json.loads(line)

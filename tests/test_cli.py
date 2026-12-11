@@ -827,22 +827,22 @@ class TestSubcommandRouting:
     @pytest.mark.parametrize(
         ("launch_env", "expected_version"),
         [
-            ({}, smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL),
+            ({}, smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1),
             (
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1,
             ),
             (
                 {"ENABLE_SMART_ROUTING_V2": "0"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1,
             ),
             (
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1,
             ),
             (
                 {"SMART_ROUTER_CONFIG_VERSION": "unknown_version"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1,
             ),
             *(
                 ({"SMART_ROUTER_CONFIG_VERSION": version}, version)
@@ -1169,31 +1169,31 @@ class TestSubcommandRouting:
             (
                 [],
                 {},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_V2": "0"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1,
                 {"claude", "codex"},
             ),
             (
                 [],
                 {"ENABLE_SMART_ROUTER_ORCHESTRATOR": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1,
                 {"claude", "codex"},
             ),
             (
@@ -1221,7 +1221,7 @@ class TestSubcommandRouting:
             (
                 ["--enable-smart-routing"],
                 {"ENABLE_SMART_ROUTING_V2": "1"},
-                smart_routing_config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+                smart_routing_config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1,
                 {"claude", "codex"},
             ),
             (["--disable-smart-routing"], {}, None, set()),

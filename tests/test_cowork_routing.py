@@ -18,7 +18,7 @@ import pytest
 from typer.testing import CliRunner
 
 from tests.integration.utils.request_recorder import TuiRequestRecorder
-from ucode import claude_answer_delivery, cli, config_io, managed_config, state
+from ucode import claude_answer_delivery, cli, config_io, managed_config, managed_files, state
 from ucode import databricks as db
 from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import claude_config, cowork, cowork_routing
@@ -40,6 +40,9 @@ GPT_CUSTOM_ALIAS = "anthropic-aigw-109097105110.109111100101108115.1031121160450
 
 @pytest.fixture
 def configured(monkeypatch, tmp_path):
+    monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+    monkeypatch.delenv("ROUTER_POLICIES_VERSION", raising=False)
+    monkeypatch.delenv("ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI", raising=False)
     saved = {
         "workspace": WORKSPACE,
         "profile": "chosen",
@@ -139,6 +142,9 @@ def test_hook_routes_preserves_assignment_and_records_model(configured, selected
     request, options = requests[0]
     body = json.loads(request.data)
     assert body["task"] == {"prompt": original["tool_input"]["prompt"]}
+    assert body["route_selector"]["config"] == {
+        "smart_router": {"policy_version": "router-policies-v1"}
+    }
     assert body["route_options"] == [
         {"model": model, "harness": "claude"} for model in (HAIKU, SONNET)
     ]
@@ -152,6 +158,35 @@ def test_hook_routes_preserves_assignment_and_records_model(configured, selected
     traces = session_log.read_records("cowork", "session", "cowork_display")
     assert len(traces) == 1
     assert {key: traces[0][key] for key in payload["display"]} == payload["display"]
+
+
+@pytest.mark.parametrize("selector", [None, "subagent_orch_v0"])
+def test_cowork_policy_request_carries_latest_user_instruction(
+    configured, monkeypatch, tmp_path, selector
+):
+    if selector is not None:
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", selector)
+    config = cowork_routing.configuration(
+        state.load_state(), {"inferenceModels": [{"name": HAIKU}, {"name": SONNET}]}
+    )
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(
+        json.dumps({"type": "user", "message": {"role": "user", "content": "Use Sonnet"}}) + "\n"
+    )
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        assert cowork_routing.hook_output(spawn(transcript_path=str(transcript)), config)
+    selector_config = json.loads(requests[0][0].data)["route_selector"].get("config")
+    assert selector_config == (
+        {
+            "smart_router": {
+                "policy_version": "router-policies-v1",
+                "latest_user_instruction": "Use Sonnet",
+            }
+        }
+        if selector is None
+        else None
+    )
 
 
 def test_routes_when_classifier_takes_longer_than_ten_seconds(configured):
@@ -430,6 +465,24 @@ def test_session_toggles_preserve_other_sessions_and_workspace(configured, monke
         "spawn-1",
         "back-on",
     }
+
+
+@pytest.mark.parametrize("previous_visibility", [None, False, True])
+def test_visibility_change_preserves_session_off(configured, monkeypatch, previous_visibility):
+    previous = {**configured}
+    if previous_visibility is None:
+        previous.pop("show_model")
+    else:
+        previous["show_model"] = previous_visibility
+    updated = {**configured, "show_model": not bool(previous_visibility)}
+    control = {"hook_event_name": "NativeControl", "session_id": "session"}
+
+    assert cowork_routing.hook_output({**control, "action": "off"}, previous)["enabled"] is False
+    assert cowork_routing.hook_output(control, updated)["enabled"] is False
+    monkeypatch.setattr(
+        cowork_routing, "get_databricks_token", lambda *a: pytest.fail("off must not authenticate")
+    )
+    assert cowork_routing.hook_output(spawn(), updated) == {}
 
 
 def test_off_needs_no_auth_and_failed_on_stays_disabled(configured, monkeypatch):
@@ -985,6 +1038,111 @@ def cowork_cli(configured, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("selector", "policy", "expected"),
+    [
+        (None, None, "router-policies-v1"),
+        ("  ", None, "router-policies-v1"),
+        ("subagent_orch_v0", None, ""),
+        ("subagent_orch_v0_blind_subagent_model_router_policies_v1", None, "router-policies-v1"),
+        ("unknown_version", None, ""),
+        (None, "another-policy-v1", "another-policy-v1"),
+        (None, "", ""),
+        (None, "0", ""),
+        ("subagent_orch_v0", "another-policy-v1", ""),
+        ("unknown_version", "another-policy-v1", "another-policy-v1"),
+    ],
+)
+def test_cowork_policy_default_and_explicit_precedence(
+    configured, monkeypatch, selector, policy, expected
+):
+    if selector is not None:
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", selector)
+    if policy is not None:
+        monkeypatch.setenv("ROUTER_POLICIES_VERSION", policy)
+    before = dict(os.environ)
+    saved = state.load_state()
+    profile = {"inferenceModels": [{"name": SONNET}]}
+
+    assert cowork_routing.configuration(saved, profile)["policy_version"] == expected
+    assert dict(os.environ) == before
+    saved[cowork_routing.ENABLED_STATE_KEY] = False
+    assert cowork_routing.configuration(saved, profile) is None
+
+
+@pytest.mark.parametrize(
+    ("selector", "policy", "visibility", "expected"),
+    [
+        (None, None, None, False),
+        (None, "another-policy-v1", None, False),
+        (None, None, "0", False),
+        (None, None, "1", True),
+        ("subagent_orch_v0", None, None, True),
+        ("subagent_orch_v0", None, "0", True),
+        ("subagent_orch_savings_v0_blind_subagent_model", None, None, False),
+        ("subagent_orch_v0_blind_subagent_model_router_policies_v1", None, "1", False),
+        ("unknown_version", None, None, True),
+    ],
+)
+def test_cowork_model_visibility_follows_preset_or_explicit_choice(
+    configured, monkeypatch, selector, policy, visibility, expected
+):
+    if selector is not None:
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", selector)
+    if policy is not None:
+        monkeypatch.setenv("ROUTER_POLICIES_VERSION", policy)
+    if visibility is not None:
+        monkeypatch.setenv("ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI", visibility)
+    config = cowork_routing.configuration(
+        state.load_state(), {"inferenceModels": [{"name": SONNET}]}
+    )
+    assert config["show_model"] is expected
+
+
+@pytest.mark.parametrize("scope", ["bare", "user", "global"])
+def test_configure_scope_applies_cowork_default_or_skips_user_plugin(
+    cowork_cli, monkeypatch, scope
+):
+    _, root, _ = cowork_cli
+    saved = state.load_state()
+    saved[cowork_routing.ENABLED_STATE_KEY] = True
+    state.save_state(saved)
+    monkeypatch.setattr(managed_files, "_config_scope", "user" if scope == "user" else "global")
+    monkeypatch.setattr(desktop_setup, "machine_wide_only", lambda: scope == "global")
+
+    desktop_setup.configure_claude_cowork(saved, [])
+
+    config_path = root / cowork_routing.CONFIG_FILENAME
+    if scope == "global":
+        assert not config_path.exists()
+    else:
+        assert json.loads(config_path.read_text())["policy_version"] == "router-policies-v1"
+
+
+def test_cowork_reconfigure_uses_current_policy_environment(cowork_cli, monkeypatch):
+    runner, root, _ = cowork_cli
+    config_path = root / cowork_routing.CONFIG_FILENAME
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+    enabled = runner.invoke(cli.app, ["cowork-smart-routing", "on"])
+    assert enabled.exit_code == 0, enabled.output
+    assert json.loads(config_path.read_text())["policy_version"] == ""
+    assert json.loads(config_path.read_text())["show_model"] is True
+
+    assert cowork.configure_cowork(state.load_state(), [])
+    assert json.loads(config_path.read_text())["policy_version"] == ""
+    monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION")
+    monkeypatch.setenv("ROUTER_POLICIES_VERSION", "another-policy-v1")
+    monkeypatch.setenv("ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI", "1")
+    assert cowork.configure_cowork(state.load_state(), [])
+    assert json.loads(config_path.read_text())["policy_version"] == "another-policy-v1"
+    assert json.loads(config_path.read_text())["show_model"] is True
+    monkeypatch.delenv("ROUTER_POLICIES_VERSION")
+    monkeypatch.delenv("ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI")
+    assert cowork.configure_cowork(state.load_state(), [])
+    assert json.loads(config_path.read_text())["policy_version"] == "router-policies-v1"
+    assert json.loads(config_path.read_text())["show_model"] is False
+
+
+@pytest.mark.parametrize(
     "models",
     [[SONNET], [HAIKU, SONNET], [CUSTOM_CLAUDE_ALIAS], [CUSTOM_CLAUDE_ALIAS, SONNET]],
     ids=["single-model", "multiple-models", "custom-only", "mixed-custom-hosted"],
@@ -1049,6 +1207,7 @@ def test_managed_routing_defaults_and_explicit_workspace_controls(cowork_cli):
     assert cowork.configure_cowork(saved, [])
     config = json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())
     assert config["models"] == [HAIKU, SONNET]
+    assert config["policy_version"] == "router-policies-v1"
     assert {path.stem for path in (root / "agents").glob("*.md")} == set(orchestrator.role_names())
     status = runner.invoke(cli.app, ["cowork-smart-routing", "status"])
     assert status.exit_code == 0, status.output

@@ -28,7 +28,12 @@ native Windows timeout behavior still needs CI verification.
 Cowork inherits Claude's saved managed Smart Routing default without a separate enable
 command. The component journey in `test_cowork_routing.py` checks real plugin generation,
 child routing, status, policy refresh, agent/workspace isolation and explicit on/off
-precedence. Configure-switch round trips preserve each workspace's override or absence,
+precedence. It checks the default policy, explicit environment choices, and reconfiguration
+from the current environment without enabling disabled routing, and that policy requests include
+the latest user instruction when available. Bare and user configure scopes write the default
+policy; explicit global configure skips the user plugin. Cowork visibility uses the shared preset
+mapping, respects an explicit visibility flag when no selector is set, and is captured at
+configure time. Visibility-only changes preserve a session's explicit routing-off control. Configure-switch round trips preserve each workspace's override or absence,
 including separate workspace IDs on one host. They exercise real state persistence and
 effective routing status; they do not establish a new live Desktop or workspace run.
 The configure journey also generates the real routing plugin from a saved managed policy.
@@ -109,13 +114,18 @@ has ordering coverage but still needs native verification.
 Cowork native stream display has component coverage for independent child labels,
 parent-context fallback after a confirmed child launch, local display traces,
 permission-review guards, denied calls, failed selections and unchanged assignments.
-The server-review header expectation requires task and model only, with no routing reason.
+Blind-mode cases check routed spawns, including server-review and fallback-off modes, without
+asserting display contents. Existing visible-mode cases check task and model labels.
+The native-process test generates Cowork configs from the blind default and visible
+`subagent_orch_v0`, then checks routing requests, selected models and recipe metadata across
+on/off/on controls with controlled routing and inference; it does not exercise the Desktop UI
+or a live gateway.
 Native alias coverage preserves the routed ID while showing its profile label. The macOS
 oracle matches each decision to its recorded description and requires enough distinct button
 rows, rejecting one card reused for two children or model text outside a card.
 The oracle waits up to 30 seconds for native cards to render and saves fresh snapshots.
 Configure component fixtures resolve their MCP executable independently of the caller's PATH.
-The macOS probe requires each selected model in a routed activity label, accepting
+The macOS probe explicitly enables model visibility and requires each selected model in a routed activity label, accepting
 the shortened model name without `system.ai.` and requiring no reason. This is additional to
 child-model, completion and disabled-control assertions. Native display
 validation passed on Intel macOS 15.7.9 / Desktop 4.23118.0:
@@ -2035,8 +2045,10 @@ orchestration, display, and savings flags against the supported presets for both
 version constants but independently hardcodes each preset's settings and asserts exact
 `resolve_environment` and `apply_config` settings, true-unset omission, unrelated-key and
 input preservation, valid-selector consumption, and environment restoration.
-Absent/unknown selectors are no-ops, and the `subagent_orch_v2` selector expands to the V1 flag set
-for both agents; CLI checks cover auth, revert, and launch dispatch.
+Absent/unknown selectors are no-ops unless routing is enabled by flag or workspace policy; those
+launches default to blinded subagent orchestration with `router-policies-v1` and savings off.
+The `subagent_orch_v2` selector expands to the V1 flag set for both agents; CLI checks cover auth,
+revert, and launch dispatch.
 These component checks do not establish live agent, hook, or gateway behavior.
 Three additional component cases compare the legacy flags with `subagent_only_v1`,
 `subagent_orch_v1`, and `first_prompt_and_subagent_no_orch_v0`, including first-prompt,
@@ -2188,7 +2200,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_ug_codex_app_server_client_initializes` | Connect a stdio client, direct/`--` separator, with legacy smart routing off/on (routing-on runs in the Codex smart routing lane) | Actual JSON-RPC initialize response; no non-JSON stdout; `hooks/list` shows ug's subagent routing hook with routing on and not with routing off; no routing wrapper |
 | `test_ug_codex_app_server_runs_unrouted_below_routing_floor` | Connect a stdio client with legacy smart routing on, on the baseline lane's Codex below the smart routing floor | Actual JSON-RPC initialize response; no upgrade prompt; stderr warns the app-server runs without smart routing; no routing wrapper |
 | `test_smart_routing_claude_route_subagent_hook`, `test_smart_routing_codex_route_subagent_hook` | Pipe a native spawn payload to the installed Claude mod command or Codex PreToolUse hook with legacy subagent routing or each supported routing preset | Claude returns model/rationale/updatedInput JSON naming the routed agent the mod labels; Codex returns an allow-hook decision; requested model replaced by a routed agent definition (Claude) or ug's dashed-to-dotted native slug for an offered model (Codex); one audited decision matching the session and task |
-| `test_smart_router_routes_claude_subagent_at_launch`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_off`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_back_on` | Configure, launch a real subagent-only TUI with legacy routing-only/orchestration flags or the three subagent-only presets, each in its own fresh session: spawn a tagged child at launch (Claude also with `subagent_only_v0` and a GLM-only menu; Codex launch coverage is the first phase of its back-on journey); invoke the installed Smart Router skill to turn routing off then spawn a child; or spawn a routed child, turn routing off and spawn an unrouted child, then turn routing back on and spawn a routed child | Routing-only cases install `smart-router`; orchestration cases also install `smart-router-orchestrator`; each tagged native child completes; routed children (launch, before off and after back on) produce a live routing decision correlated with the child and, except under the managed default (`subagent_orch_savings_v0_blind_subagent_model`, which hides it), show a native model/rationale row (Claude) or subagent banner (Codex), while each child after off shows neither and has no decision; Claude's recorded task inference payloads carry `smart_router_recipe_name` as the launch recipe (`at_launch`, `back_on`, where the second child must match the launch child) or DISABLED (after off), omit the recipe header, and receive successful gateway responses; opted-in Codex banners include `[orchestrator on]`; no first-prompt routing wrapper; the customer full-mode preset is intentionally outside this journey; normal exit |
+| `test_smart_router_routes_claude_subagent_at_launch`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_off`, `test_smart_router_skill_turns_{claude,codex}_subagent_routing_back_on` | Configure, launch a real subagent-only TUI with legacy routing-only/orchestration flags or the three subagent-only presets, each in its own fresh session: spawn a tagged child at launch (Claude also with `subagent_only_v0` and a GLM-only menu; Codex launch coverage is the first phase of its back-on journey); invoke the installed Smart Router skill to turn routing off then spawn a child; or spawn a routed child, turn routing off and spawn an unrouted child, then turn routing back on and spawn a routed child | Routing-only cases install `smart-router`; orchestration cases also install `smart-router-orchestrator`; each tagged native child completes; routed children (launch, before off and after back on) produce a live routing decision correlated with the child and, except under the managed default (`subagent_orch_v0_blind_subagent_model_router_policies_v1`, which hides it), show a native model/rationale row (Claude) or subagent banner (Codex), while each child after off shows neither and has no decision; Claude's recorded task inference payloads carry `smart_router_recipe_name` as the launch recipe (`at_launch`, `back_on`, where the second child must match the launch child) or DISABLED (after off), omit the recipe header, and receive successful gateway responses; opted-in Codex banners include `[orchestrator on]`; no first-prompt routing wrapper; the customer full-mode preset is intentionally outside this journey; normal exit |
 | `test_smart_router_managed_default_matches_codex_version_at_launch`, `test_smart_router_managed_default_routes_supported_codex_at_launch` | Configure with managed smart routing and no explicit selector, then launch Codex and delegate a tagged calculation | Supported Codex installs both routing skills; the child and parent complete with a correlated live routing decision and no first-prompt routing. The version-aware journey also checks that declining the upgrade on older Codex continues without routing skills or a decision |
 | `test_ug_codex_native_v2_plain_assignment_routing` | Configure and launch the orchestration-enabled `subagent_orch_v0` preset with a native v2 catalog and a user-owned observer hook; delegate a multiline Unicode file task | Requested text begins the plaintext native assignment, optionally enclosed in BEGIN/END lines and followed by orchestration instructions; the full message reaches the router and native child; observer retains the original task name while the child has its enabled attribution suffix; a successful file read and child completion use the routed model; parent completes on its selected model; Databricks provider and user settings are preserved |
 | `test_ug_configure_claude_repeat_and_revert`, `test_ug_configure_codex_repeat_and_revert` | Configure twice over user settings; complete a task; revert twice | Settings preserved; no bearer in ug state; generated config removed; status unconfigured |

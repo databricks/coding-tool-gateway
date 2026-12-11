@@ -379,10 +379,20 @@ source and allowlist, so GPT/OSS models route under their Desktop aliases exactl
 CLI's Smart Router offers them. A profile larger than the router's 128-candidate limit keeps
 128 candidates, preferring the latest Claude of each family, matching the CLI. Specialized
 and resumed agents keep their existing behavior.
+When Cowork routing is enabled, its default policy layer is `router-policies-v1`, matching the
+CLI preset. An explicit `SMART_ROUTER_CONFIG_VERSION` or `ROUTER_POLICIES_VERSION` at configure
+time controls the policy instead; a recognized preset takes precedence over the policy variable.
+Reconfigure rebuilds the plugin from the current environment, so an earlier explicit choice must
+still be set to keep it. The policy can send the latest user instruction to the gateway when
+available. It does not change whether Cowork routing is enabled. Cowork routing forwards the
+profile's provider and schema headers, but not other profile custom headers, unlike CLI routing;
+workspace selector headers are added separately. This keeps the routing plugin free of stored
+profile credentials. The default has no savings estimate in either client; Cowork does not
+provide the CLI's opt-in savings pane.
 Before authenticating, each hook checks that Desktop still selects the matching Gateway
 profile and workspace ID. A stale plugin left behind by a failed workspace refresh stays inactive.
 
-As with the CLI's default `subagent_orch_savings_v0_blind_subagent_model` version, enabling routing also turns on Smart Router
+As with the CLI's default `subagent_orch_v0_blind_subagent_model_router_policies_v1` version, enabling routing also turns on Smart Router
 Orchestrator. Each prompt, and each compaction, carries the CLI's orchestration workflow and
 Agent guidance, so the parent delegates substantive work to the workflow's `ug:explorer`,
 `ug:researcher`, `ug:worker`, `ug:tester` and `ug:reviewer` role agents. Each role child gets a
@@ -390,23 +400,24 @@ routed model, and the role's instructions stay unchanged. The
 hooks read the saved setting on every prompt: turning routing off tells the running session to
 stop delegating automatically.
 
-On compatible Desktop versions the native Cowork activity label shows the selected model and task.
-It uses the profile's display name for gateway aliases while preserving the original model ID for spawning.
-Expand the agent activity to inspect its label. Selection is labeled explicitly;
-the native spawn receipt records the actual launched model. The parent model picker
-continues to show the parent model. These labels use Cowork's normal activity controls,
-so layout and truncation follow Desktop's rendering.
+The default hides subagent model details in UG's Cowork activity labels and launch receipts;
+routing still selects the model. With no version selected, set `ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI=1`
+when configuring Cowork to show them. A known version overrides the individual flag. An
+explicit showing version uses the profile's display name for gateway aliases; under server-side
+auto review, the label includes the task and model but not the routing reason. These labels
+use Cowork's normal activity controls, so layout and truncation follow Desktop's rendering.
+The native spawn record and `/smart-router logs` can still identify the selected model: this
+setting hides UG's display, not all model information.
 
 The plugin uses native stream and spawn extensions. Desktop draws only recorded
 messages: SDK notices and streamed thinking never render, and blocks a plugin adds land
-after the model's calls. Under server-side auto review, UG therefore changes only the
-Agent call's `description`, to `<task> · <model>`, and keeps every other
-argument as streamed. On Desktop 7.37095.0 with embedded agent 2.1.331 (Apple Silicon)
-the relabelled call runs. The header now shows the selected model without the routing reason.
-When disabled local fallback checks prevent changing streamed labels, routing continues
+after the model's calls. When model details are shown under server-side auto review, UG changes
+only the Agent call's `description`, to `<task> · <model>`, and keeps every other argument as
+streamed. When disabled local fallback checks prevent changing streamed labels, routing continues
 with the original label. If the native tool call still carries that original label and a
-child launch is confirmed, UG adds the CLI's launch receipt to the tool result so the
-parent can report the launched model and reason. Completed calls record the rewrite guard,
+child launch is confirmed, UG adds a launch receipt to the tool result so the parent can report
+the model and reason. Neither label rewriting nor the launch receipt is added when model details
+are hidden. Completed calls record the rewrite guard,
 selection phase, produced label and observed spawn in `~/.ucode/smart-router/sessions/cowork-*.jsonl`
 as `cowork_display` records. Recording uses the existing local CLI helper, requires no
 authentication, and does not write into the plugin cache.

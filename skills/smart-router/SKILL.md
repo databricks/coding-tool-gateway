@@ -128,7 +128,7 @@ savings tracking and its usage pane. The savings presets are
 `subagent_auto_savings_v0` for Claude and Codex Auto,
 and `subagent_auto_savings_v0_claude_only` for Claude Auto only. Other presets disable savings.
 `--enable-smart-routing` and workspace-managed routing select
-`subagent_orch_savings_v0_blind_subagent_model` when no known preset is selected.
+`subagent_orch_v0_blind_subagent_model_router_policies_v1` when no known preset is selected.
 Explicit presets and routing-off controls keep their behavior; this default does not
 enable routing in otherwise unrouted sessions.
 In Claude Auto, use the native model picker to control routing; its mod handles savings too.

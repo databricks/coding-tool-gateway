@@ -26,7 +26,9 @@ Unit fixture teardown is covered by the root report-only environment/Mock leak g
 
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
 the saved Claude policy enables plugin generation and routing without an enable command;
-policy refresh and explicit workspace overrides are checked. Configure-switch regressions
+policy refresh and explicit workspace overrides are checked. The default policy layer and
+configure-time selector/environment precedence have component coverage, including reconfiguration
+from the current environment. Configure-switch regressions
 check A-off → B-managed-on and A-on → B-explicit-off, persistence and round trips, also
 for workspace IDs sharing one host. A live Desktop journey for this configure-time
 activation path has not been run.
@@ -108,8 +110,13 @@ has ordering coverage but still needs native verification.
 Cowork native stream display has component coverage for independent child labels,
 parent-context fallback after a confirmed child launch, local display traces,
 permission-review guards, denied calls, failed selections and unchanged assignments.
-The server-review header expectation requires task and model only, with no routing reason.
-The macOS probe requires each selected model in a routed activity label, accepting
+Blind-mode cases check routed spawns, including server-review and fallback-off modes, without
+asserting display contents. Existing visible-mode cases check task and model labels. The
+native-process test generates Cowork configs from the blind default and visible
+`subagent_orch_v0`, then checks routing requests, selected models and recipe metadata across
+on/off/on controls with controlled routing and inference; it does not establish Desktop UI or
+live gateway behavior.
+The macOS probe explicitly enables model visibility and requires each selected model in a routed activity label, accepting
 the shortened model name without `system.ai.` and requiring no reason. This is additional to
 child-model, completion and disabled-control assertions. Native display
 validation passed on Intel macOS 15.7.9 / Desktop 4.23118.0:
@@ -1759,7 +1766,7 @@ and preset cases as the former launch-only test. The separate off-before-first-c
 journey remains because it covers disabling before any child has been spawned.
 With orchestration enabled through legacy flags or a preset, both routed Codex children must show
 `[orchestrator on]` in their own subagent banner. The managed default is the shared
-`subagent_orch_savings_v0_blind_subagent_model` preset, which hides the child's model row, so its Claude and Codex journeys assert the
+`subagent_orch_v0_blind_subagent_model_router_policies_v1` preset, which hides the child's model row, so its Claude and Codex journeys assert the
 row is absent and rely on the audited decision and recorded gateway traffic. Codex's version-aware
 journey covers old-version fallback and
 supported-version routing; a separate routing-lane journey requires the supported behavior. Claude shows the selected

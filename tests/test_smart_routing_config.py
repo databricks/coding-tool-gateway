@@ -426,7 +426,7 @@ def test_enabled_version_selects_shared_preset_over_legacy_flags(agent, selector
 
     previous = config.apply_enabled_version(applied, agent=agent)
 
-    expected = _EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL]
+    expected = _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1]
     assert applied == {
         **expected,
         "INHERITED_SETTING": "preserved",
@@ -795,10 +795,14 @@ def test_default_version_reports_blind_orchestration_inside_the_launch_scope(mon
     with config.version_scope():
         previous = config.apply_enabled_version(agent=agent)
         try:
-            assert config.selected_version() == config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL
+            assert (
+                config.selected_version()
+                == config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1
+            )
             assert not config.auto_mode_enabled()
             assert os.environ[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] == "0"
-            assert os.environ[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] == "1"
+            assert os.environ[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] == "0"
+            assert os.environ[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
             assert SMART_ROUTER_CONFIG_VERSION_ENV_VAR not in os.environ
         finally:
             v2.restore_smart_routing_env(previous)
@@ -855,21 +859,18 @@ def test_router_policies_version_is_preset_controlled_not_inherited(agent):
     assert resolved[ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR] == "0"
 
 
-def test_enabling_routing_clears_an_exported_policy_version():
-    # --enable-smart-routing selects DEFAULT_ENABLED_VERSION, a known preset,
-    # so apply_enabled_version clears a shell-exported value too. Without any
-    # known preset the resolver maps nothing, so routing stays off and no
-    # routes:select request is built with the policy layer at all.
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_enabling_routing_overrides_and_restores_an_exported_policy_version(agent):
     exported = {
-        ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
+        ROUTER_POLICIES_VERSION_ENV_VAR: "another-policy-v1",
         ENABLE_SMART_ROUTING_ENV_VAR: "1",
     }
 
-    previous = config.apply_enabled_version(exported, agent=AGENT_CLAUDE)
+    previous = config.apply_enabled_version(exported, agent=agent)
 
-    assert exported[ROUTER_POLICIES_VERSION_ENV_VAR] == ""
-    v2.restore_smart_routing_env(previous, exported)
     assert exported[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+    v2.restore_smart_routing_env(previous, exported)
+    assert exported[ROUTER_POLICIES_VERSION_ENV_VAR] == "another-policy-v1"
 
 
 def test_first_prompt_preset_routes_and_attaches_the_policy_layer():

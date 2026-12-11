@@ -180,6 +180,11 @@ def prepare_task(capability, desktop):
                 text=True,
                 stdin=subprocess.DEVNULL,
                 timeout=180,
+                env={
+                    **os.environ,
+                    "SMART_ROUTER_CONFIG_VERSION": "",
+                    "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1",
+                },
             )
             desktop.save("routing-configure.txt", result.stdout + result.stderr)
             if result.returncode:

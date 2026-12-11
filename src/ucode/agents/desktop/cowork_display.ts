@@ -1,6 +1,6 @@
 import type { On } from 'claude-code';
 
-type Decision = { model: string; display_model?: string; rationale: string; title: string };
+type Decision = { model: string; display_model?: string; rationale: string; title: string; show_model?: boolean };
 const clean = (value: string, limit: number): string => value
   .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
   .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, limit);
@@ -14,7 +14,7 @@ const headerLabel = (original: string, decision: Decision): string => {
 };
 
 type RoutingState = {
-  enabled?: boolean;
+  enabled?: boolean; showModel?: boolean;
   decisions: Map<string, Decision>; attempted: Set<string>;
   guards: Map<string, string>; origins: Map<string, {route_origin: string; display_guard: string}>;
 };
@@ -37,6 +37,7 @@ async function controls($: any, state: RoutingState, applied: Set<string>, actio
   const response = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
   if (typeof response?.enabled !== 'boolean') throw new Error('Controls unavailable');
   state.enabled = response.enabled;
+  state.showModel = response.show_model !== false;
   if (typeof response.controls_path === 'string') {
     await $.env.set('UCODE_SESSION_ENV_FILE', response.controls_path);
     await $.env.set('ENABLE_SMART_ROUTING_SUBAGENT_ONLY', response.enabled ? '1' : '0');
@@ -75,7 +76,7 @@ export function register(on: On): void {
   const callLabels = new Set<string>();
   const headers = new Map<string, string>();
   const launches = new Map<string, {model?: string; agentId?: string; deny?: string}>();
-  const state = {decisions, attempted, guards, origins};
+  const state: RoutingState = {decisions, attempted, guards, origins};
 
   on('session.start', async ($, event, next) => {
     try {
@@ -113,7 +114,7 @@ export function register(on: On): void {
     guards.set(event.agentId ?? '', guard);
     // Desktop draws only the call's own description, so under server review that field alone changes;
     // Desktop 7.37095.0 / agent 2.1.331 runs the relabelled call.
-    if (guard !== 'rewrite-allowed' && guard !== 'server-review') return yield* next(event);
+    if (state.showModel === false || (guard !== 'rewrite-allowed' && guard !== 'server-review')) return yield* next(event);
     const header = guard === 'server-review';
     const source = next(event);
     const held: any[] = [];
@@ -133,7 +134,7 @@ export function register(on: On): void {
         const call = chunk.kind === 'input' ? calls.get(chunk.index) : undefined;
         const decision = call && decisions.get(call.id);
         const input = inputs.get(chunk.index);
-        if (!call || !decision || !input) { yield chunk; continue; }
+        if (!call || !decision || !input || decision.show_model === false) { yield chunk; continue; }
         if (written.has(chunk.index)) continue;
         written.add(chunk.index);
         rewritten.add(call.id);
@@ -180,7 +181,7 @@ export function register(on: On): void {
       await hook($, {hook_event_name: 'NativeDisplay', tool_use_id, display}, 3000);
     } catch {}
     if (result.deny !== undefined || result.isError || !launch?.agentId || launch.deny
-      || callLabels.has(tool_use_id)) return result;
+      || callLabels.has(tool_use_id) || decision.show_model === false) return result;
     // An unlabelled call has no visible decision in Desktop; as in the CLI, the receipt lets the parent report it.
     const identity = JSON.stringify({
       agent_id: launch.agentId, selected_model: decision.model,

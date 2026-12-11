@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import sys
@@ -19,9 +20,12 @@ from ucode.agents.desktop.claude import active_gateway_profile
 from ucode.constants import (
     AGENT_CLAUDE,
     COWORK_HARNESS,
+    ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
+    ROUTER_POLICIES_VERSION_ENV_VAR,
+    SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
 )
 from ucode.databricks import ensure_pat_bearer, get_databricks_token
 from ucode.managed_config import load_managed_state
@@ -33,7 +37,11 @@ from ucode.smart_routing import (
     routing,
     session_log,
 )
-from ucode.smart_routing.config import resolve_environment
+from ucode.smart_routing.config import (
+    resolve_environment,
+    subagent_model_visible,
+    with_default_version,
+)
 from ucode.state_file import read_state_file
 from ucode.workspace import state_workspace_key, workspace_id_args, workspace_key
 
@@ -75,6 +83,15 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         raise RuntimeError("Cowork routing needs at least one model in the Desktop profile.")
     models = routing.capped_route_models(models)
     headers = profile.get("inferenceCustomHeaders") or {}
+    # Reconfigure uses the current environment; an unset choice picks up the default.
+    env = dict(os.environ)
+    selector = env.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
+    visibility_env = env
+    if not selector and ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR not in env:
+        visibility_env = with_default_version(env)
+    show_model = subagent_model_visible(resolve_environment(visibility_env, agent=AGENT_CLAUDE))
+    if not selector and ROUTER_POLICIES_VERSION_ENV_VAR not in env:
+        env = with_default_version(env)
     return {
         "version": 1,
         "workspace": state["workspace"],
@@ -91,13 +108,14 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
             and label.strip()
         },
         "router_name": routing.configured_router_name(),
+        "show_model": show_model,
         # Cowork hooks run under Desktop, not a ug launch, so the policy layer is
         # captured here at configure time like router_name instead of read from
         # the live env. The raw env read would miss a SMART_ROUTER_CONFIG_VERSION
         # preset the configure flow never expanded, so resolve it here; a preset
         # change needs a reconfigure to reach Desktop, as with router_name.
         "policy_version": routing.configured_policy_version(
-            resolve_environment(agent=AGENT_CLAUDE)
+            resolve_environment(env, agent=AGENT_CLAUDE)
         ),
         "headers": {
             name: value
@@ -244,6 +262,7 @@ def _control_output(config: dict, payload: dict) -> dict:
             "enabled": enabled,
             "controls_path": str(path),
             "router_name": config["router_name"],
+            "show_model": config.get("show_model", True),
             "text": f"Smart Router is {'on' if enabled else 'off'}",
         }
 
@@ -263,7 +282,9 @@ def _validation_path(config: dict, payload: dict) -> Path | None:
     session = payload.get("session_id")
     if not isinstance(session, str) or not session:
         return None
-    fingerprint = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+    # Display changes must not reset a session's explicit routing controls.
+    routing_config = {key: value for key, value in config.items() if key != "show_model"}
+    fingerprint = hashlib.sha256(json.dumps(routing_config, sort_keys=True).encode()).hexdigest()
     key = hashlib.sha256(f"{fingerprint}:{session}".encode()).hexdigest()
     directory = _cache_directory(config["workspace"], config.get("workspace_id"))
     return directory / f"{key}.json"
@@ -434,6 +455,7 @@ def hook_output(payload: object, config: dict) -> dict:
         "model": route.routed_model,
         "display_model": display_model,
         "rationale": route.decision.rationale,
+        "show_model": config.get("show_model", True),
     }
 
 

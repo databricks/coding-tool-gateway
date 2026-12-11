@@ -1870,6 +1870,8 @@ def test_routing_task_uses_cli_controls_without_a_file(
     # The native CLI installation is external; task preparation stays real.
     def configure(args, **kwargs):
         assert args == [str(Path(sys.executable).parent / "ug"), "cowork-smart-routing", mode]
+        assert kwargs["env"]["SMART_ROUTER_CONFIG_VERSION"] == ""
+        assert kwargs["env"]["ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI"] == "1"
         return subprocess.run(
             [sys.executable, "-c", f"print('test-bearer', end=''); raise SystemExit({returncode})"],
             **kwargs,
