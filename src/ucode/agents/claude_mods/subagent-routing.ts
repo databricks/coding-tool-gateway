@@ -570,6 +570,7 @@ export const registerSubagentRouting = (
     // reviewed the spawn's own input, so the brief steps aside for it here too.
     const record = tool_use_id ? records.get(tool_use_id) : undefined
     const brief = (await reviewableSpawn($)) ? routedBrief(record?.prompt, e.prompt) : undefined
+    if (brief && tool_use_id) reviewedInputs.set(tool_use_id, e.prompt)
     const result = await next(brief ? { ...e, prompt: brief } : e)
     if (result.deny !== undefined || result.isError || !record?.spawned) return result
     const identity = JSON.stringify({
@@ -592,10 +593,11 @@ export const registerSubagentRouting = (
     // A server-side verdict reviewed the spawn's own input; the stream rewrite steps
     // aside for it, and so does the brief, so the reviewed text is what runs.
     // The server-review flag is the one the stream rewrite reads (register.ts serverReview).
-    // The spawn's current prompt is re-checked too: a hook or permission edit between
-    // the review and this spawn keeps its edited text instead of the recorded brief.
+    // The spawn keeps its own prompt unless it is exactly the reviewed input, so a hook
+    // edit between the review and this spawn is never overwritten by the recorded brief.
     const swapBrief = Boolean(route?.prompt) && (await reviewableSpawn($))
-    const brief = swapBrief ? routedBrief(route.prompt, e.prompt) : undefined
+      && reviewedInputs.get(e.tool_use_id) === e.prompt
+    const brief = swapBrief ? route.prompt : undefined
     const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}),
       ...(brief ? { prompt: brief } : {}) } : e)
     if (route && result.agentId && !result.deny) {
