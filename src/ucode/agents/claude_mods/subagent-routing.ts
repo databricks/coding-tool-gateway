@@ -14,11 +14,18 @@ export type RoutingExplanation = {
 }
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
-  spawned?: { agentId: string; model?: string; background: boolean }
+  sessionId?: string; effort?: string
+  spawned?: { agentId: string; model?: string; background: boolean; effort?: string }
   exactLaunch?: true
 }
 
 const MAX_EXPLANATION_BYTES = 64 * 1024
+// Effort levels Claude's Agent input accepts; a router value outside this set is
+// dropped rather than risking the child launch with an unknown level.
+const CLAUDE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
+const ROUTED_SPAWN_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+export const claudeEffort = (value: unknown): string | undefined =>
+  typeof value === 'string' && CLAUDE_EFFORT_LEVELS.includes(value) ? value : undefined
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
 export const safeText = (value: unknown, limit: number): string | undefined => {
@@ -288,6 +295,16 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
       ]),
     ],
   })]
+  // Show an effort only after it was passed to a successful spawn.
+  if (record.spawned?.effort) {
+    lines.push(Box({
+      paddingLeft: reasonPadding,
+      children: [Text({ children: [
+        Text({ dimColor: true, children: ['Effort: '] }),
+        record.spawned.effort,
+      ] })],
+    }))
+  }
   if (record.spawned) {
     const launched = record.spawned.model
     lines.push(Box({ paddingLeft: reasonPadding, children: [Text({
@@ -329,6 +346,21 @@ const pending = new Map<string, number | undefined>()
 // A lone call keeps its decision under its own row.
 const grouped = new Set<string>()
 const records = new Map<string, RoutingRecord>()
+type SpawnEffortLookup =
+  | { kind: 'unknown' }
+  | { kind: 'none' }
+  | { kind: 'spawned'; effort?: string }
+export const routedSpawnEffort = (sessionId: string, toolUseId: string): SpawnEffortLookup => {
+  const record = records.get(toolUseId)
+  if (record?.sessionId !== sessionId) return { kind: 'unknown' }
+  return record.spawned?.effort
+    ? { kind: 'spawned', effort: record.spawned.effort }
+    : { kind: 'none' }
+}
+export const routedSessionDir = (root: string, sessionId: string): string =>
+  `${root}/${encodeURIComponent(sessionId)}`
+export const effortReceiptPath = (root: string, sessionId: string, toolUseId: string): string =>
+  `${routedSessionDir(root, sessionId)}/effort-${encodeURIComponent(toolUseId)}.json`
 // Calls the router has already been asked about, so a failed answer is not asked for again.
 const attempted = new Set<string>()
 // Refusals by tool_use_id, so a call the stream rewrite routed is still refused at tool.call;
@@ -359,6 +391,9 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
   cards.unplaced = []
 }
 
+const hasExplicitEffort = (input: Record<string, unknown>): boolean =>
+  [input.effort, input.reasoning_effort].some(value => typeof value === 'string' && Boolean(value.trim()))
+
 // Route each call once without altering the input auto mode may have reviewed.
 async function routeCall($: any, e: any): Promise<string | undefined> {
   const { options, autoModels } = routing
@@ -372,6 +407,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   const { tool, tool_use_id, agentId, ...input } = e
   if (tool_use_id) attempted.add(tool_use_id)
   let route
+  let sessionId: string | undefined
   let refusal: string | undefined
   let spinner: { cancel: () => void } | undefined
   if (tool_use_id) {
@@ -403,6 +439,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   }
   try {
     const session_id = await $.session.id()
+    sessionId = session_id
     const result = await $.process.run(command, {
       stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input }),
       timeoutMs: 35000,
@@ -440,6 +477,11 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
         model: route.model,
         rationale: route.rationale,
         seconds,
+        sessionId,
+        // Only forward levels proven for routed spawns; explicit call effort wins.
+        ...(typeof route.effort === 'string' && ROUTED_SPAWN_EFFORT_LEVELS.includes(route.effort)
+          && /^claude-[a-z]+-\d/.test(explanationModelId(route.model)) && !hasExplicitEffort(input)
+          ? { effort: route.effort } : {}),
         ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
       })
     }
@@ -560,10 +602,33 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}) } : e)
+    // Replace an existing native effort only for the same model; an unset effort or
+    // one for a different parent model says nothing about the routed model's capabilities.
+    const effort = route?.effort && claudeEffort(e.effort) && typeof e.parentModel === 'string'
+      && launchedSelected(route.model, e.parentModel, route.exactLaunch)
+      ? { effort: route.effort } : {}
+    const result = await next(route ? { ...e, model: route.model, ...effort, ...(label ? { description: label } : {}) } : e)
     if (route && result.agentId && !result.deny) {
-      route.spawned = { agentId: result.agentId, model: result.model || undefined, background: e.background }
+      route.spawned = {
+        agentId: result.agentId,
+        model: result.model || undefined,
+        background: e.background,
+        effort: effort.effort,
+      }
       routedModels.started(route)
+      // The decision predates the spawn; persist only the effort passed to it.
+      if (effort.effort && route.sessionId) {
+        try {
+          const sessionId = route.sessionId
+          const root = routedDisplays.root ??= await $.env.get('UCODE_AGENT_LABELS_DIR')
+          if (root) await $.fs.write(effortReceiptPath(root, sessionId, e.tool_use_id), JSON.stringify({
+            session_id: sessionId, tool_use_id: e.tool_use_id, effort: route.spawned.effort,
+            routed: true,
+          }))
+        } catch {
+          $.ui.log('Could not save the subagent effort receipt.', { to: 'debug' })
+        }
+      }
       $.ui.invalidate('ui.render')
     }
     if (showModel && route && result.agentId && !result.deny && !result.model) {
@@ -582,7 +647,7 @@ export const registerSubagentRouting = (
         const root = routedDisplays.root ??= await $.env.get('UCODE_AGENT_LABELS_DIR')
         if (!root) throw new Error('Subagent display directory is unavailable')
         const filename = `agent-${encodeURIComponent(result.agentId)}.json`
-        await $.fs.write(`${root}/${encodeURIComponent(session_id)}/${filename}`, JSON.stringify(saved))
+        await $.fs.write(`${routedSessionDir(root, session_id)}/${filename}`, JSON.stringify(saved))
         // The native bottom bar is outside ui.render; join its task ID to this call.
         await $.fs.write(`${$.plugin.root}/agent-names/${filename}`, JSON.stringify(saved))
       } catch {

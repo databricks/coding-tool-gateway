@@ -1694,6 +1694,644 @@ class TestInterposerSession:
         assert parsed["params"]["collaborationMode"]["settings"]["model"] == "gpt-5.6-luna"
         assert result.needs_settings_update
 
+    def _routed_effort_session(
+        self,
+        effort="high",
+        thread_effort=None,
+        routed_model="gpt-5.6-luna",
+        *,
+        include_model_list=True,
+        switch_message_fn=v2._switch_message,
+    ):
+        def select(_prompt):
+            return (
+                codex_interposer.routing.RoutingDecision(
+                    model=routed_model,
+                    rationale="trivial",
+                    reasoning_effort=effort,
+                ),
+                None,
+            )
+
+        sess = codex_interposer._Session(
+            None,
+            log=lambda _m: None,
+            route_decision=select,
+            switch_message_fn=switch_message_fn,
+        )
+        sess.on_engine_frame(
+            json.dumps(
+                {
+                    "method": "thread/settings/updated",
+                    "params": {
+                        "threadId": "t1",
+                        "threadSettings": {
+                            "model": "gpt-6-astra",
+                            "effort": thread_effort,
+                            "collaborationMode": {
+                                "mode": "default",
+                                "settings": {
+                                    "model": "gpt-6-astra",
+                                    "reasoning_effort": thread_effort,
+                                },
+                            },
+                        },
+                    },
+                }
+            )
+        )
+        if include_model_list:
+            sess.on_engine_frame(
+                self._model_list(
+                    ["gpt-6-astra", "gpt-5.6-luna"], ["low", "medium", "high", "xhigh"]
+                )
+            )
+        return sess
+
+    def _model_list(self, models, efforts, default="medium"):
+        data = [
+            {
+                "id": model,
+                "model": model,
+                "defaultReasoningEffort": default,
+                "supportedReasoningEfforts": [
+                    {"reasoningEffort": level, "description": ""} for level in efforts
+                ],
+            }
+            for model in models
+        ]
+        return json.dumps({"id": "model-list-1", "result": {"data": data, "nextCursor": None}})
+
+    def _engine_settings(self, sess, effort):
+        sess.on_engine_frame(
+            json.dumps(
+                {
+                    "method": "thread/settings/updated",
+                    "params": {
+                        "threadId": "t1",
+                        "threadSettings": {
+                            "model": "gpt-5.6-luna",
+                            "effort": effort,
+                            "collaborationMode": {
+                                "mode": "default",
+                                "settings": {"model": "gpt-5.6-luna", "reasoning_effort": effort},
+                            },
+                        },
+                    },
+                }
+            )
+        )
+
+    def _turn_completed(self, thread_id="t1", turn_id="turn-1"):
+        return json.dumps(
+            {
+                "method": "turn/completed",
+                "params": {"threadId": thread_id, "turn": {"id": turn_id}},
+            }
+        )
+
+    def test_routed_effort_applied_and_restored_after_turn(self):
+        sess = self._routed_effort_session(thread_effort="low")
+        result = sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert result.needs_settings_update
+        assert sess.routed_effort == "high"
+        assert sess.effort_restore == "low"
+        # The apply-time chip injection carries the effort and its collaboration mirror.
+        injected = sess.on_engine_frame(self._turn_started("turn-1"))
+        settings = next(f for f in injected if f["method"] == "thread/settings/updated")["params"][
+            "threadSettings"
+        ]
+        assert settings["effort"] == "high"
+        assert settings["collaborationMode"]["settings"]["reasoning_effort"] == "high"
+        sess.note_effort_applied()
+        self._engine_settings(sess, "high")
+        restore = sess.on_engine_frame(self._turn_completed())
+        assert sess.routed_effort is None
+        request = sess.take_upstream_requests()[0]
+        assert request["method"] == "thread/settings/update"
+        assert request["params"]["effort"] == "low"
+        assert restore[0]["params"]["threadSettings"]["effort"] == "low"
+
+    def test_routed_effort_restore_never_fights_a_mid_turn_change(self):
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        # The user raises effort past the routed level while the turn runs.
+        self._engine_settings(sess, "max")
+        assert sess.on_engine_frame(self._turn_completed()) == []
+        assert sess.take_upstream_requests() == []
+        assert sess.routed_effort is None
+
+    def test_child_thread_turn_completions_do_not_restore_effort(self):
+        # A spawned child runs and completes on another thread mid-turn; its frames
+        # adopt their thread id, but only the routed thread's own completion may
+        # restore the effort, and its settings must not read as a user change.
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        child = self._turn_completed(thread_id="child-thread", turn_id="child-turn")
+        assert sess.on_engine_frame(child) == []
+        assert sess.take_upstream_requests() == []
+        assert sess.routed_effort == "high"
+        # The child's settings arriving mid-turn do not clobber the pinned snapshot.
+        sess.on_engine_frame(
+            json.dumps(
+                {
+                    "method": "thread/settings/updated",
+                    "params": {
+                        "threadId": "child-thread",
+                        "threadSettings": {"model": "gpt-6-astra", "effort": "low"},
+                    },
+                }
+            )
+        )
+        restore = sess.on_engine_frame(self._turn_completed())
+        assert sess.take_upstream_requests()[0]["params"] == {
+            "threadId": "t1",
+            "effort": "low",
+        }
+        assert restore[0]["params"]["threadSettings"]["effort"] == "low"
+
+    def test_same_value_explicit_edit_takes_effort_ownership(self):
+        # Selecting the routed value explicitly is still the user acting: the
+        # restore must not overwrite their choice with the pre-route effort.
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        edit = json.dumps(
+            {
+                "id": 7,
+                "method": "thread/settings/update",
+                "params": {"threadId": "t1", "effort": "high"},
+            }
+        )
+        assert sess.on_tui_frame(edit).frame == edit
+        assert sess.routed_effort is None
+        assert sess.on_engine_frame(self._turn_completed()) == []
+        assert sess.take_upstream_requests() == []
+
+    def test_routed_effort_not_applied_without_a_restorable_value(self):
+        notices = []
+        sess = self._routed_effort_session(
+            thread_effort=None,
+            include_model_list=False,
+            switch_message_fn=lambda model, reason, effort: notices.append(effort) or "notice",
+        )
+        sess.on_engine_frame(
+            json.dumps(
+                {
+                    "result": {
+                        "data": [
+                            {
+                                "id": "gpt-5.6-luna",
+                                "supportedReasoningEfforts": [
+                                    {"reasoningEffort": level}
+                                    for level in ("low", "medium", "high")
+                                ],
+                            }
+                        ]
+                    }
+                }
+            )
+        )
+        result = sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort is None
+        # The model switch still routes; only the effort is skipped, and the notice
+        # does not claim an effort that was not applied.
+        assert result.needs_settings_update
+        assert json.loads(result.frame)["params"]["model"] == "gpt-5.6-luna"
+        assert notices == [None]
+
+    def test_routed_effort_restores_to_model_default_without_user_effort(self):
+        sess = self._routed_effort_session(thread_effort=None)
+        sess.on_engine_frame(
+            json.dumps(
+                {
+                    "result": {
+                        "data": [
+                            {"id": "gpt-5.6-luna", "defaultReasoningEffort": "low"},
+                        ]
+                    }
+                }
+            )
+        )
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort == "high"
+        assert sess.effort_restore == "low"
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        self._engine_settings(sess, "high")
+        sess.on_engine_frame(self._turn_completed())
+        assert sess.take_upstream_requests()[0]["params"]["effort"] == "low"
+
+    def test_realistic_collab_frames_apply_or_yield_effort(self):
+        # The TUI mirrors the thread's effort into collaborationMode on every turn:
+        # null when the user set none (so the router's effort applies) and the user's
+        # value when one is set (so it wins over the router's).
+        def turn_with_mirror(effort):
+            frame = json.loads(self._turn_start("gpt-6-astra"))
+            frame["params"]["collaborationMode"] = {
+                "mode": "default",
+                "settings": {"model": "gpt-6-astra", "reasoning_effort": effort},
+            }
+            return json.dumps(frame)
+
+        unset = self._routed_effort_session(thread_effort=None)
+        unset.on_engine_frame(
+            json.dumps(
+                {"result": {"data": [{"id": "gpt-5.6-luna", "defaultReasoningEffort": "medium"}]}}
+            )
+        )
+        result = unset.on_tui_frame(turn_with_mirror(None))
+        assert unset.routed_effort == "high"
+        mirror = json.loads(result.frame)["params"]["collaborationMode"]["settings"]
+        assert mirror["reasoning_effort"] == "high"
+        assert mirror["model"] == "gpt-5.6-luna"
+
+        explicit = self._routed_effort_session(thread_effort=None)
+        frame = turn_with_mirror("low")
+        result = explicit.on_tui_frame(frame)
+        # The model still routes; only the effort yields to the explicit one, whose
+        # own value stays untouched in the frame.
+        assert result.needs_settings_update
+        mirror = json.loads(result.frame)["params"]["collaborationMode"]["settings"]
+        assert mirror["reasoning_effort"] == "low"
+        assert explicit.routed_effort is None
+
+    def test_effort_only_route_keeps_its_collaboration_mirror(self):
+        # Same model picked back: only the effort applies, and the rewritten frame
+        # must carry the mirror the re-serialization wrote into it.
+        sess = self._routed_effort_session(thread_effort="low")
+        frame = json.loads(self._turn_start("gpt-5.6-luna"))
+        frame["params"]["collaborationMode"] = {
+            "mode": "default",
+            "settings": {"model": "gpt-5.6-luna", "reasoning_effort": None},
+        }
+        result = sess.on_tui_frame(json.dumps(frame))
+        assert result.needs_settings_update
+        mirror = json.loads(result.frame)["params"]["collaborationMode"]["settings"]
+        assert mirror["reasoning_effort"] == "high"
+        assert sess.routed_effort == "high"
+        # With no collaboration mirror, the original frame remains unchanged.
+        plain = self._routed_effort_session(thread_effort="low")
+        original = self._turn_start("gpt-5.6-luna")
+        plain_result = plain.on_tui_frame(original)
+        assert plain_result.needs_settings_update
+        assert plain_result.frame == original
+        assert plain.routed_effort == "high"
+
+    def test_child_turn_start_does_not_consume_the_routed_restore(self):
+        # Input to a child thread while the routed root turn is still armed must
+        # keep its own effort untouched and leave the restore armed for the root.
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        self._engine_settings(sess, "high")
+        child = json.loads(self._turn_start("gpt-5.6-luna", thread_id="child-1", prompt="Sub task"))
+        child["params"]["collaborationMode"] = {
+            "mode": "default",
+            "settings": {"model": "gpt-5.6-luna", "reasoning_effort": "xhigh"},
+        }
+        raw_child = json.dumps(child)
+        result = sess.on_tui_frame(raw_child)
+        # The child's frame is untouched, and no restore was queued or consumed.
+        assert result == codex_interposer.TuiFrameResult(raw_child, needs_settings_update=False)
+        assert sess.take_upstream_requests() == []
+        assert sess.routed_effort == "high"
+        # The routed root thread's own next turn still restores.
+        sess.on_engine_frame(self._turn_completed())
+        assert sess.take_upstream_requests()[0]["params"] == {"threadId": "t1", "effort": "low"}
+
+    def test_failed_routed_turn_restores_before_the_next_turn(self):
+        # A rejected turn/start leaves no turn/completed; the next turn must not
+        # inherit the routed effort.
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        self._engine_settings(sess, "high")
+        later = json.loads(self._turn_start("gpt-5.6-luna", prompt="Second task"))
+        later["params"]["collaborationMode"] = {
+            "mode": "default",
+            "settings": {"model": "gpt-5.6-luna", "reasoning_effort": "high"},
+        }
+        raw_later = json.dumps(later)
+        result = sess.on_tui_frame(raw_later)
+        request = sess.take_upstream_requests()[0]
+        assert request["method"] == "thread/settings/update"
+        assert request["params"]["effort"] == "low"
+        assert sess.routed_effort is None
+        (injection,) = sess.take_tui_injections()
+        assert injection["method"] == "thread/settings/updated"
+        assert injection["params"]["threadSettings"]["effort"] == "low"
+        # The follow-up composed during the routed turn keeps the mirror of the
+        # routed effort; it is rewritten to the restored value.
+        assert (
+            json.loads(result.frame)["params"]["collaborationMode"]["settings"]["reasoning_effort"]
+            == "low"
+        )
+
+    def test_completion_racing_the_apply_still_restores_the_effort(self):
+        # The completion is released while the settings-update wait is still
+        # pending — a rejected update leaves the state armed, and the pinned
+        # snapshot still shows the pre-route effort. That is not a mid-turn
+        # change: the restore must be queued, or the routed effort is never
+        # undone and leaks past the routed turn.
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.expect_settings_update(
+            "ucode-route-1", {"threadId": "t1", "model": "gpt-5.6-luna", "effort": "high"}
+        )
+        sess.on_engine_frame(
+            json.dumps(
+                {
+                    "id": "ucode-route-1",
+                    "error": {"code": -32000, "message": "unsupported effort"},
+                }
+            )
+        )
+        assert sess.routed_effort == "high"
+        (retry,) = sess.take_upstream_requests()
+        assert retry["method"] == "thread/settings/update"
+        assert retry["params"] == {"threadId": "t1", "model": "gpt-5.6-luna"}
+        sess.on_engine_frame(self._turn_completed())
+        assert sess.take_upstream_requests()[0]["params"] == {"threadId": "t1", "effort": "low"}
+        assert sess.routed_effort is None
+
+    def test_rejected_settings_update_restores_with_the_turn(self):
+        # The routed frame still went out with the effort mirrored, so the state
+        # stays armed and the turn's own completion restores it — an immediate
+        # restore would race the turn/start this waiter is about to forward.
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.expect_settings_update(
+            "ucode-route-1", {"threadId": "t1", "model": "gpt-5.6-luna", "effort": "high"}
+        )
+        sess.on_engine_frame(
+            json.dumps(
+                {
+                    "id": "ucode-route-1",
+                    "error": {"code": -32000, "message": "unsupported effort"},
+                }
+            )
+        )
+        assert sess.routed_effort == "high"
+        (retry,) = sess.take_upstream_requests()
+        assert retry["method"] == "thread/settings/update"
+        assert retry["params"] == {"threadId": "t1", "model": "gpt-5.6-luna"}
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        self._engine_settings(sess, "high")
+        sess.on_engine_frame(self._turn_completed())
+        assert sess.take_upstream_requests()[0]["params"] == {"threadId": "t1", "effort": "low"}
+        assert sess.routed_effort is None
+
+    def test_restore_falls_back_to_target_default_when_target_rejects_pre_route(self, monkeypatch):
+        # glm-5-2 takes only high or max, so the pre-route low cannot be restored there.
+        sess = self._routed_effort_session(
+            effort="max", thread_effort="low", routed_model="glm-5-2"
+        )
+        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
+        sess.on_engine_frame(self._model_list(["glm-5-2"], ["high", "max"], default="high"))
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        sess.on_engine_frame(self._turn_completed())
+        assert sess.take_upstream_requests()[0]["params"] == {"threadId": "t1", "effort": "high"}
+
+    def test_routed_effort_not_applied_to_a_model_without_reasoning(self):
+        sess = self._routed_effort_session(
+            effort="max", thread_effort="low", routed_model="my-custom-model"
+        )
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort is None
+        assert sess.take_upstream_requests() == []
+
+    def test_gpt5_model_only_in_model_list_gets_its_top_level(self):
+        sess = self._routed_effort_session(
+            effort="max", thread_effort="low", routed_model="gpt-7-codex"
+        )
+        # The model reports no xhigh, so max must land on its top level, high.
+        sess.on_engine_frame(self._model_list(["gpt-7-codex"], ["low", "medium", "high"]))
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort == "high"
+
+    def test_hosted_model_resolves_its_effort_from_the_catalog(self, monkeypatch):
+        monkeypatch.setitem(codex_interposer.CODEX_HOSTED_MODEL_EFFORTS, "glm-5-2", ("high", "max"))
+        sess = self._routed_effort_session(
+            effort="max", thread_effort="high", routed_model="glm-5-2"
+        )
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort == "max"
+
+    def test_model_reporting_no_levels_gets_no_effort(self):
+        sess = self._routed_effort_session(
+            effort="max", thread_effort="low", routed_model="my-none-model"
+        )
+        sess.on_engine_frame(self._model_list(["my-none-model"], [], default="none"))
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        assert sess.routed_effort is None
+        assert sess.take_upstream_requests() == []
+
+    def _rejected_apply(self):
+        sess = self._routed_effort_session(effort="high", thread_effort="low")
+        first = json.loads(self._turn_start("gpt-6-astra"))
+        first["params"]["collaborationMode"] = {
+            "mode": "default",
+            "settings": {"model": "gpt-6-astra"},
+        }
+        result = sess.on_tui_frame(json.dumps(first))
+        sess.expect_settings_update(
+            "ucode-route-1", {"threadId": "t1", "model": "gpt-5.6-luna", "effort": "high"}
+        )
+        sess.on_engine_frame(
+            json.dumps({"id": "ucode-route-1", "error": {"code": -32000, "message": "bad effort"}})
+        )
+        return sess, result
+
+    def test_rejected_apply_forwards_the_pre_route_mirror(self):
+        sess, result = self._rejected_apply()
+        assert (
+            json.loads(result.frame)["params"]["collaborationMode"]["settings"]["reasoning_effort"]
+            == "high"
+        )
+        settled = json.loads(sess.turn_frame_after_apply(result.frame))
+        assert settled["params"]["collaborationMode"]["settings"]["reasoning_effort"] == "low"
+
+    def test_fallback_keeps_a_user_chosen_collaboration_effort(self):
+        sess = self._routed_effort_session(effort="high", thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        later = json.loads(self._turn_start("gpt-5.6-luna", prompt="Second task"))
+        later["params"]["collaborationMode"] = {
+            "mode": "default",
+            "settings": {"model": "gpt-5.6-luna", "reasoning_effort": "medium"},
+        }
+        result = sess.on_tui_frame(json.dumps(later))
+        assert (
+            json.loads(result.frame)["params"]["collaborationMode"]["settings"]["reasoning_effort"]
+            == "medium"
+        )
+
+    def test_rejected_apply_leaves_child_thread_frames_alone(self):
+        sess, _ = self._rejected_apply()
+        child = json.loads(self._turn_start("gpt-5.6-luna", prompt="Child task"))
+        child["params"]["threadId"] = "child-thread"
+        child["params"]["collaborationMode"] = {
+            "mode": "default",
+            "settings": {"model": "gpt-5.6-luna", "reasoning_effort": "high"},
+        }
+        settled = json.loads(sess.turn_frame_after_apply(json.dumps(child)))
+        assert settled["params"]["collaborationMode"]["settings"]["reasoning_effort"] == "high"
+
+    def test_rejected_apply_shows_the_pre_route_effort_on_the_tui_chip(self):
+        sess, _ = self._rejected_apply()
+        injections = sess.on_engine_frame(self._turn_started("turn-1"))
+        (settings,) = [i for i in injections if i["method"] == "thread/settings/updated"]
+        assert settings["params"]["threadSettings"]["effort"] == "low"
+
+    def test_explicit_turn_effort_wins_over_router(self):
+        sess = self._routed_effort_session(thread_effort="low")
+        frame = self._turn_start("gpt-6-astra")
+        parsed = json.loads(frame)
+        parsed["params"]["effort"] = "xhigh"
+        result = sess.on_tui_frame(json.dumps(parsed))
+        assert sess.routed_effort is None
+        # The caller's explicit effort stays untouched; only the model was routed.
+        assert json.loads(result.frame)["params"]["effort"] == "xhigh"
+
+    def test_later_turns_carry_no_effort_rewrite(self):
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        self._engine_settings(sess, "high")
+        sess.on_engine_frame(self._turn_completed())
+        sess.take_upstream_requests()
+        later = self._turn_start("gpt-5.6-luna", prompt="Second task")
+        assert sess.on_tui_frame(later) == codex_interposer.TuiFrameResult(
+            later, needs_settings_update=False
+        )
+
+    def test_effort_applied_snapshot_survives_missing_engine_settings(self):
+        # Without an app-server settings/updated frame, the restore still fires:
+        # note_effort_applied keeps the checked snapshot at the applied level.
+        sess = self._routed_effort_session(thread_effort="low")
+        sess.on_tui_frame(self._turn_start("gpt-6-astra"))
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_started("turn-1"))
+        restore = sess.on_engine_frame(self._turn_completed())
+        assert sess.take_upstream_requests()[0]["params"]["effort"] == "low"
+        assert restore[0]["params"]["threadSettings"]["effort"] == "low"
+
+
+def test_interposer_restores_routed_effort_when_completion_arrives_immediately(monkeypatch):
+    """Exercise the actual websocket forwarding order, including the settings update."""
+    import asyncio
+
+    from websockets.asyncio.client import connect
+    from websockets.asyncio.server import serve
+
+    decision = codex_interposer.routing.RoutingDecision(
+        model="gpt-5.6-luna", rationale="Task", reasoning_effort="high"
+    )
+    monkeypatch.setattr(
+        codex_interposer,
+        "_first_turn_route_decision",
+        lambda *args, **kwargs: lambda _prompt: (decision, None),
+    )
+
+    async def exercise():
+        requests = []
+        restored = asyncio.Event()
+
+        async def engine(ws):
+            await ws.send(
+                json.dumps(
+                    {
+                        "method": "thread/settings/updated",
+                        "params": {
+                            "threadId": "t1",
+                            "threadSettings": {"model": "gpt-6-astra", "effort": "low"},
+                        },
+                    }
+                )
+            )
+            await ws.send(
+                json.dumps(
+                    {
+                        "id": "models",
+                        "result": {
+                            "data": [
+                                {
+                                    "id": "gpt-5.6-luna",
+                                    "defaultReasoningEffort": "medium",
+                                    "supportedReasoningEfforts": [
+                                        {"reasoningEffort": level}
+                                        for level in ("low", "medium", "high")
+                                    ],
+                                }
+                            ]
+                        },
+                    }
+                )
+            )
+            async for raw in ws:
+                request = json.loads(raw)
+                requests.append(request)
+                if request["method"] == "thread/settings/update":
+                    if request["params"].get("effort") == "low":
+                        restored.set()
+                    else:
+                        await ws.send(json.dumps({"id": request["id"], "result": {}}))
+                elif request["method"] == "turn/start":
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "method": "turn/completed",
+                                "params": {
+                                    "threadId": "t1",
+                                    "turn": {"id": "turn-1"},
+                                },
+                            }
+                        )
+                    )
+
+        async with serve(engine, "127.0.0.1", 0) as upstream:
+            upstream_port = upstream.sockets[0].getsockname()[1]
+
+            async def proxy(ws):
+                await codex_interposer._handle_tui(
+                    ws,
+                    f"ws://127.0.0.1:{upstream_port}",
+                    None,
+                    lambda _m: None,
+                    available_models=["gpt-5.6-luna"],
+                    workspace=WS,
+                    token_provider=lambda: "token",
+                    switch_message_fn=v2._switch_message,
+                )
+
+            async with serve(proxy, "127.0.0.1", 0) as server:
+                port = server.sockets[0].getsockname()[1]
+                async with connect(f"ws://127.0.0.1:{port}") as client:
+                    await asyncio.wait_for(client.recv(), 5)
+                    await asyncio.wait_for(client.recv(), 5)
+                    await client.send(TestInterposerSession()._turn_start("gpt-6-astra"))
+                    await asyncio.wait_for(restored.wait(), 5)
+        assert [(r["method"], r["params"].get("effort")) for r in requests] == [
+            ("thread/settings/update", "high"),
+            ("turn/start", None),
+            ("thread/settings/update", "low"),
+        ]
+        assert requests[1]["params"]["model"] == "gpt-5.6-luna"
+
+    asyncio.run(exercise())
+
 
 def test_routing_request_uses_models_prompt_and_same_token(monkeypatch):
     monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
@@ -1809,6 +2447,7 @@ def test_codex_session_routing_under_default_and_auto_versions(
     from ucode.smart_routing import codex_interposer, config, session_env
 
     monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv(config.ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "0")
     if version:
         monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
     monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: tmp_path / "s.env")
