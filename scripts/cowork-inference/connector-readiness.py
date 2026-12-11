@@ -10,6 +10,10 @@ from pathlib import Path
 redact = runpy.run_path(str(Path(__file__).parent / "macos/diagnostics.py"))["redact"]
 
 
+class ConnectorTimeout(RuntimeError):
+    pass
+
+
 def log_checkpoint(log):
     try:
         data = log.read_bytes()
@@ -25,7 +29,9 @@ def wait_for_connector(log, offset, prefix_hash, deadline):
     if not log.exists() and not offset and not prefix_hash:
         # An empty checkpoint means the log was already absent before the launch; Desktop
         # logs startup well before its window opens, so it will never appear at this path.
-        raise RuntimeError(f"Desktop log not found at {log}; cannot observe the web_search connector")
+        raise RuntimeError(
+            f"Desktop log not found at {log}; cannot observe the web_search connector"
+        )
     last_failure = ""
     while time.monotonic() < deadline:
         try:
@@ -49,7 +55,7 @@ def wait_for_connector(log, offset, prefix_hash, deadline):
     message = "web_search connector did not connect within the task deadline"
     if last_failure:
         message += "; last connector failure: " + last_failure
-    raise RuntimeError(message)
+    raise ConnectorTimeout(message)
 
 
 if __name__ == "__main__":

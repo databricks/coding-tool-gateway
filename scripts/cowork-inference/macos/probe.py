@@ -1109,7 +1109,16 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
         STARTUP_DEADLINE = None
         if capability == "mcp":
             deadline = time.monotonic() + CONNECTOR_READY_TIMEOUT_SECONDS
-            tasks.wait_for_connector(desktop_log, log_offset, log_prefix, deadline)
+            try:
+                tasks.wait_for_connector(desktop_log, log_offset, log_prefix, deadline)
+            except tasks.ConnectorTimeout:
+                try:
+                    capture_connector_trace(Path.home() / ".ucode/mcp-proxy", EVIDENCE, started_ms)
+                except ProbeStopped:
+                    raise
+                except (OSError, ValueError, TypeError, RecursionError):
+                    report["connectorTraceCapture"] = "unavailable"
+                raise
             wait_for_vm_startup(
                 vm_log, vm_checkpoint, app, report, "startup-after-connector", timeout=0
             )
@@ -1161,15 +1170,6 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
             runtime.clear()
         report["error"] = str(exc)
         report["responseAsserted"] = False
-        if capability == "mcp" and str(exc).startswith(
-            "web_search connector did not connect within the task deadline"
-        ):
-            try:
-                capture_connector_trace(Path.home() / ".ucode/mcp-proxy", EVIDENCE, started_ms)
-            except ProbeStopped:
-                raise
-            except (OSError, ValueError, TypeError, RecursionError):
-                report["connectorTraceCapture"] = "unavailable"
         print("Cowork probe error: " + redact(str(exc)), flush=True)
     finally:
         STARTUP_DEADLINE = None

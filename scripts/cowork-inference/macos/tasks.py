@@ -22,6 +22,7 @@ from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
 session_evidence = runpy.run_path(str(Path(__file__).parents[1] / "session-evidence.py"))
 inspect_sessions = session_evidence["inspect_sessions"]
 connector_readiness = runpy.run_path(str(Path(__file__).parents[1] / "connector-readiness.py"))
+ConnectorTimeout = connector_readiness["ConnectorTimeout"]
 wait_for_connector = connector_readiness["wait_for_connector"]
 log_checkpoint = connector_readiness["log_checkpoint"]
 FIXTURE = json.loads((Path(__file__).parents[1] / "task-fixture.json").read_text())

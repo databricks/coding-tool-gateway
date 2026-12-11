@@ -1,9 +1,9 @@
+import heapq
 import json
 import os
 import platform
 import re
 from datetime import UTC, datetime
-from itertools import islice
 from pathlib import Path
 
 
@@ -70,12 +70,21 @@ def ci_identifier(name, pattern):
     return value if re.fullmatch(pattern, value) else None
 
 
+def _trace_mtime(path):
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
 def capture_connector_trace(root, evidence, started_ms):
     """Retain bounded proxy lifecycle metadata when connector readiness fails."""
-    paths = sorted(islice(root.glob("*/transport.log*"), 33))
+    ended_ms = int(datetime.now(UTC).timestamp() * 1000)
+    paths = heapq.nlargest(33, root.glob("*/transport.log*"), key=_trace_mtime)
     events = []
     sources = {}
     unreadable = 0
+    sequence = 0
     truncated = len(paths) > 32
     for path in paths[:32]:
         source = sources.setdefault(path.parent, len(sources))
@@ -98,7 +107,7 @@ def capture_connector_trace(root, evidence, started_ms):
             if not isinstance(event, dict) or type(event.get("timestamp_ms")) is not int:
                 continue
             if (
-                not started_ms <= event["timestamp_ms"] <= int(datetime.now(UTC).timestamp() * 1000)
+                not started_ms <= event["timestamp_ms"] <= ended_ms
                 or not isinstance(event.get("event"), str)
                 or event["event"]
                 not in {
@@ -154,11 +163,13 @@ def capture_connector_trace(root, evidence, started_ms):
                     }
                     else "other"
                 )
-            events.append(safe)
-            if len(events) == 512:
-                break
-        if len(events) == 512:
-            break
+            item = (safe["timestamp_ms"], sequence, safe)
+            sequence += 1
+            if len(events) < 512:
+                heapq.heappush(events, item)
+            else:
+                truncated = True
+                heapq.heappushpop(events, item)
     result = {
         "event": "connector_readiness_failure",
         "connector": "web_search",
@@ -174,8 +185,8 @@ def capture_connector_trace(root, evidence, started_ms):
         "windowStartMs": started_ms,
         "filesObserved": len(paths),
         "filesUnreadable": unreadable,
-        "truncated": truncated or len(events) == 512,
-        "events": events,
+        "truncated": truncated,
+        "events": [event for _, _, event in sorted(events)],
     }
     (evidence / "connector-trace.json").write_text(json.dumps(result), encoding="utf-8")
 

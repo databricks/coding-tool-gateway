@@ -1,8 +1,11 @@
 import json
 import logging
+import os
 import runpy
 import time
 from pathlib import Path
+
+import pytest
 
 from ucode.mcp_proxy_daemon import _log_diagnostic
 
@@ -42,6 +45,7 @@ def test_connector_failure_artifact_keeps_correlated_metadata_without_payloads(t
         },
         timestamp_ms=now,
     )
+    _log_diagnostic(logger, session_id, "session_end", {}, timestamp_ms=now + 60_000)
     handler.close()
     with log.open("a") as stream:
         stream.write('mcp-diagnostic {"event":{},"timestamp_ms":1}\n')
@@ -70,3 +74,50 @@ def test_connector_failure_artifact_reports_missing_transport_logs(tmp_path):
     assert result["filesObserved"] == 0
     assert result["events"] == []
     assert result["truncated"] is False
+
+
+def test_connector_timeout_is_a_distinct_runtime_error(tmp_path):
+    readiness = runpy.run_path(str(DIAGNOSTICS.parents[1] / "connector-readiness.py"))
+    log = tmp_path / "main.log"
+    log.write_text("")
+    with pytest.raises(readiness["ConnectorTimeout"], match="web_search connector did not connect"):
+        readiness["wait_for_connector"](log, 0, "", time.monotonic() - 1)
+
+
+def test_connector_trace_prefers_recent_files_and_events(tmp_path):
+    root = tmp_path / "proxy"
+    now = time.time_ns() // 1_000_000
+    for index in range(34):
+        directory = root / str(index)
+        directory.mkdir(parents=True)
+        path = directory / "transport.log"
+        event = {"event": "session_start", "timestamp_ms": now - 1000 + index}
+        path.write_text("mcp-diagnostic " + json.dumps(event) + "\n")
+        os.utime(path, (index + 1, index + 1))
+
+    capture_connector_trace(root, tmp_path, now - 2000)
+    result = json.loads((tmp_path / "connector-trace.json").read_text())
+    timestamps = [event["timestamp_ms"] for event in result["events"]]
+    assert result["truncated"] is True
+    assert len(timestamps) == 32
+    assert min(timestamps) == now - 998
+    assert max(timestamps) == now - 967
+
+    for path in root.glob("*/transport.log"):
+        path.unlink()
+    path = root / "0" / "transport.log"
+    path.write_text(
+        "".join(
+            "mcp-diagnostic "
+            + json.dumps({"event": "session_start", "timestamp_ms": now - i})
+            + "\n"
+            for i in range(520, 0, -1)
+        )
+    )
+    capture_connector_trace(root, tmp_path, now - 1000)
+    result = json.loads((tmp_path / "connector-trace.json").read_text())
+    timestamps = [event["timestamp_ms"] for event in result["events"]]
+    assert result["truncated"] is True
+    assert len(timestamps) == 512
+    assert min(timestamps) == now - 512
+    assert max(timestamps) == now - 1
