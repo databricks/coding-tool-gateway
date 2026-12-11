@@ -29,7 +29,6 @@ from ucode.constants import (
     AGENT_CODEX,
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
-    ENABLE_SMART_ROUTING_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
 )
@@ -39,7 +38,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
     release_file_lock,
 )
 from ucode.smart_routing.claude_routing import is_spawn_agent_tool
-from ucode.smart_routing.config import resolve_environment
+from ucode.smart_routing.config import first_prompt_routing_enabled, resolve_environment
 from ucode.smart_routing.hooks import sync_managed_hooks
 from ucode.smart_routing.session_env import (
     effective_environment,
@@ -1172,13 +1171,25 @@ def route_lost(payload: dict) -> bool:
     return path is not None and path.exists()
 
 
-def _drop_lost_route(path: Path, payload: dict, nonce: str) -> None:
+def _drop_lost_route(path: Path, payload: dict, nonce: str) -> dict | None:
+    """Declare the decision lost and hand back the turn's one-shot native instruction.
+
+    The marker write and the instruction claim are one step under the pending marker's
+    lock — the same lock a new prompt's reset takes — so a claim can neither race a
+    reset into resurrecting a removed marker nor steal a newer turn's instruction.
+    """
     lost = _session_file(payload, "route-lost")
     if lost is None:
         raise ValueError("missing session identity")
     atomic_write_json(lost, {"nonce": nonce}, create_parent=False)
     _write_turn_path(payload, agent=AGENT_CODEX, native=True)
     _write_session_pending(path, payload, None)
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "additionalContext": NATIVE_TURN_INSTRUCTION,
+        }
+    }
 
 
 @contextmanager
@@ -1228,6 +1239,7 @@ def finish_async_route(
     agent: str,
     nonce: str,
     route_options=(),
+    reasoning_effort: str | None = None,
 ) -> None:
     """Apply the decision (as the synchronous route would) and record its context.
 
@@ -1243,7 +1255,12 @@ def finish_async_route(
         if route_lost(payload) or state is None or state.get("nonce") != nonce:
             return
         output = prompt_route_output(
-            payload, model, rationale, agent=agent, route_options=route_options
+            payload,
+            model,
+            rationale,
+            agent=agent,
+            route_options=route_options,
+            reasoning_effort=reasoning_effort,
         )
         context = ((output or {}).get("hookSpecificOutput") or {}).get("additionalContext") or ""
         _write_session_pending(path, payload, {"nonce": nonce, "done": True, "context": context})
@@ -1312,7 +1329,7 @@ def settle_route(payload: dict) -> dict | None:
         if state.get("done"):
             _write_session_pending(path, payload, None)
             return state
-        _drop_lost_route(path, payload, nonce)
+        return {"lost": True, "instruction": _drop_lost_route(path, payload, nonce)}
     return None
 
 
@@ -1324,8 +1341,14 @@ def discard_route(payload: dict) -> None:
             _write_session_pending(path, payload, None)
 
 
-def discard_route_after_wait(payload: dict) -> bool:
-    """Wait once for this conversation's decision, preserving newer turns and other sessions."""
+def discard_route_after_wait(payload: dict) -> bool | dict:
+    """Wait once for this conversation's decision, preserving newer turns and other sessions.
+
+    Returns ``True`` when the decision is ready or none is pending, ``False`` when it
+    cannot be applied, and a ``{"lost": True, "instruction": ...}`` dict when this
+    caller declared the decision lost — the dict carries the turn's one-shot native
+    instruction for the caller to deliver.
+    """
     path = _route_pending_path()
     if path is None or _session_digest(payload) is None:
         return False
@@ -1359,7 +1382,7 @@ def discard_route_after_wait(payload: dict) -> bool:
             return False
         if state.get("done"):
             return True
-        _drop_lost_route(path, payload, nonce)
+        return {"lost": True, "instruction": _drop_lost_route(path, payload, nonce)}
     return False
 
 
@@ -1368,14 +1391,22 @@ def deliver_route(payload: dict, *, agent: str) -> dict | None:
 
     Children (they carry agent_id) and native decisions get nothing, and a user who turned the
     orchestrator off never waits. The marker is consumed, so the instruction is delivered at most
-    once per turn.
+    once per turn. A decision this waiter declares lost delivers the native instruction once
+    instead — claimed with the loss itself under the turn's lock — because the standing
+    prompt hook suppressed its context for this turn's decision.
     """
     if payload.get("agent_id") or not _orchestrating(agent):
         return None
-    context = (settle_route(payload) or {}).get("context")
-    if not context:
+    settled = settle_route(payload)
+    if settled is None:
         return None
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context}}
+    context = settled.get("context")
+    if context:
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context}}
+    instruction = settled.get("instruction")
+    if settled.get("lost") and isinstance(instruction, dict):
+        return instruction
+    return None
 
 
 def _record_codex_prompt_root(payload: dict, agent: str) -> None:
@@ -1389,7 +1420,13 @@ def _record_codex_prompt_root(payload: dict, agent: str) -> None:
 # the decision synchronously here, and returns any turn instruction as this event's
 # additionalContext; the spawn route hook reads the pinned pick instead of re-routing.
 def prompt_route_output(
-    payload: dict, model: str | None, rationale: str, *, agent: str, route_options=()
+    payload: dict,
+    model: str | None,
+    rationale: str,
+    *,
+    agent: str,
+    route_options=(),
+    reasoning_effort: str | None = None,
 ):
     """Act on this prompt's routing decision for the turn it answers.
 
@@ -1420,12 +1457,24 @@ def prompt_route_output(
     skill = agent == AGENT_CLAUDE and (
         installed_skill_active(payload) or _prompt_invokes_installed_skill(payload)
     )
-    if skill or child is None or root_cost is None or child >= root_cost * PROMPT_ROUTE_MIN_SHARE:
+    # The caller's own agents direct the turn like an installed skill: the standing hook
+    # already yields to their protocol, so a cheap pick never pins the whole task to one
+    # model and their case-specific spawns keep their own routing and brief.
+    caller = agent == AGENT_CLAUDE and (
+        caller_agents_active(payload) or _prompt_targets_caller_agent(payload)
+    )
+    if (
+        skill
+        or caller
+        or child is None
+        or root_cost is None
+        or child >= root_cost * PROMPT_ROUTE_MIN_SHARE
+    ):
         # No delegated marker: the tool gate's guard only pays for a process start
         # on turns that actually carry the pinned owner.
         _write_turn_path(payload, agent=agent, native=True)
-        if skill:
-            # The user's installed skill owns the session's spawns this turn.
+        if skill or caller:
+            # The user's installed skill or caller agents own the session's spawns this turn.
             return None
         return _native_turn_output()
     # The turn's context carries the workflow with its bound owner contract, so
@@ -1459,7 +1508,14 @@ def prompt_route_output(
     try:
         path.write_text(
             json.dumps(
-                {"model": model, "rationale": rationale, "route_options": list(route_options)}
+                {
+                    "model": model,
+                    "rationale": rationale,
+                    "route_options": list(route_options),
+                    "reasoning_effort": reasoning_effort
+                    if isinstance(reasoning_effort, str) and reasoning_effort
+                    else None,
+                }
             ),
             encoding="utf-8",
         )
@@ -1802,8 +1858,12 @@ def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
     except (OSError, UnicodeError, ValueError, TypeError):
         # A malformed pick still routes: the spawn falls back to its own routing.
         return None
+    effort = pick.get("reasoning_effort")
     return routing.RoutingDecision(
-        model=model, rationale=str(pick.get("rationale") or ""), route_options=route_options
+        model=model,
+        rationale=str(pick.get("rationale") or ""),
+        route_options=route_options,
+        reasoning_effort=effort if isinstance(effort, str) and effort else None,
     )
 
 
@@ -2120,7 +2180,7 @@ def prompt_route_active(agent: str) -> bool:
         return False
     if environment.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) != "1":
         return False
-    return environment.get(ENABLE_SMART_ROUTING_ENV_VAR) == "1"
+    return first_prompt_routing_enabled(environment, agent=agent)
 
 
 def hook_output(payload: object, *, agent: str) -> dict | None:
@@ -2157,6 +2217,7 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         if context is None:
             return None
         remind = True
+        yielding = skill
         if agent == AGENT_CLAUDE:
             if skill:
                 context = INSTALLED_SKILL_CONTEXT
@@ -2164,11 +2225,20 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             elif caller_agents_active(payload):
                 context = CALLER_AGENTS_CONTEXT
                 remind = False
+                yielding = True
             elif event == "UserPromptSubmit" and _prompt_targets_caller_agent(payload):
                 # A prompt names the caller's agent before any spawn is recorded; the
                 # turn-scoped notice claims no session state the next prompt retracts.
                 context = CALLER_AGENT_MENTION_CONTEXT
                 remind = False
+                yielding = True
+        if (
+            event == "UserPromptSubmit"
+            and not yielding
+            and not synthetic_prompt(payload)
+            and prompt_route_active(agent)
+        ):
+            return None
         if agent == AGENT_CLAUDE:
             # Answer delivery concerns the output surface, so it applies under a skill too.
             context = f"{_answer_delivery_context()}\n\n{context}"
@@ -2250,6 +2320,135 @@ def _attachment_context_id(attachment: dict) -> str | None:
     for text in content if isinstance(content, list) else []:
         if isinstance(text, str) and (match := _CONTEXT_ID_PATTERN.search(text)):
             return match.group(1)
+    return None
+
+
+def record_codex_first_prompt_decision(
+    session_id: str | None, prompt: str, decision: RoutingDecision | None
+) -> None:
+    """Publish the interposer's first decision without retaining the prompt text."""
+    if not _orchestrating(AGENT_CODEX):
+        return
+    path = _session_file({"session_id": session_id}, "first-prompt-decision")
+    if path is None:
+        return
+    state = {
+        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        "model": decision.model if decision else None,
+        "rationale": decision.rationale if decision else "",
+        "route_options": list(decision.route_options) if decision else [],
+    }
+    with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
+        _write_private_text(path, json.dumps(state))
+
+
+# The routing-file helper runs in its client's process, which has no conversation id, so its
+# handoff rides a single per-launch slot beside the session controls.
+# Each conversation the routing-file helper serves gets its own handoff beside the
+# session controls, so one conversation's decision is never consumed or overwritten by
+# another serving the same launch.
+_FIRST_PROMPT_DECISION_EXTERNAL = "orchestrator-first-prompt-decision-external"
+
+
+def _legacy_first_prompt_decision_path() -> Path | None:
+    """The unscoped handoff slot a routing-file client predating the contract uses."""
+    with suppress(RuntimeError):
+        return session_env_path().parent / _FIRST_PROMPT_DECISION_EXTERNAL
+    return None
+
+
+def _external_first_prompt_decision_path(payload: dict) -> Path | None:
+    """The conversation-scoped handoff slot this payload's session reads."""
+    session = payload.get("session_id")
+    if not isinstance(session, str) or not session:
+        return None
+    with suppress(RuntimeError):
+        return session_env_path().parent / (
+            _FIRST_PROMPT_DECISION_EXTERNAL
+            + "-"
+            + hashlib.sha256(session.encode("utf-8")).hexdigest()[:16]
+        )
+    return None
+
+
+def record_external_first_prompt_decision(
+    prompt: str, decision: RoutingDecision | None, conversation: str | None
+) -> None:
+    """Publish the routing-file helper's first decision without retaining the prompt text.
+
+    The app-server client's helper is the launch's first-prompt router for one
+    conversation, so its selection — including a failed one — is that conversation's
+    handoff: the prompt hook reuses it instead of selecting the same prompt a second
+    time. A helper without a conversation identity — a routing-file client predating the
+    versioned contract — keeps one routing owner through the legacy single handoff.
+    """
+    if not _orchestrating(AGENT_CODEX):
+        return
+    if isinstance(conversation, str) and conversation:
+        with suppress(RuntimeError):
+            path = session_env_path().parent / (
+                _FIRST_PROMPT_DECISION_EXTERNAL
+                + "-"
+                + hashlib.sha256(conversation.encode("utf-8")).hexdigest()[:16]
+            )
+    else:
+        with suppress(RuntimeError):
+            path = session_env_path().parent / _FIRST_PROMPT_DECISION_EXTERNAL
+    state = {
+        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        "model": decision.model if decision else None,
+        "rationale": decision.rationale if decision else "",
+        "route_options": list(decision.route_options) if decision else [],
+    }
+    with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
+        _write_private_text(path, json.dumps(state))
+
+
+def _first_prompt_decision_matches(state: object, prompt: str) -> bool:
+    return (
+        isinstance(state, dict)
+        and state.get("prompt_sha256") == hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        and (state.get("model") is None or isinstance(state.get("model"), str))
+        and isinstance(state.get("rationale"), str)
+        and isinstance(state.get("route_options"), list)
+    )
+
+
+def take_codex_first_prompt_decision(payload: dict) -> dict | None:
+    """Consume the interposer's or the routing-file helper's decision for the same prompt."""
+    prompt = payload.get("prompt")
+    if not isinstance(prompt, str):
+        return None
+    session_scoped = _session_file(payload, "first-prompt-decision")
+    if session_scoped is not None:
+        with suppress(OSError, RuntimeError, UnicodeError, ValueError), _route_lock(session_scoped):
+            try:
+                state = json.loads(session_scoped.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                state = None
+            if state is not None:
+                # One conversation's slot holds one prompt's decision; a stale record
+                # is dropped so the next first prompt starts clean.
+                session_scoped.unlink()
+                if _first_prompt_decision_matches(state, prompt):
+                    return state
+    for external in (
+        _external_first_prompt_decision_path(payload),
+        # The legacy single handoff predates the versioned contract: a client that
+        # supplies no conversation keeps one routing owner through it.
+        _legacy_first_prompt_decision_path(),
+    ):
+        if external is None:
+            continue
+        with suppress(OSError, RuntimeError, UnicodeError, ValueError), _route_lock(external):
+            try:
+                state = json.loads(external.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue
+            # Another conversation's or another prompt's handoff stays where it is.
+            if _first_prompt_decision_matches(state, prompt):
+                external.unlink()
+                return state
     return None
 
 

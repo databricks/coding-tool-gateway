@@ -1069,11 +1069,82 @@ class TestFirstPromptHook:
 
         assert claude_pty.first_prompt_hook_output(held)["decision"] == "block"
         assert claude_pty.first_prompt_hook_output(replay) is None
-        # Claude discards a blocked prompt's context, so a once per session injection would be lost.
-        assert replay_context == held_context
-        context = replay_context["hookSpecificOutput"]["additionalContext"]
-        assert "Smart Router Orchestrator is on for this session" in context
-        assert orchestrator.CLAUDE_AGENT_DESCRIPTION in context
+        # Prompt routing owns both events; the standing hook must not compete with it.
+        assert held_context is None
+        assert replay_context is None
+
+    @requires_pty
+    def test_orchestrator_prompt_route_survives_first_prompt_hold(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from ucode import cli
+
+        monkeypatch.setenv(
+            "SMART_ROUTER_CONFIG_VERSION", config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY
+        )
+        controls: dict[str, str] = {}
+        session_env.start_session(controls)
+        for key, value in controls.items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+        monkeypatch.setenv("UCODE_ORCHESTRATOR_ROOT_MODEL", "databricks-claude-opus-5-5")
+        _launch_price_cache(monkeypatch)
+        socket_path = tmp_path / "first.sock"
+        monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+        transcript = tmp_path / "transcript.jsonl"
+        transcript.write_text("{}\n", encoding="utf-8")
+        stop, ready = threading.Event(), threading.Event()
+        calls = []
+        claude_pty.serve_first_prompt_socket(
+            socket_path,
+            lambda prompt: (
+                calls.append(prompt)
+                or claude_pty.FirstPromptRoute(
+                    model="system.ai.gpt-6-luna",
+                    display_model="gpt-6-luna",
+                    rationale="Narrow task",
+                )
+            ),
+            lambda _prompt, _model: None,
+            stop,
+            log=lambda message: ready.set() if message.startswith("[READY]") else None,
+        )
+        payload = {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s1",
+            "prompt": "fix the parser",
+            "transcript_path": str(transcript),
+        }
+        monkeypatch.setattr(
+            cli,
+            "_prompt_route_decision",
+            lambda *_args: pytest.fail("the held prompt routed twice"),
+        )
+        route_args = {
+            "host": "https://w",
+            "profile": None,
+            "use_pat": False,
+            "models": ["system.ai.gpt-6-luna"],
+            "provider": None,
+        }
+        try:
+            assert ready.wait(5)
+            cli._orchestrator_prompt_route(payload, agent=AGENT_CLAUDE, **route_args)
+            assert capsys.readouterr().out == ""
+            held = claude_pty.request_first_prompt_route(socket_path, payload)
+            replay = claude_pty.request_first_prompt_route(socket_path, payload)
+            cli._orchestrator_prompt_route(payload, agent=AGENT_CLAUDE, **route_args)
+            replay_route = json.loads(capsys.readouterr().out)
+        finally:
+            stop.set()
+
+        assert calls == ["fix the parser"]
+        assert claude_pty.first_prompt_hook_output(held)["decision"] == "block"
+        assert claude_pty.first_prompt_hook_output(replay) is None
+        context = replay_route["hookSpecificOutput"]["additionalContext"]
+        assert context.startswith(orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE])
+        assert orchestrator.COMPACT_WORKFLOW in context
+        assert "Full workflow file:" in context
 
     def test_first_prompt_hook_is_per_launch(self):
         settings = {
@@ -1610,10 +1681,13 @@ class TestV2Launch:
         for key in (v2.SESSION_ENV_VAR, v2.SESSION_PYTHON_ENV_VAR):
             assert captured["settings"]["env"][key] == os.environ[key]
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV in captured["settings"]["env"]
-        first_prompt_command = captured["settings"]["hooks"]["UserPromptSubmit"][0]["hooks"][0][
-            "command"
+        prompt_commands = [
+            group["hooks"][0]["command"]
+            for group in captured["settings"]["hooks"]["UserPromptSubmit"]
         ]
-        assert first_prompt_command == "/bin/ug claude-router-hook route-first-prompt"
+        # The orchestrator route is absent because this launch leaves it off.
+        assert "/bin/ug claude-router-hook route-first-prompt" in prompt_commands
+        assert not any("route-orch-prompt" in command for command in prompt_commands)
         command = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"][
             "routeCommand"
         ]
@@ -1749,6 +1823,12 @@ class TestV2Launch:
         user_settings.write_text(json.dumps({"model": "opus"}))
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        # Auto-picker presets carry the orchestrator; the plain subagent-only selector
+        # leaves it off, and both hook registrations follow that flag now.
+        if auto_picker:
+            monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+        else:
+            monkeypatch.delenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, raising=False)
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "")
         monkeypatch.setenv("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
@@ -1866,12 +1946,21 @@ class TestV2Launch:
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV not in env
         # The managed recipe mod reads its recipe from the environment, not pluginConfigs.
         assert env[routing.ROUTER_NAME_ENV_VAR] == routing.ROUTER_NAME
-        # Subagent routing is fully wired; only the first-prompt machinery is absent.
-        assert ("UserPromptSubmit" in settings["hooks"]) is auto_picker
-        # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
+        prompt_commands = [
+            group["hooks"][0]["command"] for group in settings["hooks"].get("UserPromptSubmit", [])
+        ]
+        assert (
+            any("ucode.smart_routing.orchestrator" in command for command in prompt_commands)
+            is auto_picker
+        )
+        # The blocking prompt hook registers only for launches whose prompts route:
+        # subagent-only presets (Auto included) keep every prompt free of it.
+        assert not any("route-orch-prompt" in command for command in prompt_commands)
+        # Routing stays in the mod; the poll hold is the only PreToolUse hook.
         pretooluse = settings["hooks"]["PreToolUse"]
-        assert len(pretooluse) == 1
-        assert_poll_hold_hook(pretooluse[0])
+        poll_hold = next(group for group in pretooluse if group["matcher"] != ".*")
+        assert_poll_hold_hook(poll_hold)
+        assert [group for group in pretooluse if group is not poll_hold] == []
         expected_overrides = {"claude-opus-4-8": "system.ai.claude-opus-4-8"}
         if auto_picker:
             expected_overrides[auto["model"]] = "system.ai.claude-opus-4-8"
@@ -4123,3 +4212,85 @@ def test_legacy_hook_leaves_single_registry_spawns_to_the_mod(monkeypatch):
     assert calls == []
     # The mod path still routes the same spawn.
     assert v2.route_claude_subagent(payload, **kwargs)["model"] == "system.ai.claude-sonnet-5"
+
+
+def _launch_price_cache(monkeypatch) -> str:
+    """Write the measured rates as a launch-shaped cache and point the launch env at it."""
+    from ucode.smart_routing import pricing
+
+    prices = {
+        key: price
+        for key, raw in {
+            "claude-opus-5-5": {
+                "cache_read": "0.2",
+                "cache_write_5m": "5.0",
+                "input": "4.0",
+                "output": "20.0",
+            },
+            "gpt-6-luna": {
+                "cache_read": "0.01",
+                "cache_write_5m": "0.125",
+                "input": "0.1",
+                "output": "0.5",
+            },
+        }.items()
+        if (price := pricing.load_price(raw)) is not None
+    }
+    cache = session_env.session_env_path().parent / "model-prices-launch-test.json"
+    pricing.write_price_cache(cache, prices)
+    monkeypatch.setenv("UCODE_ORCHESTRATOR_PRICE_CACHE", str(cache))
+    return str(cache)
+
+
+def _routed_prompt(monkeypatch, payload: dict) -> dict | None:
+    """The prompt-time route's output for this prompt: a delegating turn, else None.
+
+    A cheap model is offered so a plain prompt delegates; an installed skill keeps
+    the turn native. The session must be orchestrated with a priced root.
+    """
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    monkeypatch.setenv("UCODE_ORCHESTRATOR_ROOT_MODEL", "databricks-claude-opus-5-5")
+    _launch_price_cache(monkeypatch)
+    return orchestrator.prompt_route_output(
+        payload, "system.ai.gpt-6-luna", "cheap for this task", agent=AGENT_CLAUDE
+    )
+
+
+def test_the_prompt_route_defers_the_held_first_prompt_to_the_hold(tmp_path, monkeypatch):
+    """Both prompt hooks fire for the held first prompt; only the hold may route it."""
+    from ucode import cli
+    from ucode.smart_routing import orchestrator
+
+    socket_path = tmp_path / "first.sock"
+    socket_path.touch()
+    monkeypatch.setenv(claude_hooks.FIRST_PROMPT_SOCKET_ENV, str(socket_path))
+    monkeypatch.setattr(orchestrator, "prompt_route_claim", lambda *a, **k: True)
+    monkeypatch.setattr(orchestrator, "prompt_route_active", lambda agent: True)
+    monkeypatch.setattr(orchestrator, "held_prompt_pick", lambda payload: None)
+    decisions = []
+    monkeypatch.setattr(cli, "_prompt_route_decision", lambda *a: decisions.append(a))
+    monkeypatch.setattr(orchestrator, "prompt_route_output", lambda *a, **k: None)
+    args = {
+        "agent": "claude",
+        "host": "https://w",
+        "profile": None,
+        "use_pat": False,
+        "models": [],
+        "provider": None,
+    }
+    record = claude_hooks.held_prompt_record(socket_path)
+
+    # Before the hold claims, and while it holds this prompt: no second router call.
+    cli._orchestrator_prompt_route({"session_id": "s", "prompt": "fix it"}, **args)
+    record.write_text(claude_hooks.held_prompt_digest("fix it"), encoding="utf-8")
+    cli._orchestrator_prompt_route({"session_id": "s", "prompt": "fix it"}, **args)
+    assert decisions == []
+    # A different prompt, a slash command, and any prompt after the replay route normally.
+    cli._orchestrator_prompt_route({"session_id": "s", "prompt": "other"}, **args)
+    record.write_text("", encoding="utf-8")
+    cli._orchestrator_prompt_route({"session_id": "s", "prompt": "fix it"}, **args)
+    record.unlink()
+    cli._orchestrator_prompt_route({"session_id": "s", "prompt": "/compact"}, **args)
+    socket_path.unlink()  # no hold serving this launch
+    cli._orchestrator_prompt_route({"session_id": "s", "prompt": "fix it"}, **args)
+    assert len(decisions) == 4

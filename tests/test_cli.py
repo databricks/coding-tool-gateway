@@ -2241,6 +2241,34 @@ class TestSubcommandRouting:
         assert json.loads(result.output) == routed
         return mock_token, mock_route
 
+    def test_codex_subagent_hook_preserves_denial_without_recording_or_stamping(self):
+        denial = {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "review natively",
+            }
+        }
+        with (
+            patch("ucode.cli._router_hook_token", return_value="token"),
+            patch("ucode.smart_routing.codex_routing.route_pre_tool_use", return_value=denial),
+            patch("ucode.smart_routing.codex_savings.record_spawn") as record,
+            patch("ucode.smart_routing.codex_metadata.stamp_spawn") as stamp,
+        ):
+            result = runner.invoke(
+                app,
+                ["codex-router-hook", "route-subagent", "--host", "https://example.com"],
+                input=(
+                    '{"tool_name":"spawn_agent","tool_input":'
+                    '{"task_name":"reviewer","message":"Review this change."}}'
+                ),
+                env={"SMART_ROUTER_CONFIG_VERSION": "subagent_orch_v0"},
+            )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output) == denial
+        assert record.call_count == 0
+        assert stamp.call_count == 0
+
     @pytest.mark.parametrize(("version", "show_notice"), _NOTICE_VISIBILITY_CASES)
     def test_codex_subagent_hook_resolves_notice_visibility(self, version, show_notice):
         from ucode.smart_routing import codex_routing

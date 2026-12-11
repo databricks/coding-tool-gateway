@@ -857,6 +857,7 @@ def request_claude_routing_decision(
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
     accept_subagent_effort: bool = False,
+    timeout: float = CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
     route_options = _claude_route_options(model_ids)
     if not route_options:
@@ -878,7 +879,7 @@ def request_claude_routing_decision(
         **({"accept_reasoning_effort": True} if effort_enabled else {}),
         router_name=routing.configured_router_name(),
         provider=provider,
-        timeout=CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
+        timeout=timeout,
         attribution_headers=attribution_headers,
         policy_version=policy_version,
         latest_user_instruction=latest_user_instruction,
@@ -1393,6 +1394,10 @@ def launch_claude(
     routing_state = {
         **state,
         "claude_models": {str(index): model for index, model in enumerate(model_ids)},
+        # The launch's own prompt-routing capability, which also carries the platform
+        # fallbacks (Windows) the settings env's flags alone do not encode: subagent-only
+        # launches never pay a blocking prompt hook that cannot route.
+        "prompt_routing": route_first_prompt,
     }
     sync_smart_routing_hooks(settings, routing_state, enabled=True)
     if route_first_prompt:
@@ -1603,12 +1608,20 @@ def _cached_routing_models(state: dict) -> list[str]:
 
 def _v2_hooks(state: dict, available_models: list[str]) -> dict:
     # Codex combines hook sources itself; copying user hooks here would register them twice.
+    from ucode.smart_routing import codex_hooks
+
     doc = {
         "hooks": {
             "PreToolUse": merge_pre_tool_use_hooks([], state, available_models=available_models),
         }
     }
     orchestrator.sync_hooks(doc, agent="codex")
+    # The launch overlay outranks the config file, so the prompt-time route hooks must
+    # ride it too, built by the same builder the enable path registers with.
+    for event, groups in codex_hooks.prompt_route_hook_groups(
+        state, available_models=available_models
+    ).items():
+        doc["hooks"][event] = [*doc["hooks"].get(event, []), *groups]
     return doc["hooks"]
 
 
