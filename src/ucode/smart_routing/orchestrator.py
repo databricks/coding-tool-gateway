@@ -918,9 +918,10 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
         return
     prompt = payload.get("prompt")
     if not _orchestrating(agent):
-        path.unlink(missing_ok=True)
+        with suppress(OSError):
+            path.unlink(missing_ok=True)
         return
-    if not isinstance(prompt, str) or not prompt.strip():
+    if not isinstance(prompt, str) or not prompt.strip() or synthetic_prompt(payload):
         return
     try:
         _write_private_text(path, prompt)
@@ -931,6 +932,15 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
 # Claude Code delivers a background agent's completion as a UserPromptSubmit event: a complete
 # <task-notification> envelope naming the tool_use_id of the spawn that finished. It continues the
 # current turn rather than starting a new user request.
+_TASK_NOTIFICATION = re.compile(
+    r"\s*<task-notification>\s*<task-id>[^<]+</task-id>\s*"
+    r"<tool-use-id>(?P<tool_use_id>[A-Za-z0-9_-]+)</tool-use-id>.*</task-notification>\s*",
+    re.DOTALL,
+)
+# Recognition only needs recent ids; the tail read bounds a long session's cost.
+_SPAWNED_TOOL_USES_TAIL_BYTES = 65536
+
+
 def note_spawn(payload: object, *, agent: str) -> None:
     """Remember an orchestrated spawn's tool_use_id so its completion notice is recognised."""
     if not isinstance(payload, dict) or payload.get("agent_id") or not _orchestrating(agent):
@@ -944,6 +954,32 @@ def note_spawn(payload: object, *, agent: str) -> None:
             handle.write(tool_use_id + "\n")
     except OSError:
         return
+
+
+def synthetic_prompt(payload: dict) -> bool:
+    """The prompt is the completion notice of a spawn this session routed.
+
+    Only a whole, well-formed notification envelope whose tool_use_id matches a spawn UG routed
+    in this session counts, so text a user types or pastes is always treated as a new request.
+    """
+    prompt = payload.get("prompt")
+    if not isinstance(prompt, str):
+        return False
+    match = _TASK_NOTIFICATION.fullmatch(prompt)
+    path = _session_file(payload, "spawned-tool-uses")
+    if match is None or path is None:
+        return False
+    try:
+        # Appends are atomic; the read takes the file's tail so a long session's
+        # per-prompt cost stays bounded.
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - _SPAWNED_TOOL_USES_TAIL_BYTES))
+            spawned = set(handle.read().decode("utf-8", errors="replace").split())
+    except OSError:
+        return False
+    return match.group("tool_use_id") in spawned
 
 
 def _orchestrating(agent: str) -> bool:
