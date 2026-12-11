@@ -21,7 +21,7 @@ from typing import Any
 
 from ucode.codex_config import provider_http_headers
 from ucode.config_io import APP_DIR
-from ucode.constants import AGENT_CODEX
+from ucode.constants import AGENT_CODEX, ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, TRUE_ENV_VALUES
 from ucode.smart_routing import (
     orchestrator,
     route_validation,
@@ -111,6 +111,10 @@ def request_routing_decision(
         }
         url = workspace.rstrip("/") + ROUTING_PATH
         log(f"[ROUTE] request POST {url}: {json.dumps(payload, separators=(',', ':'))}")
+    environment = session_env.effective_environment(agent=AGENT_CODEX)
+    effort_enabled = (
+        environment.get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "").strip().lower() in TRUE_ENV_VALUES
+    )
     return routing.select_route(
         workspace,
         token,
@@ -119,6 +123,7 @@ def request_routing_decision(
         router_name=router_name,
         timeout=timeout,
         attribution_headers=attribution_headers,
+        **({"accept_reasoning_effort": True} if effort_enabled else {}),
         **({"provider": provider} if provider else {}),
         **(
             {
