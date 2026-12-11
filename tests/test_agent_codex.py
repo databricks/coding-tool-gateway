@@ -1197,38 +1197,38 @@ class TestCodexLaunch:
             # A managed default fills what the profile layer leaves open, the way the
             # routed start model resolves it.
             (None, "gpt-managed", ["exec", "hi"], "gpt-managed"),
-            # The caller's own `-m` beats the profile and the managed layer.
-            (None, "gpt-managed", ["-m", "gpt-caller"], "gpt-caller"),
-            # Codex also accepts the attached `-m` short forms.
-            ('model = "gpt-profile"', None, ["-mgpt-caller"], "gpt-caller"),
-            ('model = "gpt-profile"', None, ["-m=gpt-caller"], "gpt-caller"),
-            # A caller `-c model=` entry outranks the profile layer's model.
-            ('model = "gpt-profile"', None, ["-c", "model=gpt-config"], "gpt-config"),
-            # A `-p` profile's model is invisible to the launch's resolution, so a launch
-            # that selects one reports nothing rather than a model Codex may not start on.
-            ('model = "gpt-profile"', None, ["-p", "work"], None),
-            ('model = "gpt-profile"', None, ["-pwork"], None),
-            ('model = "gpt-profile"', None, ["-p=work"], None),
-            ('model = "gpt-profile"', None, ["--profile=work"], None),
+            # A configured default wins over any caller model choice, attached forms
+            # included.
+            ('model = "gpt-profile"', None, ["-m", "gpt-caller"], "gpt-profile"),
+            ('model = "gpt-profile"', None, ["-mgpt-caller"], "gpt-profile"),
+            ('model = "gpt-profile"', None, ["-c", "model=gpt-config"], "gpt-profile"),
+            ('model = "gpt-profile"', None, ["-p", "work"], "gpt-profile"),
+            # With nothing configured, the caller's `-m` — any form — is what the session
+            # starts on; a `-c model=` or `-p` alone leaves nothing to report.
+            (None, None, ["-m", "gpt-caller"], "gpt-caller"),
+            (None, None, ["-mgpt-caller"], "gpt-caller"),
+            (None, None, ["-c", "model=gpt-config"], None),
+            (None, None, ["-p", "work"], None),
         ],
         ids=[
             "profile-model-exec",
             "no-model",
             "managed-default",
-            "managed-default-caller-model",
-            "attached-short-model",
-            "attached-short-eq-model",
-            "caller-config-model",
-            "profile-arg",
-            "profile-arg-attached",
-            "profile-arg-attached-eq",
-            "profile-arg-equals",
+            "default-beats-caller-model",
+            "default-beats-attached-caller-model",
+            "default-beats-caller-config",
+            "default-beats-profile-arg",
+            "caller-model-fallback",
+            "attached-caller-model-fallback",
+            "caller-config-alone",
+            "profile-arg-alone",
         ],
     )
     def test_launch_reports_the_model_codex_starts_on(
         self, tmp_path, monkeypatch, profile_model, managed_model, tool_args, expected
     ):
-        """A non-routed launch carries the same launch-model metadata the routed one does."""
+        """A non-routed launch reports the configured default, or the caller's `-m` when
+        nothing is configured."""
         launches = self._patch(tmp_path, monkeypatch)
         # Keep the managed layer hermetic: a silent profile makes the launch read it.
         monkeypatch.setattr(

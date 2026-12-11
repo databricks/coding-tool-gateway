@@ -27,7 +27,6 @@ from ucode import claude_answer_delivery, config_io, metrics
 from ucode.codex_config import (
     codex_config_args,
     codex_managed_config_path,
-    config_entry_value,
     custom_catalog_models,
     custom_catalog_path,
     is_codex_app_server_launch,
@@ -1570,53 +1569,26 @@ def _codex_routing_catalog(
     return str(output)
 
 
-def _codex_config_model(tool_args: list[str]) -> str | None:
-    """The last ``-c``/``--config`` ``model=`` entry (Codex applies the later entry), with
-    the value decoded as TOML and a bare-string fallback, as in Codex itself."""
+def set_codex_default_model(config: dict, model: str) -> None:
+    """Record the configured default a Codex session would start on without a user model
+    choice: the routed launch carries it in the overlay, the non-routed one in the
+    profile document."""
+    config["responses_api_metadata.default_model"] = model
+
+
+def codex_caller_model(tool_args: list[str]) -> str | None:
+    """The caller's ``-m``/``--model`` in any form Codex accepts before ``--``, attached
+    ``-mfoo``/``-m=foo`` included. The session starts on it when nothing is configured;
+    the shared reader stays untouched so other agents' option clusters keep their meaning."""
     model: str | None = None
     index = 0
     while index < len(tool_args):
         arg = tool_args[index]
         if arg == "--":
             break
-        entry: str | None = None
-        if arg in {"-c", "--config"} and index + 1 < len(tool_args):
-            index += 1
-            entry = tool_args[index]
-        elif arg.startswith("--config="):
-            entry = arg.partition("=")[2]
-        elif arg.startswith("-c") and len(arg) > 2:
-            # Attached short form; Codex drops one leading "=" from the attached value.
-            entry = arg[2:].removeprefix("=")
-        if entry is not None:
-            key, _, value = entry.partition("=")
-            if key.strip() == "model":
-                value = config_entry_value(value)
-                if value:
-                    model = value
-        index += 1
-    return model
-
-
-def set_codex_default_model(config: dict, model: str) -> None:
-    """Record the model a Codex session starts on in the gateway's metadata: the routed
-    launch carries it in the overlay, the non-routed one in the profile document."""
-    config["responses_api_metadata.default_model"] = model
-
-
-def _codex_explicit_model(launch_args: list[str]) -> str | None:
-    """The caller's ``-m``/``--model``, including Codex's attached short forms (``-mfoo``,
-    ``-m=foo``, accepted by codex-cli), which the shared reader leaves unclaimed so other
-    agents' option clusters keep their meaning. The last entry before ``--`` wins."""
-    model: str | None = None
-    index = 0
-    while index < len(launch_args):
-        arg = launch_args[index]
-        if arg == "--":
-            break
         if arg in {"--model", "-m"}:
-            if index + 1 < len(launch_args) and not launch_args[index + 1].startswith("-"):
-                model = launch_args[index + 1]
+            if index + 1 < len(tool_args) and not tool_args[index + 1].startswith("-"):
+                model = tool_args[index + 1]
                 index += 1
         elif arg.startswith("--model="):
             value = arg.partition("=")[2]
@@ -1631,18 +1603,17 @@ def _codex_explicit_model(launch_args: list[str]) -> str | None:
     return model
 
 
-def codex_launch_model(overlay: dict, launch_args: list[str]) -> str | None:
-    """The model the launched Codex starts on: the caller's ``-m``/``--model``, else the
-    last ``-c``/``--config`` ``model=`` entry, else the overlay's model (``-m`` outranks
-    every ``-c`` layer regardless of order; verified against codex-cli 0.172.0)."""
-    model = _codex_explicit_model(launch_args)
-    if model:
-        return model
-    model = _codex_config_model(launch_args)
-    if model:
-        return model
-    model = overlay.get("model")
-    return model if isinstance(model, str) and model else None
+def _codex_has_explicit_model(tool_args: list[str]) -> bool:
+    """Whether the caller passes Codex's ``-m``/``--model`` in any form before ``--``,
+    so ug adds no ``--model`` of its own next to it."""
+    for arg in tool_args:
+        if arg == "--":
+            return False
+        if arg in {"-m", "--model"} or arg.startswith("--model="):
+            return True
+        if arg.startswith("-m") and len(arg) > 2 and not arg.startswith("--"):
+            return True
+    return False
 
 
 def launch_codex(
@@ -1655,7 +1626,6 @@ def launch_codex(
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
 ) -> NoReturn:
-    from ucode.agents.args import has_profile_arg
 
     workspace = state.get("workspace")
     if not workspace:
@@ -1693,17 +1663,13 @@ def launch_codex(
             overlay["model"] = start_model
     overlay["hooks"] = _v2_hooks(state, available_models)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
-    # The model this session starts on, so the gateway can compare routed spend with it: the
-    # TUI carries ug's own `--model` unless the caller picked one, and an app-server launch
-    # never does, so the overlay's model applies there; the two cannot diverge from the argv.
-    # The caller's model includes Codex's attached `-mfoo` forms.
-    caller_model = _codex_explicit_model(tool_args)
-    launch_model = (
-        start_model if not app_server_launch and not caller_model else None
-    ) or codex_launch_model(overlay, tool_args)
-    # A `-p` profile resolves its model outside these layers, so nothing is reported then.
-    if launch_model and not has_profile_arg(tool_args):
-        set_codex_default_model(overlay, launch_model)
+    # The configured default the session would start on with no user model choice, so the
+    # gateway can compare routed spend with it: ug's own `--model`, a caller's `-m`/`-c
+    # model=` and a `-p` profile never change it. The overlay carries that default — the
+    # resolved start model, or the managed default under an app-server launch.
+    default_model = overlay.get("model")
+    if isinstance(default_model, str) and default_model:
+        set_codex_default_model(overlay, default_model)
     overlay["features.hooks"] = True
     overlay["features.multi_agent_v2.non_code_mode_only"] = False
     overlay["features.multi_agent_v2.root_agent_usage_hint_text"] = (
@@ -1720,7 +1686,7 @@ def launch_codex(
     auto_picker = (
         selected_version() in CODEX_AUTO_VERSIONS
         and not app_server_launch
-        and not caller_model
+        and not _codex_has_explicit_model(tool_args)
         and tool_args[:1] != ["resume"]
     )
     try:
@@ -1860,7 +1826,7 @@ def launch_codex(
                         if key in overlay
                     }
                 )
-            model_args = [] if caller_model is not None else ["--model", start_model]
+            model_args = [] if _codex_has_explicit_model(tool_args) else ["--model", start_model]
             tui = subprocess_cross_os.popen(
                 [
                     binary,
