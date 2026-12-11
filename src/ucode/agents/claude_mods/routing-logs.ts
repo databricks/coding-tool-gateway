@@ -48,7 +48,6 @@ type Decision = {
   selected_model: string;
   selected_model_display_name?: unknown;
   routing_ms: number;
-  effort?: unknown;
 };
 type Detail = {
   id: string;
