@@ -23,6 +23,7 @@ function switchEngine(
         runs.push({ argv, stdin: init.stdin });
       },
     },
+    runs,
   };
 }
 
@@ -33,22 +34,45 @@ function modelSetEvent(model: string) {
   };
 }
 
-// The command-door append handler that records a model switch as the session's root.
-function captureSwitchHook(options: Record<string, unknown>) {
+// The command-door append handlers, driven by what they do: the root recorder is the
+// handler that starts a record run, so renaming the helper it calls cannot break the
+// tests. Each handler is probed once on a throwaway engine with a working environment;
+// the one that records is then driven on the real engine under test.
+function captureSwitchHandlers(options: Record<string, unknown>): any[] {
   const hooks: any[] = [];
   const capture = ((event: string, filter: any, handler: any) => {
     if (event === 'session.append' && filter?.door === 'command') hooks.push(handler);
   }) as On;
   register(capture, options as never);
-  const switchHook = hooks.find(hook => String(hook).includes('recordOrchestratorRoot'));
-  expect(typeof switchHook).toBe('function');
-  return switchHook;
+  return hooks;
+}
+
+async function recorderHandlerFor(options: Record<string, unknown>, model: string): Promise<any> {
+  const next = async () => ({ value: undefined });
+  for (const handler of captureSwitchHandlers(options)) {
+    const probe = switchEngine([], { model });
+    try {
+      await handler(probe, modelSetEvent(model), next);
+    } catch {
+      // A non-recorder handler may need engine parts this test does not provide.
+      continue;
+    }
+    if (probe.runs.length > 0) return handler;
+  }
+  throw new Error('no command-append handler starts a record run');
+}
+
+async function recordOnModelConfirm(
+  engine: any, event: any, options: Record<string, unknown>, model: string,
+): Promise<void> {
+  const next = async () => ({ value: undefined });
+  await (await recorderHandlerFor(options, model))(engine, event, next);
 }
 
 test('a model switch records the root for this session through UG', async () => {
   const runs: Run[] = [];
-  const switchHook = captureSwitchHook({ orchestratorInstructions: 'Delegate under the orchestrator.' });
-  await switchHook(switchEngine(runs), modelSetEvent('switched-model'), async () => ({ value: undefined }));
+  const options = { orchestratorInstructions: 'Delegate under the orchestrator.' };
+  await recordOnModelConfirm(switchEngine(runs), modelSetEvent('switched-model'), options, 'switched-model');
   expect(runs).toEqual([{
     argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'switched-model'],
     stdin: JSON.stringify({ session_id: 'session-1' }),
@@ -57,27 +81,41 @@ test('a model switch records the root for this session through UG', async () => 
 
 test('an orchestrator the session turned off records no root', async () => {
   const runs: Run[] = [];
-  const switchHook = captureSwitchHook({ orchestratorInstructions: 'Delegate under the orchestrator.' });
   const engine = switchEngine(runs);
   const engineBaseGet = engine.env.get;
   // The launch python stays set so only the session gate can explain an empty record.
   engine.env.get = async (name: string) =>
     name === 'ENABLE_SMART_ROUTER_ORCHESTRATOR' ? '0' : await engineBaseGet(name);
-  await switchHook(engine, modelSetEvent('switched-model'), async () => ({ value: undefined }));
+  await recordOnModelConfirm(
+    engine, modelSetEvent('switched-model'),
+    { orchestratorInstructions: 'Delegate under the orchestrator.' }, 'switched-model',
+  );
   expect(runs).toEqual([]);
 });
 
 test('an ineligible launch never records even with the session flag on', async () => {
   const runs: Run[] = [];
-  const switchHook = captureSwitchHook({});
-  await switchHook(switchEngine(runs), modelSetEvent('switched-model'), async () => ({ value: undefined }));
+  const engine = switchEngine(runs);
+  const next = async () => ({ value: undefined });
+  // Every command-append handler is driven: the recorder cannot throw on this engine
+  // (its record block catches its own failures), so an empty runs means it ran and
+  // declined to record — not that it was never reached.
+  for (const handler of captureSwitchHandlers({})) {
+    try {
+      await handler(engine, modelSetEvent('switched-model'), next);
+    } catch {
+      // A non-recorder handler may need engine parts this test does not provide.
+    }
+  }
   expect(runs).toEqual([]);
 });
 
 test('a model switch without the launch python records nothing', async () => {
   const runs: Run[] = [];
-  const switchHook = captureSwitchHook({ orchestratorInstructions: 'Delegate under the orchestrator.' });
-  await switchHook(switchEngine(runs, { withPython: false }), modelSetEvent('switched-model'), async () => ({ value: undefined }));
+  await recordOnModelConfirm(
+    switchEngine(runs, { withPython: false }), modelSetEvent('switched-model'),
+    { orchestratorInstructions: 'Delegate under the orchestrator.' }, 'switched-model',
+  );
   expect(runs).toEqual([]);
 });
 
@@ -88,16 +126,51 @@ test('an Auto alias records the serving main model, not the alias', async () => 
     mainModel: 'serving-main',
     storeKey: 'main-model',
   };
-  const switchHook = captureSwitchHook({
-    orchestratorInstructions: 'Delegate under the orchestrator.',
-    ENABLE_SMART_ROUTER_AUTO_MODE: '1',
-    autoPicker: JSON.stringify(auto),
-  });
-  await switchHook(switchEngine(runs, { model: 'ug-auto-alias' }), modelSetEvent('ug-auto-alias'), async () => ({ value: undefined }));
+  await recordOnModelConfirm(
+    switchEngine(runs, { model: 'ug-auto-alias' }), modelSetEvent('ug-auto-alias'),
+    {
+      orchestratorInstructions: 'Delegate under the orchestrator.',
+      ENABLE_SMART_ROUTER_AUTO_MODE: '1',
+      autoPicker: JSON.stringify(auto),
+    },
+    'ug-auto-alias',
+  );
   expect(runs).toEqual([{
     argv: ['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', 'serving-main'],
     stdin: JSON.stringify({ session_id: 'session-1' }),
   }]);
+});
+
+test('a non-model command append records nothing', async () => {
+  const runs: Run[] = [];
+  const options = { orchestratorInstructions: 'Delegate under the orchestrator.' };
+  const handler = await recorderHandlerFor(options, 'switched-model');
+  await handler(switchEngine(runs), {
+    door: 'command', origin: { kind: 'engine' }, uuid: 'plain-command',
+    message: { type: 'system', content: [{ type: 'text', text: '<local-command-stdout>compacted 3 turns</local-command-stdout>' }] },
+  }, async () => ({ value: undefined }));
+  expect(runs).toEqual([]);
+});
+
+test('a static Auto variant records the variant\'s fresh main model', async () => {
+  const runs: Run[] = [];
+  const auto = {
+    models: [{ model: 'previous-main', label: 'Previous', autoModel: 'ug-auto-alias' }],
+    mainModel: 'previous-main',
+    variant: 'fresh-main',
+    staticModel: 'ug-auto-alias',
+    storeKey: 'main-model',
+  };
+  await recordOnModelConfirm(
+    switchEngine(runs, { model: 'ug-auto-alias' }), modelSetEvent('ug-auto-alias'),
+    {
+      orchestratorInstructions: 'Delegate under the orchestrator.',
+      ENABLE_SMART_ROUTER_AUTO_MODE: '1',
+      autoPicker: JSON.stringify(auto),
+    },
+    'ug-auto-alias',
+  );
+  expect(runs.map(run => run.argv[run.argv.length - 1])).toEqual(['fresh-main']);
 });
 
 test('a model confirmation does not wait for the record interpreter', async () => {
@@ -109,13 +182,12 @@ test('a model confirmation does not wait for the record interpreter', async () =
     runs.push({ argv, stdin: init.stdin });
     await started;
   };
-  const switchHook = captureSwitchHook({ orchestratorInstructions: 'Delegate under the orchestrator.' });
-  const done = switchHook(engine, modelSetEvent('switched-model'), async () => ({ value: undefined }));
-  const winner = await Promise.race([
-    done.then(() => 'resolved'),
-    new Promise(resolve => setTimeout(() => resolve('still blocked'), 250)),
-  ]);
-  expect(winner).toBe('resolved');
+  // The run never resolves before release(), so awaiting the handler's own promise
+  // here proves the confirmation path does not wait on the interpreter startup.
+  await recordOnModelConfirm(
+    engine, modelSetEvent('switched-model'),
+    { orchestratorInstructions: 'Delegate under the orchestrator.' }, 'switched-model',
+  );
   expect(runs.length).toBe(1);
   release();
 });

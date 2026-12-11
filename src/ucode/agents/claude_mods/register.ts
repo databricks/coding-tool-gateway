@@ -1158,6 +1158,11 @@ export function register(on: On, options: PluginOptions): void {
               await syncAutoRouting($, options, auto, routingSync, 'picked');
               if (autoSave !== request) return;
               await recordSavingsModelSwitch($, auto);
+              // Under static Auto the /model confirmation lands before this save, so
+              // the fresh main model exists only here; record it as the root too.
+              if (options.orchestratorInstructions && await orchestratorSessionActive($, options)) {
+                await recordOrchestratorRoot($, auto);
+              }
               $.ui.invalidate('ui.render');
               await $.ui.close({id:AUTO_MODELS_PANE.id}).catch(() => {
                 $.ui.toast('Auto saved. Press Esc to close the main model chooser.');
@@ -1761,10 +1766,14 @@ let rerun = false;
 let pricing: Promise<void> | undefined;
 let priceRequested: SessionUsage | null = null;
 
+// The serving model behind a picker selection: an Auto alias resolves to its target.
+function resolveMainModel(auto: AutoPicker | undefined, selected: string | null): string | null {
+  return selected && auto ? autoTarget(auto, selected) ?? selected : selected;
+}
+
 async function savingsMainModel($: EngineInterface, auto?: AutoPicker): Promise<string | null> {
   try {
-    const selected = str(await $.session.model());
-    return selected && auto ? autoTarget(auto, selected) ?? selected : selected;
+    return resolveMainModel(auto, str(await $.session.model()));
   } catch {
     return null;
   }
@@ -2252,8 +2261,7 @@ async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker, cho
     // Under Auto the session reports the alias, and a static variant re-targets without
     // a /model confirmation; resolve the serving main model the way the savings tracker
     // does, preferring the chooser's own confirmation text when the switch carries one.
-    const selected = chosen ?? str(await $.session.model());
-    const model = selected && auto ? autoTarget(auto, selected) ?? selected : selected;
+    const model = resolveMainModel(auto, chosen ?? str(await $.session.model()));
     if (!model) return;
     const payload = JSON.stringify({ session_id: await $.session.id() });
     // A different interpreter can run the wrong ucode install, or none at all (which
@@ -2439,8 +2447,9 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
   // Native confirmations retain switches away and back between model requests.
   on('session.append', { door: 'command' }, async ($, e, next) => {
     const content = e.message?.content;
-    const setModel = Array.isArray(content) && content.find(block =>
-      block.type === 'text' && block.text.startsWith(MODEL_SET_PREFIX));
+    const setModel = Array.isArray(content) && content.find(
+      (block): block is { type: 'text'; text: string } =>
+        block.type === 'text' && block.text.startsWith(MODEL_SET_PREFIX));
     const result = await next(e);
     if (!e.agentId && setModel) {
       if (options.ENABLE_SMART_ROUTING_SAVINGS === '1') await recordSavingsModelSwitch($, auto);

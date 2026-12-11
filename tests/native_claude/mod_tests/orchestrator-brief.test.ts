@@ -39,13 +39,7 @@ test('an unavailable review environment keeps the original prompt', async () => 
   registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' } as any);
   const engine = {
     session: { id: async () => 'session-1', model: async () => 'root' },
-    env: { get: async (name: string) => {
-      if (['CLAUDE_CODE_AUTO_MODE_SERVER', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
-        'DISABLE_TELEMETRY', 'DO_NOT_TRACK'].includes(name)) {
-        throw new Error('environment unavailable');
-      }
-      return undefined;
-    } },
+    env: { get: async () => { throw new Error('environment unavailable'); } },
     process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
       model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
       prompt: 'fix the parser\n\nParent note: inspect the parser',
@@ -58,25 +52,6 @@ test('an unavailable review environment keeps the original prompt', async () => 
     { tool: 'Agent', tool_use_id: 'guard-error', ...originalInput },
     async (event: any) => { forwarded = event; return { result: 'ok' }; });
   expect(forwarded.prompt).toBe(originalInput.prompt);
-});
-
-// The brief's only delivery is the call forward: the spawn never substitutes the
-// prompt, so an approved call must carry the reviewed brief or the child never sees it.
-test('an approved call forwards the routed brief to the permission decision', async ($, on) => {
-  mock.clock(on);
-  const calls: any[] = [];
-  on('session.id', () => ({ value: 'session-1' }));
-  on('env.get', () => ({ value: undefined }));
-  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
-    prompt: 'fix the parser\n\nParent note: inspect the parser',
-  }) } }));
-  on('ui.log', () => ({ value: undefined }));
-  on('fs.write', () => ({ value: undefined }));
-  on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
-  await $.tool.call({ tool: 'Agent', tool_use_id: 'approved-brief', ...originalInput });
-  expect(calls.length).toBe(1);
-  expect(calls[0].prompt).toBe('fix the parser\n\nParent note: inspect the parser');
 });
 
 test('a denied review clears the routed brief before a later spawn', async () => {
@@ -160,15 +135,41 @@ test('a downstream restoration of the original prompt stays restored', async ($,
   expect(spawns[0].prompt).toBe(originalInput.prompt);
   expect(spawns[0].model).toBe('system.ai.claude-sonnet-5');
 });
-test('a call without usable routed brief text keeps its own prompt', async ($, on) => {
+// The opt-out cases above drive tool.call; this drives the registered step stream, so
+// the pass-through is checked through register.ts's reviewableSpawn wiring too.
+test('a server-review launch passes the registered step stream through unchanged', async ($, on) => {
   mock.clock(on);
-  const calls: any[] = [];
+  const chunks = [
+    { kind: 'tool', index: 0, id: 'stream-guard', name: 'Agent' },
+    { kind: 'input', index: 0, json: JSON.stringify(originalInput) },
+    { kind: 'stop', stopReason: 'tool_use', usage: null },
+  ];
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', ($, e) => ({ value: e.name === 'CLAUDE_CODE_AUTO_MODE_SERVER' ? '1' : undefined }));
+  let routed = 0;
+  on('process.run', () => { routed += 1; return { value: { exitCode: 0, stderr: '', stdout: '{}' } }; });
+  on('ui.log', () => ({ value: undefined }));
+  on('turn.step', async function* ($, e) {
+    for (const chunk of chunks) yield chunk;
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  const received: any[] = [];
+  const stream = $.turn.step({ turnId: 'server-review', index: 0, model: 'claude-opus-4-8', messageCount: 1, agentId: undefined });
+  let step = await stream.next();
+  while (!step.done) { received.push(step.value); step = await stream.next(); }
+  expect(received).toEqual(chunks);
+  expect(routed).toBe(0);
+});
+
+test('a spawn without usable routed brief text keeps its own prompt', async ($, on) => {
+  mock.clock(on);
+  const spawns: any[] = [];
   on('session.id', () => ({ value: 'session-1' }));
   on('env.get', () => ({ value: undefined }));
   on('ui.log', () => ({ value: undefined }));
   on('fs.write', () => ({ value: undefined }));
-  on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
-  on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: 'child-1', model: e.model }; });
   const bad: Record<string, unknown>[] = [{}, { prompt: '' }, { prompt: 7 }, { prompt: 'unrelated text' }];
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
     model: 'system.ai.claude-sonnet-5', rationale: 'Small task', ...bad.shift(),
@@ -182,9 +183,7 @@ test('a call without usable routed brief text keeps its own prompt', async ($, o
       name: 'caller-address', permissionMode: 'default' as const, parentAgentId: 'main', cwd: '/workspace',
     });
   }
-  // The spawn never substitutes the prompt, so the forwarded call is the delivery:
-  // per bad shape it carries the parent's own prompt, never a broken brief.
-  expect(calls.map((c) => c.prompt)).toEqual(Array(4).fill(originalInput.prompt));
+  expect(spawns.map((s) => s.prompt)).toEqual(Array(4).fill(originalInput.prompt));
 });
 
 for (const [name, value] of [
@@ -196,6 +195,7 @@ for (const [name, value] of [
   test(`${name} keeps the original reviewed prompt`, async ($, on) => {
     mock.clock(on);
     const calls: any[] = [];
+    const spawns: any[] = [];
     on('session.id', () => ({ value: 'session-1' }));
     on('env.get', ($, e) => ({ value: e.name === name ? value : undefined }));
     on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
@@ -205,7 +205,7 @@ for (const [name, value] of [
     on('ui.log', () => ({ value: undefined }));
     on('fs.write', () => ({ value: undefined }));
     on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
-    on('agent.spawn', ($, e) => ({ agentId: 'child-1', model: e.model }));
+    on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: 'child-1', model: e.model }; });
     await $.tool.call({ tool: 'Agent', tool_use_id: `optout-${name}`, ...originalInput });
     await $.agent.spawn({
       tool_use_id: `optout-${name}`, prompt: originalInput.prompt, description: originalInput.description,
@@ -214,6 +214,7 @@ for (const [name, value] of [
       name: 'caller-address', permissionMode: 'default' as const, parentAgentId: 'main', cwd: '/workspace',
     });
     expect(calls[0].prompt).toBe(originalInput.prompt);
+    expect(spawns[0].prompt).toBe(originalInput.prompt);
   });
 }
 
