@@ -35,6 +35,8 @@ The configure journey also generates the real routing plugin from a saved manage
 Retained-hook cases cover changed hosts, workspace IDs, selected profiles and missing profiles,
 plus failed MCP/skill refreshes, requiring no authentication for stale bindings. Startup
 auth/cache failures suppress orchestration until successful validation and still permit retries.
+Repeated unchanged prompt and compaction hooks after those failures do not authenticate;
+actual profile edits still trigger refresh.
 Profile-edit coverage replaces cached routing candidates, labels and source headers without
 regenerating the plugin, revalidates changed candidates, and preserves session off.
 Prompt and compaction hooks validate changed candidates once before enabling orchestration;

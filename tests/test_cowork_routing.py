@@ -386,6 +386,24 @@ def test_empty_profile_hooks_return_disabled_without_errors(
     assert not caplog.records
 
 
+def test_empty_profile_recovers_without_startup_verdict(configured, tmp_path):
+    path = tmp_path / "routing.json"
+    path.write_text(json.dumps(configured))
+    profile_path = desktop.claude_desktop_directory() / f"{desktop.PROFILE_ID}.json"
+    original = profile_path.read_text()
+    profile_path.write_text(json.dumps({**json.loads(original), "inferenceModels": []}))
+    startup = {"hook_event_name": "SessionStart", "session_id": "session"}
+    control = {**startup, "hook_event_name": "NativeControl"}
+    assert cowork_routing.run_hook(startup, path, WORKSPACE) == {}
+    assert cowork_routing.run_hook(control, path, WORKSPACE)["enabled"] is False
+    profile_path.write_text(original)
+    assert cowork_routing.run_hook(control, path, WORKSPACE)["enabled"] is True
+    context = cowork_routing.run_hook(
+        {**startup, "hook_event_name": "UserPromptSubmit"}, path, WORKSPACE
+    )
+    assert "Smart Router Orchestrator is on" in context["hookSpecificOutput"]["additionalContext"]
+
+
 def test_profile_candidate_refresh_preserves_session_off(configured, tmp_path, monkeypatch):
     config_path = tmp_path / "routing.json"
     config_path.write_text(json.dumps(configured))
@@ -640,15 +658,33 @@ def test_auth_failure_and_missing_config_fail_open(configured, tmp_path, monkeyp
         assert cowork_routing.run_hook(startup, path, WORKSPACE) == {}
         assert cowork_routing.run_hook(spawn(), path, WORKSPACE) == {}
     with monkeypatch.context() as prompt:
-        prompt.setattr(cowork_routing, "get_databricks_token", unavailable)
-        for event in (
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("Unchanged prompt and compaction hooks must not authenticate or validate")
+
+        prompt.setattr(cowork_routing, "get_databricks_token", unexpected)
+        prompt.setattr(route_validation, "validate", unexpected)
+        events = (
             {"hook_event_name": "UserPromptSubmit"},
             {"hook_event_name": "SessionStart", "source": "compact"},
-        ):
+        )
+        for event in events * 3:
             output = cowork_routing.run_hook({**event, "session_id": "session"}, path, WORKSPACE)
             assert (
                 output["hookSpecificOutput"]["additionalContext"] == orchestrator.DISABLED_CONTEXT
             )
+    if failure == "auth":
+        profile_path = desktop.claude_desktop_directory() / f"{desktop.PROFILE_ID}.json"
+        profile = json.loads(profile_path.read_text())
+        profile["inferenceModels"] = [{"name": SONNET}]
+        profile_path.write_text(json.dumps(profile))
+        refreshed = cowork_routing.run_hook(
+            {"hook_event_name": "UserPromptSubmit", "session_id": "session"}, path, WORKSPACE
+        )
+        assert (
+            "Smart Router Orchestrator is on"
+            in refreshed["hookSpecificOutput"]["additionalContext"]
+        )
     opener, _ = transport()
     with patch.object(routing.urllib.request, "urlopen", opener):
         assert cowork_routing.run_hook(spawn(), path, WORKSPACE)["model"] == SONNET

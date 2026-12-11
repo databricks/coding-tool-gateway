@@ -38,6 +38,8 @@ Its component configure journey generates the actual plugin and checks retained 
 MCP/skill refresh failures. Runtime host/selector/profile mismatches must stop before auth.
 Startup failures keep orchestration disabled until validation succeeds, without caching a
 permanent failure. Native-host cases cover readable alias labels with unchanged spawn IDs.
+Repeated unchanged prompt/compaction hooks after startup auth/cache failures stay local;
+these component checks preserve refresh after actual profile changes.
 Profile-edit component cases validate changed inputs before orchestration and recover from
 empty/rejected/unavailable profiles while preserving explicit off. Unchanged inputs reuse
 cached verdicts; live Desktop verification remains pending.

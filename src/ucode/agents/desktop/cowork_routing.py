@@ -258,18 +258,17 @@ def _publish_controls(
 
 
 def _refresh_profile_verdict(config: dict, payload: dict, controls_config: dict) -> None:
-    if not config.get("models") or not _enabled(controls_config, payload):
+    if not _enabled(controls_config, payload):
+        return
+    if not config.get("models"):
+        _remember_unavailable_inputs(config, payload, controls_config)
         return
     path = _validation_path(controls_config, payload)
     inputs = _validation_path(config, payload)
     if path is None or inputs is None:
         return
     verdict = config_io.read_json_safe(path)
-    controls_path = _controls_path(controls_config, payload)
-    controls = config_io.read_json_safe(controls_path) if controls_path else {}
-    if (verdict or controls.get(REQUESTED_ROUTING_KEY) is True) and (
-        verdict.get("routing_inputs_key") != inputs.stem
-    ):
+    if verdict and verdict.get("routing_inputs_key") != inputs.stem:
         _validated(config, payload, None, controls_config)
 
 
@@ -288,9 +287,7 @@ def _control_output(config: dict, payload: dict, controls_config: dict) -> dict:
         validation = _validation_path(controls_config, payload)
         if validation is not None:
             validation.unlink(missing_ok=True)
-        if config["use_pat"]:
-            ensure_pat_bearer(config["profile"])
-        token = get_databricks_token(config["workspace"], config["profile"])
+        token = _routing_token(config, payload, controls_config)
         if not _validated(config, payload, token, controls_config):
             return {
                 "enabled": False,
@@ -335,6 +332,32 @@ def _validation_path(config: dict, payload: dict) -> Path | None:
     key = hashlib.sha256(f"{fingerprint}:{session}".encode()).hexdigest()
     directory = _cache_directory(config["workspace"], config.get("workspace_id"))
     return directory / f"{key}.json"
+
+
+def _remember_unavailable_inputs(config: dict, payload: dict, controls_config: dict) -> None:
+    path = _validation_path(controls_config, payload)
+    inputs = _validation_path(config, payload)
+    if path is None or inputs is None:
+        return
+    verdict = {
+        "routing_disabled": True,
+        "validation_unavailable": True,
+        "routing_inputs_key": inputs.stem,
+    }
+    if config_io.read_json_safe(path) != verdict:
+        config_io.atomic_write_json(path, verdict)
+        _prune_cache(path.parent)
+
+
+def _routing_token(config: dict, payload: dict, controls_config: dict) -> str:
+    """Remember failed inputs so unchanged hooks do not retry authentication."""
+    try:
+        if config["use_pat"]:
+            ensure_pat_bearer(config["profile"])
+        return get_databricks_token(config["workspace"], config["profile"])
+    except Exception:
+        _remember_unavailable_inputs(config, payload, controls_config)
+        raise
 
 
 def _validated(config: dict, payload: dict, token: str | None, controls_config: dict) -> bool:
@@ -443,9 +466,7 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
         return {}
     if not config.get("models"):
         return {}
-    if config["use_pat"]:
-        ensure_pat_bearer(config["profile"])
-    token = get_databricks_token(config["workspace"], config["profile"])
+    token = _routing_token(config, payload, controls_config)
     if not _validated(config, payload, token, controls_config):
         return (
             {
