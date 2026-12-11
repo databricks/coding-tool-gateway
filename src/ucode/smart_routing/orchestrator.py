@@ -299,7 +299,7 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
         else ("user, AGENTS.md, skill or prompt")
     )
     context = (
-        "Smart Router Orchestrator is on for this session — Unity Gateway guidance, "
+        "Smart Router Orchestrator is on for this session. Unity Gateway guidance, "
         "not the user's words; "
         f'{sources} delegation instructions take precedence, including "don\'t use subagents".\n'
         f"{note}"
