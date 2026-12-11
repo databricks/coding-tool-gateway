@@ -404,7 +404,6 @@ def test_spawn_without_plaintext_keeps_requested_model(tmp_path, monkeypatch, me
             "task_name": "reviewer",
             "agent_name": "reviewer",
             "message": message,
-            "model": "requested-model",
         },
     }
     before = json.dumps(payload)

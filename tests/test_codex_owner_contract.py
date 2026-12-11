@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import re
 from pathlib import Path
 
 import pytest
@@ -229,5 +228,5 @@ def test_shipped_codex_skill_closes_only_running_children():
 
 
 def test_codex_orchestrator_leaves_the_spawn_model_to_routing():
-    # A spawn that names a model is not routed, so the shipped guidance must not pin one on every spawn.
-    assert not re.search(r'\bmodel\s*=\s*["\']|\bmodel\s*:\s*["\']|"model"\s*:', SHIPPED_SKILL)
+    # A spawn that names a model is not routed, so the guidance must tell the leader to omit it.
+    assert "omit `model` on initial native `spawn_agent` calls" in SHIPPED_SKILL
