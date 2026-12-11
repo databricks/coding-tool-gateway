@@ -893,6 +893,21 @@ def _delegation_marker(payload: dict) -> Path | None:
 _ASSIGNMENT_FIELDS = ("prompt", "description", "message")
 
 
+def _write_private_text(path: Path, text: str) -> None:
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False, encoding="utf-8"
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(text)
+        replace_file(str(temporary), path)
+    finally:
+        if temporary is not None:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
+
+
 def _remember_user_task(payload: dict, *, agent: str) -> None:
     """Keep the user prompt being answered for this turn's child briefs.
 
@@ -907,20 +922,10 @@ def _remember_user_task(payload: dict, *, agent: str) -> None:
         return
     if not isinstance(prompt, str) or not prompt.strip():
         return
-    temporary = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False, encoding="utf-8"
-        ) as handle:
-            temporary = Path(handle.name)
-            handle.write(prompt)
-        replace_file(str(temporary), path)
+        _write_private_text(path, prompt)
     except OSError:
         return
-    finally:
-        if temporary is not None:
-            with suppress(OSError):
-                temporary.unlink(missing_ok=True)
 
 
 # Claude Code delivers a background agent's completion as a UserPromptSubmit event: a complete
@@ -996,9 +1001,26 @@ def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
         if not isinstance(model, str) or not model:
             return None
         options = pick.get("route_options")
-        route_options = (
-            tuple((name, hint) for name, hint in options) if isinstance(options, list) else ()
-        )
+        if options is None:
+            options = []
+        if not isinstance(options, list):
+            return None
+        parsed_options = []
+        for option in options:
+            if isinstance(option, dict):
+                name, hint = option.get("model"), option.get("harness")
+            elif isinstance(option, list) and len(option) == 2:
+                name, hint = option
+            else:
+                return None
+            if (
+                not isinstance(name, str)
+                or not name
+                or (hint is not None and not isinstance(hint, str))
+            ):
+                return None
+            parsed_options.append((name, hint))
+        route_options = tuple(parsed_options)
     except (OSError, UnicodeError, ValueError, TypeError):
         # A malformed pick still routes: the spawn falls back to its own routing.
         return None
@@ -1406,11 +1428,13 @@ def _attachment_context_id(attachment: dict) -> str | None:
 
 def record_session_root_model(payload: dict, model: str, *, agent: str) -> None:
     """Record the session's current root model beside its controls."""
+    if not _orchestrating(agent):
+        return
     path = _session_file(payload, "root-model")
     if path is None or not model.strip():
         return
     try:
-        path.write_text(model.strip(), encoding="utf-8")
+        _write_private_text(path, model.strip())
     except OSError:
         return
 
