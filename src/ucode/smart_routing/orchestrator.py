@@ -576,14 +576,28 @@ def _claude_resume_note(payload: Mapping[str, Any]) -> str:
     except RuntimeError:
         return ""
     if payload.get("hook_event_name") == "SessionStart" and payload.get("source") == "resume":
-        atomic_write_json(path, os.urandom(6).hex(), create_parent=False)
+        try:
+            atomic_write_json(path, os.urandom(6).hex(), create_parent=False)
+        except (OSError, RuntimeError):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                with suppress(OSError):
+                    path.write_bytes(b"")
         return ""
     try:
-        epoch = path.read_bytes()
+        # An epoch that cannot be invalidated must not acknowledge a resumed delivery.
+        with path.open("r+b") as handle:
+            epoch = handle.read()
     except FileNotFoundError:
-        return ""
+        token = os.urandom(6).hex()
+        with suppress(OSError, RuntimeError):
+            atomic_write_json(path, token, create_parent=False)
+        epoch = json.dumps(token).encode("utf-8")
     except OSError:
-        # Unreadable state cannot justify suppressing the workflow on a later prompt.
+        epoch = b""
+    if not epoch:
+        # Unpublished or unreadable state keeps every prompt conservative until resume recovers.
         epoch = os.urandom(6)
     return f"Resume epoch: {hashlib.sha256(epoch).hexdigest()[:12]}.\n"
 
@@ -675,9 +689,11 @@ def _delivered_context_id(transcript_path: object) -> str | None:
 
 
 def strip_context_id(context: str) -> str:
-    """``context`` without the leading id line ``claude_hook_output`` adds."""
+    """``context`` without the delivery id and per-launch epoch metadata."""
     match = _CONTEXT_ID_PATTERN.match(context)
-    return context[match.end() + 1 :] if match else context
+    if match is None:
+        return context
+    return re.sub(r"\AResume epoch: [0-9a-f]{12}\.\n", "", context[match.end() + 1 :], count=1)
 
 
 def _attachment_context_id(attachment: dict) -> str | None:

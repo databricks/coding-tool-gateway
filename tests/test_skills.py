@@ -238,12 +238,79 @@ def test_orchestrator_resume_delivers_full_context_before_the_first_rewound_prom
     assert _submit(transcript) == _reminder(again)
 
 
+@pytest.mark.parametrize("error", [PermissionError, RuntimeError])
+def test_orchestrator_resume_write_failure_never_suppresses_the_workflow(
+    orchestrator_session, tmp_path, monkeypatch, error
+):
+    transcript = tmp_path / "transcript.jsonl"
+    previous = _submit(transcript)
+    _record(transcript, _injected(previous), REPLY)
+    controls = {}
+    session_env.start_session(controls, directory=tmp_path / "new-launch")
+    for key, value in controls.items():
+        monkeypatch.setenv(key, value)
+
+    def deny_write(*_args, **_kwargs):
+        raise error("read-only session controls")
+
+    # Permission fault injection also exercises read-only controls on Windows ACL filesystems.
+    monkeypatch.setattr(orchestrator, "atomic_write_json", deny_write)
+    assert (
+        orchestrator.hook_output(
+            {"hook_event_name": "SessionStart", "source": "resume"}, agent="claude"
+        )
+        is None
+    )
+    first = _submit(transcript)
+    assert first.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert first != previous
+    assert "claude instructions" in first
+    _record(transcript, _injected(first), REPLY)
+    assert _submit(transcript).startswith(orchestrator.CONTEXT_ID_PREFIX)
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_orchestrator_failed_resume_never_trusts_a_previous_epoch(
+    orchestrator_session, tmp_path, monkeypatch, read_only
+):
+    transcript = tmp_path / "transcript.jsonl"
+    resume = {"hook_event_name": "SessionStart", "source": "resume"}
+    assert orchestrator.hook_output(resume, agent="claude") is None
+    previous = _submit(transcript)
+    _record(transcript, _injected(previous), REPLY)
+    state = session_env.session_env_path().with_suffix(".orchestrator-resume.json")
+    file_mode = state.stat().st_mode & 0o777
+    directory_mode = state.parent.stat().st_mode & 0o777
+
+    def disk_full(*_args, **_kwargs):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(orchestrator, "atomic_write_json", disk_full)
+    if read_only:
+        state.chmod(0o444)
+        state.parent.chmod(0o555)
+    try:
+        assert orchestrator.hook_output(resume, agent="claude") is None
+        for _ in range(2):
+            context = _submit(transcript)
+            assert context.startswith(orchestrator.CONTEXT_ID_PREFIX)
+            assert context != previous
+            assert "claude instructions" in context
+            _record(transcript, _injected(context), REPLY)
+    finally:
+        state.parent.chmod(directory_mode)
+        if state.exists():
+            state.chmod(file_mode)
+
+
 def test_orchestrator_unreadable_resume_state_never_suppresses_the_workflow(
     orchestrator_session, tmp_path
 ):
     transcript = tmp_path / "transcript.jsonl"
     _record(transcript, _injected(_submit(transcript)), REPLY)
-    session_env.session_env_path().with_suffix(".orchestrator-resume.json").mkdir()
+    state = session_env.session_env_path().with_suffix(".orchestrator-resume.json")
+    state.unlink()
+    state.mkdir()
 
     for _ in range(2):
         context = _submit(transcript)
