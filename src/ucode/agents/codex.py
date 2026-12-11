@@ -2769,11 +2769,6 @@ def launch(
         threading.Thread(target=relay[0].serve_forever, daemon=True).start()
         port = relay[0].server_address[1]
         provider_config["base_url"] = f"http://{LOOPBACK_HOST}:{port}/v1"
-    # The model this session starts on, so the gateway can compare spend with it. The
-    # profile layer is an earlier `-c` than the caller's args, so the same precedence as
-    # the routed launch picks what Codex actually starts on.
-    if launch_model := smart_routing_v2._codex_launch_model(profile_doc, tool_args):
-        profile_doc["responses_api_metadata.default_model"] = launch_model
     _run_codex(
         state,
         [binary, *codex_config_args(profile_doc)],
