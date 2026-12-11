@@ -10951,11 +10951,12 @@ class TestLaunchGatewayProbeOptOut:
             (404, "not enabled"),
         ],
     )
-    def test_discovery_enabled_launch_preserves_probe_errors(
+    def test_gate_off_discovery_enabled_launch_preserves_probe_errors(
         self, gateways, monkeypatch, status, message
     ):
         monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *a, **k: (None, False))
         gateway = gateways()
+        monkeypatch.setenv(UG_SKIP_GATEWAY_PROBE_ENV_VAR, "0")
         gateway.queued["probe"] = [(status, "permission denied")]
         self._seed(gateway.url)
 
@@ -10965,6 +10966,20 @@ class TestLaunchGatewayProbeOptOut:
         assert message in result.output
         assert len(gateway.probes()) == 1
         cli_mod.launch_agent.assert_not_called()
+
+    @pytest.mark.parametrize("tool", ["claude", "codex"])
+    def test_discovery_enabled_launch_skips_only_the_probe(self, gateways, monkeypatch, tool):
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *a, **k: (None, False))
+        gateway = gateways()
+        self._seed(gateway.url, available_tools=(tool,))
+
+        result = runner.invoke(app, [tool])
+
+        assert result.exit_code == 0, result.output
+        assert not gateway.probes()
+        assert any("parent" in request["query"] for request in gateway.requests)
+        assert "gateway_verified" not in state_mod.load_state()
+        cli_mod.launch_agent.assert_called_once()
 
     @pytest.mark.parametrize("gate", [None, "0"])
     def test_gate_off_retains_probe_and_listing(self, gateways, monkeypatch, gate):
@@ -10991,18 +11006,26 @@ class TestLaunchGatewayProbeOptOut:
         assert result.exit_code == 0, result.output
         assert gateway.requests == []
 
-    def test_initial_workspace_discovery_still_probes(self, gateways, monkeypatch):
+    @pytest.mark.parametrize("tool", ["claude", "codex"])
+    @pytest.mark.parametrize("gate", ["0", "1"])
+    def test_initial_workspace_discovery_respects_probe_gate(
+        self, gateways, monkeypatch, tool, gate
+    ):
+        monkeypatch.setenv(UG_SKIP_GATEWAY_PROBE_ENV_VAR, gate)
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *a, **k: (None, False))
         gateway = gateways()
         monkeypatch.setattr(cli_mod, "configure_single_tool", lambda tool, state, **kw: state)
         monkeypatch.setattr(
             cli_mod, "_prompt_for_configuration", lambda tool: (gateway.url, "DEFAULT")
         )
 
-        result = runner.invoke(app, ["claude"])
+        result = runner.invoke(app, [tool])
 
         assert result.exit_code == 0, result.output
-        assert gateway.probes()
+        assert bool(gateway.probes()) == (gate == "0")
         assert any("parent" in request["query"] for request in gateway.requests)
+        assert ("gateway_verified" in state_mod.load_state()) == (gate == "0")
+        cli_mod.launch_agent.assert_called_once()
 
     @pytest.mark.parametrize("record", [None, {"version": "old", "at": 1}])
     def test_server_side_search_skips_probe_and_discovery_without_verified_cache(

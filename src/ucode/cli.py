@@ -702,9 +702,9 @@ def configure_shared_state(
     and the web-search model lookup when one is already saved or this launch skips that lookup.
     Auth validation still runs. When a web-search lookup is needed, a missing saved model still
     forces the live probe.
-    Only CLI and custom OAuth launches use the cache: PAT and external-bearer launches always
-    probe live, because their auth validation never calls the workspace.
-    If skip_gateway_probe is True, discovery-skipped launches omit the probe without
+    Only CLI and custom OAuth launches use the cache: without skip_gateway_probe, PAT and
+    external-bearer launches probe live because their auth validation never calls the workspace.
+    If skip_gateway_probe is True, agent launches omit the probe without
     changing saved verification. Authentication and missing web-search model discovery still run.
     """
     workspace = normalize_workspace_url(workspace)
@@ -909,8 +909,7 @@ def configure_shared_state(
             prior_state.pop(GATEWAY_VERIFICATION_STATE_KEY)
             save_state(prior_state)
 
-    probe_skipped = skip_model_discovery and skip_gateway_probe
-    probe_needed = not gateway_verified and not probe_skipped
+    probe_needed = not gateway_verified and not skip_gateway_probe
     with (
         nullcontext()
         if not probe_needed and cli_custom_oauth
@@ -920,7 +919,7 @@ def configure_shared_state(
             token = get_databricks_token(workspace, profile)
         # Overlap the independent listing and probe; a probe failure abandons the listing.
         reuse_saved_web_search_model = (
-            probe_skipped and previous_key == key and bool(state.get("web_search_model"))
+            skip_gateway_probe and previous_key == key and bool(state.get("web_search_model"))
         )
         needs_web_search_model = search_model_required and not (
             gateway_verified or reuse_saved_web_search_model
@@ -4152,7 +4151,13 @@ def _first_run_workspace(tool: str, custom_oauth: CustomOAuthConfig | None) -> d
     if not workspace:
         workspace, profile = _prompt_for_configuration(tool)
     configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
-    return configure_shared_state(workspace, profile=profile, tools=[tool], **configure_kwargs)
+    return configure_shared_state(
+        workspace,
+        profile=profile,
+        tools=[tool],
+        skip_gateway_probe=env_bool(UG_SKIP_GATEWAY_PROBE_ENV_VAR),
+        **configure_kwargs,
+    )
 
 
 def _auto_configure_tool(
