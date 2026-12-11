@@ -1301,10 +1301,8 @@ class TestCujSmartRouting(BaseCujTest):
 
     @pytest.mark.parametrize(
         ("agent", "requested_model"),
-        # Each harness only offers its own model families on subagent routes, so the
-        # request can only be honored with a family that harness serves: sonnet for
-        # Claude (system.ai.claude-*), luna for Codex (system.ai.gpt-*).
-        [(CLAUDE, "sonnet"), (CODEX, "luna")],
+        # Claude accepts family aliases; Codex requires an ID from its offered model list.
+        [(CLAUDE, "sonnet"), (CODEX, "system.ai.gpt-6-luna")],
     )
     def test_named_subagent_model_is_kept_and_not_routed(self, cuj, agent, requested_model):
         """Scenario: under subagent_orch_v0_router_policies_v1, ask for a named-model subagent.

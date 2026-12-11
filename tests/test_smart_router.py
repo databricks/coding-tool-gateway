@@ -578,10 +578,11 @@ def test_named_claude_completion_requires_child_handback_and_later_parent_answer
     assert _named_claude_child_completion(sessions, set(), prompt, "opus") is None
 
 
-def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
+@pytest.mark.parametrize("requested_model", ["luna", "system.ai.gpt-6-luna"])
+def test_named_codex_completion_requires_the_matching_child_and_parent_turn(requested_model):
     from tests.e2e_cuj.test_cuj4_smart_routing import _named_codex_child_completion
 
-    prompt = "pls spawn a luna subagent to run 1+1"
+    prompt = f"pls spawn a {requested_model} subagent to run 1+1"
     assignment = "Compute 1+1 and return the result."
     parent = "parent.jsonl"
     child = "child.jsonl"
@@ -642,7 +643,7 @@ def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
         },
     ]
     sessions = {parent: parent_rows, child: child_rows}
-    assert _named_codex_child_completion(sessions, set(), prompt, "luna") is None
+    assert _named_codex_child_completion(sessions, set(), prompt, requested_model) is None
     parent_rows.append(
         {
             "type": "event_msg",
@@ -658,7 +659,7 @@ def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
             },
         }
     )
-    assert _named_codex_child_completion(sessions, set(), prompt, "luna") is None
+    assert _named_codex_child_completion(sessions, set(), prompt, requested_model) is None
     parent_rows.append(
         {
             "type": "event_msg",
@@ -669,7 +670,9 @@ def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
             },
         }
     )
-    assert _named_codex_child_completion(sessions, set(), prompt, "luna") == assignment
-    assert _named_codex_child_completion({parent: parent_rows}, set(), prompt, "luna") is None
+    assert _named_codex_child_completion(sessions, set(), prompt, requested_model) == assignment
+    assert (
+        _named_codex_child_completion({parent: parent_rows}, set(), prompt, requested_model) is None
+    )
     assert _named_codex_child_completion(sessions, set(), prompt, "opus") is None
-    assert _named_codex_child_completion(sessions, {parent}, prompt, "luna") is None
+    assert _named_codex_child_completion(sessions, {parent}, prompt, requested_model) is None
