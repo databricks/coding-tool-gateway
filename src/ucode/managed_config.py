@@ -899,6 +899,47 @@ def _policy_hash(workspace: str, config: dict) -> str:
     return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+# Hex digits of the policy hash shown in receipts: enough to tell two configs apart on one line.
+RECEIPT_SHA_LENGTH = 12
+
+
+def policy_receipt(workspace: str, manifest: dict | None) -> dict | None:
+    """Identify the normalized policy a launch applies, so two machines can be compared.
+
+    ``manifest`` is the normalized config as fetched, before launch-time model expansion adds
+    per-run lists. The sha is the same hash the installed-policy change check uses, so it covers
+    the workspace and every config field, and no field the read itself changes.
+    """
+    if not manifest:
+        return None
+    workspace = normalize_workspace_url(workspace)
+    return {
+        "workspace": workspace,
+        "update_time": managed_update_time(manifest),
+        "sha": _policy_hash(workspace, manifest)[:RECEIPT_SHA_LENGTH],
+        "source": _managed_policy_source(workspace),
+    }
+
+
+def receipt_revision(receipt: dict) -> str:
+    """``rev <update_time> (<sha>)``: the part of a receipt a person compares by eye."""
+    return f"rev {receipt.get('update_time') or 'unknown'} ({receipt['sha']})"
+
+
+def applied_policy_receipt(state: dict) -> tuple[dict | None, dict | None]:
+    """The ``(manifest, receipt)`` a launch from ``state`` applies, read the way a launch reads it.
+
+    Raises :class:`ManagedPolicySpecIncompatible` when the policy needs a newer ug, so the caller
+    refuses rather than silently falling back to a saved copy, and ``RuntimeError`` when the
+    installed policy names a different workspace.
+    """
+    manifest = refresh_managed_config(state, fail_on_incompatible_spec=True).manifest
+    workspace = managed_launch_workspace(state_workspace_key(state))
+    if manifest is None or workspace is None:
+        return None, None
+    return manifest, policy_receipt(workspace, manifest)
+
+
 def save_managed_state(
     workspace: str,
     config: dict,

@@ -143,6 +143,8 @@ from ucode.managed_config import (
     managed_state_workspace,
     mdm_os_requested,
     normalize_managed_config,
+    policy_receipt,
+    receipt_revision,
     refresh_managed_config,
     request_managed_config_target,
     request_mdm_os,
@@ -183,6 +185,9 @@ from ucode.managed_resolve import (
     managed_unservable_models,
     recommended_agent,
     resolve_state,
+)
+from ucode.managed_resolve import (
+    reject_disabled_agent as _reject_disabled_agent,
 )
 from ucode.mcp import (
     CONFIG_WRITABLE_MCP_CLIENTS,
@@ -276,6 +281,7 @@ from ucode.ui import (
     print_heading,
     print_kv,
     print_note,
+    print_receipt,
     print_section,
     print_success,
     print_warning,
@@ -4515,27 +4521,20 @@ def _agent_management(managed: dict | None, state: dict, tool: str) -> AgentMana
     return AgentManagement.UNMANAGED
 
 
+def _note_no_managed_config() -> None:
+    """Say the workspace publishes no config. Quiet startup hides notes, so it shows as a warning
+    instead: a Sandbox's ug is started remotely, and this is the only sign its settings are its own."""
+    message = "No managed coding agent config found; using your own settings"
+    if is_quiet_startup():
+        print_warning(message)
+    else:
+        print_note(message)
+
+
 def _launches_self_managed(managed: dict | None, state: dict, tool: str) -> bool:
     """True when ``tool`` runs outside a published managed config because the developer added it
     via ``ug agents add`` and the admin hasn't enabled it."""
     return managed is not None and _agent_management(managed, state, tool) is AgentManagement.SELF
-
-
-def _reject_disabled_agent(managed: dict | None, tool: str) -> None:
-    """Refuse to launch ``tool`` when the managed config enables other agents but not this one.
-
-    A soft default, not a restriction: the developer can opt out per agent with ``ug agents add``
-    (see :func:`_launches_self_managed`). Stopping by default keeps an unlisted agent from silently
-    running without the admin's models or provider. A config that names no agents blocks nothing.
-    """
-    enabled = managed_enabled_tools(managed or {})
-    if enabled and tool not in enabled:
-        names = ", ".join(TOOL_SPECS[name]["display"] for name in enabled)
-        raise RuntimeError(
-            f"Your workspace's managed config doesn't enable {TOOL_SPECS[tool]['display']}. "
-            f"Enabled: {names}. "
-            f"Run `ug agents add {tool}` to use it self-managed."
-        )
 
 
 def _reject_managed_launch_source_options(
@@ -5068,6 +5067,8 @@ def _launch_tool(
             raise RuntimeError("--model-location must be `<catalog>.<schema>`.")
         # Checked before discovery, which can take tens of seconds, so a blocked launch fails fast.
         _reject_disabled_agent(managed, tool)
+        # Taken before expansion, which adds per-run model lists that the Sandbox never sees.
+        applied_receipt = policy_receipt(state_workspace_key(state) or state["workspace"], managed)
         if managed is not None:
             managed, _ = _expand_managed_model_sources(
                 managed, state, tool, fallbacks=get_managed_model_source_expansions(state, tool)
@@ -5237,7 +5238,14 @@ def _launch_tool(
                 "your workspace's managed config isn't applied to it."
             )
         elif not coding_agent_config_feature_disabled:
-            print_note("No managed coding agent config found; using your own settings")
+            _note_no_managed_config()
+        if applied_receipt is None:
+            print_receipt("Coding agent config: none")
+        else:
+            workspace_label = applied_receipt["workspace"]
+            print_receipt(
+                f"Coding agent config: {workspace_label} {receipt_revision(applied_receipt)}"
+            )
         if family_defaults is not None:
             # Launch on the picker owner's models; the overlay keeps the cached ones in state.json.
             state.setdefault(MANAGED_OVERLAY_KEY, {}).setdefault(

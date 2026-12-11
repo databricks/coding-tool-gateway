@@ -201,6 +201,13 @@ def print_success(message: str) -> None:
     console.print(f"[bold green]{encodable_glyph('✔', '+')}[/bold green] {message}")
 
 
+def print_receipt(message: str, *, stderr: bool = False) -> None:
+    """A coding agent config receipt. Quiet startup does not hide it: it is how a reader confirms
+    which config applies. It follows the status stream, so a launch that hands stdout to an agent
+    moves it to stderr; ``stderr`` forces it there for a launcher whose stdout is the agent's."""
+    (err_console if stderr else console).print(escape(message))
+
+
 def print_warning(message: str) -> None:
     console.print(f"[bold yellow]![/bold yellow] {message}")
 

@@ -2734,3 +2734,73 @@ class TestForceAgentConfig:
         monkeypatch.delenv("UG_FORCE_AGENT_CONFIG")
         monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, tok: (None, "HTTP 503"))
         assert refresh_managed_config(_state()) == (None, False)
+
+
+class TestPolicyReceipt:
+    """The receipt identifies the policy a launch applies, so a Sandbox can be checked against it."""
+
+    UPDATED = "2026-09-11T16:09:31.820Z"
+
+    @staticmethod
+    def _receipt(raw: dict, workspace: str = WORKSPACE) -> dict:
+        return mc_mod.policy_receipt(workspace, normalize_managed_config(raw))
+
+    def test_receipt_ignores_key_order_and_read_time(self):
+        reordered = {key: RAW_MANIFEST[key] for key in reversed(list(RAW_MANIFEST))}
+        reordered["retrieved_time"] = "2030-01-01T00:00:00Z"
+        assert self._receipt(reordered)["sha"] == self._receipt(RAW_MANIFEST)["sha"]
+
+    def test_receipt_changes_with_config_content(self):
+        narrowed = {**RAW_MANIFEST, "enabled_agents": RAW_MANIFEST["enabled_agents"][:1]}
+        assert self._receipt(narrowed)["sha"] != self._receipt(RAW_MANIFEST)["sha"]
+
+    def test_receipt_changes_with_the_config_update_time(self):
+        edited = {**RAW_MANIFEST, "update_time": "2030-01-01T00:00:00Z"}
+        assert self._receipt(edited)["sha"] != self._receipt(RAW_MANIFEST)["sha"]
+
+    def test_receipt_is_bound_to_the_workspace(self):
+        other = self._receipt(RAW_MANIFEST, workspace="https://other.example.com")
+        assert other["sha"] != self._receipt(RAW_MANIFEST)["sha"]
+
+    def test_receipt_reports_the_update_time_it_applies(self):
+        receipt = self._receipt({**RAW_MANIFEST, "update_time": self.UPDATED})
+        assert receipt["update_time"] == self.UPDATED
+        assert receipt["workspace"] == WORKSPACE
+        assert len(receipt["sha"]) == mc_mod.RECEIPT_SHA_LENGTH
+
+    def test_no_config_has_no_receipt(self):
+        assert mc_mod.policy_receipt(WORKSPACE, None) is None
+        assert mc_mod.policy_receipt(WORKSPACE, {}) is None
+
+    def test_applied_receipt_is_the_fetched_policy(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "token")
+        monkeypatch.setattr(
+            mc_mod, "fetch_databricks_token_without_reauth", lambda ws, profile: "token"
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "resolve_managed_coding_agent_config",
+            lambda *a, **k: (None, "HTTP 404 Not Found"),
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda ws, tok, **_: ([RAW_MANIFEST], None),
+        )
+        manifest, receipt = mc_mod.applied_policy_receipt(_state())
+        assert manifest == normalize_managed_config(RAW_MANIFEST)
+        assert receipt == self._receipt(RAW_MANIFEST)
+
+    def test_applied_receipt_refuses_a_policy_newer_than_this_build(self, monkeypatch):
+        raw = {**RAW_MANIFEST, "spec_version": mc_mod.MAX_SPEC_VERSION + 1}
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "token")
+        monkeypatch.setattr(
+            mc_mod,
+            "resolve_managed_coding_agent_config",
+            lambda *a, **k: (None, "HTTP 404 Not Found"),
+        )
+        monkeypatch.setattr(
+            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok, **_: ([raw], None)
+        )
+        with pytest.raises(mc_mod.ManagedPolicySpecIncompatible, match="spec_version"):
+            mc_mod.applied_policy_receipt(_state())
