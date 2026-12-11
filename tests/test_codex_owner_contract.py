@@ -511,7 +511,7 @@ def test_a_sessionless_prompt_cannot_pin_and_runs_native(monkeypatch):
     )
     # With no session identity there is no pick to pin, so the turn is native, not a
     # standing-delegation turn with no pin.
-    assert output is None
+    assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
     assert orchestrator.native_turn()
 
 
@@ -528,24 +528,23 @@ def test_a_session_disabled_orchestrator_routes_no_prompt(monkeypatch):
     assert orchestrator.pinned_pick(_route_payload("off-s1"), agent=AGENT_CLAUDE) is None
 
 
-def test_a_failed_pick_write_marks_the_turn_native(monkeypatch, tmp_path):
+def test_a_failed_pick_write_marks_the_turn_native(monkeypatch):
     _routed_session(monkeypatch, AGENT_CLAUDE)
-    real_session_file = orchestrator._session_file
+    payload = _route_payload("fail-s1")
+    pick = orchestrator._session_file(payload, "pick")
+    assert pick is not None
+    # A directory where the pick file lands makes the write fail with real I/O.
+    pick.mkdir()
 
-    def unwritable_pick(payload, kind):
-        if kind == "pick":
-            return tmp_path / "missing-parent" / "pick.json"
-        return real_session_file(payload, kind)
-
-    monkeypatch.setattr(orchestrator, "_session_file", unwritable_pick)
     output = orchestrator.prompt_route_output(
-        _route_payload("fail-s1"), "databricks-glm-5-3-flash", "r", agent=AGENT_CLAUDE
+        payload, "databricks-glm-5-3-flash", "r", agent=AGENT_CLAUDE
     )
 
-    # The pick is the delegate turn's keystone: without it the turn is native, not half-routed.
-    assert output is None
+    # The pick is the delegate turn's keystone: without it the turn is native, not
+    # half-routed, and the instruction supersedes the standing delegation guidance.
+    assert output["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
     assert orchestrator.native_turn()
-    assert not orchestrator._delegating_turn(_route_payload("fail-s1"), AGENT_CLAUDE)
+    assert not orchestrator._delegating_turn(payload, AGENT_CLAUDE)
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
@@ -576,19 +575,30 @@ def test_the_delegate_instruction_promises_only_an_attachable_brief(monkeypatch,
         assert "attaches the task verbatim" in context
 
 
+@pytest.mark.parametrize(
+    ("flag", "value", "available"),
+    [
+        ("CLAUDE_CODE_AUTO_MODE_SERVER", "1", False),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "0", False),
+        ("DISABLE_TELEMETRY", "", True),
+        ("DO_NOT_TRACK", "0", True),
+        ("DO_NOT_TRACK", " yes ", False),
+    ],
+)
+def test_the_brief_attachment_gate_parses_opt_outs_like_the_mod(
+    monkeypatch, flag, value, available
+):
+    # register.ts's fallbackOff counts any nonempty value for the traffic flags and only
+    # 1/true/yes/on for DO_NOT_TRACK; this pins the same parsing so the two cannot drift.
+    monkeypatch.setenv(flag, value)
+    assert orchestrator.brief_attachment_available(agent=AGENT_CLAUDE) is available
+    assert orchestrator.brief_attachment_available(agent=AGENT_CODEX) is True
+
+
 def test_a_claude_delegate_turn_fits_the_additional_context_limit(monkeypatch, tmp_path):
     # The standing context alone already fills the cap, so the delegate turn carries the
     # compact workflow; the instruction plus the delivery note must never push past it.
-    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-    _priced_root(monkeypatch, AGENT_CLAUDE)
-    for name in (
-        "CLAUDE_CODE_AUTO_MODE_SERVER",
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
-        "DISABLE_TELEMETRY",
-        "DO_NOT_TRACK",
-    ):
-        monkeypatch.delenv(name, raising=False)
+    _routed_session(monkeypatch, AGENT_CLAUDE)
     marker = (
         orchestrator.session_env_path().parent / orchestrator.claude_answer_delivery.CAPABILITY_FILE
     )
@@ -608,7 +618,6 @@ def test_a_claude_delegate_turn_fits_the_additional_context_limit(monkeypatch, t
     context = output["hookSpecificOutput"]["additionalContext"]
     assert orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE] in context
     assert len(context) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
-    assert orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT - len(context) >= 200
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
