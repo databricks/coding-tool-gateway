@@ -569,6 +569,25 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
     return installed
 
 
+def _claude_resume_note(payload: Mapping[str, Any]) -> str:
+    """Old transcript branches cannot acknowledge a new resume epoch, even after a blocked prompt."""
+    try:
+        path = session_env_path().with_suffix(".orchestrator-resume.json")
+    except RuntimeError:
+        return ""
+    if payload.get("hook_event_name") == "SessionStart" and payload.get("source") == "resume":
+        atomic_write_json(path, os.urandom(6).hex(), create_parent=False)
+        return ""
+    try:
+        epoch = path.read_bytes()
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        # Unreadable state cannot justify suppressing the workflow on a later prompt.
+        epoch = os.urandom(6)
+    return f"Resume epoch: {hashlib.sha256(epoch).hexdigest()[:12]}.\n"
+
+
 def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
@@ -580,6 +599,10 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             or (agent == AGENT_CLAUDE and payload.get("source") == "resume")
         )
     ):
+        return None
+    note = _claude_resume_note(payload) if agent == AGENT_CLAUDE else ""
+    if event == "SessionStart" and payload.get("source") == "resume":
+        # Claude can discard SessionStart context on rewind; deliver it with the next prompt.
         return None
     context = DISABLED_CONTEXT
     # Only the active workflow gets a reminder; the off and installed-skill texts are sent once.
@@ -605,7 +628,7 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             )
             context = f"{delivery}\n\n{context}"
     if agent == AGENT_CLAUDE:
-        return claude_hook_output(payload, context, remind=remind)
+        return claude_hook_output(payload, f"{note}{context}", remind=remind)
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
 
 

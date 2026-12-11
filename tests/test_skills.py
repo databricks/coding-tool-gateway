@@ -215,9 +215,41 @@ def test_orchestrator_resume_delivers_full_context_before_the_first_rewound_prom
     }
     output = orchestrator.hook_output(payload, agent="claude")
 
-    assert output["hookSpecificOutput"]["additionalContext"] == first
-    _record(transcript, _injected(first, event="SessionStart"))
-    assert _submit(transcript) == _reminder(first)
+    # Rewind can discard SessionStart output; the first prompt must carry the workflow.
+    assert output is None
+    resumed = _submit(transcript)
+    assert resumed.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert resumed != first
+    assert "claude instructions" in resumed
+    # A blocked first prompt records no delivery, so its replay must still get the full copy.
+    assert _submit(transcript) == resumed
+    _record(transcript, _injected(resumed), REPLY)
+    assert _submit(transcript) == _reminder(resumed)
+
+    compacted = orchestrator.hook_output(
+        {"hook_event_name": "SessionStart", "source": "compact"}, agent="claude"
+    )
+    assert compacted["hookSpecificOutput"]["additionalContext"] == resumed
+    assert orchestrator.hook_output(payload, agent="claude") is None
+    again = _submit(transcript)
+    assert again.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert again != resumed
+    _record(transcript, _injected(again), REPLY)
+    assert _submit(transcript) == _reminder(again)
+
+
+def test_orchestrator_unreadable_resume_state_never_suppresses_the_workflow(
+    orchestrator_session, tmp_path
+):
+    transcript = tmp_path / "transcript.jsonl"
+    _record(transcript, _injected(_submit(transcript)), REPLY)
+    session_env.session_env_path().with_suffix(".orchestrator-resume.json").mkdir()
+
+    for _ in range(2):
+        context = _submit(transcript)
+        assert context.startswith(orchestrator.CONTEXT_ID_PREFIX)
+        assert "claude instructions" in context
+        _record(transcript, _injected(context), REPLY)
 
 
 def test_orchestrator_context_repeats_when_no_reply_followed(orchestrator_session, tmp_path):
@@ -367,10 +399,18 @@ def test_orchestrator_reminder_repeats_on_every_later_prompt(orchestrator_sessio
     assert _submit(transcript) == reminder == _reminder(first)
 
 
-def test_orchestrator_context_is_injected_after_a_malformed_parent(orchestrator_session, tmp_path):
+@pytest.mark.parametrize("leaf", ["parent", None, [], 42, {}])
+def test_orchestrator_context_is_injected_after_a_malformed_parent(
+    orchestrator_session, tmp_path, leaf
+):
     transcript = tmp_path / "transcript.jsonl"
     first = _submit(transcript)
-    _record(transcript, _injected(first), REPLY, {"type": "user", "parentUuid": []})
+    _record(transcript, _injected(first), REPLY)
+    if leaf == "parent":
+        _record(transcript, {"type": "user", "parentUuid": []})
+    else:
+        with transcript.open("a", encoding="utf-8") as file:
+            file.write(json.dumps({"type": "last-prompt", "leafUuid": leaf}) + "\n")
 
     assert _submit(transcript) == first
 
