@@ -1397,6 +1397,7 @@ export function register(on: On, options: PluginOptions): void {
   registerIsaacFeedback(on, feedback, options.isaacExecutable as string, options.isaacFeedbackDirectory as string);
   // The feedback handler consumes off; only on reaches this validation path.
   on('command.run', {command: 'smart-router'}, async ($, e) => {
+    if (parseSmartRouterCommand(e.args)?.action !== 'on') return {text: 'Usage: /smart-router on|off|logs|usage'};
     const validateCommand = options.validateCommand as string[] | undefined;
     let enabled = true;
     try {
