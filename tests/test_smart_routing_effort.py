@@ -325,26 +325,81 @@ class TestInterposerEffortState:
             }
         )
 
+    def _mirrored_turn_start(self, thread_id, effort):
+        frame = json.loads(self._turn_start(thread_id))
+        frame["params"]["collaborationMode"] = {
+            "mode": "default",
+            "settings": {"model": "gpt-6-astra", "reasoning_effort": effort},
+        }
+        return json.dumps(frame)
+
+    def _turn_completed(self, thread_id):
+        return json.dumps({"method": "turn/completed", "params": {"threadId": thread_id}})
+
     def test_pre_route_effort_comes_from_the_routed_thread(self):
+        # The restore sent upstream carries the routed thread's own effort, never
+        # another thread's that a session-wide snapshot could have picked up.
         sess = self._session()
         sess.on_engine_frame(self._settings("t1", "low"))
         sess.on_engine_frame(self._settings("t2", "medium"))
         sess.on_tui_frame(self._turn_start("t1"))
-        assert sess.effort_plan is not None
-        assert sess.effort_plan.restore == "low"
+        sess.note_effort_applied()
+        sess.on_engine_frame(self._turn_completed("t1"))
+        (request,) = sess.take_upstream_requests()
+        assert request["method"] == "thread/settings/update"
+        assert request["params"] == {"threadId": "t1", "effort": "low"}
+
+    def test_turn_completion_restores_the_thread_effort_upstream(self):
+        sess = self._session()
+        sess.on_engine_frame(self._settings("t1", "low"))
+        sess.on_tui_frame(self._turn_start("t1"))
+        sess.note_effort_applied()
+        (injection,) = sess.on_engine_frame(self._turn_completed("t1"))
+        (request,) = sess.take_upstream_requests()
+        assert request["method"] == "thread/settings/update"
+        assert request["params"] == {"threadId": "t1", "effort": "low"}
+        assert injection == {
+            "method": "thread/settings/updated",
+            "params": {
+                "threadId": "t1",
+                "threadSettings": {"model": "gpt-5.6-luna", "effort": "low"},
+            },
+        }
+
+    def test_mid_turn_user_effort_edit_cancels_the_restore(self):
+        sess = self._session()
+        sess.on_engine_frame(self._settings("t1", "low"))
+        sess.on_tui_frame(self._turn_start("t1"))
+        sess.note_effort_applied()
+        sess.on_tui_frame(
+            json.dumps(
+                {
+                    "method": "thread/settings/update",
+                    "params": {"threadId": "t1", "effort": "medium"},
+                }
+            )
+        )
+        assert sess.on_engine_frame(self._turn_completed("t1")) == []
+        assert sess.take_upstream_requests() == []
 
     def test_rejected_apply_holds_the_turn_until_the_retry_answers(self):
         sess = self._session()
         sess.on_engine_frame(self._settings("t1", "low"))
-        sess.on_tui_frame(self._turn_start("t1"))
+        result = sess.on_tui_frame(self._mirrored_turn_start("t1", "low"))
         sess.expect_settings_update(
             "u1", {"threadId": "t1", "model": "gpt-5.6-luna", "effort": "high"}
         )
         sess.on_engine_frame(json.dumps({"id": "u1", "error": {"code": -32000, "message": "bad"}}))
+        # The retry switches the model alone: the rejected effort is not resent.
         (request,) = sess.take_upstream_requests()
-        assert sess.retry_update_id == request["id"]
+        assert request["method"] == "thread/settings/update"
+        assert request["params"] == {"threadId": "t1", "model": "gpt-5.6-luna"}
+        # The held turn/start is released with the thread's own effort, not the
+        # rejected one.
+        released = json.loads(sess.turn_frame_after_apply(result.frame))
+        assert released["params"]["collaborationMode"]["settings"]["reasoning_effort"] == "low"
         sess.on_engine_frame(json.dumps({"id": request["id"], "result": {}}))
-        assert sess.retry_update_id is None
+        assert sess.take_upstream_requests() == []
 
     def test_rejected_apply_drops_the_routed_effort_from_the_notice(self):
         sess = codex_interposer._Session(
@@ -369,40 +424,36 @@ class TestInterposerEffortState:
 
     def test_mirrored_thread_effort_does_not_count_as_explicit(self):
         # The TUI mirrors the thread's own effort into collaboration mode on every turn;
-        # that is not a user choice, so the routed effort still arms.
+        # that is not a user choice, so the routed effort still arms and reaches the
+        # app-server through the forwarded frame.
         sess = self._session()
         sess.on_engine_frame(self._settings("t1", "low"))
-        first = json.loads(self._turn_start("t1"))
-        first["params"]["collaborationMode"] = {
-            "mode": "default",
-            "settings": {"model": "gpt-6-astra", "reasoning_effort": "low"},
-        }
-        sess.on_tui_frame(json.dumps(first))
-        assert sess.effort_plan is not None
-        assert sess.effort_plan.routed == "high"
+        result = sess.on_tui_frame(self._mirrored_turn_start("t1", "low"))
+        forwarded = json.loads(result.frame)
+        assert forwarded["params"]["model"] == "gpt-5.6-luna"
+        assert forwarded["params"]["collaborationMode"]["settings"]["reasoning_effort"] == "high"
 
     def test_late_error_after_a_timed_out_update_does_not_reject_the_plan(self):
         sess = self._session()
         sess.on_engine_frame(self._settings("t1", "low"))
-        sess.on_tui_frame(self._turn_start("t1"))
+        result = sess.on_tui_frame(self._mirrored_turn_start("t1", "low"))
         sess.expect_settings_update(
             "u1", {"threadId": "t1", "model": "gpt-5.6-luna", "effort": "high"}
         )
         sess.abandon_settings_update()
         sess.on_engine_frame(json.dumps({"id": "u1", "error": {"code": -32000, "message": "late"}}))
-        assert sess.effort_plan is not None and not sess.effort_plan.rejected
+        # Nothing is retried, and the held turn/start keeps its routed effort: a late
+        # error after the wait gave up does not reject the routed turn.
         assert sess.take_upstream_requests() == []
+        assert sess.turn_frame_after_apply(result.frame) == result.frame
 
     def test_fresh_thread_seeds_its_effort_from_thread_start(self):
         sess = self._session()
         sess.on_engine_frame(
             json.dumps({"id": "ts", "result": {"thread": {"id": "t9"}, "reasoningEffort": "low"}})
         )
-        first = json.loads(self._turn_start("t9"))
-        first["params"]["collaborationMode"] = {
-            "mode": "default",
-            "settings": {"model": "gpt-6-astra", "reasoning_effort": "low"},
-        }
-        sess.on_tui_frame(json.dumps(first))
-        assert sess.effort_plan is not None
-        assert sess.effort_plan.routed == "high"
+        result = sess.on_tui_frame(self._mirrored_turn_start("t9", "low"))
+        forwarded = json.loads(result.frame)
+        # Without the thread/start seed the mirrored effort reads as the user's
+        # explicit choice, and the forwarded frame would keep it.
+        assert forwarded["params"]["collaborationMode"]["settings"]["reasoning_effort"] == "high"
