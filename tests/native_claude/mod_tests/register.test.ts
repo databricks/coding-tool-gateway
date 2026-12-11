@@ -578,3 +578,16 @@ test('a turn UG routed to native work drops the orchestrator advice without touc
   expect(await describe()).toContain('Delegate under the orchestrator.');
   expect(writes).not.toContain('ENABLE_SMART_ROUTER_ORCHESTRATOR');
 });
+
+test('an unreadable native-turn marker keeps the orchestrator advice', { options: { ...ORCHESTRATED, nativeTurnMarker: '/controls/orchestrator-turn-native' } }, async ($, on) => {
+  const { writes } = setup(on);
+  on('fs.read', ($, e) => {
+    if (e.path === '/controls/orchestrator-turn-native') throw new Error('marker unreadable');
+    return { value: '{}' };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Host Agent tool instructions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  expect(writes).not.toContain('ENABLE_SMART_ROUTER_ORCHESTRATOR');
+});

@@ -1872,16 +1872,16 @@ class TestV2Launch:
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV not in env
         # The managed recipe mod reads its recipe from the environment, not pluginConfigs.
         assert env[routing.ROUTER_NAME_ENV_VAR] == routing.ROUTER_NAME
-        # The prompt-time route hook is wired only for orchestrated launches; the auto
-        # picker enables orchestration, the plain subagent-only launch does not, and a
-        # routing-only launch pays no per-prompt hook start.
+        # The prompt-time route hook is wired only where V2 routing owns the root's
+        # prompt; the auto picker owns it natively, so auto launches carry only the
+        # orchestrator's own prompt hook, and a routing-only launch pays no per-prompt
+        # hook start at all.
         if auto_picker:
             prompt_commands = [
                 group["hooks"][0]["command"] for group in settings["hooks"]["UserPromptSubmit"]
             ]
-            assert len(prompt_commands) == 2
-            assert prompt_commands[0].startswith("/bin/ug claude-router-hook route-orch-prompt")
-            assert prompt_commands[1].endswith("-m ucode.smart_routing.orchestrator --agent claude")
+            assert len(prompt_commands) == 1
+            assert prompt_commands[0].endswith("-m ucode.smart_routing.orchestrator --agent claude")
         else:
             assert "UserPromptSubmit" not in settings["hooks"]
         # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.

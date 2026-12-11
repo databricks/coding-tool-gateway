@@ -1519,3 +1519,24 @@ test('a routed brief replaces the spawn prompt', async ($, on) => {
   expect(spawns[0].prompt).toBe('fix the parser\n\nParent note: inspect the parser');
   expect(spawns[0].model).toBe('system.ai.claude-sonnet-5');
 });
+
+test('a forked child keeps its own prompt', async ($, on) => {
+  const spawns: any[] = [];
+  on('session.id', () => ({ value: 'session-1' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    prompt: 'fix the parser\n\nParent note: inspect the parser',
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: 'child-1', model: e.model }; });
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'call-fork', ...originalInput });
+  await $.agent.spawn({
+    tool_use_id: 'call-fork', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'claude-opus-4-8',
+    provider: { plugin: 'engine', tier: 'core' as const }, background: false, fork: true,
+    name: 'caller-address', permissionMode: 'default' as const, parentAgentId: 'main', cwd: '/workspace',
+  });
+  expect(spawns[0].prompt).toBe(originalInput.prompt);
+});

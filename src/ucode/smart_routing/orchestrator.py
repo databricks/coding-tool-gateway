@@ -841,8 +841,12 @@ def _set_native_turn(enabled: bool) -> None:
         return
 
 
-def native_turn(agent: str) -> bool:
-    """The current turn was routed to plain native work."""
+def native_turn() -> bool:
+    """The current turn was routed to plain native work.
+
+    The marker lives beside this launch's session controls, which are already
+    per-launch, so it scopes like every other orchestrator sidecar.
+    """
     try:
         marker = native_turn_marker_path(session_env_path())
         return marker.read_text(encoding="utf-8").strip() == "1"
@@ -943,8 +947,9 @@ def allow_prompt_route_replay(payload: dict) -> None:
 def pinned_pick(payload: dict, *, agent: str) -> tuple[str, str] | None:
     """The prompt-time (model, rationale) an owner spawn uses instead of re-routing.
 
-    Explorers keep the filtered menu and reviewers the router's pick, so only worker
-    spawns ride the turn's pin; a child's own spawns route independently; and
+    Explorers keep the filtered menu and reviewers the router's pick, so only the
+    turn's owner rides the pin — a worker, or an untyped spawn, which the delegation
+    workflow treats as a worker. A child's own spawns route independently, and
     `selective_decline` still gates the router's reviewer.
     """
     if not isinstance(payload, dict) or payload.get("agent_id"):
@@ -1062,8 +1067,8 @@ def _quantized_price(price):
 def _record_explorer_filter(payload: dict, offered: list[str], fallback: bool) -> None:
     try:
         path = session_env_path().parent / EXPLORER_FILTER_LOG
-        # A diagnostics-only record: appends stay atomic, and the cap bounds the file
-        # (a lost line under a concurrent write costs one log entry, nothing more).
+        # A diagnostics-only record: the cap bounds the file, and a lost line under a
+        # concurrent rewrite costs one log entry, nothing more.
         lines = path.read_text(encoding="utf-8").splitlines()[-255:] if path.is_file() else []
         lines.append(
             json.dumps(

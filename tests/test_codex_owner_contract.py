@@ -351,7 +351,7 @@ def test_native_branch_injects_nothing_and_delegate_branch_pins_the_pick(
     assert orchestrator.prompt_route_output(prompt, high, "hard", agent=agent) is None
     assert orchestrator.hook_output(prompt, agent=agent) is None
     assert session_env.effective_environment(agent=agent)["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "1"
-    assert orchestrator.native_turn(agent)
+    assert orchestrator.native_turn()
     for tool in ("Read", "exec_command", "Agent", "spawn_agent"):
         assert (
             orchestrator.hook_output({**_tool(tool), "session_id": "native"}, agent=agent) is None
@@ -500,13 +500,14 @@ def test_duplicate_hooks_dedupe_for_one_prompt_event_only(monkeypatch, capsys, t
     assert len(calls) == 2
 
 
-def test_child_and_repeated_codex_spawns_are_never_refused(monkeypatch):
-    """Child-initiated and repeated owner spawns are routed, never refused."""
+def test_child_and_repeated_codex_spawns_route_without_the_owner_pin(monkeypatch):
+    """Child-initiated and repeated owner spawns route on their own, past the gates."""
     from ucode.smart_routing import codex_routing, routing
 
     _feature_on(monkeypatch)
-    monkeypatch.setattr(routing, "resolve_spawn_route", lambda *a, **k: None, raising=False)
-    monkeypatch.setattr(routing, "route_spawn_tool", lambda *a, **k: {}, raising=False)
+    _delegating_turn(monkeypatch, AGENT_CODEX)
+    routed = {"hookSpecificOutput": {"updatedInput": {"model": "databricks-claude-opus-5-5"}}}
+    monkeypatch.setattr(routing, "route_spawn_tool", lambda *a, **k: routed)
     nested = {
         "session_id": "s1",
         "agent_id": "child-1",
@@ -515,6 +516,8 @@ def test_child_and_repeated_codex_spawns_are_never_refused(monkeypatch):
         "tool_input": {"agent_type": "worker", "message": "x"},
     }
     for _ in range(2):
+        # A child's spawn carries no owner pin, so the router's pick stands and the
+        # reviewer-only decline never fires for it.
         out = (
             codex_routing.route_pre_tool_use(
                 nested, workspace="https://w", token="t", available_models=[]
@@ -522,6 +525,9 @@ def test_child_and_repeated_codex_spawns_are_never_refused(monkeypatch):
             or {}
         )
         assert (out.get("hookSpecificOutput") or {}).get("permissionDecision") != "deny"
+        assert ((out.get("hookSpecificOutput") or {}).get("updatedInput") or {}).get(
+            "model"
+        ) == "databricks-claude-opus-5-5"
 
 
 def test_live_price_noise_and_missing_cache_creation(monkeypatch):
@@ -677,13 +683,13 @@ def test_every_prompt_routes_and_briefs_the_current_one(monkeypatch, capsys):
             orchestrator.hook_output({**_tool(tool), "session_id": "s1"}, agent=AGENT_CLAUDE)
             is None
         )
-    assert orchestrator.native_turn(AGENT_CLAUDE)
+    assert orchestrator.native_turn()
     env = session_env.effective_environment(agent=AGENT_CLAUDE)
     assert env["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "1"
 
     turn("add a test for it")  # turn 3 routes again and resumes the native turn's pause
     assert len(calls) == 3
-    assert not orchestrator.native_turn(AGENT_CLAUDE)
+    assert not orchestrator.native_turn()
     env = session_env.effective_environment(agent=AGENT_CLAUDE)
     assert env["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "1"
     brief = orchestrator.with_verbatim_brief(owner, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
@@ -697,7 +703,7 @@ def test_a_user_disable_after_a_native_turn_keeps_orchestration_off(monkeypatch)
     native = {"hook_event_name": "UserPromptSubmit", "session_id": "s2", "prompt": "explain X"}
     opus = "databricks-claude-opus-5-5"
     assert orchestrator.prompt_route_output(native, opus, "", agent=AGENT_CLAUDE) is None
-    assert orchestrator.native_turn(AGENT_CLAUDE)
+    assert orchestrator.native_turn()
     # The user turns the orchestrator off mid-session, after the native turn.
     current = session_env._read_with_retry(session_env.session_env_path())
     session_env.set_session_environment({**current, "ENABLE_SMART_ROUTER_ORCHESTRATOR": "0"})
@@ -717,7 +723,7 @@ def test_a_user_disable_after_a_native_turn_keeps_orchestration_off(monkeypatch)
             orchestrator.hook_output({**_tool(tool), "session_id": "s2"}, agent=AGENT_CLAUDE)
             is None
         )
-    assert not orchestrator.native_turn(AGENT_CLAUDE)
+    assert not orchestrator.native_turn()
 
 
 def _delegating_turn(monkeypatch, agent: str) -> None:

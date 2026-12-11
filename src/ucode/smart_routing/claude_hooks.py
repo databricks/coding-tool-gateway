@@ -98,11 +98,13 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
             }
         ],
     }
-    if orchestrator.feature_enabled(agent="claude"):
-        # The prompt-time route only runs for orchestrated sessions; a routing-only
-        # launch pays no per-prompt hook start.
+    if orchestrator.prompt_route_active("claude"):
+        # The prompt-time route only runs where V2 routing owns the root's prompt; a
+        # subagent-only launch pays no per-prompt hook start.
         prompt_argv = routing_hook_argv(state, ROUTE_ORCH_PROMPT_EVENT)
-        groups["UserPromptSubmit"] = [{"hooks": [_routing_command_hook(prompt_argv)]}]
+        groups["UserPromptSubmit"] = [
+            {"hooks": [_routing_command_hook(prompt_argv, status="Routing the prompt")]}
+        ]
     return groups
 
 

@@ -1712,14 +1712,26 @@ def launch_codex(
         os.environ[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR] = str(price_cache)
         if not (savings_enabled(agent=AGENT_CODEX) and not app_server_launch):
             # The interactive savings launch refreshes the same cache; refresh here
-            # only when it would not, so one fetch serves both readers.
-            _start_savings_price_refresh(
-                state_workspace_key(state) or workspace,
-                token,
-                _savings_model_services([*available_models, root_model], {}),
-                price_cache,
-                file_writes=session_file_writes,
-            )
+            # only when it would not, so one fetch serves both readers. A POSIX
+            # app-server launch execs Codex in place, which would kill a daemon
+            # thread mid-fetch, so that path refreshes synchronously.
+            services = _savings_model_services([*available_models, root_model], {})
+            if app_server_launch and os.name != "nt":
+                _refresh_savings_prices(
+                    state_workspace_key(state) or workspace,
+                    token,
+                    services,
+                    price_cache,
+                    file_writes=session_file_writes,
+                )
+            else:
+                _start_savings_price_refresh(
+                    state_workspace_key(state) or workspace,
+                    token,
+                    services,
+                    price_cache,
+                    file_writes=session_file_writes,
+                )
     try:
         _run_codex_launch(
             state,
