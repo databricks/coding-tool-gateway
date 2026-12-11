@@ -1175,14 +1175,13 @@ def synthetic_prompt(payload: dict) -> bool:
     return match.group("tool_use_id") in spawned
 
 
-def codex_child_prompt(payload: dict, *, agent: str) -> bool:
+def codex_child_prompt(payload: dict) -> bool:
     """A prompt event raised inside a spawned child rather than by the user (it carries agent_id).
 
     Codex 0.171 delivers a child's brief as a UserPromptSubmit with the child's agent_id and the
     root's session_id; root prompts carry no agent_id on Codex 0.171 or Claude Code 2.1.325, whose
-    subagents raise SubagentStart instead. ``agent`` is kept for call-site symmetry.
+    subagents raise SubagentStart instead.
     """
-    del agent
     return bool(payload.get("agent_id"))
 
 
@@ -1204,7 +1203,7 @@ def prompt_route_output(
     """
     if not feature_enabled(agent=agent):
         return None
-    if codex_child_prompt(payload, agent=agent) or synthetic_prompt(payload):
+    if codex_child_prompt(payload) or synthetic_prompt(payload):
         # A child's own prompt (Codex delivers a spawned child's brief as a UserPromptSubmit that
         # carries the child's agent_id and the root's session_id) or a background agent's
         # completion notice belongs to the current turn: keep its state and make no new route.
@@ -1249,7 +1248,9 @@ def prompt_route_output(
         workflow = _compact_workflow_context()
     path = _session_file(payload, "pick")
     if path is None:
-        _write_turn_path(native=False)
+        # No session identity to pin for, so the turn cannot carry a pinned owner:
+        # it runs native like every other keystone failure.
+        _write_turn_path(native=True)
         return None
     try:
         path.write_text(
@@ -1266,7 +1267,7 @@ def prompt_route_output(
     _mark_session(payload, "delegate")
     instruction = (
         PROMPT_DELEGATE_CONTEXT[agent]
-        if brief_attachment_available()
+        if brief_attachment_available(agent=agent)
         else PROMPT_FULL_BRIEF_CONTEXT[agent]
     )
     return {
@@ -1285,13 +1286,17 @@ def prompt_route_output(
     }
 
 
-def brief_attachment_available() -> bool:
+def brief_attachment_available(*, agent: str) -> bool:
     """Whether the spawn path can attach the verbatim request to the owner's brief.
 
-    Server review must not run a rewritten brief unreviewed, and telemetry opt-outs keep
-    UG from editing a spawn at all; under either, the user's request stays preserved in
-    the root's own prompt and the root writes the full brief itself.
+    Only the Claude mod's brief rewrite is gated on server review and telemetry
+    opt-outs (the same flags register.ts reads); the Codex spawn hook composes its brief
+    unconditionally, so the flags never apply to a Codex turn. Under either flag the
+    user's request stays preserved in the root's own prompt and the root writes the
+    full brief itself.
     """
+    if agent != AGENT_CLAUDE:
+        return True
     if os.environ.get("CLAUDE_CODE_AUTO_MODE_SERVER") == "1":
         return False
     if os.environ.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") or os.environ.get(
