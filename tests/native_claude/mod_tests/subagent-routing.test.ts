@@ -1484,3 +1484,50 @@ test('a consumer that stops reading closes the reply stream beneath', async ($, 
   await stream.return(undefined);
   expect(closed).toBe(true);
 });
+
+
+test('a routed brief replaces the spawn prompt', async ($, on) => {
+  const spawns: any[] = [];
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    prompt: 'fix the parser\n\nParent note: inspect the parser',
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: 'child-1', model: e.model }; });
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'call-brief', ...originalInput });
+  await $.agent.spawn({
+    tool_use_id: 'call-brief', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'claude-opus-4-8',
+    provider: { plugin: 'engine', tier: 'core' as const }, background: false, fork: false,
+    name: 'caller-address', permissionMode: 'default' as const, parentAgentId: 'main', cwd: '/workspace',
+  });
+  expect(spawns[0].prompt).toBe('fix the parser\n\nParent note: inspect the parser');
+  expect(spawns[0].model).toBe('system.ai.claude-sonnet-5');
+});
+test('a spawn without usable routed brief text keeps its own prompt', async ($, on) => {
+  const spawns: any[] = [];
+  on('session.id', () => ({ value: 'session-1' }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: 'child-1', model: e.model }; });
+  const bad: Record<string, unknown>[] = [{}, { prompt: '' }, { prompt: 7 }];
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task', ...bad.shift(),
+  }) } }));
+  for (let call = 0; call < 3; call += 1) {
+    await $.tool.call({ tool: 'Agent', tool_use_id: `call-kept-${call}`, ...originalInput });
+    await $.agent.spawn({
+      tool_use_id: `call-kept-${call}`, prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel: 'claude-opus-4-8',
+      provider: { plugin: 'engine', tier: 'core' as const }, background: false, fork: false,
+      name: 'caller-address', permissionMode: 'default' as const, parentAgentId: 'main', cwd: '/workspace',
+    });
+  }
+  expect(spawns.map((s) => s.prompt)).toEqual([originalInput.prompt, originalInput.prompt, originalInput.prompt]);
+});
+

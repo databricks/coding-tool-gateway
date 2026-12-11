@@ -2044,6 +2044,20 @@ function flush($: EngineInterface): Promise<void> {
   return flushing;
 }
 
+// Record the selected root through UG using the same session key the gates read.
+async function recordOrchestratorRoot($: EngineInterface): Promise<void> {
+  try {
+    const model = await $.session.model();
+    if (typeof model !== 'string' || !model) return;
+    const payload = JSON.stringify({ session_id: await $.session.id() });
+    const python = (await $.env.get('UCODE_SMART_ROUTER_PYTHON')) || 'python3';
+    await $.process.run(
+      [python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
+      { stdin: payload, timeoutMs: 5000 },
+    );
+  } catch {}
+}
+
 async function recordSavingsModelSwitch($: EngineInterface, auto?: AutoPicker): Promise<void> {
   try {
     await ready($);
@@ -2210,6 +2224,19 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     return { text: `${reason} Use /usage for Claude usage and limits.` };
   });
 
+  // Native confirmations retain switches away and back between model requests.
+  on('session.append', { door: 'command' }, async ($, e, next) => {
+    const content = e.message?.content;
+    const setModel = Array.isArray(content) && content.some(block =>
+      block.type === 'text' && block.text.startsWith(MODEL_SET_PREFIX));
+    const result = await next(e);
+    if (!e.agentId && setModel) {
+      if (options.ENABLE_SMART_ROUTING_SAVINGS === '1') await recordSavingsModelSwitch($, auto);
+      if (options.orchestratorInstructions) await recordOrchestratorRoot($);
+    }
+    return result;
+  });
+
   if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') return;
   const raw = options as Record<string, unknown>;
   pricer =
@@ -2284,16 +2311,6 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       ] }),
       ...(usage ? [renderUsageRequests(ui, usage, columns, now), renderUsageModels(ui, usage)] : []),
     ] });
-  });
-
-  // Native confirmations retain switches away and back between model requests.
-  on('session.append', { door: 'command' }, async ($, e, next) => {
-    const content = e.message?.content;
-    const setModel = Array.isArray(content) && content.some(block =>
-      block.type === 'text' && block.text.startsWith(MODEL_SET_PREFIX));
-    const result = await next(e);
-    if (!e.agentId && setModel) await recordSavingsModelSwitch($, auto);
-    return result;
   });
 
   // Flush completed turns too, off the turn's critical path. The status band holds the
