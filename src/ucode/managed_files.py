@@ -266,9 +266,10 @@ def published_agent_config_used() -> bool:
 def managed_settings_skipped() -> bool:
     """Whether OS-managed settings are opted out via ``UG_SKIP_OS_SETTINGS`` or the ``user`` scope.
 
-    Set the variable to ``1``/``true``/``yes``/``on`` to make ucode neither read nor update the
+    Set the variable to ``1``/``true``/``yes``/``on`` to make ucode skip updating the
     root-owned managed files (Claude Code ``managed-settings.json``, Codex ``managed_config.toml``
-    or, on Windows, ``requirements.toml``).
+    or, on Windows, ``requirements.toml``). Read-only checks such as Claude's external
+    ``modelPicker`` still inspect an existing file because Claude Code always loads it.
     ucode then relies solely on its per-user settings, which is enough for a single-user setup that
     always launches through ``ug`` and never needs a bare ``claude``/``codex`` to reach the gateway.
     Skips the privileged ``sudo`` step entirely, so an interactive run is never prompted for a

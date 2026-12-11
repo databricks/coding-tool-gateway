@@ -125,6 +125,8 @@ skill to further work only if the session was launched with `ENABLE_SMART_ROUTER
 For Claude launches with `ENABLE_SMART_ROUTING_SAVINGS=1`, off/on also disables/restores
 savings tracking and its usage pane. The savings presets are
 `subagent_orch_savings_v0_blind_subagent_model` for blinded subagent routing with orchestration,
+`subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` for the same with the routed
+reasoning effort applied on Codex (Claude only records it; Cowork never applies it),
 `subagent_auto_savings_v0` for Claude and Codex Auto,
 and `subagent_auto_savings_v0_claude_only` for Claude Auto only. Other presets disable savings.
 `--enable-smart-routing` and workspace-managed routing select

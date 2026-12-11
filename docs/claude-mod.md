@@ -4,6 +4,40 @@ UG's Claude launcher loads `hooks/register.ts` through the existing launch-scope
 `ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
 newer is required.
 
+Orchestrated headless launches (`claude -p`/`isaac -p` with the orchestrator enabled) wait
+for background helpers by default on Claude Code 2.1.325 or newer, using a five-minute
+per-helper inactivity window. Set `UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS` to `0` to opt out
+or to another number of milliseconds to tune; five minutes is a starting point, not a
+measured default. The wait applies to the existing launch-scoped mod, including after
+routing is turned off in the session. Interactive sessions and launches with an explicit
+`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` keep their existing wait behavior, including zero.
+
+The mod tracks child output and tool activity locally, extending the finite native
+wait limit while work progresses. Quiet Bash calls keep their explicit timeout
+plus ten seconds for delivery; other quiet operations use the inactivity window.
+A child waiting on descendants is covered by their activity. Each running branch
+keeps its own deadline, so a stalled branch does not stop a healthy sibling.
+
+On inactivity, the mod requests one inspection in the parent conversation, limited
+to two model steps and 60 seconds within the caller's permissions and budget.
+Completion notifications still deliver results. The inspection can be the final
+answer if no later completion arrives; it does not prove that quiet work succeeded.
+No periodic model checks are added. A failed observation or abort stops supervision
+and blocks further inspection steps, leaving the last finite native limit in place.
+
+The native wait limit never falls below its ten-minute default. Clear, resume and
+exit restore the original setting unless another writer changed it. Keep the
+caller's normal cost and execution limits.
+
+When the session still ends with helpers running — after an opt-out, a host that
+cannot observe the session, or the wait limit — the answer-delivery wrapper prints
+`incomplete: N helper(s) still running: <agent ids>` to stderr and exits 1 instead
+of reporting success. This applies to orchestrated print launches whose output the
+wrapper buffers, including ones that opted out of the wait; launches reading
+`--input-format stream-json` keep the native live passthrough with its own exit
+status, and plain headless launches without the orchestrator do not run the
+wrapper at all.
+
 Managed routing and `--enable-smart-routing` default to
 `subagent_orch_savings_v0_blind_subagent_model`, with savings on and Auto off.
 Select `subagent_auto_savings_v0` explicitly for Auto with savings. `subagent_auto_v0` enables Auto without savings. The older
@@ -18,7 +52,12 @@ each `/smart-router on|off`, and hides once the next prompt's turn completes. Th
 input with the permission mode) carries `smart router ON` or `smart router OFF`, or
 `smart router ERROR (/smart-router logs for details)` once the startup check turns routing off
 until the next `/smart-router on|off`, followed by
-` · N subagents running` while Claude's native agent list has running agents (singular for one).
+` · N subagents running: <name> <model> <elapsed>, ...` while Claude's native agent list has
+running agents (singular for one). Names are the routing mod's animals; elapsed time counts from
+when the row first saw the helper and rounds down to 5 s steps, then minutes, then hours. Entries
+past a 90-character budget collapse to `+N more`. With
+`ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI=0` the model is left out. The model is the launched one from
+the spawn receipt. Helpers with no routing record list by their description and show no model.
 A failed startup check (any failure except HTTP 404) shows the same OFF band and ERROR hint, with the
 trailer `⚠ Smart Router couldn't validate this session's model list`. `/smart-router logs` lists it as
 `Failed to validate smart routing. Press enter for details.`, and its detail gives the reason.
@@ -171,6 +210,26 @@ running another classifier or changing its selection policy.
 While an installed skill is directing the session, the routing hooks record it beside the
 session controls, and `tool.describe` keeps the routing guidance without the orchestrator advice.
 In orchestrated sessions a spawn of a `ug-smart-router:<role>` agent is refused while that skill is active, with the reason "an installed skill is directing this session; use its own agents or general-purpose", and the spawn does not run. Routing-only sessions keep their routed spawns.
+
+When the session's transcript shows a spawn of an agent type the caller defined (a plugin,
+project or user agent such as `~/.claude/agents/<name>.md`, not `ug-smart-router:` roles and
+not Claude Code's built-ins), the same hooks deliver a short step-aside instead of the
+workflow:
+"The caller's own agent types direct this session; follow their delegation protocol." A
+submitted prompt that names a plugin-qualified type (`plugin:agent`) gets its own
+turn-scoped notice for that turn; a bare project or user agent name in a prompt is not
+matched. The mention is deliberately turn-only — a question or a pasted log names agent
+types too, so only a recorded spawn settles the step-aside for the session — and the
+notice says so. A plugin the launch loads through `--plugin-dir` lives outside Claude's
+plugin cache, so the launch records those roots beside the session controls and the
+lookups read them. The spawn signal is recorded in the same sidecar as the
+installed-skill one, spawns of `ug-smart-router:` agents are not refused for it,
+and subagent routing stays on. Unlike an installed-skill session, the Agent tool
+description keeps the orchestrator's delegation advice for such sessions: a caller-agent
+session has no competing built-in delegation rules to suppress, and the notice's
+precedence rule covers that advice. The orchestrator context also labels itself as Unity
+Gateway guidance, not the user's words, and defers to delegation instructions from the
+user, CLAUDE.md, a skill, a plugin agent or the prompt.
 
 In eligible Smart Router Orchestrator launches, `tool.describe` replaces the native
 Agent/Task delegation advice with the orchestrator's instructions. It changes only the
