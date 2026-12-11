@@ -227,6 +227,9 @@ def request_first_prompt_route(path: Path, payload: dict, *, timeout: float = 5.
         from ucode.smart_routing import orchestrator
 
         orchestrator.allow_prompt_route_replay(payload)
+        model = response.get("model")
+        if isinstance(model, str) and model:
+            orchestrator.record_held_prompt_pick(payload, model)
     return response
 
 

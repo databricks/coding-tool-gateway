@@ -251,8 +251,8 @@ async function readSessionControls($: EngineInterface): Promise<Environment> {
 // UG marks a turn it routed to plain native work beside the session
 // controls; the session's own orchestrator setting stays the user's.
 async function nativeOrchestratorTurn($: EngineInterface, options: PluginOptions): Promise<boolean> {
-  const markerPath = options.nativeTurnMarker as string | undefined;
-  if (!markerPath) return false;
+  const markerPath = options.nativeTurnMarker;
+  if (typeof markerPath !== 'string' || !markerPath) return false;
   try {
     return (await $.fs.read(markerPath)).trim() === '1';
   } catch {
@@ -2054,6 +2054,18 @@ function flush($: EngineInterface): Promise<void> {
   return flushing;
 }
 
+// The delegation gates compare children against the session's current root model;
+// a `/model` switch records it beside the controls for the routing hooks to read.
+async function recordOrchestratorRoot($: EngineInterface): Promise<void> {
+  try {
+    const sessionFile = await $.env.get('UCODE_SESSION_ENV_FILE');
+    if (!sessionFile) return;
+    const model = await $.session.model();
+    if (typeof model !== 'string' || !model) return;
+    await $.fs.write(`${sessionFile.replace(/[^/\\]*$/, '')}orchestrator-root-model`, model);
+  } catch {}
+}
+
 async function recordSavingsModelSwitch($: EngineInterface, auto?: AutoPicker): Promise<void> {
   try {
     await ready($);
@@ -2302,7 +2314,10 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
     const setModel = Array.isArray(content) && content.some(block =>
       block.type === 'text' && block.text.startsWith(MODEL_SET_PREFIX));
     const result = await next(e);
-    if (!e.agentId && setModel) await recordSavingsModelSwitch($, auto);
+    if (!e.agentId && setModel) {
+      await recordSavingsModelSwitch($, auto);
+      await recordOrchestratorRoot($);
+    }
     return result;
   });
 

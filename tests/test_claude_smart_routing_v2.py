@@ -1037,7 +1037,9 @@ class TestFirstPromptHook:
         claude_pty.serve_first_prompt_socket(
             socket_path,
             lambda _prompt: claude_pty.FirstPromptRoute(
-                model="sonnet", display_model="sonnet", rationale="Selected for a narrow task."
+                model="system.ai.gpt-6-luna",
+                display_model="sonnet",
+                rationale="Selected for a narrow task.",
             ),
             lambda _prompt, _model: None,
             stop,
@@ -1613,13 +1615,18 @@ class TestV2Launch:
         for key in (v2.SESSION_ENV_VAR, v2.SESSION_PYTHON_ENV_VAR):
             assert captured["settings"]["env"][key] == os.environ[key]
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV in captured["settings"]["env"]
-        # The prompt-time route hook is wired only for orchestrated launches; this
-        # routing-only launch carries just the first-prompt model hold.
+        # The prompt-time route hook rides every smart-routing launch; the
+        # first-prompt model hold sits alongside it.
         prompt_commands = [
             group["hooks"][0]["command"]
             for group in captured["settings"]["hooks"]["UserPromptSubmit"]
         ]
-        assert prompt_commands == ["/bin/ug claude-router-hook route-first-prompt"]
+        assert prompt_commands == [
+            "/bin/ug claude-router-hook route-orch-prompt --host https://example.com "
+            "--workspace-id 111 --model system.ai.claude-opus-4-8 "
+            "--model system.ai.claude-sonnet-5",
+            "/bin/ug claude-router-hook route-first-prompt",
+        ]
         command = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"][
             "routeCommand"
         ]
@@ -1872,18 +1879,16 @@ class TestV2Launch:
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV not in env
         # The managed recipe mod reads its recipe from the environment, not pluginConfigs.
         assert env[routing.ROUTER_NAME_ENV_VAR] == routing.ROUTER_NAME
-        # The prompt-time route hook is wired only where V2 routing owns the root's
-        # prompt; the auto picker owns it natively, so auto launches carry only the
-        # orchestrator's own prompt hook, and a routing-only launch pays no per-prompt
-        # hook start at all.
+        # The prompt-time route hook is registered on every smart-routing launch (a
+        # user can enable the orchestrator mid-session; the hook gates its own cost);
+        # the orchestrator's own prompt hook rides alongside it when it is enabled.
+        prompt_commands = [
+            group["hooks"][0]["command"] for group in settings["hooks"]["UserPromptSubmit"]
+        ]
+        assert len(prompt_commands) == (2 if auto_picker else 1)
+        assert prompt_commands[0].startswith("/bin/ug claude-router-hook route-orch-prompt")
         if auto_picker:
-            prompt_commands = [
-                group["hooks"][0]["command"] for group in settings["hooks"]["UserPromptSubmit"]
-            ]
-            assert len(prompt_commands) == 1
-            assert prompt_commands[0].endswith("-m ucode.smart_routing.orchestrator --agent claude")
-        else:
-            assert "UserPromptSubmit" not in settings["hooks"]
+            assert prompt_commands[1].endswith("-m ucode.smart_routing.orchestrator --agent claude")
         # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
         pretooluse = settings["hooks"]["PreToolUse"]
         assert len(pretooluse) == 1

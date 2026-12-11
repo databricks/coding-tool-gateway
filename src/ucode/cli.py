@@ -3783,7 +3783,7 @@ def _orchestrator_prompt_route(
     import json
     import sys
 
-    from ucode.smart_routing import orchestrator
+    from ucode.smart_routing import orchestrator, routing
 
     if orchestrator.synthetic_prompt(payload):
         # A background agent's completion notice continues the current turn: no new route.
@@ -3798,11 +3798,17 @@ def _orchestrator_prompt_route(
         return
     prompt = payload.get("prompt")
     decision = None
-    token = _router_hook_token(host, profile, use_pat) if host else None
-    if host and token and isinstance(prompt, str) and prompt.strip():
-        decision = orchestrator.request_prompt_decision(
-            agent=agent, host=host, token=token, prompt=prompt, models=models, provider=provider
-        )
+    held = orchestrator.held_prompt_pick(payload)
+    if held:
+        # The first-prompt hold already routed this prompt; its selection is the
+        # turn's decision, so the replay pays for no second router call.
+        decision = routing.RoutingDecision(model=held)
+    else:
+        token = _router_hook_token(host, profile, use_pat) if host else None
+        if host and token and isinstance(prompt, str) and prompt.strip():
+            decision = orchestrator.request_prompt_decision(
+                agent=agent, host=host, token=token, prompt=prompt, models=models, provider=provider
+            )
     output = orchestrator.prompt_route_output(
         payload,
         decision.model if decision else None,

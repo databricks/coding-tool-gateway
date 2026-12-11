@@ -305,13 +305,12 @@ def active_context(agent: str, *, role_plugin: str | None = None, note: str = ""
         return None
     workflow = "\n\n".join(part for part in (COMPACT_WORKFLOW, contract) if part)
     appendix = "Include the marked owner contract above in every child brief." if contract else ""
-    for text in (
-        THIN_ROOT_GUIDANCE,
-        FAST_DISPATCH_GUIDANCE,
-        VERBATIM_BRIEF_GUIDANCE,
-        REVIEW_ROLE_GUIDANCE,
-        TERSE_ROOT_GUIDANCE,
-    ):
+    # The verbatim-brief lines describe context only a prompt-routed turn attaches;
+    # sessions without prompt routing keep the rest of the workflow.
+    guidance = [THIN_ROOT_GUIDANCE, FAST_DISPATCH_GUIDANCE, REVIEW_ROLE_GUIDANCE]
+    if prompt_route_active(agent):
+        guidance += [VERBATIM_BRIEF_GUIDANCE, TERSE_ROOT_GUIDANCE]
+    for text in guidance:
         workflow = f"{workflow}\n\n{text}"
     if role_plugin:
         workflow = workflow.replace(f"{CLAUDE_ROUTING_PLUGIN_NAME}:", f"{role_plugin}:")
@@ -671,6 +670,10 @@ _TASK_NOTIFICATION = re.compile(
 )
 
 
+# Recognition only needs recent ids; the tail read bounds a long session's cost.
+_SPAWNED_TOOL_USES_TAIL_BYTES = 65536
+
+
 def note_spawn(payload: object, *, agent: str) -> None:
     """Remember an orchestrated spawn's tool_use_id so its completion notice is recognised."""
     if not isinstance(payload, dict) or payload.get("agent_id") or not orchestrating(agent):
@@ -700,7 +703,13 @@ def synthetic_prompt(payload: dict) -> bool:
     if match is None or path is None:
         return False
     try:
-        spawned = set(path.read_text(encoding="utf-8").split())
+        # Appends are atomic; the read takes the file's tail so a long session's
+        # per-prompt cost stays bounded.
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - _SPAWNED_TOOL_USES_TAIL_BYTES))
+            spawned = set(handle.read().decode("utf-8", errors="replace").split())
     except OSError:
         return False
     return match.group("tool_use_id") in spawned
@@ -727,7 +736,7 @@ def prompt_route_output(payload: dict, model: str | None, rationale: str, *, age
         _set_native_turn(False)
         return None
     _remember_user_task(payload, agent=agent)
-    root, prices = _orchestrator_context(agent)
+    root, prices = _orchestrator_context(payload, agent)
     root_cost = _blended(prices, root) if root else None
     child = _blended(prices, model) if root_cost is not None and model else None
     skill = agent == AGENT_CLAUDE and (
@@ -926,6 +935,34 @@ def request_prompt_decision(
             host, token, prompt, models, **({"provider": provider} if provider else {})
         )
     return decision
+
+
+def record_held_prompt_pick(payload: dict, model: str) -> None:
+    """Keep the first-prompt hold's selection for the replayed prompt's route.
+
+    The hold already routed this prompt once; the replayed event reuses that
+    selection instead of paying for a second router call.
+    """
+    digest = _prompt_claim_digest(payload)
+    path = _session_file(payload, f"prompt-held-pick-{digest[:16]}") if digest else None
+    if path is None:
+        return
+    try:
+        path.write_text(model, encoding="utf-8")
+    except OSError:
+        return
+
+
+def held_prompt_pick(payload: dict) -> str | None:
+    """The first-prompt hold's selection for this prompt, if it is the replay."""
+    digest = _prompt_claim_digest(payload)
+    path = _session_file(payload, f"prompt-held-pick-{digest[:16]}") if digest else None
+    if path is None or not path.is_file():
+        return None
+    try:
+        return path.read_text(encoding="utf-8").strip() or None
+    except (OSError, UnicodeError):
+        return None
 
 
 def allow_prompt_route_replay(payload: dict) -> None:
@@ -1134,7 +1171,7 @@ def explorer_route_models(payload: dict, models: list[str], *, agent: str) -> li
         return models
     if not _delegating_turn(payload, agent):
         return models
-    root, prices = _orchestrator_context(agent)
+    root, prices = _orchestrator_context(payload, agent)
     root_cost = _blended(prices, root) if root else None
     if not root or not prices or root_cost is None:
         return models
@@ -1144,20 +1181,40 @@ def explorer_route_models(payload: dict, models: list[str], *, agent: str) -> li
         for model in models
         if (child := _blended(prices, model)) is not None and child <= limit
     ]
-    _record_explorer_filter(payload, cheaper or models, fallback=not cheaper)
-    return cheaper or models
+    if not cheaper:
+        # No candidate meets the hard cap, so the explorer stays on the session's
+        # own model instead of routing to an over-cap one.
+        _record_explorer_filter(payload, models, fallback=True)
+        return []
+    _record_explorer_filter(payload, cheaper, fallback=False)
+    return cheaper
 
 
-def _orchestrator_context(agent: str) -> tuple[str, dict]:
+def _session_root_model(payload: dict) -> str:
+    """The session's current root model: the mod's switch record, else the launcher's."""
+    path = _session_file(payload, "root-model")
+    if path is not None and path.is_file():
+        try:
+            model = path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            model = ""
+        if model:
+            return model
+    source = effective_environment(None, agent="claude")
+    return source.get(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "").strip()
+
+
+def _orchestrator_context(payload: dict, agent: str) -> tuple[str, dict]:
     """(the session's root model, its live prices) the delegation gates compare against.
 
-    The launcher names the root model and refreshes the price cache; without either,
-    every pick is unpriced and the turn stays on the session's own model.
+    The launcher names the root model and refreshes the price cache; the mod records
+    a `/model` switch beside the controls, and that record wins. Without a root or
+    prices, every pick is unpriced and the turn stays on the session's own model.
     """
     from ucode.smart_routing import pricing
 
+    root = _session_root_model(payload)
     source = effective_environment(None, agent=agent)
-    root = source.get(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "").strip()
     cache = source.get(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, "").strip()
     prices = pricing.read_price_cache(Path(cache)) if cache else {}
     return root, {key: _quantized_price(price) for key, price in (prices or {}).items()}
@@ -1179,10 +1236,13 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
         return None
     if not _delegating_turn(payload, agent):
         return None
-    root, prices = _orchestrator_context(agent)
+    root, prices = _orchestrator_context(payload, agent)
     root_cost = _blended(prices, root) if root else None
     child = _blended(prices, model) if root_cost is not None else None
-    if child is None or root_cost is None or child < root_cost:
+    if child is None or root_cost is None:
+        # Missing prices must not wave a reviewer through: the root reviews natively.
+        return SELECTIVE_DECLINE_REASON
+    if child < root_cost:
         return None
     return SELECTIVE_DECLINE_REASON
 

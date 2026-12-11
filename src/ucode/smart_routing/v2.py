@@ -79,6 +79,7 @@ from ucode.smart_routing import (
     claude_routing,
     claude_statusline,
     codex_first_prompt_util,
+    codex_hooks,
     codex_routing,
     codex_savings,
     codex_statusline,
@@ -1521,6 +1522,11 @@ def _v2_hooks(state: dict, available_models: list[str]) -> dict:
         }
     }
     orchestrator.sync_hooks(doc, agent="codex")
+    # The launch overlay outranks the config file, so the prompt-time route hook must
+    # ride it too, built by the same builder the enable path registers with.
+    prompt_group = codex_hooks._routing_hook_groups(state).get("UserPromptSubmit")
+    if prompt_group:
+        doc["hooks"].setdefault("UserPromptSubmit", []).extend(prompt_group)
     return doc["hooks"]
 
 

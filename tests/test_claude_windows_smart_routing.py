@@ -15,21 +15,17 @@ from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import session_env, v2
 
 
-def _plugin_agent_models(plugin_dir: Path) -> set[str]:
-    models = set()
+def _plugin_agent_labels(plugin_dir: Path) -> dict[str, str]:
+    """The registry's agent files and their picker labels (role agents carry labels)."""
+    labels: dict[str, str] = {}
     for agent_path in (plugin_dir / "agents").glob("*.md"):
         model_line = next(
             (line for line in agent_path.read_text().splitlines() if line.startswith("model: ")),
             None,
         )
-        if model_line is None:
-            continue
-        try:
-            models.add(json.loads(model_line.removeprefix("model: ")))
-        except json.JSONDecodeError:
-            # The orchestrator's single-registry role agents carry a picker label.
-            continue
-    return models
+        if model_line is not None:
+            labels[agent_path.stem] = model_line.removeprefix("model: ").strip()
+    return labels
 
 
 def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_path, monkeypatch):
@@ -94,7 +90,7 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
             captured["settings_path"] = settings_path
             captured["plugin_dir"] = plugin_dir
             captured["settings"] = json.loads(settings_path.read_text())
-            captured["plugin_models"] = _plugin_agent_models(plugin_dir)
+            captured["plugin_labels"] = _plugin_agent_labels(plugin_dir)
 
         def wait(self):
             return 7
@@ -124,12 +120,17 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     assert captured["argv"][0] == str(native_binary)
     assert captured["argv"].count("--plugin-dir") == 2
     assert captured["argv"][-len(caller_args) :] == caller_args
-    assert captured["plugin_models"] == set()
+    # The single registry writes no per-model agent files (roles come from the
+    # installed skill, which this test fakes away), so no model ids leak either.
+    assert captured["plugin_labels"] == {}
     assert settings["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
     assert v2.ENABLE_SMART_ROUTING_ENV_VAR not in settings["env"]
-    # This routing-only launch registers no prompt-time route hook (that needs the
-    # orchestrator), so its only per-prompt traffic is Claude's own.
-    assert "UserPromptSubmit" not in settings["hooks"]
+    # The prompt-time hook is registered on every smart-routing launch (a user can
+    # enable the orchestrator mid-session; the hook gates its own cost), and the
+    # Windows wiring must not need the Unix PTY machinery the first-prompt hold uses.
+    user_prompt_submit = settings["hooks"]["UserPromptSubmit"]
+    assert len(user_prompt_submit) == 1
+    assert "route-orch-prompt" in user_prompt_submit[0]["hooks"][0]["command"]
     # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
     pretooluse = settings["hooks"]["PreToolUse"]
     assert len(pretooluse) == 1

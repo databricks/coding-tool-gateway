@@ -400,7 +400,7 @@ def test_codex_owner_spawn_uses_the_pinned_pick_without_routing(monkeypatch):
     assert updated["message"].startswith("fix the parser")
 
 
-def test_the_prompt_route_hook_registers_only_when_orchestrating(monkeypatch):
+def test_the_prompt_route_hook_registers_with_credentials():
     from ucode.smart_routing import claude_hooks, codex_hooks
 
     state = {
@@ -408,17 +408,10 @@ def test_the_prompt_route_hook_registers_only_when_orchestrating(monkeypatch):
         "claude_models": {"a": "m1"},
         "codex_models": ["m2"],
     }
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
     claude = claude_hooks._routing_hook_groups(state)["UserPromptSubmit"][0]["hooks"][0]["command"]
     assert "route-orch-prompt" in claude and "--host" in claude and "m1" in claude
     codex = codex_hooks._routing_hook_groups(state)["UserPromptSubmit"][0]["hooks"][0]["command"]
     assert "route-orch-prompt" in codex and "--host" in codex and "m2" in codex
-    # A routing-only launch pays no per-prompt hook start.
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    assert "UserPromptSubmit" not in claude_hooks._routing_hook_groups(state)
-    assert "UserPromptSubmit" not in codex_hooks._routing_hook_groups(state)
 
 
 def test_cli_prompt_route_prints_the_delegate_context(monkeypatch, capsys):
@@ -528,6 +521,14 @@ def test_child_and_repeated_codex_spawns_route_without_the_owner_pin(monkeypatch
         assert ((out.get("hookSpecificOutput") or {}).get("updatedInput") or {}).get(
             "model"
         ) == "databricks-claude-opus-5-5"
+    # The pin itself: the owner's pick file drives owner spawns; a child's payload
+    # never sees it.
+    owner_payload = {"session_id": "s1", "tool_input": {"agent_type": "worker", "message": "x"}}
+    assert orchestrator.pinned_pick(owner_payload, agent=AGENT_CODEX) == (
+        "system.ai.gpt-6-luna",
+        "",
+    )
+    assert orchestrator.pinned_pick(nested, agent=AGENT_CODEX) is None
     # A repeated TOP-LEVEL owner spawn rides the turn's pick without re-routing.
     owner = {
         "session_id": "s1",
@@ -802,9 +803,10 @@ def test_explorers_are_offered_only_cheap_models(monkeypatch, agent):
     # menu entries and any unpriced model drop out.
     kept = ["system.ai.gpt-6-luna", "system.ai.glm-5-3-flash"]
     assert orchestrator.explorer_route_models(explorer, _CLAUDE_MENU, agent=agent) == kept
-    # A filter that would leave nothing keeps the full menu and logs the fallback.
+    # No candidate meets the hard cap, so the explorer stays on the session's own
+    # model (an empty menu routes nothing) and the fallback is logged.
     unpriced = ["databricks-claude-opus-5-5"]
-    assert orchestrator.explorer_route_models(explorer, unpriced, agent=agent) == unpriced
+    assert orchestrator.explorer_route_models(explorer, unpriced, agent=agent) == []
     log = session_env.session_env_path().parent / orchestrator.EXPLORER_FILTER_LOG
     last = log.read_text(encoding="utf-8").splitlines()[-1]
     assert '"fallback_full_menu": true' in last
