@@ -11,6 +11,10 @@ from ucode.smart_routing import hooks
 from ucode.workspace import workspace_id_args
 
 ROUTING_HOOK_COMMAND_MARKER = "codex-router-hook"
+# One routing decision per user prompt, before the root's first call.
+ROUTE_ORCH_PROMPT_EVENT = "route-orch-prompt"
+# Hands a late prompt-time decision to the root on its next tool call.
+ROUTE_DELIVER_EVENT = "deliver-route"
 
 
 def routing_models(state: dict) -> list[str]:
@@ -34,10 +38,23 @@ def remove_smart_routing_hooks(doc: dict) -> bool:
     return hooks.remove_managed_hooks(doc, ROUTING_HOOK_COMMAND_MARKER)
 
 
-def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
+def deliver_hook_group(state: dict) -> dict | None:
+    """The guarded PreToolUse group that hands a late decision to the root, or None
+    on a platform where the route cannot fork a worker."""
+    from ucode.constants import AGENT_CODEX
+    from ucode.smart_routing import orchestrator
+
+    if not orchestrator.async_route_enabled(AGENT_CODEX):
+        return None
+    return _route_deliver_hook_group(state)
+
+
+def _routing_hook_groups(
+    state: dict, *, available_models: list[str] | None = None
+) -> dict[str, list[dict]]:
     session_argv = _routing_hook_argv(state, "session-start")
     subagent_argv = _routing_hook_argv(state, "record-subagent")
-    return {
+    groups = {
         "PreToolUse": [_pre_tool_use_hook_group(state)],
         "SessionStart": [
             {
@@ -48,6 +65,43 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
         "SubagentStart": [
             {
                 "hooks": [_routing_command_hook(subagent_argv)],
+            }
+        ],
+    }
+
+    # Always registered: a user who enables the orchestrator mid-session needs the
+    # hook already in place, and `_orchestrator_prompt_route` gates the cost.
+    prompt_argv = _routing_hook_argv(
+        state, ROUTE_ORCH_PROMPT_EVENT, available_models=available_models
+    )
+    groups["UserPromptSubmit"] = [{"hooks": [_routing_command_hook(prompt_argv)]}]
+    from ucode.constants import AGENT_CODEX
+    from ucode.smart_routing import orchestrator
+
+    if orchestrator.feature_enabled(agent=AGENT_CODEX):
+        # The guarded deliver group costs a shell test per tool call, so only a
+        # launch that opted into the orchestrator carries it.
+        deliver = deliver_hook_group(state)
+        if deliver is not None:
+            groups["PreToolUse"].append(deliver)
+    return groups
+
+
+def _route_deliver_hook_group(state: dict) -> dict:
+    """A POSIX shell guard so tool calls with no pending decision cost no process start."""
+    from ucode.smart_routing.orchestrator import ROUTE_PENDING_FILE, ROUTE_WAIT_SECONDS
+    from ucode.smart_routing.session_env import SESSION_ENV_VAR
+
+    argv = _routing_hook_argv(state, ROUTE_DELIVER_EVENT)
+    guard = f'[ -e "${{{SESSION_ENV_VAR}%/*}}/{ROUTE_PENDING_FILE}" ] || exit 0; exec '
+    # 10 s above the wait, so the hook never cuts off a decision the worker can still record.
+    return {
+        "matcher": ".*",
+        "hooks": [
+            {
+                "type": "command",
+                "command": guard + shlex.join(argv),
+                "timeout": int(ROUTE_WAIT_SECONDS) + 10,
             }
         ],
     }
@@ -89,7 +143,7 @@ def _routing_hook_argv(
         ROUTING_HOOK_COMMAND_MARKER,
         event,
     ]
-    if event != "route-subagent":
+    if event not in ("route-subagent", ROUTE_ORCH_PROMPT_EVENT):
         return argv
     models = available_models if available_models is not None else routing_models(state)
     return [*argv, *route_args(state, models)]

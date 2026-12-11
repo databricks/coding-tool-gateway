@@ -1603,12 +1603,27 @@ def _cached_routing_models(state: dict) -> list[str]:
 
 def _v2_hooks(state: dict, available_models: list[str]) -> dict:
     # Codex combines hook sources itself; copying user hooks here would register them twice.
+    from ucode.smart_routing import codex_hooks
+
     doc = {
         "hooks": {
             "PreToolUse": merge_pre_tool_use_hooks([], state, available_models=available_models),
         }
     }
     orchestrator.sync_hooks(doc, agent="codex")
+    # The launch overlay outranks the config file, so the prompt-time route hook must
+    # ride it too, built by the same builder the enable path registers with.
+    prompt_group = codex_hooks._routing_hook_groups(state, available_models=available_models).get(
+        "UserPromptSubmit"
+    )
+    if prompt_group:
+        doc["hooks"].setdefault("UserPromptSubmit", []).extend(prompt_group)
+    if orchestrator.feature_enabled(agent=AGENT_CODEX):
+        # The guarded deliver group costs a shell test per tool call, so only a launch
+        # that opted into the orchestrator carries it.
+        deliver = codex_hooks.deliver_hook_group(state)
+        if deliver is not None:
+            doc["hooks"]["PreToolUse"] = [*doc["hooks"]["PreToolUse"], deliver]
     return doc["hooks"]
 
 
