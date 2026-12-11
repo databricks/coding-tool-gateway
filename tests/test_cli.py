@@ -10908,21 +10908,24 @@ class TestLaunchGatewayProbeOptOut:
         )
 
     @pytest.mark.parametrize("record", [None, {"version": "old", "at": 1}])
-    def test_discovery_skipped_launch_authenticates_without_probe_or_listing(
+    def test_discovery_skipped_launch_authenticates_and_keeps_search_lookup(
         self, gateways, metrics_recorder, _launch_environment, record
     ):
         gateway = gateways()
-        self._seed(gateway.url, verified=record)
+        self._seed(gateway.url, verified=record, web_search_model="system.ai.gpt-5-mini")
 
         result = runner.invoke(app, ["claude"])
 
         assert result.exit_code == 0, result.output
-        assert gateway.requests == []
+        assert not gateway.probes()
+        assert len(gateway.requests) == 1
+        assert gateway.requests[0]["query"]["parent"] == ["schemas/system.ai"]
         assert any(
             line.split()[:2] == ["auth", "token"]
             for line in _launch_environment.read_text().splitlines()
         )
         assert state_mod.load_state().get("gateway_verified") == record
+        assert state_mod.load_state()["web_search_model"] == "system.ai.gpt-5"
         assert (
             metric_observations(
                 metrics_recorder, metrics_mod.MODEL_SERVICE_ACCESS_CHECK_DURATION_MS
@@ -11004,7 +11007,9 @@ class TestLaunchGatewayProbeOptOut:
         result = runner.invoke(app, ["claude"])
 
         assert result.exit_code == 0, result.output
-        assert gateway.requests == []
+        assert not gateway.probes()
+        assert len(gateway.requests) == 1
+        assert gateway.requests[0]["query"]["parent"] == ["schemas/system.ai"]
 
     @pytest.mark.parametrize("tool", ["claude", "codex"])
     @pytest.mark.parametrize("gate", ["0", "1"])
@@ -11072,7 +11077,9 @@ class TestLaunchGatewayProbeOptOut:
         result = runner.invoke(app, ["claude"])
 
         assert result.exit_code == 0, result.output
-        assert gateway.requests == []
+        assert not gateway.probes()
+        assert len(gateway.requests) == 1
+        assert gateway.requests[0]["query"]["parent"] == ["schemas/system.ai"]
         assert "gateway_verified" not in state_mod.load_state()
         token_fetches = metric_observations(
             metrics_recorder, metrics_mod.DATABRICKS_TOKEN_FETCH_DURATION_MS

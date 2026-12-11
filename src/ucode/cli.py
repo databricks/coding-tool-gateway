@@ -705,7 +705,7 @@ def configure_shared_state(
     Only CLI and custom OAuth launches use the cache: without skip_gateway_probe, PAT and
     external-bearer launches probe live because their auth validation never calls the workspace.
     If skip_gateway_probe is True, agent launches omit the probe without
-    changing saved verification. Authentication and missing web-search model discovery still run.
+    changing saved verification. Authentication and model discovery retain their existing behavior.
     """
     workspace = normalize_workspace_url(workspace)
     if not split_workspace_key(workspace)[1]:
@@ -918,12 +918,7 @@ def configure_shared_state(
         if not cli_custom_oauth:
             token = get_databricks_token(workspace, profile)
         # Overlap the independent listing and probe; a probe failure abandons the listing.
-        reuse_saved_web_search_model = (
-            skip_gateway_probe and previous_key == key and bool(state.get("web_search_model"))
-        )
-        needs_web_search_model = search_model_required and not (
-            gateway_verified or reuse_saved_web_search_model
-        )
+        needs_web_search_model = search_model_required and not gateway_verified
         needs_model_listing = not skip_model_discovery or needs_web_search_model
         model_services_discovery = (
             _start_in_background(discover_model_services, workspace, token)

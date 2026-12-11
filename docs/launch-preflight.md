@@ -10,8 +10,9 @@ discovery still runs. Authentication, OAuth refresh, and managed configuration
 processing are unchanged. Skipping does not create, refresh, or clear a saved
 gateway verification record, and emits no access-check duration.
 
-Claude still discovers a web-search model if its search MCP needs one and none is
-saved. Effective server-side web search omits that lookup.
+Web-search model lookup and cache rules are unchanged. A saved model can still
+require a lookup when gateway verification is absent, expired, or ineligible.
+Effective server-side web search omits that lookup.
 
 This opt-out defers gateway permission, scope, and availability errors to the
 next gateway request, which may be model discovery during setup or launch. PAT and
