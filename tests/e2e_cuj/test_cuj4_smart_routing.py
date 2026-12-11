@@ -1182,6 +1182,49 @@ class TestCujSmartRouting(BaseCujTest):
             ]
             assert not routes, (agent, routes)
 
+    @pytest.mark.parametrize("agent", [CLAUDE, CODEX])
+    def test_router_policies_preset_sends_the_user_instruction_for_an_unnamed_spawn(
+        self, cuj, agent
+    ):
+        """Scenario: under subagent_orch_v0_router_policies_v1, ask for a subagent that names no model.
+
+        Expected: the spawn is routed, and its routes:select request opts into the
+        router-policies-v1 policy layer and carries the human's prompt as
+        latest_user_instruction. The router's selection is served as the child's model.
+        """
+        with smart_router_preset(cuj, SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1) as (
+            session,
+            workspace,
+            recorder,
+            configs,
+        ):
+            prompt = "pls spawn a subagent to run 1+1"
+            if agent == CLAUDE:
+                prompt += ' Use the Agent tool with subagent_type "general-purpose"; do not fork or resume.'
+            checkpoint = recorder.checkpoint()
+            recorder.prepare_launch()
+
+            def spawn_route():
+                requests = recorder.requests_after(checkpoint)
+                return [request for request in requests if request.path == ROUTING_PATH]
+
+            with Terminal(session, f"unnamed-policy-{agent}", [agent]) as tui:
+                tui.boot(timeout=150)
+                tui.submit(prompt)
+                tui.wait_until(spawn_route, "the unnamed subagent's routing decision", timeout=300)
+                if agent == CLAUDE:
+                    tui.wait_for_background_tasks()
+                tui.exit_normally()
+
+            routes = spawn_route()
+            assert routes, (agent, recorder.requests_after(checkpoint))
+            smart_router = routes[0].payload["route_selector"]["config"]["smart_router"]
+            assert smart_router["policy_version"] == "router-policies-v1"
+            assert smart_router["latest_user_instruction"].strip() == prompt.strip()
+            response = recorder.response_for(routes[0])
+            assert response.status_code == 200
+            assert len(response.payload["route_selection"]) == 1
+
     @pytest.mark.parametrize("version", (FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0, SUBAGENT_ORCH_V0))
     def test_codex_app_server_route_command_prints_the_routers_first_prompt_pick(
         self, cuj, monkeypatch, version
