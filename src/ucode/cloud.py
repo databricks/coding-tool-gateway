@@ -839,9 +839,59 @@ def resume_instructions(
     )
 
 
-def with_exit_instructions(command: str, instructions: str) -> str:
-    # Keep exec_or_spawn's terminal handoff. Print after the remote TUI restores its terminal.
-    return f"( {command} ); ug_status=$?; printf '%s\\n' {shlex.quote(instructions)} >&2; exit \"$ug_status\""
+def _save_terminal() -> Any | None:
+    """Terminal attributes to restore after a session leaves the tty in raw mode.
+
+    A remote TUI that dies mid-session (or an abnormal disconnect) can leave the local tty in
+    raw mode, which garbles the next prompt; ug restores what it saved.
+    """
+    if not _terminal_attached():
+        return None
+    try:
+        import termios
+    except ImportError:  # Windows: ug cloud rejects that host before any session runs.
+        return None
+    try:
+        return termios.tcgetattr(0)
+    except (termios.error, OSError, ValueError):
+        return None
+
+
+def _restore_terminal(attrs: Any) -> None:
+    if attrs is None:
+        return
+    try:
+        import termios
+    except ImportError:
+        return
+    try:
+        termios.tcsetattr(0, termios.TCSADRAIN, attrs)
+    except (termios.error, OSError, ValueError):
+        pass
+
+
+@contextlib.contextmanager
+def _session_terminal() -> Iterator[None]:
+    """Give the ssh child exclusive control of the terminal while it runs.
+
+    The parent ignores Ctrl-C (the session gets it and handles it), and the tty state is
+    restored afterwards so ug's hints and the next prompt are usable.
+    """
+    attrs = _save_terminal()
+    previous: Any = None
+    try:
+        try:
+            previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        except (ValueError, OSError):  # Not the main thread, or the platform refuses.
+            pass
+        yield
+    finally:
+        if previous is not None:
+            try:
+                signal.signal(signal.SIGINT, previous)
+            except (ValueError, OSError):
+                pass
+        _restore_terminal(attrs)
 
 
 @dataclass(frozen=True)
@@ -1134,6 +1184,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
     owned: str | None = None  # Created by this run: deleted unless handed to the agent.
     handed_off = False
     reached = False  # The Sandbox was contacted, so its shell/delete hints are meaningful.
+    session_hints = False  # An interactive session already printed its own hints.
     exit_code = 0
     show_progress = not headless and _terminal_attached()
     try:
@@ -1176,7 +1227,8 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
             status = remote_status(t, endpoint)
         reached = True
         if status.protocol <= cloud_compat.LEGACY_PROTOCOL:
-            ui.print_warning(
+            # stderr: a headless run's stdout belongs to the agent's output alone.
+            ui.print_warning_err(
                 "This Sandbox image's ug predates ug cloud-probe. Using the compatibility "
                 "startup; upgrade ug in the image to remove this warning."
             )
@@ -1184,7 +1236,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
         if resumed and agent == "claude" and session:
             _require_saved_transcript(t, endpoint, sid, session)
         if status.protocol > cloud_probe.PROBE_PROTOCOL:
-            ui.print_warning(
+            ui.print_warning_err(
                 "The Sandbox's ug speaks a newer cloud protocol than this ug. Upgrade ug locally "
                 "if the launch fails."
             )
@@ -1202,7 +1254,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
             )
         if headless:
             handed_off = True
-            # Stay alive to clean up after the child exits; interactive launches still exec.
+            # Stay alive to clean up after the child exits; interactive launches run a session.
             exit_code = run(endpoint.argv(remote, tty=False), env=t.env()).returncode
         else:
             forked = _forks_session(agent, region)
@@ -1224,14 +1276,35 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
                 except (RuntimeError, OSError) as exc:
                     _say(f"Could not save the resume shortcut: {exc}")
                     instructions = resume_instructions(t, sid, agent, session, shortcut=False)
-            handed_off = True
-            try:
-                exec_or_spawn(endpoint.argv(with_exit_instructions(remote, instructions), tty=True))
-            except OSError:
-                # The exec itself failed; the terminal was never handed over, so this run
-                # still owns the Sandbox it created.
-                handed_off = False
-                raise
+            # Spawn the session instead of exec-ing into it, so the hints can print locally
+            # after it ends — on a normal exit and on a lost connection alike — without
+            # wrapping on a narrow terminal (a remote printf inherits the TUI's columns).
+            with _session_terminal():
+                try:
+                    session_process = popen(endpoint.argv(remote, tty=True))
+                except OSError:
+                    # The session never started; the terminal was never handed over, so this
+                    # run still owns the Sandbox it created.
+                    handed_off = False
+                    raise
+                handed_off = True
+                try:
+                    wait_code = session_process.wait()
+                except _Terminated as exc:
+                    # The parent is going away; stop the session and keep the signal's code.
+                    with contextlib.suppress(OSError):
+                        session_process.terminate()
+                    wait_code = session_process.wait()
+                    exit_code = 128 + exc.signum
+                else:
+                    exit_code = 128 - wait_code if wait_code < 0 else wait_code
+            if wait_code == 255 or wait_code < 0:
+                _say("The connection to the Sandbox was lost; the Sandbox keeps running.")
+            # The agent prints its own resume hint with remote-only paths; ours is the one
+            # that works from this machine.
+            _say("To continue from this machine:")
+            _say(instructions)
+            session_hints = True
     except subprocess.TimeoutExpired as exc:
         # A TimeoutExpired's str carries the whole ssh argv, ProxyCommand included.
         _say(_error_line(f"Sandbox command {_brief(exc)}."))
@@ -1247,7 +1320,7 @@ def _run(t: Target, agent: str, args: list[str], region: list[str], *, headless:
             if owned and (headless or not handed_off):
                 deleted = _delete_owned(t, owned)
                 exit_code = exit_code or (0 if deleted else 1)
-            elif sid and sid != owned:
+            elif sid and sid != owned and not session_hints:
                 if reached:
                     _say(sandbox_retained_hint(t, sid))
                 else:
@@ -1348,12 +1421,19 @@ def list_command(ctx: typer.Context) -> None:
 
 @app.command()
 def shell(ctx: typer.Context, sandbox_id: str) -> None:
-    """Open a shell in an existing Sandbox."""
+    """Open a login shell in an existing Sandbox, in the agent's working directory."""
     t = resolve(ctx)
     if not SANDBOX_ID_RE.fullmatch(sandbox_id):
         raise typer.BadParameter("Invalid Sandbox ID.")
     apply_environment(t)
-    exec_or_spawn(t.cli("ssh", sandbox_id))
+    endpoint = ssh_endpoint(t, sandbox_id)
+    # Land where the agent's files are, falling back to the home directory when the
+    # project directory does not exist yet.
+    directory = shlex.quote(t.directory)
+    command = login_shell(
+        f'cd -- {directory} 2>/dev/null || cd --; exec "${{SHELL:-/bin/bash}}" -l'
+    )
+    exec_or_spawn(endpoint.argv(command, tty=True))
 
 
 @app.command("ssh", hidden=True)
@@ -1367,11 +1447,16 @@ def ssh(ctx: typer.Context, sandbox_id: str) -> None:
 def delete(
     ctx: typer.Context,
     sandbox_id: str,
-    yes: bool = typer.Option(False, "--yes", help="Skip Databricks deletion confirmation."),
+    yes: bool = typer.Option(False, "--yes", help="Skip ug's deletion confirmation."),
 ) -> None:
-    """Delete a Sandbox and its files. Databricks asks for confirmation by default."""
+    """Delete a Sandbox and its files. ug asks for confirmation; --yes skips it."""
     t = resolve(ctx)
     if not SANDBOX_ID_RE.fullmatch(sandbox_id):
         raise typer.BadParameter("Invalid Sandbox ID.")
+    # ug asks itself: a Databricks CLI prompt after a remote TUI session can sit on a tty
+    # left in raw mode, and --auto-approve keeps the CLI side unattended either way.
+    if not yes and not typer.confirm(f"Delete Sandbox {sandbox_id} and its files?"):
+        _say("Not deleted.")
+        raise typer.Exit()
     apply_environment(t)
-    exec_or_spawn(t.cli("delete", sandbox_id, *(["--auto-approve"] if yes else [])))
+    exec_or_spawn(t.cli("delete", sandbox_id, "--auto-approve"))

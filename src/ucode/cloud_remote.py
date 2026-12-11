@@ -17,6 +17,9 @@ class StartupConsole(Console):
     def __init__(self, original: Console) -> None:
         super().__init__()
         self.original = original
+        # Diagnostics that survive the filter go to stderr: in a headless launch the agent's
+        # stdout must carry only the agent's output.
+        self.diagnostics = Console(stderr=True, highlight=False)
         self.warnings: set[str] = set()
 
     def print(self, *objects: Any, **kwargs: Any) -> None:
@@ -38,7 +41,7 @@ class StartupConsole(Console):
                     if item in self.warnings:
                         return
                     self.warnings.add(item)
-        self.original.print(*objects, **kwargs)
+        self.diagnostics.print(*objects, **kwargs)
 
     def input(self, *args: Any, **kwargs: Any) -> str:
         # Render prompts with the original console, including all prompt text.

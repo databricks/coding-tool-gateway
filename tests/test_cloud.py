@@ -16,9 +16,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from rich.panel import Panel
 from typer.testing import CliRunner
 
-from ucode import cloud, cloud_compat, cloud_probe, ui
+from ucode import cloud, cloud_compat, cloud_probe, cloud_remote, ui
 from ucode.managed_files import OS
 
 SSH = "/usr/bin/ssh"
@@ -74,8 +75,12 @@ class FakeCloud:
         self.transcripts: dict[str, str] = {}
         self.find_names: list[str] = []
         self.exec_argv: list[str] | None = None
+        # The spawned interactive ssh session, which replaces the exec handoff.
+        self.session_argv: list[str] | None = None
+        self.session_returncode = 0
+        self.session_wait_raises: BaseException | None = None
+        self.session_terminated = False
         self.state: dict = {}
-        self.spawned_or_exec: list = []
 
         monkeypatch.setattr(cloud, "SESSION_DIR", tmp_path / "sessions")
         monkeypatch.setattr(cloud, "load_state", lambda: self.state)
@@ -90,6 +95,7 @@ class FakeCloud:
         monkeypatch.setattr(cloud, "ensure_cli", lambda: None)
         monkeypatch.setattr(cloud, "run", self.run)
         monkeypatch.setattr(cloud, "create_sandbox", self.create)
+        monkeypatch.setattr(cloud, "popen", self.spawn_session)
         monkeypatch.setattr(cloud, "exec_or_spawn", self.exec)
         monkeypatch.setattr(cloud, "_checked_clis", set())
 
@@ -100,6 +106,19 @@ class FakeCloud:
 
     def exec(self, argv):
         self.exec_argv = argv
+
+    def spawn_session(self, argv, **kwargs):
+        self.session_argv = argv
+
+        def wait():
+            if self.session_wait_raises is not None:
+                exc, self.session_wait_raises = self.session_wait_raises, None
+                raise exc
+            return self.session_returncode
+
+        return SimpleNamespace(
+            wait=wait, terminate=lambda: setattr(self, "session_terminated", True)
+        )
 
     def run(self, args, **kwargs):
         if args[0] == "databricks":
@@ -182,8 +201,8 @@ def interactive(monkeypatch, value=True):
 _PLAIN_TERMINAL = {"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb", "FORCE_COLOR": None}
 
 
-def invoke(*args):
-    return CliRunner().invoke(cloud.app, list(args), env=_PLAIN_TERMINAL)
+def invoke(*args, input=None):
+    return CliRunner().invoke(cloud.app, list(args), env=_PLAIN_TERMINAL, input=input)
 
 
 def remote_argv(command: str) -> list[str]:
@@ -357,19 +376,6 @@ def test_terminal_type_fallback(monkeypatch):
     assert "TERM=xterm-256color" in command
 
 
-def test_exit_instructions_preserve_exit_status_and_quote(tmp_path):
-    marker = tmp_path / "should-not-exist"
-    instructions = f"Resume: $(touch {marker})"
-    result = subprocess.run(
-        ["sh", "-c", cloud.with_exit_instructions("exit 7", instructions)],
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 7
-    assert instructions in result.stderr
-    assert not marker.exists()
-
-
 # Launch lifecycle: Sandboxes this run creates are removed unless the agent takes them.
 
 
@@ -381,7 +387,7 @@ def test_headless_new_sandbox_runs_remote_ug_then_is_deleted(fake, monkeypatch):
     assert "-tt" not in fake.child_commands[0]
     assert fake.deleted == ["test-sbx"]
     assert "Deleted Sandbox test-sbx" in result.output
-    assert fake.exec_argv is None
+    assert fake.session_argv is None and fake.exec_argv is None
 
 
 def test_created_sandbox_names_are_unique_per_launch(fake, monkeypatch):
@@ -420,20 +426,7 @@ def test_interactive_setup_failure_deletes_created_sandbox(fake, monkeypatch):
     assert result.exit_code == 1
     assert "Sandbox-provided Databricks authentication is missing" in result.output
     assert fake.deleted == ["test-sbx"]
-    assert fake.exec_argv is None
-
-
-def test_failed_exec_at_handoff_deletes_created_sandbox(fake, monkeypatch):
-    interactive(monkeypatch)
-
-    def exec_fails(argv):
-        raise OSError("ssh: not executable")
-
-    monkeypatch.setattr(cloud, "exec_or_spawn", exec_fails)
-    result = invoke("--profile", "test", "claude")
-    assert result.exit_code == 1
-    assert "ssh: not executable" in result.output
-    assert fake.deleted == ["test-sbx"]
+    assert fake.session_argv is None
 
 
 def test_interactive_ctrl_c_before_handoff_deletes_created_sandbox(fake, monkeypatch):
@@ -446,7 +439,7 @@ def test_interactive_ctrl_c_before_handoff_deletes_created_sandbox(fake, monkeyp
     result = invoke("--profile", "test", "claude")
     assert result.exit_code == 130
     assert fake.deleted == ["test-sbx"]
-    assert fake.exec_argv is None
+    assert fake.session_argv is None
 
 
 def test_interactive_failure_on_reused_sandbox_retains_it_with_commands(fake, monkeypatch):
@@ -506,14 +499,31 @@ def test_create_timeout_without_a_found_sandbox_names_it_and_points_at_list(fake
     assert fake.deleted == []
 
 
-def test_second_signal_during_delete_still_deletes(fake, monkeypatch):
-    """S1: the first Ctrl-C's exit code stands; a second one during cleanup changes nothing."""
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_second_signal_during_delete_still_deletes(fake, monkeypatch, signum):
+    """S1: the first signal's exit code stands; a second one during cleanup changes nothing."""
     interactive(monkeypatch, False)
-    fake.on_child = lambda: os.kill(os.getpid(), signal.SIGINT)
-    fake.on_delete = lambda: os.kill(os.getpid(), signal.SIGINT)
+    fake.on_child = lambda: os.kill(os.getpid(), signum)
+    fake.on_delete = lambda: os.kill(os.getpid(), signum)
     result = invoke("--profile", "test", "claude", "-p", "hi")
-    assert result.exit_code == 130
+    expected = 130 if signum == signal.SIGINT else 128 + signum
+    assert result.exit_code == expected
     assert fake.deleted == ["test-sbx"]
+
+
+@pytest.mark.parametrize(
+    "signum", [s for s in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None)) if s]
+)
+def test_second_termination_signal_during_cleanup_still_deletes(fake, monkeypatch, signum):
+    """L1: a second TERM fired inside the delete must not escape cleanup with a traceback."""
+    interactive(monkeypatch)
+    before = signal.getsignal(signum)
+    fake.on_probe = lambda: os.kill(os.getpid(), signum)
+    fake.on_delete = lambda: os.kill(os.getpid(), signum)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 128 + signum
+    assert fake.deleted == ["test-sbx"]
+    assert signal.getsignal(signum) is before
 
 
 def test_second_ctrl_c_during_reconciliation_keeps_ownership(fake, monkeypatch):
@@ -558,12 +568,15 @@ def test_cleanup_deletes_even_when_stderr_writes_raise(fake, monkeypatch):
     assert "Deleted Sandbox test-sbx" not in result.output
 
 
-def test_failed_exec_still_deletes_an_owned_new_sandbox(fake, monkeypatch):
-    """N2: an exec failure means the terminal was never handed over, so cleanup still owns it."""
+def test_spawn_failure_at_handoff_deletes_created_sandbox(fake, monkeypatch):
+    """N2/L4: when the session never starts, the terminal was never handed over and this run
+    still owns the Sandbox it created."""
     interactive(monkeypatch)
-    monkeypatch.setattr(cloud, "exec_or_spawn", Mock(side_effect=OSError("exec failed")))
+    monkeypatch.setattr(cloud, "popen", Mock(side_effect=OSError("ssh: not executable")))
     result = invoke("--profile", "test", "claude")
     assert result.exit_code == 1
+    assert "ssh: not executable" in result.output
+    assert fake.session_argv is None
     assert fake.deleted == ["test-sbx"]
 
 
@@ -596,7 +609,7 @@ def test_interactive_handoff_allocates_pty_and_records_pointer(fake, monkeypatch
     interactive(monkeypatch)
     result = invoke("--profile", "test", "claude")
     assert result.exit_code == 0, result.output
-    argv = fake.exec_argv
+    argv = fake.session_argv
     assert argv[0] == SSH and "-tt" in argv
     script = argv[-1]
     assert "script -q -e -c" in script
@@ -611,8 +624,58 @@ def test_interactive_handoff_allocates_pty_and_records_pointer(fake, monkeypatch
 def test_reused_sandbox_handoff_is_retained(fake, monkeypatch):
     interactive(monkeypatch)
     invoke("--profile", "test", "--id", "existing", "codex")
-    assert fake.exec_argv is not None
+    assert fake.session_argv is not None
     assert fake.deleted == []
+
+
+def test_interactive_session_exit_code_is_kept_and_hints_print_once(fake, monkeypatch):
+    """L4: the session's own exit code is the launch's exit code; no remote printf."""
+    fake.session_returncode = 7
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 7
+    assert fake.deleted == []
+    assert "To continue from this machine:" in result.output
+    assert result.output.count("Sandbox retained: test-sbx") == 1
+
+
+def test_lost_ssh_session_prints_hints_and_keeps_the_sandbox(fake, monkeypatch):
+    """L4: killing the local ssh must still show how to get back; the Sandbox keeps running."""
+    fake.session_returncode = 255
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 255
+    assert fake.deleted == []
+    assert "The connection to the Sandbox was lost; the Sandbox keeps running." in result.output
+    assert "To continue from this machine:" in result.output
+    assert "Delete: ug cloud --profile test delete test-sbx" in result.output
+
+
+def test_termination_signal_during_session_stops_it_and_keeps_hints(fake, monkeypatch):
+    """L4: a TERM to the parent stops the session, keeps the signal's code, and still prints
+    hints."""
+    interactive(monkeypatch)
+    fake.session_wait_raises = cloud._Terminated(signal.SIGTERM)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 128 + signal.SIGTERM
+    assert fake.session_terminated
+    assert fake.deleted == []
+    assert "To continue from this machine:" in result.output
+
+
+def test_interactive_session_restores_terminal_state(fake, monkeypatch):
+    """L5a: a session that dies in raw mode must not leave the local tty that way."""
+    termios = pytest.importorskip("termios")
+    interactive(monkeypatch)
+    attrs = ["saved-tty-attrs"]
+    calls = []
+    monkeypatch.setattr(termios, "tcgetattr", lambda fd: attrs)
+    monkeypatch.setattr(
+        termios, "tcsetattr", lambda fd, when, value: calls.append((fd, when, value))
+    )
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    assert calls == [(0, termios.TCSADRAIN, attrs)]
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -628,7 +691,7 @@ def test_ssh_discovery_failure_preserves_previous_shortcut(fake, monkeypatch, ag
     with pytest.raises(cloud.typer.Exit):
         cloud.launch(SimpleNamespace(obj=(None, "test", None, "/tmp/project"), args=[]), agent)
     assert cloud.read_json_safe(cloud.session_path(target, agent)) == saved
-    assert fake.exec_argv is None
+    assert fake.session_argv is None
 
 
 def test_default_interactive_launch_ignores_previous_session(fake, monkeypatch):
@@ -661,12 +724,12 @@ def test_explicit_cloud_resume_reuses_previous_session_without_creation(fake, mo
     fake.transcripts[f"{session}.jsonl"] = "/home/sandbox-agent/.claude/projects/x/a.jsonl\n"
     cloud.launch(SimpleNamespace(obj=(None, "test", None, "/tmp/project", True), args=[]), agent)
     assert fake.created_names == []
-    assert fake.exec_argv is not None
+    assert fake.session_argv is not None
     if agent == "claude":
-        assert f"--resume {session}" in fake.exec_argv[-1]
-        assert "--session-id" not in fake.exec_argv[-1]
+        assert f"--resume {session}" in fake.session_argv[-1]
+        assert "--session-id" not in fake.session_argv[-1]
     else:
-        assert "resume --last" in fake.exec_argv[-1]
+        assert "resume --last" in fake.session_argv[-1]
 
 
 def test_explicit_resume_of_deleted_sandbox_fails_without_creation(fake, monkeypatch):
@@ -695,7 +758,7 @@ def test_resume_after_incomplete_onboarding_fails_without_creating(fake, monkeyp
             SimpleNamespace(obj=(None, "test", None, "/tmp/project", True), args=[]), "claude"
         )
     assert fake.created_names == []
-    assert fake.exec_argv is None
+    assert fake.session_argv is None
 
 
 def _save_claude_pointer(fake, *, sandbox="existing", directory="/tmp/project"):
@@ -726,7 +789,7 @@ def test_claude_resume_sends_only_the_saved_session_id(fake, monkeypatch, argv):
     result = invoke("--profile", "test", "--directory", "/tmp/project", *argv)
     assert result.exit_code == 0, result.output
     assert fake.created_names == []
-    script = fake.exec_argv[-1]
+    script = fake.session_argv[-1]
     assert f"--resume {session}" in script
     assert "--session-id" not in script
     # The transcript check searched the saved session's file, not a fresh ID's.
@@ -807,18 +870,21 @@ def test_resume_errors_hint_the_exact_scope(fake, monkeypatch):
     )
 
 
-def test_resume_hint_prints_once_on_exit_with_sandbox_commands(fake, monkeypatch):
+def test_resume_hint_prints_once_locally_after_the_session(fake, monkeypatch):
+    """L4/L6: hints print once from the local launcher, each on its own plain line, after the
+    session ends — including when the connection is lost."""
     interactive(monkeypatch)
     fake.state = {"workspace": "https://test.cloud.databricks.com", "profile": "test"}
-    cloud.launch(
-        SimpleNamespace(obj=(None, "test", None, "/home/sandbox-agent/project"), args=[]),
-        "claude",
-    )
-    remote = fake.exec_argv[-1]
-    assert "Resume: ug cloud resume claude" in remote
-    assert "Shell: ug cloud shell test-sbx" in remote
-    assert "Delete: ug cloud delete test-sbx" in remote
-    assert remote.count("Sandbox retained: test-sbx") == 1
+    result = invoke("--profile", "test", "claude")
+    output = result.output
+    assert "To continue from this machine:" in output
+    assert "Resume: ug cloud resume claude" in output
+    assert "Shell: ug cloud shell test-sbx" in output
+    assert "Delete: ug cloud delete test-sbx" in output
+    assert output.count("Sandbox retained: test-sbx") == 1
+    # Locally printed, never through the remote session's command line.
+    assert "Resume:" not in fake.session_argv[-1]
+    assert "ug_status" not in fake.session_argv[-1]
 
 
 # Forwarded arguments and option boundaries.
@@ -877,17 +943,27 @@ def test_help_after_the_separator_reaches_the_agent(fake, monkeypatch):
     interactive(monkeypatch)
     result = invoke("--profile", "test", "claude", "--", "--help")
     assert result.exit_code == 0, result.output
-    assert fake.exec_argv is not None
-    assert "--help" in fake.exec_argv[-1]
+    assert fake.session_argv is not None
+    assert "--help" in fake.session_argv[-1]
     assert "Usage" not in result.output
 
 
-def test_delete_requires_explicit_yes_to_skip_confirmation(monkeypatch, fake):
+def test_delete_asks_ug_and_only_yes_skips_the_prompt(monkeypatch, fake):
+    """L5b: ug asks for confirmation itself, so a Databricks prompt never sits on a tty the
+    remote TUI may have left in raw mode."""
     handoff = Mock()
     monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
-    assert invoke("--profile", "test", "delete", "test-sbx").exit_code == 0
-    assert "--auto-approve" not in handoff.call_args.args[0]
-    assert invoke("--profile", "test", "delete", "test-sbx", "--yes").exit_code == 0
+    declined = invoke("--profile", "test", "delete", "test-sbx", input="n\n")
+    assert declined.exit_code == 0
+    assert "Not deleted." in declined.output
+    assert handoff.call_args is None
+    accepted = invoke("--profile", "test", "delete", "test-sbx", input="y\n")
+    assert accepted.exit_code == 0, accepted.output
+    assert "Delete Sandbox test-sbx and its files?" in accepted.output
+    assert "--auto-approve" in handoff.call_args.args[0]
+    skipped = invoke("--profile", "test", "delete", "test-sbx", "--yes")
+    assert skipped.exit_code == 0, skipped.output
+    assert "Delete Sandbox test-sbx and its files?" not in skipped.output
     assert "--auto-approve" in handoff.call_args.args[0]
 
 
@@ -920,7 +996,7 @@ def test_cloud_resume_without_agent_picks_most_recent_conversation(fake, monkeyp
     result = invoke("--profile", "test", "resume")
     assert result.exit_code == 0, result.output
     assert fake.created_names == []
-    assert "resume --last" in fake.exec_argv[-1]
+    assert "resume --last" in fake.session_argv[-1]
 
 
 def test_cloud_resume_without_saved_conversation_explains_how_to_start(fake):
@@ -945,7 +1021,7 @@ def test_bare_resume_skips_a_pointer_whose_sandbox_is_gone(fake, monkeypatch):
     fake.rows = [{"name": "sandboxes/existing"}]
     result = invoke("--profile", "test", "resume")
     assert result.exit_code == 0, result.output
-    assert "resume --last" in fake.exec_argv[-1]
+    assert "resume --last" in fake.session_argv[-1]
     assert not cloud.session_path(target, "claude").exists()
 
 
@@ -970,7 +1046,7 @@ def test_resume_subcommand_forwards_remaining_arguments_to_the_agent(fake, monke
     fake.rows = [{"name": "sandboxes/existing"}]
     result = invoke("--profile", "test", "resume", "codex", "--model", "m")
     assert result.exit_code == 0, result.output
-    assert "resume --last --model m" in fake.exec_argv[-1]
+    assert "resume --last --model m" in fake.session_argv[-1]
 
 
 # Deprecated spellings keep working with one warning.
@@ -1014,6 +1090,19 @@ def test_cloud_resume_is_not_silently_ignored_by_list(fake):
     assert "only supported with claude or codex" in result.output
 
 
+def test_shell_opens_in_the_agent_directory_with_login_shell(fake, monkeypatch):
+    """The shell must land where the agent's files are, not in the home directory."""
+    handoff = Mock()
+    monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
+    result = invoke("--profile", "test", "--directory", "/custom project", "shell", "test-sbx")
+    assert result.exit_code == 0, result.output
+    argv = handoff.call_args.args[0]
+    assert argv[0] == SSH and "-tt" in argv
+    script = shlex.split(argv[-1])[2]
+    assert script.startswith("cd -- '/custom project' 2>/dev/null || cd --; exec")
+    assert '"${SHELL:-/bin/bash}" -l' in script
+
+
 def test_deprecated_ssh_command_opens_a_shell_with_a_warning(fake, monkeypatch):
     handoff = Mock()
     monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
@@ -1021,7 +1110,9 @@ def test_deprecated_ssh_command_opens_a_shell_with_a_warning(fake, monkeypatch):
     result = invoke("--profile", "test", "ssh", "test-sbx")
     assert result.exit_code == 0, result.output
     assert "use ug cloud shell" in result.output
-    assert handoff.call_args.args[0][1:4] == ["sandbox", "ssh", "test-sbx"]
+    argv = handoff.call_args.args[0]
+    assert argv[0] == SSH
+    assert f"sandbox-agent@sandbox-{SANDBOX_ALIAS}" in " ".join(argv)
 
 
 def test_detached_launch_not_misclassified(fake):
@@ -1166,7 +1257,7 @@ def test_codex_fork_does_not_overwrite_saved_resume_pointer(fake, monkeypatch):
 
 def test_claude_fork_does_not_print_a_shortcut_with_the_original_id(fake, monkeypatch):
     interactive(monkeypatch)
-    invoke(
+    result = invoke(
         "--profile",
         "test",
         "--id",
@@ -1176,9 +1267,9 @@ def test_claude_fork_does_not_print_a_shortcut_with_the_original_id(fake, monkey
         "12345678-1234-1234-1234-123456789abc",
         "--fork-session",
     )
-    script = fake.exec_argv[-1]
-    assert "resume claude" not in script
-    assert "ug cloud --profile test --id existing claude --continue" in script
+    assert result.exit_code == 0, result.output
+    assert "resume claude" not in result.output
+    assert "ug cloud --profile test --id existing claude --continue" in result.output
 
 
 # Authentication repair.
@@ -1249,10 +1340,46 @@ def test_failed_remote_auth_repair_does_not_proceed(fake):
 def test_modern_sandbox_starts_with_quiet_startup_and_absolute_ug(fake, monkeypatch):
     interactive(monkeypatch)
     invoke("--profile", "test", "claude")
-    script = fake.exec_argv[-1]
+    script = fake.session_argv[-1]
     assert "UCODE_QUIET_STARTUP=1" in script
     assert "/usr/local/bin/ug" in script
     assert "python3" not in script
+
+
+def test_headless_stdout_holds_only_the_agent_output(fake, monkeypatch, capsys):
+    """L2/L3: launcher and remote-setup diagnostics go to stderr, never to headless stdout.
+    The runner mixes the streams, so this drives launch() directly under capsys."""
+    interactive(monkeypatch, False)
+    fake.legacy_image = True
+    fake.probe = dict(MODERN_PAYLOAD, configured=False, workspace=None, profile=None)
+    fake.probe_after_configure = dict(MODERN_PAYLOAD)
+    cloud.launch(
+        SimpleNamespace(obj=(None, "test", None, "/tmp/project"), args=["-p", "hi"]), "claude"
+    )
+    out, err = capsys.readouterr()
+    # The agent's output stream stays clean: diagnostics, the legacy-image warning and the
+    # repair's captured ug configure output never reach it.
+    assert out == ""
+    assert "predates ug cloud-probe" in err
+    assert "Deleted Sandbox test-sbx" in err
+    assert fake.configure_commands
+
+
+def test_legacy_adapter_sends_surviving_output_to_stderr(capsys):
+    """L3: on a legacy image, diagnostics the adapter does not filter go to stderr, so a
+    headless launch's stdout belongs to the agent alone."""
+    console = cloud_remote.StartupConsole(Mock())
+    console.print("[bold yellow]![/bold yellow] Preserving web_search: review it.")
+    console.print("[bold yellow]![/bold yellow] Preserving web_search: review it.")
+    console.print("[bold green]✔ Unity Gateway connected")
+    console.print("[dim]•[/dim] Using your settings")
+    console.print(Panel("done", title="Configuration Complete"))
+    console.print("An unfiltered diagnostic line")
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.count("Preserving web_search") == 1  # warnings pass through, deduplicated
+    assert "An unfiltered diagnostic line" in err
+    assert "connected" not in err and "Using your settings" not in err
 
 
 def test_legacy_image_uses_compatibility_probe_and_adapter(fake, monkeypatch, capsys):

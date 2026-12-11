@@ -33,21 +33,30 @@ to the agent unchanged. Two flags therefore mean different things by position:
 | `ug cloud --id ID claude --resume UUID` | Resume an exact Claude conversation in an existing Sandbox |
 | `ug cloud --id ID codex resume --last` | Resume Codex in an existing Sandbox |
 | `ug cloud list` | List your Sandboxes |
-| `ug cloud shell ID` | Open a remote shell |
-| `ug cloud delete ID` | Delete with confirmation; add `--yes` for unattended cleanup |
+| `ug cloud shell ID` | Open a login shell in the Sandbox, in the agent's working directory |
+| `ug cloud delete ID` | Delete; ug asks for confirmation, `--yes` skips it |
 
 Deprecated spellings still work with a warning: `--sandbox` for `--id`, `ug cloud --resume AGENT`
 for `ug cloud resume AGENT`, and `ug cloud ssh` for `ug cloud shell`. `--sandbox` after the agent
 name is always the agent's option (for Codex, its sandbox policy).
 
-Use `--directory /absolute/remote/path` to select a remote project. Codex global options may
-precede its command, for example `ug cloud codex --model MODEL exec "task"`.
+Use `--directory /absolute/remote/path` to select a remote project, for the agent and for
+`ug cloud shell`. Codex global options may precede its command, for example
+`ug cloud codex --model MODEL exec "task"`.
 
 ## Lifecycle
 
 Interactive Sandboxes are retained. A plain launch always creates a new Sandbox and conversation.
 Startup shows brief progress and the Sandbox ID; routine remote ug setup messages are hidden.
-Warnings and prompts remain visible. Resume and delete instructions print once, on exit.
+Warnings and prompts remain visible. The launcher diagnostics go to stderr, so a headless run's
+stdout carries only the agent's output.
+
+The interactive session runs as a child of ug: when it ends — normally, on a disconnect, or on a
+Ctrl-C the session handled — ug prints, once and locally on stderr, how to resume, open a shell
+in, or delete the Sandbox (above the agent's own exit hints, which refer to remote-only paths).
+If the connection was lost, it says so and that the Sandbox keeps running. The session's exit
+code is the launch's exit code, and the terminal state is restored afterwards so the next prompt
+is usable.
 
 A Sandbox this run creates is deleted if anything fails before the agent takes over, including
 Ctrl-C and SIGTERM or SIGHUP. Each Sandbox is created with a unique name, so a create that times
