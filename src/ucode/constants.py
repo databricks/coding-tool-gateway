@@ -53,6 +53,17 @@ SMART_ROUTING_ENV_KEYS = (
 
 MODEL_PROVIDER_SERVICE_HEADER = "Databricks-Model-Provider-Service"
 
+# Reasoning efforts hosted models accept, keyed like the Codex catalog's model keys
+# (see agents/codex_catalog.py). Models outside it keep Codex's native GPT levels.
+CODEX_HOSTED_MODEL_EFFORTS = {
+    "glm-5-2": ("high", "max"),
+    "glm-5-3": ("low", "high", "max"),
+    "glm-5-3-flash": ("low", "high", "max"),
+    "kimi-k3": ("low", "high", "max"),
+    "deepseek-v4-1-flash": ("low", "high", "xhigh", "max"),
+    "deepseek-v4-1-flash-1017": ("low", "high", "xhigh", "max"),
+}
+
 # Unity Gateway API types, as a model service lists them in `supported_api_types` and a Model
 # Provider Service target in `native_api_types`.
 API_ANTHROPIC_MESSAGES = "anthropic/v1/messages"
