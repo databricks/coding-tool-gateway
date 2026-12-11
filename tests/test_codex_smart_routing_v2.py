@@ -15,7 +15,13 @@ import pytest
 from ucode import agents, codex_config, custom_oauth, managed_files
 from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.constants import ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE
-from ucode.smart_routing import codex_first_prompt_util, codex_interposer, codex_routing, v2
+from ucode.smart_routing import (
+    codex_first_prompt_util,
+    codex_interposer,
+    codex_routing,
+    session_env,
+    v2,
+)
 
 WS = "https://example.databricks.com"
 
@@ -851,6 +857,7 @@ class TestLaunchCodex:
         rendered_overlay=False,
     ):
         launches = []
+        launch_owners = []
         token_calls = []
         empty_discovery = source_model is None and catalog_source is None and failure is None
         if empty_discovery:
@@ -909,6 +916,8 @@ class TestLaunchCodex:
 
         def hand_off(argv):
             launches.append(argv)
+            owner = session_env_path.parent / ".codex-app-server.pid"
+            launch_owners.append(owner.read_text() if owner.is_file() else None)
             config = tomllib.loads("\n".join(argv[1:-1][1::2]))
             if catalog := config.get("model_catalog_json"):
                 launch_catalogs[catalog] = json.loads(Path(catalog).read_text())
@@ -948,9 +957,46 @@ class TestLaunchCodex:
             "empty_discovery": empty_discovery,
             "output": session_env_path.with_suffix(".models.json"),
             "launch_catalogs": launch_catalogs,
+            "launch_owners": launch_owners,
             "token_calls": token_calls,
             "warnings": warnings,
         }
+
+    def test_app_server_launch_prunes_only_dead_marked_sessions(
+        self, tmp_path, monkeypatch, native_catalog
+    ):
+        dead = tmp_path / "ug-session-env-dead"
+        live = tmp_path / "ug-session-env-live"
+        unmarked = tmp_path / "ug-session-env-unmarked"
+        for directory in (dead, live, unmarked):
+            directory.mkdir(mode=0o700)
+            (directory / "orchestrator-task-example").write_text("private prompt")
+        (dead / ".codex-app-server.pid").write_text("424242")
+        (live / ".codex-app-server.pid").write_text("424243")
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        owner_uid = dead.stat().st_uid
+        monkeypatch.setattr(session_env.os, "getuid", lambda: owner_uid, raising=False)
+
+        def check_process(pid, _signal):
+            if pid == 424242:
+                raise ProcessLookupError
+            assert pid == 424243
+
+        monkeypatch.setattr(session_env.os, "kill", check_process)
+        monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
+        result = self._run_app_server_launch_case(
+            tmp_path,
+            monkeypatch,
+            native_catalog,
+            source_model=None,
+            catalog_source=None,
+            launch_source=None,
+        )
+
+        assert not dead.exists()
+        assert (live / "orchestrator-task-example").read_text() == "private prompt"
+        assert (unmarked / "orchestrator-task-example").read_text() == "private prompt"
+        assert result["launch_owners"] == [str(os.getpid())]
 
     @pytest.mark.parametrize(
         ("source_model", "catalog_source", "launch_source", "expected_source"),
