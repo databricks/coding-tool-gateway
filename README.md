@@ -331,6 +331,16 @@ omitting the flag keeps the saved choice). An explicit `ug configure` then also 
 restores it only if that deny list wasn't edited since. ug never writes the deny to the managed file.
 Relayed launches are unaffected.
 
+### Launch-model reporting for Claude Code
+
+A `ug claude` launch sends its session's launch model to the gateway as `default_model`,
+routed or not, when the managed recipe mod that writes the field is installed (bare or
+`--global` `ug configure`); a `--user` or `UG_SKIP_OS_SETTINGS=1` install sends nothing.
+A launch whose marker pins no model reports the model the session itself starts on, so
+only a static-Auto launch without a model omits the field. This lets spend be compared
+with the model the session would have used; `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts a
+launch out — see [docs/claude-mod.md](docs/claude-mod.md) for the field's rules.
+
 ### TLS certificates behind an inspection proxy
 
 `ug`'s own HTTPS requests verify servers against the operating system's trust store (Keychain on
