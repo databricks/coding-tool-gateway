@@ -2543,9 +2543,13 @@ hosts, matching the Linux scanner; Python parser checks also run on Windows. Sen
 rejection checks the annotation as well as the exit status.
 
 Fork PRs get no secrets, so their `pull_request` run skips every credentialed integration
-job. Only org members can comment `/integration-test`, on any PR: integration runs the PR's
+job. Only org members can comment `/integration-test <sha>`, on any PR: integration runs the PR's
 code with CI secrets, so a member reviews the changes first and other contributors ask one.
-`/integration-test <sha>` additionally requires the current head to match that commit.
+The full 40-character reviewed SHA is required and must exactly match the current head.
+`test_fork_integration_authorize_requires_the_full_reviewed_head` runs the workflow Bash
+with synthetic GitHub CLI responses. It rejects bare commands, short or malformed SHAs,
+a changed head, and deleted forks, and accepts matching full SHAs for fork and same-repo PRs.
+These component tests do not run credentialed jobs or exercise live GitHub event delivery.
 After authorization, the shared gate must find a successful
 scan for that exact commit before integration receives CI secrets. A comment reuses the latest
 scan for the authorized SHA; its later timestamp does not invalidate the earlier scan.
