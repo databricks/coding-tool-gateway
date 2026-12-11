@@ -51,6 +51,19 @@ def _caller_agents_context() -> str:
     return claude_answer_delivery.UNAVAILABLE_CONTEXT + "\n\n" + orchestrator.CALLER_AGENTS_CONTEXT
 
 
+def _caller_mention_context() -> str:
+    return (
+        claude_answer_delivery.UNAVAILABLE_CONTEXT
+        + "\n\n"
+        + orchestrator.CALLER_AGENT_MENTION_CONTEXT
+    )
+
+
+def _disabled_context() -> str:
+    # The answer-delivery prefix rides the enabled branch, so the off context stands alone.
+    return orchestrator.DISABLED_CONTEXT
+
+
 def _install_plugin_agent(session: Path) -> None:
     """One installed plugin agent, as Claude Code's plugin cache holds them."""
     agent = (
@@ -100,18 +113,18 @@ class TestCallerAgentYield:
         assert _context(_prompt_payload(transcript)) == _caller_agents_context()
         assert _context(self._compact_payload(transcript)) == _caller_agents_context()
 
-    def test_prompt_naming_a_caller_agent_supersedes_on_the_same_turn(self, skill_session):
+    def test_prompt_naming_a_caller_agent_steps_aside_on_the_same_turn(self, skill_session):
         _install_plugin_agent(skill_session)
         transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
         payload = _prompt_payload(
             transcript, prompt=f"Run the factory: {_CALLER_PLUGIN_AGENT} for each case."
         )
-        assert _context(payload) == _caller_agents_context()
+        assert _context(payload) == _caller_mention_context()
         # A sentence-final period is punctuation, not part of the type name.
         payload = _prompt_payload(
             transcript, prompt=f"Run the factory with {_CALLER_PLUGIN_AGENT}."
         )
-        assert _context(payload) == _caller_agents_context()
+        assert _context(payload) == _caller_mention_context()
 
     def test_builtin_and_ug_agent_spawns_keep_the_workflow(self, skill_session):
         # The excluded types carry installed definitions, so the exclusions, not missing
@@ -153,6 +166,18 @@ class TestCallerAgentYield:
         assert orchestrator.caller_agents_active(payload) is False
         assert _context(payload) == _todays_context()
 
+    def test_a_caller_agent_spawn_with_orchestration_off_keeps_the_off_context(
+        self, skill_session, monkeypatch
+    ):
+        # The step-aside rides the orchestrator's enablement: a recorded caller-agent
+        # spawn never turns the off context back on.
+        _install_plugin_agent(skill_session)
+        transcript = _write_lines(skill_session / "t.jsonl", _agent_call(_CALLER_PLUGIN_AGENT))
+        payload = _prompt_payload(transcript)
+        assert orchestrator.caller_agents_active(payload) is True
+        monkeypatch.setattr(orchestrator, "enabled", lambda *args, **kwargs: False)
+        assert _context(payload) == _disabled_context()
+
     def test_a_plugin_dir_agent_without_a_cache_entry_yields(self, skill_session):
         # A plugin the launch loads through --plugin-dir has no cached definition, so
         # recognition comes from the roots the launch records beside the controls.
@@ -166,7 +191,7 @@ class TestCallerAgentYield:
         assert _context(unavailable) == _todays_context()
         # A prompt naming the plugin-dir agent yields on that turn...
         mention = _prompt_payload(transcript, prompt="Run the factory: factory:lens for each case.")
-        assert _context(mention) == _caller_agents_context()
+        assert _context(mention) == _caller_mention_context()
         # ...and a recorded spawn of it settles the step-aside for the session.
         transcript = _write_lines(skill_session / "t.jsonl", _agent_call("factory:lens"))
         payload = _prompt_payload(transcript)
@@ -244,11 +269,12 @@ class TestCallerAgentYield:
 
     def test_the_caller_agent_signal_stays_settled_across_prompts(self, skill_session):
         _install_plugin_agent(skill_session)
-        # The leading filler keeps the transcript's head bytes stable, so the appended line
-        # does not change its identity and the record's settled answer is what is read.
+        # The leading filler exceeds the identity window, so the appended line does not
+        # change the transcript's head bytes and the record's settled answer is what is read.
         transcript = skill_session / "t.jsonl"
+        filler = "x" * (orchestrator._TRANSCRIPT_HEAD_BYTES + 904)
         with transcript.open("w", encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(_user_line("x" * 5000)) + "\n")
+            handle.write(json.dumps(_user_line(filler)) + "\n")
             handle.write(json.dumps(_agent_call(_CALLER_PLUGIN_AGENT)) + "\n")
         payload = _prompt_payload(transcript)
         assert orchestrator.caller_agents_active(payload) is True
@@ -262,7 +288,7 @@ class TestCallerAgentYield:
         payload = _prompt_payload(
             transcript, prompt=f"Run the factory: {_CALLER_PLUGIN_AGENT} for each case."
         )
-        assert _context(payload) == _caller_agents_context()
+        assert _context(payload) == _caller_mention_context()
         # A mention that never becomes a spawn is a question or a pasted log, not the
         # caller's protocol: the next prompt keeps today's standing context, and only a
         # recorded spawn settles the signal.

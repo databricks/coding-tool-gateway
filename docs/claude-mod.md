@@ -174,12 +174,17 @@ In orchestrated sessions a spawn of a `ug-smart-router:<role>` agent is refused 
 
 When the session's transcript shows a spawn of an agent type the caller defined (a plugin,
 project or user agent such as `~/.claude/agents/<name>.md`, not `ug-smart-router:` roles and
-not Claude Code's built-ins), or a submitted prompt names one, the same hooks deliver a short
-step-aside instead of the workflow:
+not Claude Code's built-ins), the same hooks deliver a short step-aside instead of the
+workflow:
 "The caller's own agent types direct this session; follow their delegation protocol." A
-prompt counts only a plugin-qualified type name (`plugin:agent`); a bare project or user
-agent name in a prompt is not matched. The signal is recorded beside the session controls
-like the installed-skill one, spawns of `ug-smart-router:` agents are not refused for it,
+submitted prompt that names a plugin-qualified type (`plugin:agent`) gets its own
+turn-scoped notice for that turn; a bare project or user agent name in a prompt is not
+matched. The mention is deliberately turn-only — a question or a pasted log names agent
+types too, so only a recorded spawn settles the step-aside for the session — and the
+notice says so. A plugin the launch loads through `--plugin-dir` lives outside Claude's
+plugin cache, so the launch records those roots beside the session controls and the
+lookups read them. The spawn signal is recorded in the same sidecar as the
+installed-skill one, spawns of `ug-smart-router:` agents are not refused for it,
 and subagent routing stays on. Unlike an installed-skill session, the Agent tool
 description keeps the orchestrator's delegation advice for such sessions: a caller-agent
 session has no competing built-in delegation rules to suppress, and the notice's

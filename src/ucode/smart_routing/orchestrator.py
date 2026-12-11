@@ -14,6 +14,7 @@ import subprocess
 import sys
 from collections.abc import Iterator, Mapping
 from contextlib import suppress
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -81,6 +82,13 @@ INSTALLED_SKILL_SPAWN_DENIAL = (
 CALLER_AGENTS_CONTEXT = (
     "The caller's own agent types direct this session; follow their delegation protocol. "
     "This supersedes earlier Smart Router Orchestrator instructions."
+)
+# A prompt names a caller agent type before any spawn is recorded: the step-aside covers
+# that turn only, and a recorded spawn settles it, so a question or a pasted log naming a
+# type never withdraws the workflow for the rest of the session.
+CALLER_AGENT_MENTION_CONTEXT = (
+    "This prompt names the caller's own agent type; follow their delegation protocol. "
+    "The step-aside stands for the session once a spawn of their agent is recorded."
 )
 # The connector guidance this package installs; it names a plugin skill, so it is exempt by name.
 _UG_CONNECTOR_SKILL = "ug:unity-gateway-connectors"
@@ -194,7 +202,9 @@ def record_caller_plugin_roots(controls: Path, native_args: list[str]) -> None:
 
     Claude Code loads these plugins outside its cache, so recognition of their agents
     reads the roots from this sidecar beside the session controls. Both spellings count;
-    after Claude's ``--`` separator every token is prompt text.
+    after Claude's ``--`` separator every token is prompt text. The values resolve through
+    ``os.path`` strings because this runs on the launch path, where a ``Path``
+    instantiation dispatches on the process platform.
     """
     args = native_args[: native_args.index("--")] if "--" in native_args else native_args
     roots: list[str] = []
@@ -202,11 +212,11 @@ def record_caller_plugin_roots(controls: Path, native_args: list[str]) -> None:
     while index < len(args):
         arg = args[index]
         if arg == "--plugin-dir" and index + 1 < len(args):
-            roots.append(str(Path(args[index + 1]).resolve()))
+            roots.append(os.path.realpath(args[index + 1]))
             index += 2
             continue
         if arg.startswith("--plugin-dir="):
-            roots.append(str(Path(arg.partition("=")[2]).resolve()))
+            roots.append(os.path.realpath(arg.partition("=")[2]))
         index += 1
     if not roots:
         return
@@ -413,18 +423,29 @@ def _caller_agent(name: object, cwd: str) -> bool:
     return name.endswith(".") and _caller_agent_defined(name[:-1], cwd)
 
 
-def _caller_plugin_roots() -> list[Path]:
-    """The plugin roots this launch loaded through ``--plugin-dir``, outside the plugin cache."""
+@lru_cache(maxsize=8)
+def _caller_plugin_roots(controls: Path) -> dict[str, Path]:
+    """The ``--plugin-dir`` roots this launch loaded, keyed by each plugin's manifest name.
+
+    Cached per session controls: a prompt can name up to 64 qualified tokens, and each
+    would otherwise reread the sidecar and every plugin manifest.
+    """
     try:
-        recorded = json.loads(
-            caller_plugin_roots_path(session_env_path()).read_text(encoding="utf-8")
-        )
-    except (OSError, RuntimeError, UnicodeError, ValueError):
-        return []
-    roots = recorded.get("roots") if isinstance(recorded, dict) else None
-    if not isinstance(roots, list):
-        return []
-    return [Path(root) for root in roots if isinstance(root, str) and root.strip()]
+        recorded = json.loads(caller_plugin_roots_path(controls).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    values = recorded.get("roots") if isinstance(recorded, dict) else None
+    if not isinstance(values, list):
+        return {}
+    roots: dict[str, Path] = {}
+    for value in values:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        root = Path(value)
+        name = _plugin_manifest_name(root)
+        if name is not None:
+            roots[name] = root
+    return roots
 
 
 def _plugin_manifest_name(root: Path) -> str | None:
@@ -452,10 +473,8 @@ def _caller_agent_defined(name: str, cwd: str) -> bool:
             return True
         # A plugin the caller loaded through --plugin-dir lives outside the cache; the
         # launch recorded its root beside the session controls.
-        return any(
-            _plugin_manifest_name(root) == plugin and (root / "agents" / f"{agent}.md").is_file()
-            for root in _caller_plugin_roots()
-        )
+        root = _caller_plugin_roots(session_env_path()).get(plugin)
+        return root is not None and (root / "agents" / f"{agent}.md").is_file()
     except (OSError, RuntimeError):
         # A filesystem that rejects the lookup answers no; the scan goes on.
         return False
@@ -851,10 +870,13 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             ):
                 context = INSTALLED_SKILL_CONTEXT
                 remind = False
-            elif caller_agents_active(payload) or (
-                event == "UserPromptSubmit" and _prompt_targets_caller_agent(payload)
-            ):
+            elif caller_agents_active(payload):
                 context = CALLER_AGENTS_CONTEXT
+                remind = False
+            elif event == "UserPromptSubmit" and _prompt_targets_caller_agent(payload):
+                # A prompt names the caller's agent before any spawn is recorded; the
+                # turn-scoped notice claims no session state the next prompt retracts.
+                context = CALLER_AGENT_MENTION_CONTEXT
                 remind = False
         if agent == AGENT_CLAUDE:
             # Answer delivery concerns the output surface, so it applies under a skill too.
