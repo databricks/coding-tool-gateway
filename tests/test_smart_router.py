@@ -951,7 +951,7 @@ def test_reviewer_router_failure_message_does_not_expose_response_details(monkey
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_args, **_kwargs: (None, "router returned HTTP 503: private server detail"),
     )
     payload = {
