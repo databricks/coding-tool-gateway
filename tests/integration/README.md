@@ -271,8 +271,15 @@ The live journey retains saved-model restart, successful inference, and no-route
 
 Comment-triggered `/integration-test <sha>` runs require the full 40-character reviewed SHA
 to exactly match the current PR head, member authorization, and a successful shared
-Security Scan for the same pinned PR commit before CI secrets are supplied. The gate verifies
-that the scan came from main's `workflow_run` producer for the matching CI request. The gate, runner
+Security Scan for the same pinned PR commit before CI secrets are supplied.
+For fork PRs, authorization also requires GitHub's repository `pushed_at` to precede the
+comment's `created_at`. A push to any fork branch, equal timestamps, missing or malformed
+times, and API failures refuse the run. Same-repo reruns do not use this repository-wide check.
+The timestamp cases run the real Bash with synthetic GitHub CLI responses.
+`../test_integration_secrets.py` checks that the fork caller passes only the integration
+suite's 13 used secret entries and that integration passes only four to Cowork. It also
+checks reusable-workflow declarations. This does not validate credential permissions or expiry.
+The gate verifies that the scan came from main's `workflow_run` producer for the matching CI request. The gate, runner
 selection and failure-reporting component tests are documented in the [main test guide](../README.md).
 The guide also covers trusted PR authors' event-based polling bypass, which does not apply to comments.
 These checks do not exercise live GitHub comment delivery, event/API freshness or credentialed runs.

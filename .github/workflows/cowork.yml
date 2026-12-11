@@ -9,6 +9,15 @@ name: Cowork desktop tasks
 
 on:
   workflow_call:
+    secrets:
+      UCODE_TEST_WORKSPACE:
+        required: false
+      DATABRICKS_BEARER:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      UG_ANTHROPIC_MPS_CLIENT_SECRET:
+        required: false
     inputs:
       ref:
         description: Commit to test; empty checks out the caller's own sha
