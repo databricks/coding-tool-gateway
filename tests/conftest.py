@@ -147,6 +147,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "SMART_ROUTER_CONFIG_VERSION",
         "SMART_ROUTER_NAME",
         "UCODE_AGENT_LABELS_DIR",
+        "UCODE_CLAUDE_ORCHESTRATOR_EPOCH",
         "UCODE_CLAUDE_PTY_DEBUG",
         "UCODE_CLAUDE_V2_SOCKET",
         "UCODE_CLAUDE_WEB_SEARCH_PROVIDER",

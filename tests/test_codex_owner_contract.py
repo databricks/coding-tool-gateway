@@ -157,6 +157,9 @@ def test_claude_context_fits_claude_codes_additional_context_limit(
         else {"hook_event_name": "SessionStart", "source": event, "session_id": "s1"}
     )
     output = orchestrator.hook_output(payload, agent=AGENT_CLAUDE)
+    if event == "resume":
+        assert output is None
+        output = orchestrator.hook_output(_prompt_payload(), agent=AGENT_CLAUDE)
 
     context = output["hookSpecificOutput"]["additionalContext"]
     record_property("context_characters", len(context))

@@ -54,6 +54,8 @@ def active_branch(transcript_path: object, max_bytes: int) -> Iterator[dict]:
             break
         if leaf is None and entry.get("type") == "last-prompt":
             leaf = entry.get("leafUuid")
+            if not isinstance(leaf, str):
+                return
 
     def find(uuid: object) -> dict | None:
         if not isinstance(uuid, str):

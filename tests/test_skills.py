@@ -215,9 +215,205 @@ def test_orchestrator_resume_delivers_full_context_before_the_first_rewound_prom
     }
     output = orchestrator.hook_output(payload, agent="claude")
 
-    assert output["hookSpecificOutput"]["additionalContext"] == first
-    _record(transcript, _injected(first, event="SessionStart"))
+    # Rewind can discard SessionStart output; the first prompt must carry the workflow.
+    assert output is None
+    resumed = _submit(transcript)
+    assert resumed.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert resumed != first
+    assert "claude instructions" in resumed
+    # A blocked first prompt records no delivery, so its replay must still get the full copy.
+    assert _submit(transcript) == resumed
+    _record(transcript, _injected(resumed), REPLY)
+    assert _submit(transcript) == _reminder(resumed)
+
+    compacted = orchestrator.hook_output(
+        {"hook_event_name": "SessionStart", "source": "compact"}, agent="claude"
+    )
+    assert compacted["hookSpecificOutput"]["additionalContext"] == resumed
+    assert orchestrator.hook_output(payload, agent="claude") is None
+    again = _submit(transcript)
+    assert again.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert again != resumed
+    _record(transcript, _injected(again), REPLY)
+    assert _submit(transcript) == _reminder(again)
+
+
+@pytest.mark.parametrize("error", [PermissionError, RuntimeError])
+def test_orchestrator_resume_write_failure_never_suppresses_the_workflow(
+    orchestrator_session, tmp_path, monkeypatch, error
+):
+    transcript = tmp_path / "transcript.jsonl"
+    previous = _submit(transcript)
+    _record(transcript, _injected(previous), REPLY)
+    controls = {}
+    session_env.start_session(controls, directory=tmp_path / "new-launch")
+    for key, value in controls.items():
+        monkeypatch.setenv(key, value)
+
+    def deny_write(*_args, **_kwargs):
+        raise error("read-only session controls")
+
+    # Permission fault injection also exercises read-only controls on Windows ACL filesystems.
+    monkeypatch.setattr(orchestrator, "atomic_write_json", deny_write)
+    assert (
+        orchestrator.hook_output(
+            {"hook_event_name": "SessionStart", "source": "resume"}, agent="claude"
+        )
+        is None
+    )
+    first = _submit(transcript)
+    assert first.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert first != previous
+    assert "claude instructions" in first
+    _record(transcript, _injected(first), REPLY)
+    assert _submit(transcript).startswith(orchestrator.CONTEXT_ID_PREFIX)
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_orchestrator_failed_resume_never_trusts_a_previous_epoch(
+    orchestrator_session, tmp_path, monkeypatch, read_only
+):
+    transcript = tmp_path / "transcript.jsonl"
+    resume = {"hook_event_name": "SessionStart", "source": "resume"}
+    assert orchestrator.hook_output(resume, agent="claude") is None
+    previous = _submit(transcript)
+    _record(transcript, _injected(previous), REPLY)
+    state = session_env.session_env_path().with_suffix(".orchestrator-resume.json")
+    file_mode = state.stat().st_mode & 0o777
+    directory_mode = state.parent.stat().st_mode & 0o777
+
+    def disk_full(*_args, **_kwargs):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(orchestrator, "atomic_write_json", disk_full)
+    if read_only:
+        state.chmod(0o444)
+        state.parent.chmod(0o555)
+    try:
+        assert orchestrator.hook_output(resume, agent="claude") is None
+        for _ in range(2):
+            context = _submit(transcript)
+            assert context.startswith(orchestrator.CONTEXT_ID_PREFIX)
+            assert context != previous
+            assert "claude instructions" in context
+            _record(transcript, _injected(context), REPLY)
+    finally:
+        state.parent.chmod(directory_mode)
+        if state.exists():
+            state.chmod(file_mode)
+
+
+def test_orchestrator_native_generation_survives_permission_recovery_in_the_same_launch(
+    orchestrator_session, tmp_path, monkeypatch
+):
+    transcript = tmp_path / "transcript.jsonl"
+    resume = {"hook_event_name": "SessionStart", "source": "resume"}
+    assert orchestrator.hook_output(resume, agent="claude") is None
+    state = session_env.session_env_path().with_suffix(".orchestrator-resume.json")
+    old_epoch = state.read_bytes()
+    monkeypatch.setenv("UCODE_CLAUDE_ORCHESTRATOR_EPOCH", "native-generation-one")
+    previous = _submit(transcript)
+    _record(transcript, _injected(previous), REPLY)
+    compact = orchestrator.hook_output(
+        {"hook_event_name": "SessionStart", "source": "compact"}, agent="claude"
+    )
+    assert compact["hookSpecificOutput"]["additionalContext"] == previous
+
+    def deny(*_args, **_kwargs):
+        raise PermissionError("read-only session controls")
+
+    with monkeypatch.context() as denied:
+        denied.setattr(orchestrator, "atomic_write_json", deny)
+        denied.setattr(type(state), "unlink", deny)
+        denied.setattr(type(state), "write_bytes", deny)
+        # The native process updates its independent generation before resume hook commands.
+        monkeypatch.setenv("UCODE_CLAUDE_ORCHESTRATOR_EPOCH", "native-generation-two")
+        assert orchestrator.hook_output(resume, agent="claude") is None
+    assert state.read_bytes() == old_epoch
+    resumed = _submit(transcript)
+    assert resumed.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert resumed != previous
+    assert "claude instructions" in resumed
+    _record(transcript, _injected(resumed), REPLY)
+    assert _submit(transcript) == _reminder(resumed)
+
+
+def test_new_session_discards_inherited_native_generation(
+    orchestrator_session, tmp_path, monkeypatch
+):
+    transcript = tmp_path / "transcript.jsonl"
+    monkeypatch.setenv("UCODE_CLAUDE_ORCHESTRATOR_EPOCH", "parent-generation")
+    previous = _submit(transcript)
+    _record(transcript, _injected(previous), REPLY)
+    env = {"UCODE_CLAUDE_ORCHESTRATOR_EPOCH": "parent-generation"}
+    session_env.start_session(env, directory=tmp_path)
+    assert "UCODE_CLAUDE_ORCHESTRATOR_EPOCH" not in env
+    monkeypatch.delenv("UCODE_CLAUDE_ORCHESTRATOR_EPOCH")
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    assert (
+        orchestrator.hook_output(
+            {"hook_event_name": "SessionStart", "source": "resume"}, agent="claude"
+        )
+        is None
+    )
+    resumed = _submit(transcript)
+    assert resumed.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert resumed != previous
+    _record(transcript, _injected(resumed), REPLY)
+    assert _submit(transcript) == _reminder(resumed)
+
+
+def test_orchestrator_resume_invalidates_when_native_generation_cannot_rotate(
+    orchestrator_session, tmp_path, monkeypatch
+):
+    transcript = tmp_path / "transcript.jsonl"
+    resume = {"hook_event_name": "SessionStart", "source": "resume"}
+    monkeypatch.setenv("UCODE_CLAUDE_ORCHESTRATOR_EPOCH", "unchanged-native-generation")
+    assert orchestrator.hook_output(resume, agent="claude") is None
+    previous = _submit(transcript)
+    _record(transcript, _injected(previous), REPLY)
+    assert orchestrator.hook_output(resume, agent="claude") is None
+    resumed = _submit(transcript)
+    assert resumed.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert resumed != previous
+    _record(transcript, _injected(resumed), REPLY)
+    assert _submit(transcript) == _reminder(resumed)
+
+
+def test_orchestrator_native_generation_stays_stable_when_marker_is_unreadable(
+    orchestrator_session, tmp_path, monkeypatch
+):
+    transcript = tmp_path / "transcript.jsonl"
+    monkeypatch.setenv("UCODE_CLAUDE_ORCHESTRATOR_EPOCH", "native-generation")
+
+    def deny(*_args, **_kwargs):
+        raise PermissionError("unreadable session controls")
+
+    monkeypatch.setattr(type(transcript), "read_bytes", deny)
+    first = _submit(transcript)
+    _record(transcript, _injected(first), REPLY)
     assert _submit(transcript) == _reminder(first)
+    monkeypatch.setenv("UCODE_CLAUDE_ORCHESTRATOR_EPOCH", "resumed-generation")
+    resumed = _submit(transcript)
+    assert resumed.startswith(orchestrator.CONTEXT_ID_PREFIX)
+    assert resumed != first
+
+
+def test_orchestrator_unreadable_resume_state_never_suppresses_the_workflow(
+    orchestrator_session, tmp_path
+):
+    transcript = tmp_path / "transcript.jsonl"
+    _record(transcript, _injected(_submit(transcript)), REPLY)
+    state = session_env.session_env_path().with_suffix(".orchestrator-resume.json")
+    state.unlink()
+    state.mkdir()
+
+    for _ in range(2):
+        context = _submit(transcript)
+        assert context.startswith(orchestrator.CONTEXT_ID_PREFIX)
+        assert "claude instructions" in context
+        _record(transcript, _injected(context), REPLY)
 
 
 def test_orchestrator_context_repeats_when_no_reply_followed(orchestrator_session, tmp_path):
@@ -367,10 +563,18 @@ def test_orchestrator_reminder_repeats_on_every_later_prompt(orchestrator_sessio
     assert _submit(transcript) == reminder == _reminder(first)
 
 
-def test_orchestrator_context_is_injected_after_a_malformed_parent(orchestrator_session, tmp_path):
+@pytest.mark.parametrize("leaf", ["parent", None, [], 42, {}])
+def test_orchestrator_context_is_injected_after_a_malformed_parent(
+    orchestrator_session, tmp_path, leaf
+):
     transcript = tmp_path / "transcript.jsonl"
     first = _submit(transcript)
-    _record(transcript, _injected(first), REPLY, {"type": "user", "parentUuid": []})
+    _record(transcript, _injected(first), REPLY)
+    if leaf == "parent":
+        _record(transcript, {"type": "user", "parentUuid": []})
+    else:
+        with transcript.open("a", encoding="utf-8") as file:
+            file.write(json.dumps({"type": "last-prompt", "leafUuid": leaf}) + "\n")
 
     assert _submit(transcript) == first
 

@@ -21,6 +21,7 @@ from ucode.config_io import atomic_write_json
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
+    CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
 )
 from ucode.smart_routing.config import resolve_environment
@@ -569,6 +570,48 @@ def installed_skill_active(payload: Mapping[str, Any]) -> bool:
     return installed
 
 
+def _claude_resume_note(payload: Mapping[str, Any]) -> str:
+    """Old transcript branches cannot acknowledge a new resume epoch, even after a blocked prompt."""
+    try:
+        path = session_env_path().with_suffix(".orchestrator-resume.json")
+    except RuntimeError:
+        return ""
+    if payload.get("hook_event_name") == "SessionStart" and payload.get("source") == "resume":
+        try:
+            atomic_write_json(path, os.urandom(6).hex(), create_parent=False)
+        except (OSError, RuntimeError):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                with suppress(OSError):
+                    path.write_bytes(b"")
+        return ""
+    native_epoch = os.environ.get(CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR)
+    if native_epoch:
+        # Either generation can invalidate an old delivery if the other cannot be updated.
+        try:
+            disk_epoch = path.read_bytes()
+        except OSError:
+            disk_epoch = b""
+        epoch = native_epoch.encode("utf-8") + b"\0" + disk_epoch
+        return f"Resume epoch: {hashlib.sha256(epoch).hexdigest()[:12]}.\n"
+    try:
+        # An epoch that cannot be invalidated must not acknowledge a resumed delivery.
+        with path.open("r+b") as handle:
+            epoch = handle.read()
+    except FileNotFoundError:
+        token = os.urandom(6).hex()
+        with suppress(OSError, RuntimeError):
+            atomic_write_json(path, token, create_parent=False)
+        epoch = json.dumps(token).encode("utf-8")
+    except OSError:
+        epoch = b""
+    if not epoch:
+        # Unpublished or unreadable state keeps every prompt conservative until resume recovers.
+        epoch = os.urandom(6)
+    return f"Resume epoch: {hashlib.sha256(epoch).hexdigest()[:12]}.\n"
+
+
 def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
@@ -580,6 +623,10 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             or (agent == AGENT_CLAUDE and payload.get("source") == "resume")
         )
     ):
+        return None
+    note = _claude_resume_note(payload) if agent == AGENT_CLAUDE else ""
+    if event == "SessionStart" and payload.get("source") == "resume":
+        # Claude can discard SessionStart context on rewind; deliver it with the next prompt.
         return None
     context = DISABLED_CONTEXT
     # Only the active workflow gets a reminder; the off and installed-skill texts are sent once.
@@ -605,7 +652,7 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             )
             context = f"{delivery}\n\n{context}"
     if agent == AGENT_CLAUDE:
-        return claude_hook_output(payload, context, remind=remind)
+        return claude_hook_output(payload, f"{note}{context}", remind=remind)
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
 
 
@@ -652,9 +699,11 @@ def _delivered_context_id(transcript_path: object) -> str | None:
 
 
 def strip_context_id(context: str) -> str:
-    """``context`` without the leading id line ``claude_hook_output`` adds."""
+    """``context`` without the delivery id and per-launch epoch metadata."""
     match = _CONTEXT_ID_PATTERN.match(context)
-    return context[match.end() + 1 :] if match else context
+    if match is None:
+        return context
+    return re.sub(r"\AResume epoch: [0-9a-f]{12}\.\n", "", context[match.end() + 1 :], count=1)
 
 
 def _attachment_context_id(attachment: dict) -> str | None:
