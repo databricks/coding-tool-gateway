@@ -3609,11 +3609,8 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     # Launch-only start model (e.g. a budget recommendation) that differs from the model `ug
     # configure` wrote to ANTHROPIC_MODEL. A managed ANTHROPIC_MODEL outranks the process env and
     # --settings, so only Claude Code's own `--model` flag can override it without a file write.
-    session_model = (
-        maybe_add_gpt_1m_suffix(options.launch_model)
-        if options.launch_model and not pinned_model
-        else None
-    )
+    # A pinned `--model` still wins the argv through `start_model`; the default stays for the marker.
+    session_model = maybe_add_gpt_1m_suffix(options.launch_model) if options.launch_model else None
     managed_path = _managed_settings_path()
     managed = read_json_safe(managed_path) if managed_path is not None else {}
     auto_mode = auto_mode_enabled() and options.launch_smart_routing

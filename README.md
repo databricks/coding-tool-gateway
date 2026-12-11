@@ -333,15 +333,14 @@ Relayed launches are unaffected.
 
 ### Default-model reporting for Claude Code
 
-A `ug claude` launch sends the session's configured default model to the gateway as
-`default_model` — what it would start on with no user model choice; Auto's main model
-under Auto — routed or not, when the managed recipe mod that writes the field is
-installed (bare or `--global` `ug configure`; on a machine carrying the published-config
-marker, a bare run skips the machine-wide files, so only the administrator's managed or
-`--global` run installs it). A `--user` or `UG_SKIP_OS_SETTINGS=1` install sends nothing.
-A user's `--model` never overrides a configured default; with none configured, the field
-names what the session actually starts on, and the mod omits it for a static-Auto launch
-without a model, an Auto alias report, an empty report, or a failed one. This lets spend
+A `ug claude` launch sends `default_model` to the gateway, routed or not, when the managed
+recipe mod that writes the field is installed (bare or `--global` `ug configure`; on a machine
+carrying the published-config marker, a bare run skips the machine-wide files, so only the
+administrator's managed or `--global` run installs it). A `--user` or `UG_SKIP_OS_SETTINGS=1`
+install sends nothing. `default_model` is the session's configured default model (ug's or the
+workspace's, or Auto's main model); when none is configured, the model the session starts on.
+A user's `--model` never overrides a configured default. The mod omits the field for a
+static-Auto launch without a model, an Auto alias report, an empty report, or a failed one. This lets spend
 be compared with the session's baseline; `UG_CLAUDE_SEND_DEFAULT_MODEL=0` (any false
 value: `0`, `false`, `no`, `off`) opts a launch out —
 see [docs/claude-mod.md](docs/claude-mod.md) for the field's rules.

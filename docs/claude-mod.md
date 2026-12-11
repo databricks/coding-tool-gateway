@@ -324,12 +324,12 @@ A failed write attempts to restore prior values and reports failure; the native 
 The launch and explicit toggles replace any existing `smart_router_recipe_name` body field.
 The gateway must support body-recipe parsing.
 
-Every ug launch — a nested `ug claude` included — gets the session's configured default
-model merged into the body as `default_model`, routed or not: the model ug would start it
-on with no user model choice (Auto's main model under Auto), so the gateway can compare
-spend with that baseline. When nothing is configured, the field names what the session
-actually starts on. A user's `--model` — ug's own option or one forwarded after `--` —
-never overrides a configured default. The mod reads the model once, at session start:
+Every ug launch — a nested `ug claude` included — gets `default_model` merged into the body,
+routed or not. It is the session's configured default model (ug's or the workspace's, or
+Auto's main model), so the gateway can compare spend with that baseline; when none is
+configured, it is the model the session starts on. A user's `--model` — ug's own option or
+one forwarded after `--` — never overrides a configured default. The mod reads the model
+once, at session start:
 
 - `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts a launch out; a launch the mod manages that opted
   out drops the field, inherited or not.
@@ -340,8 +340,8 @@ never overrides a configured default. The mod reads the model once, at session s
 - A session carrying neither ug's routing flags nor its marker is left untouched. The
   marker lives in ug's own environment: a plain `claude` started under a ug session — a
   script, a hook, a `claude -p` one-liner — counts as part of that session. It inherits a
-  non-empty marker and reports the parent's launch model; a parent that pinned no model
-  leaves an empty marker, so the child captures its own `session.model()`. A nested
+  non-empty marker and reports the parent's configured default; a parent with no configured
+  default leaves an empty marker, so the child captures its own `session.model()`. A nested
   `ug claude` sets its own.
 - A resume is a launch of its own: its marker carries the configured default, which
   overwrites the stored snapshot, while one without a configured default, like a settings
