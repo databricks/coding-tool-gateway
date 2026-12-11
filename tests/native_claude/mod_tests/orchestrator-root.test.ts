@@ -97,16 +97,20 @@ test('an ineligible launch never records even with the session flag on', async (
   const runs: Run[] = [];
   const engine = switchEngine(runs);
   const next = async () => ({ value: undefined });
-  // Every command-append handler is driven: the recorder cannot throw on this engine
-  // (its record block catches its own failures), so an empty runs means it ran and
-  // declined to record — not that it was never reached.
+  // Every command-append handler is driven. The recorder is the first one registered
+  // and calls next before its gate, so a completed first handler is proof it ran and
+  // declined to record — an empty runs is not vacuous.
+  const completed: boolean[] = [];
   for (const handler of captureSwitchHandlers({})) {
     try {
       await handler(engine, modelSetEvent('switched-model'), next);
+      completed.push(true);
     } catch {
       // A non-recorder handler may need engine parts this test does not provide.
+      completed.push(false);
     }
   }
+  expect(completed[0]).toBe(true);
   expect(runs).toEqual([]);
 });
 
@@ -150,6 +154,30 @@ test('a non-model command append records nothing', async () => {
     message: { type: 'system', content: [{ type: 'text', text: '<local-command-stdout>compacted 3 turns</local-command-stdout>' }] },
   }, async () => ({ value: undefined }));
   expect(runs).toEqual([]);
+});
+
+test('a later record waits for a slow earlier interpreter', async () => {
+  const runs: Run[] = [];
+  let releaseFirst!: () => void;
+  const firstStarted = new Promise<void>(resolve => { releaseFirst = resolve; });
+  const engine = switchEngine(runs);
+  let started = 0;
+  engine.process.run = async (argv: readonly string[], init: { stdin: unknown }) => {
+    started += 1;
+    runs.push({ argv, stdin: init.stdin });
+    if (started === 1) await firstStarted;
+  };
+  const options = { orchestratorInstructions: 'Delegate under the orchestrator.' };
+  const next = async () => ({ value: undefined });
+  const handler = await recorderHandlerFor(options, 'switched-model');
+  await handler(engine, modelSetEvent('old-main'), next);
+  await handler(engine, modelSetEvent('fresh-main'), next);
+  // Only the first interpreter has started; the second record waits for its chain link.
+  expect(runs.length).toBe(1);
+  releaseFirst();
+  // One macrotask lets the chained second record start and push its run.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(runs.map(run => run.argv[run.argv.length - 1])).toEqual(['old-main', 'fresh-main']);
 });
 
 test('a static Auto variant records the variant\'s fresh main model', async () => {

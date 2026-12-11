@@ -2255,6 +2255,10 @@ function flush($: EngineInterface): Promise<void> {
   return flushing;
 }
 
+// Record runs chain: an /model confirmation and a later chooser save can both record,
+// and a slowly-starting earlier interpreter must not overwrite the fresh root.
+let recordRootChain: Promise<void> = Promise.resolve();
+
 // Record the selected root through UG using the same session key the gates read.
 async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker, chosen?: string): Promise<void> {
   try {
@@ -2270,11 +2274,12 @@ async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker, cho
     const python = await $.env.get('UCODE_SMART_ROUTER_PYTHON');
     if (!python) return;
     // The write only touches a local session file, so the command path never waits on
-    // the interpreter startup; its failures are the record's to swallow.
-    void $.process.run(
-      [python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
-      { stdin: payload, timeoutMs: 5000 },
-    ).catch(() => {});
+    // the interpreter startup; the runs chain so records land in switch order.
+    recordRootChain = recordRootChain.then(() =>
+      $.process.run(
+        [python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
+        { stdin: payload, timeoutMs: 5000 },
+      ).catch(() => {}));
   } catch {}
 }
 
