@@ -968,6 +968,28 @@ def route_claude_subagent(
     audit_decision: bool = False,
     hook_output: bool = False,
 ) -> dict | None:
+    with orchestrator.spawn_state_cache():
+        return _route_claude_subagent(
+            payload,
+            workspace=workspace,
+            token=token,
+            available_models=available_models,
+            provider=provider,
+            audit_decision=audit_decision,
+            hook_output=hook_output,
+        )
+
+
+def _route_claude_subagent(
+    payload: dict,
+    *,
+    workspace: str,
+    token: str,
+    available_models: list[str],
+    provider: str | None = None,
+    audit_decision: bool = False,
+    hook_output: bool = False,
+) -> dict | None:
     """Return the spawn-ready model and UI details using the shared Python client.
 
     ``hook_output`` returns the legacy PreToolUse hook response instead, with its plain-text
@@ -980,13 +1002,20 @@ def route_claude_subagent(
         SELECTOR_HEADER_NAMES[1]
     )
     payload = {**payload, "_orchestrator_workspace": workspace_key(cache_host, cache_workspace_id)}
-    orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
-    if hook_output and orchestrator.mod_route_recorded(payload):
+    if hook_output and orchestrator.consume_mod_route(payload):
         # A matching native mod attempt already handled this tool call.
         return None
-    if not hook_output:
-        orchestrator.note_mod_route(payload)
-    payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)
+    orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
+
+    def complete(output: dict | None) -> dict | None:
+        if not hook_output:
+            orchestrator.note_mod_route(payload)
+        return output
+
+    request_cache: dict[str, str | None] = {}
+    payload = orchestrator.with_verbatim_brief(
+        payload, agent=AGENT_CLAUDE, request_cache=request_cache
+    )
     owner_task_sha256 = orchestrator.owner_task_digest(payload)
     available_models = orchestrator.explorer_route_models(
         payload, available_models, agent=AGENT_CLAUDE
@@ -1001,14 +1030,17 @@ def route_claude_subagent(
     # task text; any transcript failure just leaves the field out. The transcript is
     # only read when the policy layer is opted into.
     policy_version = routing.configured_policy_version()
-    user_instruction = claude_routing.latest_user_instruction(payload) if policy_version else None
+    latest_request = (
+        orchestrator._latest_full_claude_request(payload, request_cache) if policy_version else None
+    )
+    user_instruction = routing.capped_user_instruction(latest_request) if latest_request else None
     routing_attempted = False
     routing_failure: str | None = None
     selected_decision: routing.RoutingDecision | None = None
 
     def select_spawn(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         nonlocal routing_attempted, routing_failure, selected_decision
-        pinned = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE)
+        pinned = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE, request_cache=request_cache)
         if pinned is None:
             pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CLAUDE)
         if pinned is not None:
@@ -1057,8 +1089,12 @@ def route_claude_subagent(
                 )
             else:
                 decline = orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
+                if decline == orchestrator.SELECTIVE_DECLINE_REASON:
+                    decline = orchestrator.REVIEW_NO_ROUTE_DECLINE_REASON
             if decline:
-                return orchestrator.deny_output(decline) if hook_output else {"deny": decline}
+                return complete(
+                    orchestrator.deny_output(decline) if hook_output else {"deny": decline}
+                )
             tool_input = payload.get("tool_input")
             if (
                 not hook_output
@@ -1068,8 +1104,10 @@ def route_claude_subagent(
                 and tool_input is not brief_input
                 and isinstance(tool_input.get("prompt"), str)
             ):
-                return {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
-        return None
+                return complete(
+                    {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
+                )
+        return complete(None)
     route = replace(
         route,
         decision=replace(
@@ -1087,7 +1125,11 @@ def route_claude_subagent(
             ),
         )
         pinned = orchestrator.record_owner_pick(
-            payload, candidate, agent=AGENT_CLAUDE, task_sha256=owner_task_sha256
+            payload,
+            candidate,
+            agent=AGENT_CLAUDE,
+            task_sha256=owner_task_sha256,
+            request_cache=request_cache,
         )
         if pinned is not None:
             explicit_effort = any(
@@ -1134,7 +1176,7 @@ def route_claude_subagent(
             routing_ms=routing_ms,
         )
     if decline:
-        return orchestrator.deny_output(decline) if hook_output else {"deny": decline}
+        return complete(orchestrator.deny_output(decline) if hook_output else {"deny": decline})
     if hook_output:
         updated_input = {
             **{key: value for key, value in route.tool_input.items() if key != "model"},
@@ -1149,15 +1191,17 @@ def route_claude_subagent(
             route.routed_model,
             {**updated_input, "subagent_type": agent_name},
         )
-        return {
-            "systemMessage": routing_message,
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": updated_input,
-                "permissionDecisionReason": routing_message,
-            },
-        }
+        return complete(
+            {
+                "systemMessage": routing_message,
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                    "updatedInput": updated_input,
+                    "permissionDecisionReason": routing_message,
+                },
+            }
+        )
     output = {
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
@@ -1172,7 +1216,7 @@ def route_claude_subagent(
     ):
         # The spawn carries the brief with the user's task attached.
         output["prompt"] = route.tool_input["prompt"]
-    return output
+    return complete(output)
 
 
 def _is_claude_target_model(value: object) -> bool:
@@ -1575,10 +1619,21 @@ def launch_claude(
                     or default_model
                     or orchestrator_root_model
                 )
+                if auto_picker:
+                    root_model = next(
+                        (
+                            row["model"]
+                            for row in auto_config["models"]
+                            if row["autoModel"] == root_model
+                        ),
+                        root_model,
+                    )
                 env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = (
                     # A family alias prices as the model its default-model env names.
                     resolve_picker_model_id(root_model, effective_model_env)
-                    if root_model and root_model != AUTO_MODEL
+                    if root_model
+                    and root_model != AUTO_MODEL
+                    and not root_model.startswith("ug-auto-")
                     else ""
                 )
             if savings_enabled() or orchestrator.feature_enabled(agent=AGENT_CLAUDE):

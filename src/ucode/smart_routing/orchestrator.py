@@ -15,7 +15,8 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator, Mapping
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import replace
 from decimal import Decimal
 from functools import lru_cache
@@ -162,6 +163,10 @@ REVIEW_ROUTER_FAILURE_REASON = (
     "Smart Router could not select a reviewer; the fallback would use this session's root model. "
     "Review the task in this session."
 )
+REVIEW_NO_ROUTE_DECLINE_REASON = (
+    "The requested reviewer would not be cheaper than this session's root model. "
+    "Review the task in this session."
+)
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -283,6 +288,8 @@ def sync_hooks(doc: dict, *, agent: str) -> None:
                 }
             ],
         }
+        if agent == AGENT_CLAUDE:
+            groups["SessionEnd"] = [{"hooks": [hook]}]
     sync_managed_hooks(doc, HOOK_MODULE, groups)
 
 
@@ -740,7 +747,31 @@ def _session_identity(payload: Mapping[str, Any], transcript: str | None) -> str
     return Path(transcript).stem if transcript else None
 
 
+_SPAWN_STATE: ContextVar[dict[str, Any] | None] = ContextVar(
+    "orchestrator_spawn_state", default=None
+)
+
+
+@contextmanager
+def spawn_state_cache() -> Iterator[None]:
+    token = _SPAWN_STATE.set({})
+    try:
+        yield
+    finally:
+        _SPAWN_STATE.reset(token)
+
+
 def _delegation_state(payload: Mapping[str, Any]) -> tuple[bool, bool]:
+    state = _SPAWN_STATE.get()
+    if state is not None and "delegation" in state:
+        return state["delegation"]
+    result = _read_delegation_state(payload)
+    if state is not None:
+        state["delegation"] = result
+    return result
+
+
+def _read_delegation_state(payload: Mapping[str, Any]) -> tuple[bool, bool]:
     """(installed skill, caller-defined agent) signals for this session's transcript.
 
     Only bytes appended since the last call are read; the scan stops once the
@@ -921,6 +952,14 @@ def mod_route_recorded(payload: dict) -> bool:
     return marker is not None and marker.is_file()
 
 
+def consume_mod_route(payload: dict) -> bool:
+    marker = _mod_route_marker(payload)
+    if marker is None or not marker.is_file():
+        return False
+    _remove_state_file(marker)
+    return True
+
+
 _ASSIGNMENT_FIELDS = ("prompt", "description", "message")
 
 
@@ -1039,6 +1078,17 @@ def synthetic_prompt(payload: dict) -> bool:
 
 
 def _orchestrating(agent: str) -> bool:
+    state = _SPAWN_STATE.get()
+    key = f"orchestrating:{agent}"
+    if state is not None and key in state:
+        return state[key]
+    result = _read_orchestrating(agent)
+    if state is not None:
+        state[key] = result
+    return result
+
+
+def _read_orchestrating(agent: str) -> bool:
     """The session's current orchestrator setting, including the user's session controls.
 
     Every orchestrated path checks this, so a user who turns the orchestrator off gets
@@ -1061,6 +1111,17 @@ def _orchestrating(agent: str) -> bool:
 
 
 def _delegating_turn(payload: dict, agent: str) -> bool:
+    state = _SPAWN_STATE.get()
+    key = f"delegating:{agent}"
+    if state is not None and key in state:
+        return state[key]
+    result = _read_delegating_turn(payload, agent)
+    if state is not None:
+        state[key] = result
+    return result
+
+
+def _read_delegating_turn(payload: dict, agent: str) -> bool:
     """This turn was routed to a delegated owner while the orchestrator is on."""
     if not _orchestrating(agent) or (agent == AGENT_CLAUDE and caller_agents_active(payload)):
         return False
@@ -1090,7 +1151,9 @@ def owner_task_digest(payload: dict) -> str | None:
         return None
 
 
-def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
+def pinned_pick(
+    payload: dict, *, agent: str, request_cache: dict[str, str | None] | None = None
+) -> RoutingDecision | None:
     """The prompt-time pick an owner spawn uses instead of re-routing.
 
     The route options ride along so the pinned decision keeps the exact-launch metadata
@@ -1098,8 +1161,9 @@ def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
     """
     from ucode.smart_routing import routing
 
-    if payload.get("agent_id") or _is_explorer_spawn(payload) or _keeps_routed_model(payload):
-        # Child, explorer, and reviewer spawns choose their own routing.
+    roles = spawn_roles(payload)
+    if payload.get("agent_id") or not roles or any(role != "worker" for role in roles):
+        # Only an owner worker may reuse the delegated owner's decision.
         return None
     if installed_skill_active(payload):
         # A skill invoked mid-turn directs the session's own spawns; the turn's pin
@@ -1122,7 +1186,7 @@ def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
             if agent == AGENT_CLAUDE and (
                 task_path is None
                 or not _claude_request_matches(
-                    payload, task_path.read_text(encoding="utf-8").strip()
+                    payload, task_path.read_text(encoding="utf-8").strip(), request_cache
                 )
             ):
                 return None
@@ -1166,12 +1230,18 @@ def pinned_pick(payload: dict, *, agent: str) -> RoutingDecision | None:
 
 
 def record_owner_pick(
-    payload: dict, decision: RoutingDecision, *, agent: str, task_sha256: str | None = None
+    payload: dict,
+    decision: RoutingDecision,
+    *,
+    agent: str,
+    task_sha256: str | None = None,
+    request_cache: dict[str, str | None] | None = None,
 ) -> RoutingDecision | None:
     """Publish one complete owner pick, replacing only a verified obsolete task's pick."""
     tool_input = payload.get("tool_input")
     if (
         not isinstance(tool_input, dict)
+        or payload.get("agent_id")
         or tool_input.get("subagent_type") != "ug-smart-router:worker"
         or (agent == AGENT_CLAUDE and not task_sha256)
         or not _delegating_turn(payload, agent)
@@ -1180,14 +1250,13 @@ def record_owner_pick(
     path = _session_file(payload, "pick")
     if path is None:
         return None
-    temporary = None
     try:
         with path.with_name(path.name + ".lock").open("a+") as lock:
             acquire_exclusive_file_lock(lock)
             try:
                 if task_sha256 is not None and task_sha256 != owner_task_digest(payload):
                     return None
-                previous = pinned_pick(payload, agent=agent)
+                previous = pinned_pick(payload, agent=agent, request_cache=request_cache)
                 if previous is not None:
                     return previous
                 try:
@@ -1213,69 +1282,89 @@ def record_owner_pick(
                         or old_digest == task_sha256
                     ):
                         return None
-                    atomic_write_json(path, value, create_parent=False)
-                    return decision
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    dir=path.parent,
-                    prefix=f".{path.name}.",
-                    delete=False,
-                    encoding="utf-8",
-                ) as handle:
-                    temporary = Path(handle.name)
-                    json.dump(value, handle)
-                try:
-                    os.link(temporary, path)
-                except FileExistsError:
-                    return pinned_pick(payload, agent=agent)
+                atomic_write_json(path, value, create_parent=False)
                 return decision
             finally:
                 release_file_lock(lock)
     except (OSError, RuntimeError, TypeError, ValueError) as error:
         _log_state_failure("owner pin write", error)
         return None
-    finally:
-        if temporary is not None:
-            _remove_state_file(temporary)
 
 
-def _latest_full_claude_request(payload: dict) -> str | None:
-    """Read the complete latest normalized request from the bounded transcript tail."""
+def _latest_full_claude_request(
+    payload: dict, request_cache: dict[str, str | None] | None = None
+) -> str | None:
+    """Find the latest complete user request, reading each transcript block at most once."""
     from ucode.smart_routing import claude_routing
+
+    if request_cache is not None and "latest" in request_cache:
+        return request_cache["latest"]
+
+    def remember(value: str | None) -> str | None:
+        if request_cache is not None:
+            request_cache["latest"] = value
+        return value
 
     path = payload.get("transcript_path") or claude_routing._session_transcript_path(
         payload.get("session_id")
     )
     if not isinstance(path, str) or not path:
-        return None
+        return remember(None)
+    latest = None
     try:
         with open(path, "rb") as handle:
             handle.seek(0, os.SEEK_END)
-            end = handle.tell()
-            handle.seek(max(0, end - claude_routing.TRANSCRIPT_TAIL_BYTES))
-            tail = handle.read().decode("utf-8", errors="replace")
+            position = handle.tell()
+            fragments: list[bytes] = []
+            while position:
+                start = max(0, position - claude_routing.TRANSCRIPT_TAIL_BYTES)
+                handle.seek(start)
+                lines = handle.read(position - start).split(b"\n")
+                position = start
+                if len(lines) == 1:
+                    fragments.append(lines[0])
+                    continue
+                complete = b"".join([lines[-1], *reversed(fragments)])
+                for line in [complete, *reversed(lines[1:-1])]:
+                    text = claude_routing._user_message_text(line.decode("utf-8", errors="replace"))
+                    if text is claude_routing._STOP_SCAN:
+                        return remember(None)
+                    if isinstance(text, str) and text:
+                        latest = text
+                        break
+                if latest is not None:
+                    break
+                fragments = [lines[0]]
+            else:
+                if fragments:
+                    text = claude_routing._user_message_text(
+                        b"".join(reversed(fragments)).decode("utf-8", errors="replace")
+                    )
+                    if isinstance(text, str) and text:
+                        latest = text
     except FileNotFoundError:
-        return None
+        return remember(None)
     except OSError as error:
         _log_state_failure("transcript read", error)
-        return None
-    for line in reversed(tail.splitlines()):
-        text = claude_routing._user_message_text(line)
-        if text is claude_routing._STOP_SCAN:
-            return None
-        if isinstance(text, str) and text:
-            return text
-    return None
+        return remember(None)
+    return remember(latest)
 
 
-def _claude_request_matches(payload: dict, task: str) -> bool:
+def _claude_request_matches(
+    payload: dict, task: str, request_cache: dict[str, str | None] | None = None
+) -> bool:
     from ucode.smart_routing import claude_routing
 
     normalized = claude_routing._classify_text(task)
-    return isinstance(normalized, str) and _latest_full_claude_request(payload) == normalized
+    return (
+        isinstance(normalized, str)
+        and _latest_full_claude_request(payload, request_cache) == normalized
+    )
 
 
-def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
+def with_verbatim_brief(
+    payload: dict, *, agent: str, request_cache: dict[str, str | None] | None = None
+) -> dict:
     """The spawn payload with the current request prepended to the root's short note.
 
     Only owner spawns on an orchestrated delegating turn are composed; the router and the child
@@ -1315,11 +1404,11 @@ def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
         _log_state_failure("task read", error)
         return payload
     note = tool_input[field].strip()
-    if not task or task in note:
+    if not task or note == task or note.startswith(f"{task}\n\n{VERBATIM_BRIEF_NOTE} "):
         return payload
     from ucode.smart_routing import routing
 
-    if agent == AGENT_CLAUDE and not _claude_request_matches(payload, task):
+    if agent == AGENT_CLAUDE and not _claude_request_matches(payload, task, request_cache):
         return payload
     if routing.plaintext_string(note) is None:
         # An encrypted assignment must reach the child exactly as addressed; prepending
@@ -1465,7 +1554,7 @@ def _keeps_routed_model(payload: dict) -> bool:
 
 def _is_explorer_spawn(payload: dict) -> bool:
     roles = spawn_roles(payload)
-    return bool(roles) and all(role == "explorer" for role in roles)
+    return bool(roles) and all(role in ("explorer", "explore") for role in roles)
 
 
 def explorer_route_models(payload: dict, models: list[str], *, agent: str) -> list[str]:
@@ -1519,11 +1608,19 @@ def explorer_root_pick(payload: dict, models: list[str], *, agent: str) -> Routi
 
 def _session_root_model(payload: dict, agent: str) -> str:
     """The native current selection, or the recorded/launch model for older callers."""
-    selected = payload.get("root_model")
-    if isinstance(selected, str) and selected.strip():
+
+    def resolve(model: str, environment: dict) -> str:
+        if agent != AGENT_CLAUDE:
+            return model
+        if model == "ug-auto" or model.startswith("ug-auto-"):
+            return ""
         from ucode.agents.claude import resolve_picker_model_id
 
-        return resolve_picker_model_id(selected.strip(), dict(os.environ))
+        return resolve_picker_model_id(model, environment)
+
+    selected = payload.get("root_model")
+    if isinstance(selected, str) and selected.strip():
+        return resolve(selected.strip(), dict(os.environ))
     path = _session_file(payload, "root-model")
     if path is not None:
         try:
@@ -1534,13 +1631,13 @@ def _session_root_model(payload: dict, agent: str) -> str:
             _log_state_failure("root record read", error)
             model = ""
         if model:
-            return model
+            return resolve(model, dict(os.environ))
     try:
         source = effective_environment(None, agent=agent)
     except (OSError, RuntimeError, UnicodeError, ValueError) as error:
         _log_state_failure("root environment read", error)
         return ""
-    return source.get(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "").strip()
+    return resolve(source.get(SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR, "").strip(), source)
 
 
 def _price_cache_path(payload: dict, agent: str) -> Path | None:
@@ -1626,6 +1723,14 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
     if not isinstance(payload, dict) or payload.get("agent_id"):
         return None
     event = payload.get("hook_event_name")
+    if event == "SessionEnd" and agent == AGENT_CLAUDE:
+        task = _session_file(payload, "task")
+        if task is not None:
+            _remove_state_file(task)
+            suffix = task.name.removeprefix("orchestrator-task-")
+            for marker in task.parent.glob(f"orchestrator-mod-route-*-{suffix}"):
+                _remove_state_file(marker)
+        return None
     if event == "UserPromptSubmit":
         if agent == AGENT_CLAUDE and not synthetic_prompt(payload):
             # A completion notice continues the turn; the user's request stays the task.

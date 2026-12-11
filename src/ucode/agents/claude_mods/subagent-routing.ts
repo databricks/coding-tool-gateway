@@ -1,6 +1,6 @@
 import type { On, PluginOptions } from 'claude-code'
 import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
-import { canReviewRewrittenSpawn, isRoutingEnabled } from './routing-state.ts'
+import { isRoutingEnabled } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
 export type ExplanationModel = {
@@ -35,18 +35,6 @@ export const claudeEffort = (value: unknown): string | undefined =>
 // A routed brief only prepends the user's task to the parent's own assignment, so one that
 // drops that assignment or outgrows the cap is not a brief and the spawn keeps its prompt.
 const MAX_BRIEF_CHARS = 200_000
-async function reviewableSpawn($: any): Promise<boolean> {
-  try {
-    return canReviewRewrittenSpawn({
-      serverReview: await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER'),
-      nonessentialTraffic: await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'),
-      telemetry: await $.env.get('DISABLE_TELEMETRY'),
-      doNotTrack: await $.env.get('DO_NOT_TRACK'),
-    })
-  } catch {
-    return false
-  }
-}
 const routedBrief = (brief: unknown, original: unknown): string | undefined => {
   if (typeof brief !== 'string' || brief.length > MAX_BRIEF_CHARS
       || typeof original !== 'string' || !original.trim()) return undefined
@@ -508,10 +496,11 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
     pending.delete(tool_use_id)
     if (route) {
       const brief = routedBrief(route.prompt, input.prompt)
+      const explicit = brief && typeof input.model === 'string' ? input.model.trim() : ''
       records.set(tool_use_id, {
         name: names.get(tool_use_id)!,
         title: taskTitle(input),
-        model: route.model,
+        model: explicit && explicit.toLowerCase() !== 'inherit' ? explicit : route.model,
         rationale: route.rationale,
         seconds,
         sessionId,
@@ -528,8 +517,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   return refusal
 }
 
-// The recorded call is what auto mode reviews and what the grouped heading draws, so only
-// the label-only description is rewritten, before either sees it.
+// Rewrite before local review so the verdict covers the exact prompt sent to the child.
 export async function* routeAgentStream($: any, step: any, source: AsyncGenerator<any, any>): AsyncGenerator<any, any> {
   let reviewable = false
   try {
@@ -539,8 +527,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
   // Nothing to head when routing is off, so the reply streams untouched. An Auto launch keeps
   // the model's heading too: its session model is a picker alias, which cannot stand in as
   // the fallback reviewer once the server-side verdict is void.
-  if (!(routing.options?.routeCommand as readonly string[] | undefined)?.length || routing.autoModels
-      || routing.options?.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI === '0') {
+  if (!(routing.options?.routeCommand as readonly string[] | undefined)?.length || routing.autoModels) {
     return yield* source
   }
   const held: any[] = []
@@ -567,8 +554,13 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
       written.add(chunk.index)
       const record = records.get(call.id)
       const input = inputs.get(chunk.index)
-      yield record && input ? { ...chunk, json: JSON.stringify({ ...input, description: heading(record) }) }
-        : { ...chunk, json: call.json }
+      if (!record || !input) { yield { ...chunk, json: call.json }; continue }
+      const brief = routedBrief(record.prompt, input.prompt)
+      const label = routing.options?.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0' ? heading(record) : undefined
+      discardBrief(record)
+      yield { ...chunk, json: brief || label ? JSON.stringify({
+        ...input, ...(label ? { description: label } : {}), ...(brief ? { prompt: brief } : {}),
+      }) : call.json }
     }
     held.length = 0
     calls.clear()
@@ -586,6 +578,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
       if (chunk.kind === 'stop') yield* release()
     }
   } finally {
+    for (const call of calls.values()) discardBrief(records.get(call.id))
     await source.return?.(undefined)
   }
 }
@@ -624,17 +617,12 @@ export const registerSubagentRouting = (
       discardBrief(record)
       return { deny: denied }
     }
-    const brief = !routing.autoModels && record?.prompt && (await reviewableSpawn($))
-      ? routedBrief(record.prompt, e.prompt) : undefined
-    if (!brief) discardBrief(record)
     let result
     try {
-      result = await next(brief ? { ...e, prompt: brief } : e)
-    } catch (error) {
+      result = await next(e)
+    } finally {
       discardBrief(record)
-      throw error
     }
-    if (result.deny !== undefined || result.isError) discardBrief(record)
     if (result.deny !== undefined || result.isError || !record?.spawned) return result
     const identity = JSON.stringify({
       agent_id: record.spawned.agentId,

@@ -4240,3 +4240,395 @@ def test_managed_family_target_overrides_private_root_in_price_refresh(tmp_path,
     assert (
         captured["env"][v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] == "system.ai.managed-main"
     )
+
+
+def test_auto_root_uses_serving_model_not_picker_alias(tmp_path, monkeypatch):
+    from ucode.agents import claude_auto
+
+    monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+    monkeypatch.setattr(v2, "auto_mode_enabled", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(v2, "first_prompt_routing_enabled", lambda **_kwargs: False)
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
+    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        v2,
+        "list_anthropic_model_catalog",
+        lambda *_args, **_kwargs: AnthropicModelCatalog(
+            model_ids=["system.ai.claude-opus-5"], model_id_to_display_name={}
+        ),
+    )
+    monkeypatch.setattr(
+        claude_auto,
+        "picker_config",
+        lambda *_args, **_kwargs: {
+            "model": "ug-auto-test",
+            "mainModel": "system.ai.claude-opus-5",
+            "models": [{"autoModel": "ug-auto-test", "model": "system.ai.claude-opus-5"}],
+            "description": "Auto",
+            "storeKey": "main",
+        },
+    )
+    monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
+    monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["/bin/ug"])
+    monkeypatch.setattr(v2, "_start_savings_price_refresh", lambda *_args, **_kwargs: None)
+    captured = {}
+
+    def launch(argv, **_kwargs):
+        captured.update(json.loads(Path(argv[argv.index("--settings") + 1]).read_text()))
+        return Mock(wait=lambda: 0)
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", launch)
+    with pytest.raises(SystemExit):
+        v2.launch_claude(
+            {"workspace": "https://example.com"},
+            [],
+            binary="claude",
+            user_settings_path=tmp_path / "settings.json",
+            launch_model=None,
+            compose_settings=lambda args: ({"env": {}}, list(args)),
+            launch_model_args=claude._launch_model_args,
+            model_name=claude._maybe_add_1m_suffix,
+        )
+    assert (
+        captured["env"][v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR]
+        == "system.ai.claude-opus-5"
+    )
+
+
+@pytest.mark.parametrize("source", ["file", "env"])
+def test_recorded_and_launch_root_family_aliases_use_serving_model(tmp_path, monkeypatch, source):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setenv("ANTHROPIC_DEFAULT_OPUS_MODEL", "system.ai.claude-opus-5")
+    payload = {"session_id": "s1"}
+    if source == "file":
+        orchestrator._session_file(payload, "root-model").write_text("opus")
+    else:
+        monkeypatch.setattr(
+            orchestrator,
+            "effective_environment",
+            lambda *_a, **_k: {
+                v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR: "opus",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL": "system.ai.claude-opus-5",
+            },
+        )
+    assert orchestrator._session_root_model(payload, AGENT_CLAUDE) == "system.ai.claude-opus-5"
+
+
+def test_explicit_expensive_reviewer_is_not_described_as_router_pick(monkeypatch):
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+
+    def price(value):
+        rate = Decimal(value)
+        return pricing.ModelPrice(input=rate, output=rate, cache_read=rate, cache_write_5m=rate)
+
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price(1), "expensive": price(2)}),
+    )
+    payload = {
+        "session_id": "s1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "reviewer", "model": "expensive", "prompt": "review"},
+    }
+    result = v2.route_claude_subagent(
+        payload, workspace="https://example.com", token="token", available_models=["expensive"]
+    )
+    assert "requested" in result["deny"].lower()
+    assert "picked" not in result["deny"].lower()
+
+
+def test_failed_mod_before_outcome_does_not_suppress_legacy_hook(tmp_path, monkeypatch):
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+    payload = {
+        "session_id": "s1",
+        "tool_use_id": "t1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "worker", "prompt": "inspect"},
+    }
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("mod process failed")
+
+    monkeypatch.setattr(v2, "_request_claude_routing_decision", fail)
+    kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["model"]}
+    with pytest.raises(RuntimeError):
+        v2.route_claude_subagent(payload, **kwargs)
+    assert not orchestrator.mod_route_recorded(payload)
+    monkeypatch.setattr(
+        v2,
+        "_request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
+    )
+    assert (
+        v2.route_claude_subagent(payload, hook_output=True, **kwargs)["hookSpecificOutput"][
+            "permissionDecision"
+        ]
+        == "allow"
+    )
+
+
+def test_brief_uses_full_request_when_assignment_only_contains_substring(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(json.dumps({"type": "user", "message": {"content": "fix it"}}) + "\n")
+    payload = {
+        "session_id": "s1",
+        "transcript_path": str(transcript),
+        "tool_input": {"subagent_type": "worker", "prompt": "Explain how to fix it later"},
+    }
+    orchestrator._session_file(payload, "task").write_text("fix it")
+    result = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)
+    assert result["tool_input"]["prompt"] == "fix it\n\nParent note: Explain how to fix it later"
+
+
+def test_only_worker_roles_reuse_owner_pin_and_native_explore_uses_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "tester"}}
+    orchestrator._session_file(payload, "pick").write_text(json.dumps({"model": "owner"}))
+    assert orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE) is None
+    assert orchestrator._is_explorer_spawn({**payload, "tool_input": {"subagent_type": "Explore"}})
+
+
+def test_nested_worker_cannot_publish_a_root_owner_pin(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    payload = {
+        "session_id": "s1",
+        "agent_id": "nested",
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "nested work"},
+    }
+    task = orchestrator._session_file(payload, "task")
+    task.write_text("root request")
+    digest = orchestrator.owner_task_digest(payload)
+    result = orchestrator.record_owner_pick(
+        payload, routing.RoutingDecision(model="nested"), agent=AGENT_CLAUDE, task_sha256=digest
+    )
+    assert result is None
+    assert not orchestrator._session_file(payload, "pick").exists()
+
+
+def test_one_spawn_reads_delegation_state_and_strict_controls_once(tmp_path, monkeypatch):
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+    monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    lookups = []
+    monkeypatch.setattr(
+        orchestrator, "_session_transcript", lambda _session: lookups.append(1) or None
+    )
+    reads = []
+    original = session_env.effective_environment
+
+    def read_environment(*args, **kwargs):
+        if kwargs.get("strict"):
+            reads.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(session_env, "effective_environment", read_environment)
+    monkeypatch.setattr(
+        v2,
+        "_request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
+    )
+    payload = {
+        "session_id": "s1",
+        "tool_use_id": "t1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
+    }
+    marker = orchestrator._delegation_marker(payload)
+    marker_reads = []
+    original_read = Path.read_text
+
+    def read_marker(path, *args, **kwargs):
+        if path == marker:
+            marker_reads.append(1)
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_marker)
+    result = v2.route_claude_subagent(
+        payload, workspace="https://example.com", token="token", available_models=["model"]
+    )
+    assert result["model"] == "model"
+    assert len(lookups) == 1
+    assert len(reads) == 1
+    assert len(marker_reads) == 1
+
+
+@pytest.mark.parametrize("policy_enabled", [False, True])
+def test_core_tool_heavy_turn_preserves_brief_and_pin_with_one_transcript_scan(
+    monkeypatch, tmp_path, policy_enabled
+):
+    import builtins
+
+    from ucode.smart_routing import claude_routing, routing
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(json.dumps({"type": "user", "message": {"content": "ship it"}}) + "\n")
+    payload = {
+        "session_id": "s1",
+        "transcript_path": str(transcript),
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
+    }
+    orchestrator._remember_user_task({**payload, "prompt": "ship it"}, agent=AGENT_CLAUDE)
+    kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["model"]}
+    if policy_enabled:
+        monkeypatch.setenv("ROUTER_POLICIES_VERSION", "v1")
+    else:
+        monkeypatch.delenv("ROUTER_POLICIES_VERSION", raising=False)
+    transcript = Path(payload["transcript_path"])
+    with transcript.open("a") as output:
+        for _ in range(40):
+            output.write(
+                json.dumps(
+                    {
+                        "type": "user",
+                        "message": {"content": [{"type": "tool_result", "content": "x" * 65536}]},
+                    }
+                )
+                + "\n"
+            )
+    assert transcript.stat().st_size > claude_routing.TRANSCRIPT_TAIL_BYTES
+    reads = []
+    original_open = builtins.open
+
+    def tracked_open(path, *args, **kwargs):
+        if str(path) == str(transcript) and args and args[0] == "rb":
+            reads.append(1)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", tracked_open)
+    calls = []
+
+    def select(*_args, **_kwargs):
+        calls.append(1)
+        return routing.RoutingDecision(model="model"), None
+
+    monkeypatch.setattr(v2, "_request_claude_routing_decision", select)
+
+    first = v2.route_claude_subagent({**payload, "tool_use_id": "t1"}, **kwargs)
+    assert first.get("prompt") == "ship it\n\nParent note: implement"
+    assert len(reads) == 1
+    reads.clear()
+    second = v2.route_claude_subagent({**payload, "tool_use_id": "t2"}, **kwargs)
+    assert second.get("prompt") == first["prompt"]
+    assert len(reads) == 1
+    assert calls == [1]
+    with transcript.open("a") as output:
+        output.write(json.dumps({"type": "user", "message": {"content": "new request"}}) + "\n")
+        for _ in range(40):
+            output.write(
+                json.dumps(
+                    {
+                        "type": "user",
+                        "message": {"content": [{"type": "tool_result", "content": "x" * 65536}]},
+                    }
+                )
+                + "\n"
+            )
+    reads.clear()
+    stale = v2.route_claude_subagent({**payload, "tool_use_id": "t3"}, **kwargs)
+    assert "prompt" not in stale
+    assert len(reads) == 1
+    assert calls == [1, 1]
+
+
+def test_owner_pin_publishes_without_hard_link_support(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(
+        orchestrator.os, "link", lambda *_args: (_ for _ in ()).throw(OSError("not supported"))
+    )
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(json.dumps({"type": "user", "message": {"content": "ship"}}) + "\n")
+    payload = {
+        "session_id": "s1",
+        "transcript_path": str(transcript),
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
+    }
+    orchestrator._session_file(payload, "task").write_text("ship")
+    digest = orchestrator.owner_task_digest(payload)
+    first = orchestrator.record_owner_pick(
+        payload, routing.RoutingDecision(model="first"), agent=AGENT_CLAUDE, task_sha256=digest
+    )
+    second = orchestrator.record_owner_pick(
+        payload, routing.RoutingDecision(model="second"), agent=AGENT_CLAUDE, task_sha256=digest
+    )
+    assert first is not None and second is not None
+    assert first.model == second.model == "first"
+
+
+def test_completed_mod_marker_is_consumed_without_duplicate_spawn_record(tmp_path, monkeypatch):
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+    monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setattr(
+        v2,
+        "_request_claude_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="model"), None),
+    )
+    payload = {
+        "session_id": "s1",
+        "tool_use_id": "t1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "worker", "prompt": "inspect"},
+    }
+    kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["model"]}
+    assert v2.route_claude_subagent(payload, **kwargs)["model"] == "model"
+    assert orchestrator.mod_route_recorded(payload)
+    assert v2.route_claude_subagent(payload, hook_output=True, **kwargs) is None
+    assert not orchestrator.mod_route_recorded(payload)
+    assert orchestrator._session_file(payload, "spawned-tool-uses").read_text().splitlines() == [
+        "t1"
+    ]
+
+
+@pytest.mark.parametrize("source", ["file", "env"])
+def test_unknown_auto_alias_is_not_used_as_a_serving_root(tmp_path, monkeypatch, source):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    payload = {"session_id": "s1"}
+    if source == "file":
+        orchestrator._session_file(payload, "root-model").write_text("ug-auto-unmapped")
+    else:
+        monkeypatch.setattr(
+            orchestrator,
+            "effective_environment",
+            lambda *_a, **_k: {v2.SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR: "ug-auto-unmapped"},
+        )
+    assert orchestrator._session_root_model(payload, AGENT_CLAUDE) == ""
+
+
+def test_session_end_removes_private_task_and_completed_markers(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    payload = {"session_id": "s1", "tool_use_id": "t1", "hook_event_name": "SessionEnd"}
+    task = orchestrator._session_file(payload, "task")
+    task.write_text("private request")
+    orchestrator.note_mod_route(payload)
+    assert orchestrator.mod_route_recorded(payload)
+    assert orchestrator.hook_output(payload, agent=AGENT_CLAUDE) is None
+    assert not task.exists()
+    assert not orchestrator.mod_route_recorded(payload)
