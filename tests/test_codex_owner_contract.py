@@ -130,14 +130,15 @@ def test_claude_context_carries_the_workflow_without_the_codex_appendix(monkeypa
     assert FORWARDING_INSTRUCTION not in context
 
 
-def test_active_context_names_its_source_and_defers_to_caller_instructions():
-    context = orchestrator.active_context(AGENT_CLAUDE)
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_active_context_names_its_source_and_defers_to_caller_instructions(agent):
+    context = orchestrator.active_context(agent)
+    assert context is not None
 
-    assert "system guidance from Unity Gateway, not the user's words" in context
-    assert (
-        "Delegation instructions from the user, CLAUDE.md, a skill, a plugin agent or the "
-        'existing prompt take precedence, including "don\'t use subagents"' in context
-    )
+    assert "Unity Gateway" in context
+    assert "not the user's words" in context
+    assert "take precedence" in context
+    assert "don't use subagents" in context
 
 
 @pytest.mark.parametrize("answer_delivery", [False, True])

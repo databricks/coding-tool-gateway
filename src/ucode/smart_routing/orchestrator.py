@@ -413,8 +413,10 @@ def _prompt_targets_caller_agent(payload: Mapping[str, Any]) -> bool:
     cwd = payload.get("cwd")
     if not isinstance(cwd, str) or not cwd:
         cwd = os.getcwd()
+    # A pasted log repeats the same type names, so each distinct token resolves once.
     matches = itertools.islice(_AGENT_TYPE.finditer(prompt), _PROMPT_AGENT_TOKEN_LIMIT)
-    return any(_caller_agent(match.group(0), cwd) for match in matches)
+    names = {match.group(0) for match in matches}
+    return any(_caller_agent(name, cwd) for name in names)
 
 
 def _activates_installed_skill(entry: object, cwd: str) -> bool:
