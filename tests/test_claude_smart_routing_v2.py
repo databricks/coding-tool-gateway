@@ -2342,7 +2342,7 @@ class TestSubagentRouting:
             )
 
         monkeypatch.setattr(routing, "select_route", fake_select)
-        decision, error = v2._request_claude_routing_decision(
+        decision, error = v2.request_claude_routing_decision(
             "https://example.com",
             "secret-token",
             "inspect the parser",
@@ -2559,7 +2559,7 @@ class TestSubagentRouting:
         monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions_path)
         monkeypatch.setattr(
             v2,
-            "_request_claude_routing_decision",
+            "request_claude_routing_decision",
             lambda *_args, **_kwargs: (
                 routing.RoutingDecision(model="system.ai.claude-opus-4-8", reasoning_effort="high"),
                 None,
@@ -2581,7 +2581,7 @@ class TestSubagentRouting:
         gateway_model = "anthropic-aigw-77df06ea-system.ai.glm-5-3"
         monkeypatch.setattr(
             v2,
-            "_request_claude_routing_decision",
+            "request_claude_routing_decision",
             lambda *_args, **_kwargs: (
                 routing.RoutingDecision(model=gateway_model),
                 None,
@@ -2677,7 +2677,7 @@ class TestSubagentRouting:
         # Control only the remote router response; exercise routing and the mod details together.
         monkeypatch.setattr(
             v2,
-            "_request_claude_routing_decision",
+            "request_claude_routing_decision",
             lambda *_args, **_kwargs: (
                 routing.RoutingDecision(model=selected_model),
                 None,
@@ -2733,14 +2733,14 @@ class TestSubagentRouting:
     def test_native_plugin_offers_roles_without_model_specific_agent_types(
         self, tmp_path, monkeypatch, orchestration
     ):
-        monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", orchestration)
+        monkeypatch.delenv(v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, orchestration)
         v2._write_routed_claude_plugin(tmp_path)
 
         agents = list((tmp_path / "agents").glob("*.md"))
         assert not any(agent.stem.startswith("ucode-route-") for agent in agents)
         assert {agent.stem for agent in agents} == (
-            {"explorer", "researcher", "worker", "tester", "reviewer"}
+            {"worker", "reviewer", "explorer", "researcher", "tester"}
             if orchestration == "1"
             else set()
         )
@@ -3169,7 +3169,7 @@ def test_savings_refresh_removes_unpriced_models(tmp_path, monkeypatch, rates):
     old = pricing.ModelPrice(input=Decimal("5"))
     pricing.write_price_cache(path, {"system.ai.opus": old, "system.ai.other": old})
     # Only the HTTP boundary is controlled; exercise the real parser and locked cache update.
-    monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_: (rates, None))
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_, **__: (rates, None))
 
     v2._refresh_savings_prices("workspace.example", "test-token", ["system.ai.opus"], path)
 
@@ -3298,7 +3298,7 @@ def test_savings_refresh_success_is_not_an_error(tmp_path, monkeypatch, metrics_
     monkeypatch.setattr(
         v2,
         "fetch_endpoint_rates",
-        lambda *_: (
+        lambda *_, **__: (
             [
                 {
                     "model_service": "system.ai.opus",
@@ -3342,7 +3342,7 @@ def test_late_savings_prices_do_not_recreate_an_exited_launch(
     launch.mkdir()
     path = pricing.price_cache_path(launch, "workspace.example")
 
-    def delayed_rates(*_args):
+    def delayed_rates(*_args, **_kwargs):
         launch.rmdir()
         return [], None
 
@@ -3359,7 +3359,7 @@ def test_launch_closes_price_publication_without_waiting_for_the_response(tmp_pa
     started, release = threading.Event(), threading.Event()
     path = tmp_path / "prices.json"
 
-    def rates(*_args):
+    def rates(*_args, **_kwargs):
         started.set()
         assert release.wait(5)
         return [], None
@@ -3493,6 +3493,18 @@ def _context(payload: dict) -> str:
     return orchestrator.strip_context_id(context)
 
 
+def _compact_payload(transcript: Path, **extra) -> dict:
+    """The standing context rides the compact SessionStart event."""
+    return {
+        "hook_event_name": "SessionStart",
+        "source": "compact",
+        "session_id": "s1",
+        "cwd": str(transcript.parent),
+        "transcript_path": str(transcript),
+        **extra,
+    }
+
+
 def _todays_context() -> str:
     return (
         claude_answer_delivery.UNAVAILABLE_CONTEXT
@@ -3511,10 +3523,12 @@ class TestInstalledSkillYield:
     def test_no_skill_keeps_todays_context_byte_identical(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
         assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     def test_skill_tool_use_supersedes_the_workflow(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", _skill_call(_INSTALLED_SKILL))
         assert _context(_prompt_payload(transcript)) == _skill_context()
+        assert _context(_compact_payload(transcript)) == _skill_context()
 
     def test_invoked_skills_attachment_after_compaction_supersedes(self, skill_session):
         transcript = _write_lines(
@@ -3537,6 +3551,7 @@ class TestInstalledSkillYield:
             _skill_call("dataviz"),
         )
         assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     def test_ug_own_skills_do_not_count(self, skill_session):
         transcript = _write_lines(
@@ -3546,6 +3561,7 @@ class TestInstalledSkillYield:
             _invoked_skills(("smart-router", "userSettings:smart-router")),
         )
         assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     @pytest.mark.parametrize("kind", ["missing", "directory", "malformed"])
     def test_unreadable_or_malformed_transcript_fails_open(self, skill_session, kind):
@@ -3558,6 +3574,7 @@ class TestInstalledSkillYield:
             transcript = skill_session / "t.jsonl"
             transcript.write_text("{not json\n" + json.dumps(_user_line("hi")) + "\n")
         assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     def test_incremental_scan_reads_only_appended_bytes(self, skill_session, monkeypatch):
         transcript = skill_session / "large.jsonl"
@@ -3704,6 +3721,7 @@ class TestInstalledSkillYield:
             _slash_invocation(_INSTALLED_SKILL, f"userSettings:{_INSTALLED_SKILL}"),
         )
         assert _context(_prompt_payload(transcript)) == _skill_context()
+        assert _context(_compact_payload(transcript)) == _skill_context()
 
     def test_direct_slash_invocation_of_a_bundled_skill_does_not_count(self, skill_session):
         transcript = _write_lines(
@@ -3711,10 +3729,12 @@ class TestInstalledSkillYield:
             _slash_invocation("claude-api", "bundled:claude-api"),
         )
         assert _context(_prompt_payload(transcript)) == _todays_context()
+        assert _context(_compact_payload(transcript)) == _todays_context()
 
     def test_slash_command_without_invoked_skill_metadata_supersedes(self, skill_session):
         transcript = _write_lines(skill_session / "t.jsonl", *_slash_command(_INSTALLED_SKILL))
         assert _context(_prompt_payload(transcript)) == _skill_context()
+        assert _context(_compact_payload(transcript)) == _skill_context()
 
     @pytest.mark.parametrize("name", ["model", "claude-api", "ug:unity-gateway-connectors"])
     def test_slash_command_of_a_builtin_or_own_skill_does_not_count(self, skill_session, name):
@@ -4074,7 +4094,7 @@ def test_claude_subagent_effort_uses_session_override(monkeypatch, tmp_path, ove
         available_models=["system.ai.claude-sonnet-5"],
     )
     assert result.get("effort") == expected
-    first, error = v2._request_claude_routing_decision(
+    first, error = v2.request_claude_routing_decision(
         "https://example.com", "token", "task", ["system.ai.claude-sonnet-5"]
     )
     assert error is None
