@@ -1005,15 +1005,10 @@ def route_claude_subagent(
             **{key: value for key, value in route.tool_input.items() if key != "model"},
             "subagent_type": _routed_claude_agent_name(route.routed_model),
         }
-        if route.decision.reasoning_effort:
-            # Claude's Task/Agent input names the override `effort`; an explicit
-            # per-call effort was cleared from the decision in resolve_spawn_route.
-            updated_input["effort"] = route.decision.reasoning_effort
         agent_name = updated_input["subagent_type"]
         if orchestrator.enabled(agent=AGENT_CLAUDE):
             agent_name += " [orchestrator on]"
-        # The notice names no effort: Part 1 sends the level in the hook output only and
-        # no mod applies it on the spawn, so an applied-effort line would be untrue.
+        # The routed effort is recorded but not applied to Claude spawns.
         routing_message = claude_routing.SUBAGENT_NOTICE_CONFIG.message(
             replace(route.decision, reasoning_effort=None),
             route.routed_model,
