@@ -50,6 +50,7 @@ from ucode.constants import (
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
+    UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token
 from ucode.databricks import (
@@ -1305,7 +1306,11 @@ def launch_claude(
 
     launch_env_before = {
         key: os.environ.get(key)
-        for key in (*AUTO_CUSTOM_MODEL_ENV_KEYS, claude_statusline.ESTIMATE_ENV_VAR)
+        for key in (
+            *AUTO_CUSTOM_MODEL_ENV_KEYS,
+            claude_statusline.ESTIMATE_ENV_VAR,
+            UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
+        )
     }
     try:
         # A settings env value would clear the mod's live estimate on each native /model save.
@@ -1419,6 +1424,9 @@ def launch_claude(
                 *remaining,
             ]
             if claude_print_mode(remaining) and orchestrator.enabled(agent=AGENT_CLAUDE):
+                # Orchestrated headless runs wait for background helpers by default;
+                # a caller-set value, including "0", keeps precedence.
+                os.environ.setdefault(UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR, "300000")
                 returncode = claude_answer_delivery.run(
                     argv, session_path=session_path, stdin_prompt=stdin_prompt
                 )
