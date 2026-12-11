@@ -89,14 +89,12 @@ class _Session:
         self.settings_update_id: str | None = None
         self.settings_update_event: asyncio.Event = asyncio.Event()
 
-    def _record_root_model(self) -> None:
-        if not self.target or not self.thread_id:
+    def _record_root_model(self, thread_id: str | None, model: str | None) -> None:
+        if not model or not thread_id:
             return
         from ucode.smart_routing import orchestrator
 
-        orchestrator.record_session_root_model(
-            {"session_id": self.thread_id}, self.target, agent="codex"
-        )
+        orchestrator.record_session_root_model({"session_id": thread_id}, model, agent="codex")
 
     def on_tui_frame(self, raw: str) -> TuiFrameResult:
         try:
@@ -133,7 +131,7 @@ class _Session:
                     return TuiFrameResult(raw, needs_settings_update=False)
                 decision = replace(decision, model=codex_routing.codex_model_id(decision.model))
                 self.target = decision.model
-                self._record_root_model()
+                self._record_root_model(self.thread_id, self.target)
                 if self.switch_message_fn is not None:
                     self.switch_message = self.switch_message_fn(decision.model, decision.rationale)
                 self.notice_pending = self.switch_message is not None
@@ -168,6 +166,10 @@ class _Session:
             ts = src.get("threadSettings")
             if isinstance(ts, dict):
                 self.settings = ts
+                if msg.get("method") == SETTINGS_UPDATED and isinstance(tid, str):
+                    model = ts.get("model")
+                    if isinstance(model, str):
+                        self._record_root_model(tid, model)
         if (
             self.settings_update_id is not None
             and isinstance(msg.get("id"), str)
