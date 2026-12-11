@@ -986,7 +986,7 @@ test('decision detail reports the effort actually used by the spawn', { options 
   on('ui.log', () => ({ value: undefined }));
   on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
     e.argv.includes('route-subagent-mod')
-      ? { model: 'system.ai.claude-sonnet', rationale: 'Task', effort: 'high' }
+      ? { model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high' }
       : e.argv.includes('--decision') ? { ...decision, decision: { ...decision.decision, effort: 'high' } }
       : { v: 1, decisions: records },
   ) } }));
@@ -996,15 +996,14 @@ test('decision detail reports the effort actually used by the spawn', { options 
     provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
     permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
   });
-  expect(receipts.some(r => r.path === '/labels/session-one/effort-t1.json' && JSON.parse(r.text).effort === 'low' && JSON.parse(r.text).routed === false)).toBe(true);
+  expect(receipts.some(r => r.path === '/labels/session-one/effort-t1.json' && JSON.parse(r.text).effort === 'high' && JSON.parse(r.text).routed === true)).toBe(true);
   await $.command.run(command);
   const ui = await $.ui.mount(pane);
   await ui.press({ key: 'd1' });
   const tree = JSON.stringify(await ui.drawn());
-  expect(tree).toContain('Effort:');
-  expect(tree).not.toContain('Routed Effort:');
-  expect(tree).toContain('low');
-  expect(tree).not.toContain('"high"');
+  expect(tree).toContain('Routed Effort:');
+  expect(tree).toContain('high');
+  expect(tree).not.toContain('"low"');
   await ui.unmount();
 });
 

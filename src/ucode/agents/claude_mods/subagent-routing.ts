@@ -483,7 +483,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
         seconds,
         sessionId,
         // Match the router's explicit-effort precedence for either input spelling.
-        ...(claudeEffort(route.effort) && !hasExplicitEffort(input)
+        ...(claudeEffort(route.effort) && /^claude-[a-z]+-\d/.test(explanationModelId(route.model)) && !hasExplicitEffort(input)
           ? { effort: route.effort } : {}),
         ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
       })
@@ -605,10 +605,9 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    // The routed effort rides the same spawn the model override does; an effort the
-    // spawn already carries (the caller's explicit choice) always wins over the
-    // router's, and the receipt records which one actually launched.
-    const effort = route?.effort && !e.effort ? { effort: route.effort } : {}
+    // Explicit tool input is excluded while routing; a spawn's effort may instead
+    // be inherited from the parent and must not override the routed choice.
+    const effort = route?.effort ? { effort: route.effort } : {}
     const result = await next(route ? { ...e, model: route.model, ...effort, ...(label ? { description: label } : {}) } : e)
     if (route && result.agentId && !result.deny) {
       route.spawned = {
