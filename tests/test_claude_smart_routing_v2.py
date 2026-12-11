@@ -1827,7 +1827,7 @@ class TestV2Launch:
             "--model",
             "system.ai.claude-opus-4-8",
         ]
-        validate_command = (
+        (
             {}
             if omnigent
             else {
@@ -3718,7 +3718,9 @@ class TestInstalledSkillYield:
             assert routed["hookSpecificOutput"]["additionalContext"].startswith(
                 orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
             )
-            assert orchestrator.COMPACT_WORKFLOW in routed["hookSpecificOutput"]["additionalContext"]
+            assert (
+                orchestrator.COMPACT_WORKFLOW in routed["hookSpecificOutput"]["additionalContext"]
+            )
             assert not orchestrator.native_turn(AGENT_CLAUDE)
 
     @pytest.mark.parametrize(

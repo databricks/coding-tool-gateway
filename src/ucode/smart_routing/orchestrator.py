@@ -951,9 +951,9 @@ def discard_route_after_wait() -> bool:
         with suppress(OSError), _route_lock(path):
             state = read_pending(path)
             if state is None:
-                return
+                return True
             if state.get("done"):
-                return
+                return True
             nonce = state.get("nonce")
         if time.monotonic() >= deadline:
             break
