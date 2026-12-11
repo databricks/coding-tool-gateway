@@ -5,6 +5,8 @@ const TOOL_DELIVERY_MS = 10_000;
 export const GRACE_MS = 60_000;
 // Shared by the observation timer and the inspection deadline's failure paths.
 export const SUPERVISION_STOPPED_MESSAGE = 'Background supervision stopped; the native wait limit still applies.';
+// The plugin identity native attributes to prompt-door appends.
+export const PLUGIN_NAME = 'ug-smart-router';
 
 type Child = { progress: number; tools: Map<string, number> };
 
@@ -70,7 +72,7 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
       // Native wraps plugin prompts before turn.start. Bind the inspection to
       // its authenticated append, so copied text in a person's turn is untouched.
       const carries = state.inspectionText !== undefined && text.includes(state.inspectionText);
-      const admitted = carries && e.origin?.kind === 'plugin' && 'name' in e.origin && e.origin.name === 'ug-smart-router';
+      const admitted = carries && e.origin?.kind === 'plugin' && 'name' in e.origin && e.origin.name === PLUGIN_NAME;
       // An append that does not carry the inspection text cannot be a copy of
       // it, so unrelated queued prompts keep the admission until the
       // inspection's own turn starts; a copy revokes it.
@@ -90,7 +92,10 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
         const now = await $.clock.now();
         if (epoch === state.epoch) state.child(id, now).tools.set(key, now + e.timeout + TOOL_DELIVERY_MS);
       }
-    } catch { state.stopObserving(); }
+    } catch {
+      state.stopObserving();
+      $.ui.log(SUPERVISION_STOPPED_MESSAGE);
+    }
     try { return await next(e); }
     finally {
       if (epoch === state.epoch && id) {
@@ -130,7 +135,10 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
           state.inspectionTimer?.cancel();
           state.inspectionTimer = undefined;
         }
-      } catch { state.stopObserving(); }
+      } catch {
+        state.stopObserving();
+        $.ui.log(SUPERVISION_STOPPED_MESSAGE);
+      }
     }
     return next(e);
   });

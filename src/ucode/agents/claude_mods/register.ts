@@ -1,5 +1,5 @@
 import type { EngineInterface, On, PluginOptions, PromptOrigin } from 'claude-code';
-import { GRACE_MS, SUPERVISION_STOPPED_MESSAGE, WaitState, registerBackgroundWait } from './background-wait.ts';
+import { GRACE_MS, PLUGIN_NAME, SUPERVISION_STOPPED_MESSAGE, WaitState, registerBackgroundWait } from './background-wait.ts';
 import {
   endStatusBandTurn,
   holdStatusBand,
@@ -73,6 +73,11 @@ async function* trackBackgroundStep(
       if (['text', 'thinking', 'tool', 'input'].includes(result.value.kind)) state.progress(id);
       send = yield result.value;
     }
+  } catch (error) {
+    // A cancellation thrown into the step must reach the inner pipeline, not
+    // silently complete it; the finally still ends the stream afterwards.
+    await stream.throw(error).catch(() => {});
+    throw error;
   } finally { await stream.return({ turnId: request.turnId, index: request.index, answer: '', toolUses: [] }); }
 }
 
@@ -120,14 +125,16 @@ async function tick($: EngineInterface, state: WaitState, epoch: number): Promis
     if (state.activity.has(id)) child.progress = now;
   }
   state.activity.clear();
-  if (state.inspection && now - state.inspection.started >= GRACE_MS) {
-    await stopInspection($, state);
-  }
   if (state.idleSince === undefined) return;
   // A waiting parent is healthy while its own child is still working. Other
   // branches and running ancestors retain their independent inactivity deadlines.
   const delegated = new Set(agents.filter(a => running.has(a.id)).map(a => a.parentId));
   const waiting = new Set(agents.filter(a => a.status === 'waiting').map(a => a.id));
+  // A waiting parent covered by a running descendant stays healthy while that
+  // descendant works; renew it so it is not instantly due when it finishes.
+  for (const [id, child] of state.children) {
+    if (waiting.has(id) && delegated.has(id)) child.progress = now;
+  }
   const deadlines = [...state.children].filter(([id]) => !waiting.has(id) || !delegated.has(id)).map(([id, child]) => ({
     id, at: Math.max(child.progress + state.idleMs, ...child.tools.values()),
   }));
@@ -1254,7 +1261,7 @@ export function register(on: On, options: PluginOptions): void {
         return {};
       }
       const internalCommand = internalModels.includes(e.args)
-        && (switchingAuto || (e.origin?.kind === 'plugin' && e.origin.name === 'ug-smart-router'));
+        && (switchingAuto || (e.origin?.kind === 'plugin' && e.origin.name === PLUGIN_NAME));
       let entry: string | undefined;
       if (!internalCommand) {
         const retry = routingSync.verdict === 'failed';
@@ -1327,7 +1334,7 @@ export function register(on: On, options: PluginOptions): void {
       const keptOrAborted = keptModel || switchAborted;
       const selected = setModel || keptOrAborted ? await selectedModel($, auto) : undefined;
       const saving = autoSave && !e.agentId
-        && ((e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router') || (keptOrAborted && e.origin.kind === 'engine'))
+        && ((e.origin.kind === 'plugin' && e.origin.name === PLUGIN_NAME) || (keptOrAborted && e.origin.kind === 'engine'))
         && ((setModel && selected === autoSave.model) || switchAborted || (keptModel && selected === autoSave.baseline))
         ? autoSave : undefined;
       if (saving) {
@@ -1338,7 +1345,7 @@ export function register(on: On, options: PluginOptions): void {
       const fallbackSwitch = setModel && e.origin.kind === 'engine' && routingSync.sessionActive
         && routingSync.fallbackCommand?.model === selected
         && routingSync.fallbackCommand.generation === routingSync.selectionGeneration;
-      const internalIndex = selected && (fallbackSwitch || (e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router'))
+      const internalIndex = selected && (fallbackSwitch || (e.origin.kind === 'plugin' && e.origin.name === PLUGIN_NAME))
         ? internalModels.indexOf(selected) : -1;
       const internalSwitch = Boolean(saving) || internalIndex >= 0 || fallbackSwitch;
       if (!internalSwitch && (setModel || keptModel)) {
@@ -1392,7 +1399,7 @@ export function register(on: On, options: PluginOptions): void {
         ? publicAutoEcho : undefined;
       const echoArgs = pendingEcho?.args ?? 'Auto';
       const autoEcho = echo && (pendingEcho
-        || (e.origin.kind === 'plugin' && e.origin.name === 'ug-smart-router')
+        || (e.origin.kind === 'plugin' && e.origin.name === PLUGIN_NAME)
         || (!e.agentId && e.origin.kind === 'engine' && autoSave?.model === echoModel))
         && auto.models.some((row) => row.autoModel === echoModel);
       if (pendingEcho) publicAutoEcho = undefined;

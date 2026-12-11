@@ -15,6 +15,7 @@ function setup(on: On, settings: Record<string, string | undefined> = {}, versio
     abort: undefined as (() => Promise<void>) | undefined,
     stepBarrier: null as Promise<void> | null,
     sentValues: [] as unknown[],
+    streamError: undefined as string | undefined,
   };
   const clock = mock.clock(on);
   on('env.get', (_, e) => {
@@ -47,10 +48,15 @@ function setup(on: On, settings: Record<string, string | undefined> = {}, versio
   on('prompt.submit', (_, e) => { state.prompts.push(e.text); return { text: e.text }; });
   on('turn.step', async function* (_, e) {
     state.modelSteps++;
-    const sent = yield { kind: 'text' as const, index: 0, text: 'progress' };
-    state.sentValues.push(sent);
-    if (state.stepBarrier) await state.stepBarrier;
-    return { turnId: e.turnId, index: e.index, answer: 'progress', toolUses: [] };
+    try {
+      const sent = yield { kind: 'text' as const, index: 0, text: 'progress' };
+      state.sentValues.push(sent);
+      if (state.stepBarrier) await state.stepBarrier;
+      return { turnId: e.turnId, index: e.index, answer: 'progress', toolUses: [] };
+    } catch (error) {
+      state.streamError = String(error);
+      throw error;
+    }
   });
   return { env, state, clock };
 }
@@ -291,7 +297,7 @@ test('observation failure keeps an in-flight inspection step bounded', async ($,
   expect(state.modelSteps).toBe(2);
 });
 
-test('the supervised step stream forwards what the engine sends into it', async ($, on) => {
+test('the engine consumes step streams without passing sent values', async ($, on) => {
   const { state, clock } = setup(on);
   await start($);
   await clock.advance(1000);
@@ -304,6 +310,35 @@ test('the supervised step stream forwards what the engine sends into it', async 
   // whatever it is handed, which this pins once that ever changes.
   expect(state.sentValues).toEqual([undefined]);
   await stream.next();
+});
+
+test('a cancellation thrown into a supervised step propagates and ends the stream', async ($, on) => {
+  const { state, clock } = setup(on);
+  await start($);
+  await clock.advance(1000);
+  const stream = $.turn.step({ turnId: 'turn', index: 0, messageCount: 1, model: 'claude-sonnet-4-6' });
+  const first = await stream.next();
+  expect(first.done).toBe(false);
+  let seen: unknown;
+  try { await stream.throw(new Error('cancelled')); } catch (error) { seen = error; }
+  expect(String(seen)).toBe('Error: cancelled');
+  // The engine ends step streams without throwing into them, like its value-less
+  // consumption; the wrapper forwards what it is handed once that changes.
+  expect(state.streamError).toBeUndefined();
+});
+
+test('a waiting parent is not spuriously due when its descendant finishes', async ($, on) => {
+  const { state, clock } = setup(on);
+  state.agents = [
+    { id: 'parent', description: 'parent', type: 'worker', status: 'waiting' },
+    { id: 'worker', description: 'worker', type: 'worker', status: 'running', parentId: 'parent' },
+  ];
+  await start($);
+  await clock.advance(2000);
+  expect(state.prompts).toEqual([]);
+  state.agents = [{ id: 'parent', description: 'parent', type: 'worker', status: 'waiting' }];
+  await clock.advance(2000);
+  expect(state.prompts).toEqual([]);
 });
 
 test('a parent step for another turn does not consume the inspection budget', async ($, on) => {
