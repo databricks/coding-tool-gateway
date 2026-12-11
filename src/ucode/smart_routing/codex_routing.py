@@ -157,7 +157,7 @@ def route_pre_tool_use(
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
     record = None
-    decline_seen: list[str] = []
+    decline: str | None = None
     attribution = routing.attribution_headers(
         "codex",
         session_id=payload.get("session_id"),
@@ -170,9 +170,6 @@ def route_pre_tool_use(
 
         def record(payload, task, decision, requested):
             routing_ms = round((time.monotonic() - started) * 1000)
-            decline = orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
-            if decline is not None:
-                decline_seen.append(decline)
             logged = (
                 replace(decision, rationale="(declined) " + decision.rationale)
                 if decline is not None
@@ -186,9 +183,10 @@ def route_pre_tool_use(
                 if logged.raw_rationale is not None
                 else None,
             )
-            routing.write_decision_record(
-                DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
-            )
+            if decline is None:
+                routing.write_decision_record(
+                    DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
+                )
             session_log.append_decision(
                 AGENT_CODEX, payload, task, logged, requested, routing_ms=routing_ms
             )
@@ -204,15 +202,15 @@ def route_pre_tool_use(
     # policy layer is opted into; missing state just leaves the field out.
     policy_version = routing.configured_policy_version()
     user_instruction = _latest_user_instruction() if policy_version else None
-    output = routing.route_spawn_tool(
-        payload,
-        is_spawn_agent=is_spawn_agent_tool,
-        decision_fn=lambda task: (
+
+    def decide(task: str) -> tuple[RoutingDecision | None, str | None]:
+        nonlocal decline
+        pinned = orchestrator.pinned_pick(
+            payload, agent=AGENT_CODEX
+        ) or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
+        decision, reason = (
             (pinned, None)
-            if (
-                pinned := orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
-                or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
-            )
+            if pinned is not None
             else request_routing_decision(
                 workspace,
                 token,
@@ -224,21 +222,21 @@ def route_pre_tool_use(
                 latest_user_instruction=user_instruction,
                 **({"provider": provider} if provider else {}),
             )
-        ),
+        )
+        decline = orchestrator.selective_decline(
+            payload, decision.model if decision is not None else "", agent=AGENT_CODEX
+        )
+        return decision, reason
+
+    output = routing.route_spawn_tool(
+        payload,
+        is_spawn_agent=is_spawn_agent_tool,
+        decision_fn=decide,
         model_id_mapper=codex_model_id,
         notice_config=replace(
             SUBAGENT_NOTICE_CONFIG, name_suffix=name_suffix, show_message=show_notice
         ),
         record_decision=record,
-    )
-    if decline_seen:
-        return orchestrator.deny_output(decline_seen[0])
-    routed = ((output or {}).get("hookSpecificOutput") or {}).get("updatedInput") or {}
-    model = routed.get("model")
-    decline = (
-        orchestrator.selective_decline(payload, model, agent=AGENT_CODEX)
-        if isinstance(model, str) and not audit_decision
-        else None
     )
     return orchestrator.deny_output(decline) if decline else output
 
