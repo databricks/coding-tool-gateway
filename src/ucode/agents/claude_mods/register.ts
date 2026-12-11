@@ -58,7 +58,8 @@ async function* trackBackgroundStep(
   const id = request.agentId;
   state.progress(id);
   try {
-    if (!id && state.inspection && (!state.active || state.stoppingInspection || ++state.inspection.steps > MAX_INSPECTION_STEPS)) {
+    if (!id && state.inspection && request.turnId === state.inspection.turnId
+        && (!state.active || state.stoppingInspection || ++state.inspection.steps > MAX_INSPECTION_STEPS)) {
       try { await stopInspection($, state); }
       catch { state.stopObserving(); }
       // An absent result makes native skip this hook and forward the request.

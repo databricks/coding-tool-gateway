@@ -103,26 +103,23 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
       state.stoppingInspection = false;
       try {
         state.inspection = state.inspectionAdmitted && state.inspectionText && e.text?.includes(state.inspectionText)
-          ? { turnId: e.turnId, started: state.inspectionAt ?? 0, steps: 0 }
+          ? { turnId: e.turnId, started: 0, steps: 0 }
           : undefined;
         if (state.inspection) {
           state.inspectionAdmitted = false;
           state.inspectionText = undefined;
           state.inspection.started = await $.clock.now();
           state.inspectionTimer?.cancel();
-          // The wall-clock bound is independent of supervision: an observation
-          // failure stops the ticks but must not leave an in-flight inspection
-          // step without its deadline.
+          // The inspection's wall-clock bound is independent of supervision, so an
+          // observation failure cannot remove it.
           state.inspectionTimer = $.clock.every(GRACE_MS, async () => {
             state.inspectionTimer?.cancel();
-            // Same ownership rule as stopInspection in register.ts: claim the
-            // abort before awaiting it; a failed attempt is consumed, not retried.
+            // Claim the abort before awaiting it; a failed attempt is consumed, not retried.
             if (!state.inspection || state.stoppingInspection) return;
             state.stoppingInspection = true;
             try { await $.turn.abort({ turnId: state.inspection.turnId }); }
             catch {
-              // A failed abort stops supervision, like the observation timer's
-              // failure path; the last finite native limit stays in place.
+              // A failed abort stops supervision, like the observation timer's failure path.
               state.stopObserving();
               $.ui.log('Background supervision stopped; the native wait limit still applies.');
             }

@@ -58,9 +58,9 @@ async function start($: EngineInterface, interactive = false) {
   await $.turn.complete({ answer: '', isAborted: false });
 }
 
-async function step($: EngineInterface, agentId?: string) {
+async function step($: EngineInterface, agentId?: string, turnId = 'turn') {
   const chunks = [];
-  for await (const chunk of $.turn.step({ turnId: 'turn', index: 0, messageCount: 1, model: 'claude-sonnet-4-6', agentId })) chunks.push(chunk);
+  for await (const chunk of $.turn.step({ turnId, index: 0, messageCount: 1, model: 'claude-sonnet-4-6', agentId })) chunks.push(chunk);
   return chunks;
 }
 
@@ -231,11 +231,11 @@ test('the automatic inspection cannot exceed two model steps or leak into a late
   await start($);
   await clock.advance(5000);
   await inspection($, state.prompts[0]);
-  await step($);
-  await step($);
+  await step($, undefined, 'inspection');
+  await step($, undefined, 'inspection');
   expect(state.aborted).toEqual([]);
   expect(state.modelSteps).toBe(2);
-  expect(await step($)).toEqual([]);
+  expect(await step($, undefined, 'inspection')).toEqual([]);
   expect(state.aborted).toEqual(['inspection']);
   expect(state.modelSteps).toBe(2);
   await $.turn.start({ turnId: 'normal', text: 'new work' });
@@ -251,15 +251,15 @@ for (const phase of ['queued', 'active'] as const) {
     await clock.advance(5000);
     if (phase === 'active') {
       await inspection($, state.prompts[0]);
-      await step($);
-      await step($);
+      await step($, undefined, 'inspection');
+      await step($, undefined, 'inspection');
     }
     state.failList = true;
     await clock.advance(1000);
     if (phase === 'queued') await inspection($, state.prompts[0]);
     const before = state.modelSteps;
-    expect(await step($)).toEqual([]);
-    expect(await step($)).toEqual([]);
+    expect(await step($, undefined, 'inspection')).toEqual([]);
+    expect(await step($, undefined, 'inspection')).toEqual([]);
     expect(state.modelSteps).toBe(before);
     expect(state.aborted).toEqual(['inspection']);
     await $.turn.complete({ answer: '', isAborted: true });
@@ -277,7 +277,7 @@ test('observation failure keeps an in-flight inspection step bounded', async ($,
   let release: () => void = () => {};
   state.stepBarrier = new Promise<void>(resolve => { release = resolve; });
   state.failList = true;
-  const pending = step($);
+  const pending = step($, undefined, 'inspection');
   await clock.advance(61_000);
   release();
   await pending;
@@ -289,6 +289,19 @@ test('observation failure keeps an in-flight inspection step bounded', async ($,
   expect(state.modelSteps).toBe(2);
 });
 
+test('a parent step for another turn does not consume the inspection budget', async ($, on) => {
+  const { state, clock } = setup(on);
+  await start($);
+  await clock.advance(5000);
+  await inspection($, state.prompts[0]);
+  await step($, undefined, 'inspection');
+  await step($, undefined, 'inspection');
+  const side = await step($, undefined, 'compaction');
+  expect(side.length).toBe(1);
+  expect(state.modelSteps).toBe(3);
+  expect(state.aborted).toEqual([]);
+});
+
 test('an intervening attachment preserves the authenticated inspection limit', async ($, on) => {
   const { state, clock } = setup(on);
   await start($);
@@ -296,9 +309,9 @@ test('an intervening attachment preserves the authenticated inspection limit', a
   const text = await appendInspection($, state.prompts[0], { kind: 'plugin', name: 'ug-smart-router' });
   await appendInspection($, 'Background progress reminder', { kind: 'engine' }, 'attachment');
   await $.turn.start({ turnId: 'inspection', text });
-  await step($);
-  await step($);
-  expect(await step($)).toEqual([]);
+  await step($, undefined, 'inspection');
+  await step($, undefined, 'inspection');
+  expect(await step($, undefined, 'inspection')).toEqual([]);
   expect(state.modelSteps).toBe(2);
   expect(state.aborted).toEqual(['inspection']);
 });
@@ -315,9 +328,9 @@ for (const [name, origin] of [
     const queued = await appendInspection($, 'unrelated queued message', origin, 'prompt', `unrelated-${name}`);
     await $.turn.start({ turnId: 'queued', text: queued });
     await $.turn.start({ turnId: 'inspection', text });
-    await step($);
-    await step($);
-    expect(await step($)).toEqual([]);
+    await step($, undefined, 'inspection');
+    await step($, undefined, 'inspection');
+    expect(await step($, undefined, 'inspection')).toEqual([]);
     expect(state.modelSteps).toBe(2);
     expect(state.aborted).toEqual(['inspection']);
   });
@@ -329,14 +342,14 @@ for (const cutoff of ['step budget', 'wall clock'] as const) {
     await start($);
     await clock.advance(5000);
     await inspection($, state.prompts[0]);
-    await step($);
-    await step($);
+    await step($, undefined, 'inspection');
+    await step($, undefined, 'inspection');
     state.failAbort = true;
-    if (cutoff === 'step budget') expect(await step($)).toEqual([]);
+    if (cutoff === 'step budget') expect(await step($, undefined, 'inspection')).toEqual([]);
     else await clock.advance(60_000);
     expect(state.aborted).toEqual(['inspection']);
     expect(state.modelSteps).toBe(2);
-    expect(await step($)).toEqual([]);
+    expect(await step($, undefined, 'inspection')).toEqual([]);
     expect(state.modelSteps).toBe(2);
     expect(state.aborted).toEqual(['inspection']);
     const ceiling = env[CEILING];
@@ -359,7 +372,7 @@ test('a stalled inspection has a finite wall-clock bound', async ($, on) => {
   await clock.advance(5000);
   await inspection($, state.prompts[0]);
   await clock.advance(60_000);
-  expect(await step($)).toEqual([]);
+  expect(await step($, undefined, 'inspection')).toEqual([]);
   expect(state.aborted).toEqual(['inspection']);
   expect(state.modelSteps).toBe(0);
 });
@@ -379,20 +392,20 @@ for (const firstCutoff of ['step budget', 'wall clock'] as const) {
     await start($);
     await clock.advance(91_000);
     await inspection($, state.prompts[0]);
-    await step($);
-    await step($);
-    const cutoff = firstCutoff === 'step budget' ? step($) : clock.advance(60_000);
+    await step($, undefined, 'inspection');
+    await step($, undefined, 'inspection');
+    const cutoff = firstCutoff === 'step budget' ? step($, undefined, 'inspection') : clock.advance(60_000);
     try {
       await abortStarted;
       if (firstCutoff === 'step budget') await clock.advance(60_000);
-      else expect(await step($)).toEqual([]);
+      else expect(await step($, undefined, 'inspection')).toEqual([]);
       expect(state.aborted).toEqual(['inspection']);
     } finally {
       releaseAbort();
       await cutoff;
     }
     // Even after abort returns, completion can be delayed: no step may escape.
-    expect(await step($)).toEqual([]);
+    expect(await step($, undefined, 'inspection')).toEqual([]);
     await clock.advance(1000);
     expect(state.aborted).toEqual(['inspection']);
     expect(state.modelSteps).toBe(2);
