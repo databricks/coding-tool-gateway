@@ -7,14 +7,16 @@ import time
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
+from ucode import databricks, metrics
 from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
 )
-from ucode.smart_routing import codex_savings, savings, v2
+from ucode.smart_routing import codex_savings, pricing, savings, v2
 from ucode.smart_routing.pricing import (
     ModelPrice,
     price_cache_path,
@@ -229,22 +231,246 @@ def test_dotted_native_gpt_child_cache_writes_preserve_savings(events, model):
     assert events.display()["savings"] == {"saved": True, "amount": "$8.58", "percent": "76%"}
 
 
+@pytest.mark.parametrize("gpt_target", ["gpt-6-1-sol", "gpt-6.1-sol"])
+def test_custom_services_price_completed_native_usage_after_background_refresh(
+    events, monkeypatch, gpt_target
+):
+    main = "ai_devtools_prod.default.gpt-6-1-sol"
+    child = "ai_devtools_prod.default.glm-5-3"
+    targets = {main: gpt_target, child: "glm-5-3"}
+    requested = []
+
+    def get_json(url, token, **_kwargs):
+        assert token == "existing-token"
+        request = urlsplit(url)
+        requested.append(request.path)
+        if "/model-services/" in request.path:
+            target = targets[unquote(request.path.rsplit("/", 1)[-1])]
+            hosted = {"pay_per_token_config": {"model": f"models/system.ai.databricks-{target}"}}
+            return {
+                "config": {
+                    "routing": {
+                        "destinations": [{**hosted, "traffic_percentage": 100}],
+                        "fallback": {"destinations": [hosted]},
+                        "budget_fallbacks": [{"destination": hosted}],
+                    }
+                }
+            }, None
+        assert request.path.endswith("/endpoint-rates:batchGet")
+        names = parse_qs(request.query)["databricks_hosted_model_services"]
+        assert set(names) == {f"system.ai.databricks-{target}" for target in targets.values()}
+        return {
+            "model_service_rates": [
+                {
+                    "model_service": name,
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [
+                                {"token_type": token_type, "cost": cost}
+                                for token_type, cost in zip(
+                                    (
+                                        "TOKEN_TYPE_INPUT",
+                                        "TOKEN_TYPE_OUTPUT",
+                                        "TOKEN_TYPE_CACHE_READ",
+                                        "TOKEN_TYPE_CACHE_CREATION",
+                                    ),
+                                    (10, 20, 5, 12.5)
+                                    if name.endswith(gpt_target)
+                                    else (1, 2, 0.5, 1.25),
+                                    strict=True,
+                                )
+                            ],
+                        }
+                    ],
+                }
+                for name in names
+            ]
+        }, None
+
+    monkeypatch.setattr(databricks, "_http_get_json", get_json)
+    events.open(model=main)
+    events.start()
+    events.response(usage={**USAGE, "cacheWriteInputTokens": 100_000})
+    events.spawn(model=child)
+    events.child_turn()
+    events.complete()
+    events.start(turn="usage")
+    assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [main, child], events.prices)
+
+    report = events.account.usage_report("root", "usage")
+    # Main: .7m*10 + .2m*5 + .1m*12.5 + .1m*20 = $11.25.
+    # Child: .8m*1 + .2m*.5 + .1m*2 = $1.10; those tokens cost $11 on main.
+    assert "Actual estimated cost:   $12.3500" in report
+    assert "Baseline estimated cost: $22.2500" in report
+    assert "Est. saved: $9.90 (44%)" in report
+    assert main in report and child in report
+    assert any("/model-services/" in path for path in requested)
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+@pytest.mark.parametrize("failure", ["lookup", "deadline"])
+def test_custom_service_lookup_failure_preserves_verified_price_until_expiry(
+    events, monkeypatch, metrics_recorder, failure
+):
+    custom = "team.models.worker"
+    price = ModelPrice(
+        input=Decimal(1),
+        output=Decimal(2),
+        cache_read=Decimal("0.5"),
+        billing_model="system.ai.gpt-6-luna",
+    )
+    write_price_cache(events.prices, {custom: price})
+    cached = pricing.read_price_cache_with_expiry(events.prices)
+    assert cached is not None
+    _, expiry = cached[custom]
+    events.spawn(model=custom)
+    events.child_turn()
+    before = events.display()["savings"]
+    assert before == {"saved": True, "amount": "$9.90", "percent": "90%"}
+    if failure == "deadline":
+        clock = iter([0, 11])
+        monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    else:
+        monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, "HTTP 503"))
+
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+
+    assert events.display()["savings"] == before
+    assert pricing.read_price_cache_with_expiry(events.prices)[custom] == (price, expiry)
+    assert custom not in (read_price_cache(events.prices, now=expiry) or {})
+    errors = [
+        (workspace, attrs)
+        for workspace, metric, _value, attrs in metrics_recorder.pending
+        if metric == metrics.UG_CLI_ERROR
+    ]
+    assert len(errors) == 1
+    workspace, attrs = errors[0]
+    assert workspace == WORKSPACE
+    assert attrs["operation"] == metrics.SAVINGS_PRICE_REFRESH_OPERATION
+    assert attrs["continued_with_fallback"] is True
+    assert attrs["error_code"] == ("timeout" if failure == "deadline" else "http_503")
+
+
+@pytest.mark.parametrize("writes", [-1, True, 800_001])
+def test_invalid_native_cache_writes_are_not_priced(writes):
+    assert codex_savings.message_usage({**USAGE, "cacheWriteInputTokens": writes}) is None
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+@pytest.mark.parametrize("backing", [None, "system.ai.gpt-6-astra", "system.ai.gpt-6-luna"])
+def test_rates_failure_preserves_custom_prices_only_for_verified_billing(
+    events, monkeypatch, backing
+):
+    custom = "team.models.worker"
+    write_price_cache(
+        events.prices,
+        {
+            custom: ModelPrice(
+                input=Decimal(1),
+                output=Decimal(2),
+                cache_read=Decimal("0.5"),
+                billing_model="system.ai.gpt-6-luna",
+            )
+        },
+    )
+    cached = pricing.read_price_cache_with_expiry(events.prices)
+    events.spawn(model=custom)
+    events.child_turn()
+    assert events.display()["savings"] is not None
+    destination = (
+        {"pay_per_token_config": {"model": backing}} if backing else {"external_model_config": {}}
+    )
+    monkeypatch.setattr(
+        v2,
+        "get_model_service",
+        lambda *_args, **_kwargs: (
+            {"config": {"routing": {"destinations": [destination]}}},
+            None,
+        ),
+    )
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_args: ([], "HTTP 503"))
+
+    v2._refresh_savings_prices(
+        WORKSPACE, "existing-token", [custom, f"system.ai.{MAIN}"], events.prices
+    )
+
+    unchanged = backing == "system.ai.gpt-6-luna"
+    assert (events.display()["savings"] is not None) == unchanged
+    assert pricing.read_price_cache_with_expiry(events.prices) == {
+        key: value for key, value in cached.items() if unchanged or key != custom
+    }
+
+
 @pytest.mark.parametrize(
-    "model,writes",
+    ("model", "billing_model"),
     [
-        (MAIN, -1),
-        (MAIN, True),
-        (MAIN, 800_001),
-        (None, 1),
-        ("claude-opus-5-5", 1),
-        ("custom.gpt-6-astra", 1),
-        ("custom.gpt-6.1-sol", 1),
+        ("claude-opus-5-5", None),
+        ("custom.gpt-6-astra", None),
+        ("custom.gpt-6.1-sol", None),
+        ("team.models.glm", "system.ai.glm-5-3"),
     ],
 )
-def test_invalid_or_unknown_native_cache_writes_are_not_priced(model, writes):
-    assert (
-        codex_savings.message_usage({**USAGE, "cacheWriteInputTokens": writes}, model=model) is None
+def test_unknown_native_cache_write_ttl_is_not_guessed_from_prices(events, model, billing_model):
+    price = ModelPrice(
+        input=Decimal(1),
+        output=Decimal(2),
+        cache_read=Decimal("0.5"),
+        cache_write_5m=Decimal("1.25"),
+        cache_write_1h=Decimal(2),
+        billing_model=billing_model,
     )
+    write_price_cache(events.prices, {MAIN: price, model: price})
+    events.spawn(model=model)
+    events.child_turn(usage={**USAGE, "cacheWriteInputTokens": 1})
+    assert events.display()["savings"] is None
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+@pytest.mark.parametrize("failure", ["lookup", "external", "split", "fallback", "budget"])
+def test_custom_service_with_unresolved_billing_has_no_estimate(events, monkeypatch, failure):
+    custom = "ai_devtools_prod.default.gpt-6-luna"
+    hosted = {"pay_per_token_config": {"model": "models/system.ai.databricks-gpt-6-luna"}}
+    other = {"pay_per_token_config": {"model": "models/system.ai.databricks-gpt-6-astra"}}
+    routing = {"destinations": [{**hosted, "traffic_percentage": 100}]}
+    if failure == "external":
+        routing["destinations"] = [
+            {"external_model_config": {"target": {"model": "system.ai.databricks-gpt-6-luna"}}}
+        ]
+    elif failure == "split":
+        routing["destinations"] = [
+            {**hosted, "traffic_percentage": 50},
+            {**other, "traffic_percentage": 50},
+        ]
+    elif failure == "fallback":
+        routing["fallback"] = {"destinations": [other]}
+    elif failure == "budget":
+        routing["budget_fallbacks"] = [{"destination": other}]
+
+    def get_json(url, _token, **_kwargs):
+        assert "/model-services/" in url
+        if failure == "lookup":
+            return None, "not readable"
+        return {"config": {"routing": routing}}, None
+
+    monkeypatch.setattr(databricks, "_http_get_json", get_json)
+    write_price_cache(
+        events.prices,
+        {
+            custom: ModelPrice(
+                input=Decimal(1),
+                output=Decimal(2),
+                cache_read=Decimal("0.5"),
+                billing_model=None if failure == "lookup" else "system.ai.databricks-gpt-6-luna",
+            )
+        },
+    )
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+    events.spawn(model=custom)
+    events.child_turn()
+    assert events.display()["savings"] is None
 
 
 @pytest.mark.parametrize(
@@ -278,9 +504,13 @@ def test_shared_pricer_compares_routed_child_with_main_and_deduplicates(events):
     assert sum(Decimal(row["saved"]) for row in summary["usage"]["requests"]) == Decimal("9.9")
 
 
-def test_unrouted_child_cost_is_identical_in_both_totals(events):
-    events.spawn(routed=False)
+@pytest.mark.parametrize("receipt_first", [False, True])
+def test_unrouted_child_cost_is_identical_in_both_totals(events, receipt_first):
+    if receipt_first:
+        events.spawn(routed=False)
     events.child_turn()
+    if not receipt_first:
+        events.receipt(routed=False)
     assert events.display()["savings"] is None
     events.spawn("routed", call="second")
     events.child_turn("routed")
@@ -716,6 +946,66 @@ def test_missed_child_start_cannot_leave_partial_totals_visible(events):
     assert events.display()["savings"]
     events.response(thread="unattributed-child")
     assert events.display()["savings"] is None
+    events.receipt("unattributed-child", call="late-call")
+    assert events.display()["savings"] is None
+
+
+@pytest.mark.parametrize("changed_main", [False, True])
+def test_child_usage_before_spawn_receipt_keeps_its_original_baseline(events, changed_main):
+    events.child_turn()
+    assert events.display()["savings"] is None
+    if changed_main:
+        events.account.tui({"method": "turn/start", "params": {"threadId": "root", "model": CHEAP}})
+    events.receipt()
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
+
+
+@pytest.mark.parametrize("enabled", [False, None])
+def test_deferred_child_usage_preserves_disabled_or_unknown_controls(events, enabled):
+    events.spawn()
+    events.child_turn()
+    before = events.display()["savings"]
+    events.child_turn("later", "later-turn", enabled=enabled)
+    events.receipt("later", call="later-call")
+    assert events.display()["savings"] == (before if enabled is False else None)
+
+
+@pytest.mark.parametrize("native_model", [MAIN, CHEAP])
+def test_deferred_nested_child_retains_native_model_validation(events, native_model):
+    events.spawn("grandchild", model=native_model, parent="child", receipt=False)
+    events.receipt("grandchild", parent="child", call="nested")
+    events.child_turn("grandchild", "nested-turn")
+    events.child_turn()
+    events.receipt()
+    assert events.display()["savings"] == (
+        {"saved": True, "amount": "$19.80", "percent": "90%"} if native_model == CHEAP else None
+    )
+
+
+def test_deferred_child_is_accounted_only_to_its_parent_session(events):
+    events.spawn()
+    events.child_turn()
+    original = events.display()["savings"]
+    events.open(root="other", model=CHEAP)
+    events.child_turn("late", "late-turn")
+    events.receipt("late", model=MAIN, parent="other", call="other-call")
+    assert events.display()["savings"] == {"saved": False, "amount": "$9.90", "percent": "900%"}
+    events.open(root="root", resume=True)
+    assert events.display()["savings"] == original
+
+
+def test_deferred_event_overflow_hides_affected_sessions_but_not_new_ones(events, monkeypatch):
+    monkeypatch.setattr(codex_savings, "_DEFERRED_EVENT_LIMIT", 2)
+    events.spawn()
+    events.child_turn()
+    assert events.display()["savings"]
+    events.child_turn("late", "late-turn")
+    events.receipt("late", call="late-call")
+    assert events.display()["savings"] is None
+    events.open(root="fresh")
+    events.spawn("fresh-child", parent="fresh", call="fresh-call")
+    events.child_turn("fresh-child", "fresh-turn")
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
 
 
 @pytest.mark.parametrize("routed", [True, False])
@@ -807,6 +1097,7 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
     requests = []
 
     def endpoint_rates(workspace, token, models):
+        assert all(model.startswith("system.ai.") for model in models)
         requests.append((workspace, token, set(models)))
         return [
             {
@@ -824,6 +1115,7 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
         ], None
 
     monkeypatch.setattr(v2, "fetch_endpoint_rates", endpoint_rates)
+    monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, "not readable"))
     controls = tmp_path / "launch" / "env.json"
     controls.parent.mkdir()
     controls.write_text("{}")
@@ -859,7 +1151,6 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
                 CHEAP: ModelPrice(input=Decimal(1)),
                 "gpt-6-1-sol": ModelPrice(input=Decimal(1)),
                 "glm-5-3-flash": ModelPrice(input=Decimal(1)),
-                "catalog-schema-custom": ModelPrice(input=Decimal(1)),
             }
             assert requests == [
                 (
@@ -870,7 +1161,6 @@ def test_launch_reuses_shared_prices_only_for_opted_in_terminal(
                         "system.ai.gpt-6-luna",
                         "system.ai.gpt-6.1-sol",
                         "system.ai.glm-5-3-flash",
-                        "catalog.schema.custom",
                     },
                 )
             ]

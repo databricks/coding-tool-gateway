@@ -7,7 +7,14 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 
-from tests.integration.utils.evidence import FileTask, read_jsonl
+from tests.integration.utils.agents.codex import completed_smart_router_results
+from tests.integration.utils.evidence import (
+    FileTask,
+    agent_sessions,
+    assistant_answers,
+    is_child_session,
+    read_jsonl,
+)
 from tests.integration.utils.model_discovery import claude_discovery_model_id
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from tests.integration.utils.request_recorder import (
@@ -18,6 +25,39 @@ from tests.integration.utils.request_recorder import (
 )
 
 from .constants import CLAUDE, CODEX, INFERENCE_PATHS, NATIVE_MODEL_ALIASES
+
+ROUTING_PATH = "/ai-gateway/routing/v1/routes:select"
+
+
+def completed_codex_usage_reports(session, previous_records):
+    """Require new native tool results and the completed answer that displays them."""
+    reports = []
+    for path, records in agent_sessions(session, CODEX).items():
+        if is_child_session(CODEX, path, records):
+            continue
+        new_records = records[previous_records.get(path, 0) :]
+        turns = {}
+        for record in new_records:
+            if turn := record.get("payload", {}).get("turn_id"):
+                turns.setdefault(turn, []).append(record)
+        for turn_records in turns.values():
+            results = completed_smart_router_results(turn_records, "usage")
+            if not results:
+                continue
+            answers = assistant_answers(CODEX, turn_records)
+            if not answers:
+                return []
+            new_reports = [result.get("report") for result in results]
+            assert all(isinstance(report, str) and report.strip() for report in new_reports), (
+                results
+            )
+            # Native Markdown may trim invisible table padding at line ends.
+            # Preserve every visible value, line break, and column indentation.
+            answer_lines = [line.rstrip() for line in answers[-1].strip().splitlines()]
+            report_lines = [line.rstrip() for line in new_reports[-1].splitlines()]
+            assert answer_lines == ["```text", *report_lines, "```"], answers[-1]
+            reports.extend(new_reports)
+    return reports
 
 
 def canonical_model(value):

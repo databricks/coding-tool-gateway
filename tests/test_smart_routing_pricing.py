@@ -36,6 +36,7 @@ class TestModelKey:
             "system.ai.claude-opus-4-8",
             "system.ai.claude-opus-4-8[1m]",
             "databricks-claude-opus-4-8",
+            "system.ai.databricks-claude-opus-4-8",
             "anthropic-aigw-1a2b3c4d-claude-opus-4-8",
             "anthropic-aigw-1a2b3c4-claude-opus-4-8",
             "anthropic-aigw-1A2B3C4-claude-opus-4-8[1m]",
@@ -58,6 +59,8 @@ class TestModelKey:
         [
             ("anthropic.claude-haiku-4-5-20251001-v1:0", "system.ai.claude-haiku-4-5"),
             ("glm-5.3-flash", "system.ai.glm-5-3-flash"),
+            ("gpt-5.1.2-codex", "system.ai.gpt-5-1-2-codex"),
+            ("claude-sonnet-4.5.3", "system.ai.claude-sonnet-4-5-3"),
             ("glm-5-3-colo-on-sp-v1", "system.ai.glm-5-3"),
             ("kimi-k3-colo-on-sp-v1", "system.ai.kimi-k3"),
         ],
@@ -140,6 +143,20 @@ class TestTokenCost:
 
 
 class TestPriceCache:
+    def test_custom_service_names_and_verified_billing_model_survive_the_cache(self, tmp_path):
+        path = tmp_path / "model-prices.json"
+        prices = {
+            "team.one-two.codegen": ModelPrice(
+                input=Decimal(1), billing_model="system.ai.gpt-6-luna"
+            ),
+            "team-one.two.codegen": ModelPrice(
+                input=Decimal(2), billing_model="system.ai.gpt-6-sol"
+            ),
+            "team.123.codegen": ModelPrice(input=Decimal(3), billing_model="system.ai.gpt-6-sol"),
+        }
+        pricing.write_price_cache(path, prices)
+        assert pricing.read_price_cache(path) == prices
+
     def test_round_trips_distinct_model_versions(self, tmp_path):
         path = tmp_path / "model-prices.json"
         prices = {

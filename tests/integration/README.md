@@ -3130,6 +3130,32 @@ mark the history incomplete without changing valid session totals.
 Native component startup checks cover resolved aliases and empty initial request history;
 they do not make live model calls.
 Codex savings accounting and footer component coverage includes
+custom-service prices resolved from a single hosted billing model across primary, error
+fallback and budget fallback destinations,
+late price arrival after GPT/GLM usage, and rejection of external or mixed billing.
+Component checks also cover lookup failures retaining verified prices without extending
+their expiry and reporting fallback telemetry, while unverified prices and confirmed
+unpriceable destinations are removed.
+Rates-outage cases retain only unchanged verified billing and invalidate custom prices
+after authoritative metadata reports a changed or unpriceable destination.
+Component launch cases include an explicit custom `--model` or `-m` in price refreshes.
+Early child-event cases preserve the original baseline and controls, reject nested
+model mismatches, isolate sessions and hide estimates after missing events or buffer
+overflow. These checks use native event fixtures, not live model calls.
+CUJ7's isolated routing and usage journey selects its existing custom GPT main model
+and routes hosted children, retaining a native color capture when it passes. It uses
+the unmanaged workspace's normal catalog, Codex 0.171.0 pin and existing time limits.
+The earlier CUJ3 catalog rejected Kimi before inference and could not exercise pricing.
+Live custom-main savings remain unverified until CUJ7 passes; custom-child billing
+has component coverage only. Workspace configuration and the routing recipe stay unchanged.
+The journey saves service routing metadata, actual price responses and isolated usage/price
+snapshots before routing and report assertions, including an unavailable-estimate failure.
+The raw gateway selection must be hosted and match the receipt; native Codex aliases
+and the report's normalized names must identify the same model.
+Report evidence compares the completed answer with the tool result line by line,
+allowing only invisible trailing padding to differ. Values and visible layout remain exact.
+The journey records startup validation and fails on
+an unsupported list before submitting a model task. Further component coverage includes
 stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
 server-request IDs, invalid startup requests, exact response usage, hosted GPT base
 cache-write pricing (including dotted native aliases), Auto display rewriting with real

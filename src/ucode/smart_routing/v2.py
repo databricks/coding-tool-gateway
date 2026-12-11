@@ -59,9 +59,11 @@ from ucode.databricks import (
     AnthropicModelCatalog,
     build_auth_token_argv,
     fetch_endpoint_rates,
+    get_model_service,
     list_anthropic_model_catalog,
     list_anthropic_models,
     maybe_add_gpt_1m_suffix,
+    model_service_destination_models,
 )
 from ucode.launcher import exec_or_spawn
 from ucode.managed_files import published_agent_config_used
@@ -523,6 +525,47 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     return sorted(services)
 
 
+def _savings_billing_models(
+    workspace: str, token: str, model_services: list[str]
+) -> tuple[dict[str, str], set[str]]:
+    """Resolve custom services only when all destinations share one hosted billing model.
+
+    Called inside the price-refresh worker. Names alone cannot establish a custom
+    service's prices. Return unavailable lookups separately from services whose
+    destinations were read successfully but cannot be priced.
+    """
+    resolved = {}
+    unavailable = {name for name in model_services if not name.startswith("system.ai.")}
+    deadline = time.monotonic() + 10
+    for name in sorted(unavailable):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            metrics.failure(
+                metrics.SAVINGS_PRICE_REFRESH_OPERATION,
+                "model service lookup timed out",
+                continued_with_fallback=True,
+                workspace=workspace,
+            )
+            break
+        service, reason = get_model_service(name, workspace, token, timeout=remaining)
+        if reason is not None or service is None:
+            metrics.failure(
+                metrics.SAVINGS_PRICE_REFRESH_OPERATION,
+                reason or "model service lookup failed",
+                continued_with_fallback=True,
+                workspace=workspace,
+            )
+            continue
+        unavailable.remove(name)
+        targets = model_service_destination_models(service, pay_per_token_only=True)
+        if not targets or any(not target.startswith("system.ai.") for target in targets):
+            continue
+        models = {pricing.model_key(target) for target in targets}
+        if len(models) == 1:
+            resolved[name] = targets[0]
+    return resolved, unavailable
+
+
 def _refresh_savings_prices(
     workspace: str,
     token: str,
@@ -537,7 +580,12 @@ def _refresh_savings_prices(
     if not model_services:
         return
     try:
-        rates, reason = fetch_endpoint_rates(workspace, token, model_services)
+        aliases, unavailable = _savings_billing_models(workspace, token, model_services)
+        hosted = {name for name in model_services if name.startswith("system.ai.")}
+        hosted.update(aliases.values())
+        rates, reason = (
+            fetch_endpoint_rates(workspace, token, sorted(hosted)) if hosted else ([], None)
+        )
         if reason is not None:
             metrics.failure(
                 metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -545,13 +593,44 @@ def _refresh_savings_prices(
                 continued_with_fallback=True,
                 workspace=workspace,
             )
-            return
-        prices = pricing.prices_from_endpoint_rates(rates)
+        prices = pricing.prices_from_endpoint_rates(rates) if reason is None else {}
+        by_model = {pricing.model_key(name): price for name, price in prices.items()}
+        for name, model in aliases.items():
+            if (price := by_model.get(pricing.model_key(model))) is not None:
+                prices[name] = replace(price, billing_model=model)
+        cached = pricing.read_price_cache(price_cache) or {}
+        retained = {
+            name
+            for name in model_services
+            if (price := cached.get(pricing.model_key(name))) is not None
+            and price.billing_model is not None
+            and price.billing_model.startswith("system.ai.")
+            and (
+                name in unavailable
+                or (
+                    reason is not None
+                    and name in aliases
+                    and pricing.model_key(aliases[name]) == pricing.model_key(price.billing_model)
+                )
+            )
+        }
+        refreshed = set(model_services) - retained
+        if reason is not None:
+            # A rates outage cannot invalidate fresh hosted prices, but it must
+            # not preserve a custom price whose billing model changed or vanished.
+            refreshed -= hosted
+            if not refreshed:
+                return
+        # Only a previously verified, unexpired custom price can survive a failed
+        # lookup. Leaving it out of the update preserves its original expiry.
         # A late background response must not recreate an exited launch's directory.
         with (file_writes or SessionFileWrites()).publish() as active:
             if active:
                 pricing.write_price_cache(
-                    price_cache, prices, refreshed_models=model_services, create_parent=False
+                    price_cache,
+                    prices,
+                    refreshed_models=refreshed,
+                    create_parent=False,
                 )
     except Exception as error:  # noqa: BLE001 - background failures must not surface in the TUI
         metrics.failure(
@@ -1579,7 +1658,7 @@ def launch_codex(
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
 ) -> NoReturn:
-    from ucode.agents.args import has_explicit_model_arg
+    from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 
     workspace = state.get("workspace")
     if not workspace:
@@ -1636,6 +1715,9 @@ def launch_codex(
         and not has_explicit_model_arg(tool_args)
         and tool_args[:1] != ["resume"]
     )
+    launch_models = [*available_models, start_model]
+    if explicit_model := explicit_model_arg_value(tool_args):
+        launch_models.append(explicit_model)
     try:
         catalog_path = overlay.get("model_catalog_json") or custom_catalog_path()
         if catalog_path is not None:
@@ -1643,7 +1725,7 @@ def launch_codex(
         overlay["model_catalog_json"] = _codex_routing_catalog(
             binary,
             catalog_path,
-            list(dict.fromkeys([*available_models, start_model])),
+            list(dict.fromkeys(launch_models)),
             session_env_path.with_suffix(".models.json"),
             workspace=workspace,
             get_token=lambda: token,
@@ -1686,7 +1768,7 @@ def launch_codex(
             state,
             session_env_path,
             token,
-            [*available_models, start_model],
+            launch_models,
             interactive=not app_server_launch,
             file_writes=session_file_writes,
         ),
