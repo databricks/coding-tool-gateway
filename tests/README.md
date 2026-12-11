@@ -2551,12 +2551,14 @@ with synthetic GitHub CLI responses. It rejects bare commands, short or malforme
 a changed head, and deleted forks, and accepts matching full SHAs for fork and same-repo PRs.
 For fork PRs, the repository's GitHub `pushed_at` must precede the command's `created_at`.
 Any branch push in the fork invalidates approval. Equal timestamps and missing, malformed,
-or unreadable times refuse the run; same-repo reruns keep their existing behavior.
+or unreadable times refuse the run; same-repo reruns do not use this timestamp check.
 The Bash cases use synthetic times and cover these refusal paths without CI credentials.
 `test_integration_secrets.py` checks explicit secret declarations and maps for the fork
 integration and nested Cowork calls. Integration receives 13 used entries; Cowork receives
-only its four used entries. The unused `UG_CUJ1_WORKSPACE` input is removed because CUJ
-workspaces come from test classes. Credential scope and expiry are not checked by these tests.
+only its four used entries. CUJ workspaces come from test classes. Credential scope and
+expiry are not checked by these tests.
+Scanner coverage recognizes both Codex token names, and budget checks inspect runner-job
+environments without treating reusable-workflow secret maps as environment variables.
 These component tests do not run credentialed jobs or exercise live GitHub event delivery.
 After authorization, the shared gate must find a successful
 scan for that exact commit before integration receives CI secrets. A comment reuses the latest

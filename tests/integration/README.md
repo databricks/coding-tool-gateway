@@ -279,6 +279,8 @@ The timestamp cases run the real Bash with synthetic GitHub CLI responses.
 `../test_integration_secrets.py` checks that the fork caller passes only the integration
 suite's 13 used secret entries and that integration passes only four to Cowork. It also
 checks reusable-workflow declarations. This does not validate credential permissions or expiry.
+The scanner recognizes the forwarded Codex OAuth token name. Budget-secret checks keep
+runner-job environment assertions separate from reusable-workflow secret maps.
 The gate verifies that the scan came from main's `workflow_run` producer for the matching CI request. The gate, runner
 selection and failure-reporting component tests are documented in the [main test guide](../README.md).
 The guide also covers trusted PR authors' event-based polling bypass, which does not apply to comments.
