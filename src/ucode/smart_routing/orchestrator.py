@@ -2393,8 +2393,7 @@ def take_codex_first_prompt_decision(payload: dict) -> dict | None:
             path.unlink()
             if (
                 isinstance(state, dict)
-                and state.get("prompt_sha256")
-                == hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+                and state.get("prompt_sha256") == hashlib.sha256(prompt.encode("utf-8")).hexdigest()
                 and (state.get("model") is None or isinstance(state.get("model"), str))
                 and isinstance(state.get("rationale"), str)
                 and isinstance(state.get("route_options"), list)

@@ -1715,9 +1715,7 @@ def test_a_decision_the_deliver_hook_lost_keeps_root_spawns_native(monkeypatch):
     orchestrator.begin_async_route({**CODEX_ROOT_PROMPT_PAYLOAD, "prompt": "Fix the test."})
     tool = {"session_id": CODEX_ROOT_PROMPT_PAYLOAD["session_id"], "tool_name": "exec_command"}
     lost = orchestrator.deliver_route(tool, agent=AGENT_CODEX)  # lost after its wait
-    assert (
-        lost["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
-    )
+    assert lost["hookSpecificOutput"]["additionalContext"] == orchestrator.NATIVE_TURN_INSTRUCTION
     assert not orchestrator.route_pending(_ROOT_SPAWN)
     for _ in range(2):
         token, route = _invoke_spawn_hook(monkeypatch, _ROOT_SPAWN)

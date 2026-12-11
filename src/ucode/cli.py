@@ -4263,7 +4263,7 @@ def smart_router_logs_cmd(
     )
 
 
-def _hold_failed_to_claim(payload: dict, response: dict) -> bool:
+def _hold_failed_to_claim(payload: dict, response: dict | None) -> bool:
     """Whether the first-prompt hold allowed a claimable prompt without claiming it.
 
     The replay of a claimed prompt is also allowed, but its released record answers
@@ -4273,7 +4273,8 @@ def _hold_failed_to_claim(payload: dict, response: dict) -> bool:
 
     prompt = payload.get("prompt")
     return (
-        response.get("action") == "allow"
+        response is not None
+        and response.get("action") == "allow"
         and isinstance(prompt, str)
         and bool(prompt.strip())
         and not prompt.lstrip().startswith("/")
