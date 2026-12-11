@@ -3245,11 +3245,29 @@ def test_failed_refresh_does_not_repeat_gateway_discovery(monkeypatch, tmp_path)
 
 _INSTALLED_SKILL = "example-skill"
 
+# A factory's own plugin agent, the spawn shape the caller-agent yield steps aside for.
+_CALLER_PLUGIN_AGENT = "query-execution-tools:qe-autodebug-lens"
+
 
 def _skill_call(skill: str) -> dict:
     return {
         "type": "assistant",
         "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": skill}}]},
+    }
+
+
+def _agent_call(subagent_type: str) -> dict:
+    return {
+        "type": "assistant",
+        "message": {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "name": "Task",
+                    "input": {"subagent_type": subagent_type, "prompt": "run the case"},
+                }
+            ]
+        },
     }
 
 
@@ -3343,6 +3361,31 @@ def _todays_context() -> str:
 def _skill_context() -> str:
     return (
         claude_answer_delivery.UNAVAILABLE_CONTEXT + "\n\n" + orchestrator.INSTALLED_SKILL_CONTEXT
+    )
+
+
+def _caller_agents_context() -> str:
+    return claude_answer_delivery.UNAVAILABLE_CONTEXT + "\n\n" + orchestrator.CALLER_AGENTS_CONTEXT
+
+
+def _install_plugin_agent(session: Path) -> None:
+    """One installed plugin agent, as Claude Code's plugin cache holds them."""
+    agent = (
+        session
+        / "home"
+        / ".claude"
+        / "plugins"
+        / "cache"
+        / "market"
+        / "query-execution-tools"
+        / "1.0.0"
+        / "agents"
+        / "qe-autodebug-lens.md"
+    )
+    agent.parent.mkdir(parents=True)
+    agent.write_text(
+        "---\nname: qe-autodebug-lens\ndescription: run a lens\n---\n# lens\n",
+        encoding="utf-8",
     )
 
 
@@ -3884,3 +3927,115 @@ class TestInstalledSkillYield:
 
         traversal = {**spawn, "session_id": "../sess-1"}
         assert v2.installed_skill_refusal(traversal, hook_output=False) is None
+
+
+class TestCallerAgentYield:
+    def _compact_payload(self, transcript: Path) -> dict:
+        return {
+            "hook_event_name": "SessionStart",
+            "source": "compact",
+            "session_id": "s1",
+            "cwd": str(transcript.parent),
+            "transcript_path": str(transcript),
+        }
+
+    def test_caller_agent_spawn_supersedes_the_standing_context(self, skill_session):
+        _install_plugin_agent(skill_session)
+        transcript = _write_lines(skill_session / "t.jsonl", _agent_call(_CALLER_PLUGIN_AGENT))
+        assert _context(_prompt_payload(transcript)) == _caller_agents_context()
+        assert _context(self._compact_payload(transcript)) == _caller_agents_context()
+
+    def test_prompt_naming_a_caller_agent_supersedes_on_the_same_turn(self, skill_session):
+        _install_plugin_agent(skill_session)
+        transcript = _write_lines(skill_session / "t.jsonl", _user_line("hi"))
+        payload = _prompt_payload(
+            transcript, prompt=f"Run the factory: {_CALLER_PLUGIN_AGENT} for each case."
+        )
+        assert orchestrator._prompt_targets_caller_agent(payload) is True
+        assert _context(payload) == _caller_agents_context()
+
+    def test_builtin_and_ug_agent_spawns_keep_the_workflow(self, skill_session):
+        transcript = _write_lines(
+            skill_session / "t.jsonl",
+            _agent_call("general-purpose"),
+            _agent_call("Explore"),
+            _agent_call("fork"),
+            _agent_call("ug-smart-router:worker"),
+        )
+        payload = _prompt_payload(transcript)
+        assert orchestrator.caller_agents_active(payload) is False
+        assert _context(payload) == _todays_context()
+
+    def test_plugin_agent_requires_its_installed_definition(self, skill_session):
+        transcript = _write_lines(
+            skill_session / "t.jsonl", _agent_call("query-execution-tools:absent-lens")
+        )
+        payload = _prompt_payload(transcript)
+        assert orchestrator.caller_agents_active(payload) is False
+        assert _context(payload) == _todays_context()
+
+    def test_project_agent_under_the_cwd_counts(self, skill_session):
+        project = skill_session / ".claude" / "agents"
+        project.mkdir(parents=True)
+        (project / "deploy.md").write_text("---\nname: deploy\n---\n# deploy\n")
+        transcript = _write_lines(skill_session / "t.jsonl", _agent_call("deploy"))
+        payload = _prompt_payload(transcript)
+        assert orchestrator.caller_agents_active(payload) is True
+        assert _context(self._compact_payload(transcript)) == _caller_agents_context()
+
+    def test_installed_skill_wins_over_caller_agents(self, skill_session):
+        _install_plugin_agent(skill_session)
+        transcript = _write_lines(
+            skill_session / "t.jsonl",
+            _skill_call(_INSTALLED_SKILL),
+            _agent_call(_CALLER_PLUGIN_AGENT),
+        )
+        assert _context(self._compact_payload(transcript)) == _skill_context()
+
+    def test_caller_agents_do_not_deny_ug_routed_spawns(self, skill_session, monkeypatch):
+        _install_plugin_agent(skill_session)
+        transcript = _write_lines(skill_session / "t.jsonl", _agent_call(_CALLER_PLUGIN_AGENT))
+        resolve = Mock(return_value=None)
+        monkeypatch.setattr(routing, "resolve_spawn_route", resolve)
+        spawn = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Agent",
+            "session_id": "s1",
+            "cwd": str(skill_session),
+            "transcript_path": str(transcript),
+            "tool_input": {"subagent_type": "ug-smart-router:sonnet", "prompt": "do it"},
+        }
+        assert orchestrator.caller_agents_active(spawn) is True
+        assert v2.installed_skill_refusal(spawn, hook_output=False) is None
+        assert (
+            v2.route_claude_subagent(
+                spawn,
+                workspace="https://workspace.invalid",
+                token="t",
+                available_models=[],
+                hook_output=False,
+            )
+            is None
+        )
+        resolve.assert_called_once()
+
+    def test_the_record_carries_the_caller_agent_flag(self, skill_session):
+        _install_plugin_agent(skill_session)
+        transcript = _write_lines(skill_session / "t.jsonl", _agent_call(_CALLER_PLUGIN_AGENT))
+        payload = _prompt_payload(transcript)
+        assert orchestrator.installed_skill_active(payload) is False
+        assert orchestrator.caller_agents_active(payload) is True
+        record = json.loads(
+            orchestrator.installed_skill_record_path(session_env.session_env_path()).read_text()
+        )
+        assert record["installed"] is False
+        assert record["caller_agents"] is True
+
+    def test_the_caller_agent_signal_stays_settled_across_prompts(self, skill_session):
+        _install_plugin_agent(skill_session)
+        transcript = _write_lines(skill_session / "t.jsonl", _agent_call(_CALLER_PLUGIN_AGENT))
+        payload = _prompt_payload(transcript)
+        assert orchestrator.caller_agents_active(payload) is True
+        with transcript.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(_user_line("more")) + "\n")
+        assert orchestrator.caller_agents_active(payload) is True

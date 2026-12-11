@@ -11,7 +11,7 @@ description: >-
 model: inherit
 argument-hint: "[task]"
 metadata:
-  version: "1.6.0"
+  version: "1.6.1"
 
 ---
 
@@ -28,7 +28,7 @@ existing children. Use the `smart-router` skill only when the user asks to chang
 
 ## Workflow
 
-Follow user overrides; keep the root model and effort. The root owns delegation,
+Keep the root model and effort. The root owns delegation,
 integration, conflicts and acceptance; an owner owns its task's planning, discovery,
 execution, checks and draft. Never change providers, credentials, permissions, sandbox,
 unrelated settings or concurrency limits. Report conflicts with mandatory orchestration
@@ -42,9 +42,8 @@ assign the complete outcome to a native owner first; a connected investigation i
 assignment even without parallel branches. Knowing the topic, filenames or entrypoints is
 not having the evidence. Do not investigate in the parent to decide whether to delegate.
 Finish directly when retained evidence supports the answer, a bounded lookup completes a
-small request, or delegation is prohibited or unavailable. Follow explicit caller ownership
-choices. The parent owns acceptance and cross-owner decisions and keeps no duplicate
-investigation.
+small request, or delegation is prohibited or unavailable. The parent owns acceptance and
+cross-owner decisions and keeps no duplicate investigation.
 
 Use one owner per connected outcome. Add owners only for caller-required independent
 checks or non-overlapping outputs the request needs; do not split by numbered questions,

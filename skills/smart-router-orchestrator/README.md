@@ -50,6 +50,11 @@ agents are denied by the routing hook, in both the native mod and the PreToolUse
 Agent tool description drops the orchestrator advice too. The hook reads only the transcript
 bytes appended since its last call, so long sessions stay within the hook timeout.
 
+A Claude session whose transcript shows spawns of caller-defined agent types (a plugin or
+project agent, not `ug-smart-router:` roles and not Claude Code's built-ins) gets the same
+one-line step-aside, recorded in the same sidecar; spawns of `ug-smart-router:` agents are
+not refused for it, and subagent routing stays on.
+
 Claude loads the bundled roles as `ug-smart-router:<role>` in its temporary
 routing plugin. Claude omits model overrides; its bundled roles default to Sonnet.
 Codex requests Luna without a reasoning effort override. The routing hook can

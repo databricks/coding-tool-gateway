@@ -172,6 +172,16 @@ While an installed skill is directing the session, the routing hooks record it b
 session controls, and `tool.describe` keeps the routing guidance without the orchestrator advice.
 In orchestrated sessions a spawn of a `ug-smart-router:<role>` agent is refused while that skill is active, with the reason "an installed skill is directing this session; use its own agents or general-purpose", and the spawn does not run. Routing-only sessions keep their routed spawns.
 
+When the session's transcript shows a spawn of an agent type the caller defined (a plugin or
+project agent, not `ug-smart-router:` roles and not Claude Code's built-ins), or a submitted
+prompt names one, the same hooks deliver a short step-aside instead of the workflow:
+"The caller's own agent types direct this session; follow their delegation protocol." The
+signal is recorded beside the session controls like the installed-skill one, spawns of
+`ug-smart-router:` agents are not refused for it, and subagent routing stays on. The
+orchestrator context also labels itself as system guidance from Unity Gateway, not the
+user's words, and defers to delegation instructions from the user, CLAUDE.md, a skill, a
+plugin agent or the existing prompt.
+
 In eligible Smart Router Orchestrator launches, `tool.describe` replaces the native
 Agent/Task delegation advice with the orchestrator's instructions. It changes only the
 description, preserving the native input schema and execution. The host's `Usage notes`
