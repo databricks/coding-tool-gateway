@@ -222,7 +222,11 @@ its transition has a separate bounded wait clipped to the startup deadline. Snap
 timeouts keep polling within that wait's remaining time; only exhausted readiness waits or
 timed-out setup actions request a relaunch. Authentication,
 configuration, unknown UI errors, missing/rotated evidence, exhausted startup budgets and
-functional assertion failures are not retried. Attempt timelines, failed UI snapshots and
+functional assertion failures are not retried. Both UI and VM retries require an `available`
+or `missing` current-launch evidence summary first. Rotated, unreadable, oversized or invalid
+checkpoint evidence fails without relaunch, after full process cleanup; a genuinely absent
+log or a readable log with no new markers still permits bounded setup recovery.
+Attempt timelines, failed UI snapshots and
 redacted native logs are retained.
 
 All checks share the successful launch checkpoint and recheck VM health before tasks

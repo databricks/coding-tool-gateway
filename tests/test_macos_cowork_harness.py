@@ -5208,6 +5208,13 @@ def test_mcp_retry_uses_connector_evidence_from_the_ready_launch_only(
         (0, "late-warmup", 1, True),
         (0, "late-warmup-timeout", 1, False),
         (0, "warmup-recovery", 2, True),
+        (1, "ui-rotated", 1, False),
+        (1, "ui-unreadable", 1, False),
+        (1, "ui-too-large", 1, False),
+        (1, "ui-unreadable-at-checkpoint", 1, False),
+        (1, "ui-too-large-at-checkpoint", 1, False),
+        (1, "ui-missing", 2, True),
+        (1, "ui-not-created", 2, True),
     ],
 )
 @pytest.mark.parametrize("combined", [False, True])
@@ -5225,6 +5232,30 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
     warmups = []
     pending_prompt = [None]
     clock = [0.0]
+    cleanup_checks = []
+    invalid_evidence = failure in {
+        "ui-rotated",
+        "ui-unreadable",
+        "ui-too-large",
+        "ui-unreadable-at-checkpoint",
+        "ui-too-large-at-checkpoint",
+    }
+    ui_failure = failure in {"ui", "ui-cleanup", "ui-missing", "ui-not-created"} or invalid_evidence
+    if failure == "ui-not-created":
+        log.unlink()
+    if failure == "ui-too-large-at-checkpoint":
+        log.write_bytes(b"x" * (harness.probe.VM_LOG_MAX_BYTES + 1))
+    open_file = Path.open
+    unreadable = [failure == "ui-unreadable-at-checkpoint"]
+
+    def open_log(path, mode="r", *args, **kwargs):
+        if path == log and mode == "rb" and unreadable[0]:
+            unreadable[0] = False
+            raise PermissionError("VM log read denied")
+        return open_file(path, mode, *args, **kwargs)
+
+    # File permission failures are external; checkpoints and evidence parsing stay real.
+    monkeypatch.setattr(Path, "open", open_log)
 
     class App:
         stopped = False
@@ -5250,6 +5281,8 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
         return app
 
     def native_run(args, **_kwargs):
+        if args[0] == "/usr/bin/pgrep":
+            cleanup_checks.append(args[0])
         if args[0] == "/usr/bin/pkill" and failure in {"cleanup", "ui-cleanup"}:
             return subprocess.CompletedProcess(args, 2)
         if args[0] == "/usr/bin/pgrep" and failure == "cleanup-deadline":
@@ -5264,7 +5297,17 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
             and label == "Claude finished the response"
         ):
             return real_wait_for(label, **_kwargs)
-        if failure in {"ui", "ui-cleanup"} and len(launches) <= failed_starts:
+        if ui_failure and len(launches) <= failed_starts:
+            if failure == "ui-rotated":
+                log.write_text("replacement log\n")
+            elif failure == "ui-unreadable":
+                unreadable[0] = True
+            elif failure == "ui-too-large":
+                log.write_bytes(b"x" * (harness.probe.VM_LOG_MAX_BYTES + 1))
+            elif failure == "ui-too-large-at-checkpoint":
+                log.write_text("replacement log\n")
+            elif failure == "ui-missing":
+                log.unlink()
             raise harness.probe.SetupReadinessError("Desktop navigation not ready")
         if failure == "accessibility":
             raise RuntimeError("Accessibility unavailable")
@@ -5359,7 +5402,7 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
     assert result == (0 if succeeds else 1)
     assert len(launches) == expected_launches
     assert all(app.stopped for app in launches)
-    if failure in {"ui", "ui-cleanup"}:
+    if ui_failure:
         assert warmups == ([expected_launches] if succeeds else [])
     else:
         assert warmups == (
@@ -5370,6 +5413,15 @@ def test_startup_recovery_never_submits_until_current_vm_is_ready(
     assert len(submissions) == (1 + int(combined) if succeeds else int(failure == "task"))
     report = json.loads((harness.probe.EVIDENCE / "result.json").read_text())
     assert report["responseAsserted"] is succeeds
+    if invalid_evidence:
+        first_failure = report["vmStartupFailures"][0]
+        assert first_failure["timeline"]["status"] == failure.removeprefix("ui-").replace("-", "_")
+        assert first_failure["retryable"] is False
+        assert cleanup_checks
+        assert "cleanupError" not in report
+    if failure in {"ui-missing", "ui-not-created"}:
+        assert report["vmStartupFailures"][0]["timeline"]["status"] == "missing"
+        assert report["vmStartupFailures"][0]["retryable"] is True
     if succeeds:
         assert report["vmStartupAttempts"] == expected_launches
     if failure in {"late-warmup", "late-warmup-timeout"}:

@@ -1062,9 +1062,12 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 summary = vm_event_summary(vm_log, vm_checkpoint)
                 ui_failure = isinstance(exc, SetupReadinessError)
-                retryable = (ui_failure and ui_recoveries < 2) or bool(
-                    set(summary.get("eventTypes", []))
-                    & {"guest_vsock_timeout", "startup_failed", "auto_reinstall"}
+                retryable = summary.get("status") in {"available", "missing"} and (
+                    (ui_failure and ui_recoveries < 2)
+                    or bool(
+                        set(summary.get("eventTypes", []))
+                        & {"guest_vsock_timeout", "startup_failed", "auto_reinstall"}
+                    )
                 )
                 report.setdefault("vmStartupFailures", []).append(
                     {
@@ -1220,14 +1223,7 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
                     try:
                         report["exitCode"] = stop_app(app)
                         shutdown_confirmed = app.poll() is not None
-                        if (
-                            runtime
-                            or policy_backup.exists()
-                            or any(
-                                failure["retryable"]
-                                for failure in report.get("vmStartupFailures", [])
-                            )
-                        ):
+                        if runtime or policy_backup.exists() or report.get("vmStartupFailures"):
                             shutdown_confirmed = False
                             stop_desktop_processes()
                             shutdown_confirmed = True
