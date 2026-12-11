@@ -1642,11 +1642,14 @@ test('routed effort only replaces a native level for the same model', async ($, 
   await spawn('no-native-effort', 'system.ai.claude-sonnet-5');
   await spawn('different-model', 'system.ai.claude-opus-5', 'low');
   proposed = 'xhigh';
-  await spawn('unproven-level', 'system.ai.claude-sonnet-5', 'low');
+  await spawn('xhigh', 'system.ai.claude-sonnet-5', 'low');
+  proposed = 'max';
+  await spawn('max', 'system.ai.claude-sonnet-5', 'low');
   expect(spawns[0].effort).toBe('high');
   expect('effort' in spawns[1]).toBe(false);
   expect(spawns[2].effort).toBe('low');
   expect(spawns[3].effort).toBe('low');
+  expect(spawns[4].effort).toBe('low');
 });
 
 test('explicit reasoning_effort prevents a routed override', async ($, on) => {
@@ -1682,9 +1685,9 @@ test('effort is shown only after a successful spawn', async ($, on) => {
   expect(JSON.stringify(await ui.drawn())).not.toContain('Effort:');
   await $.agent.spawn({
     tool_use_id: 'denied-effort', prompt: originalInput.prompt, description: originalInput.description,
-    subagentType: originalInput.subagent_type, parentModel: 'claude-opus-4-8',
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
     provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
-    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
   });
   expect(JSON.stringify(await ui.drawn())).not.toContain('Effort:');
   await ui.unmount();

@@ -199,6 +199,7 @@ async function openDecision($: EngineInterface, options: PluginOptions, id: stri
             const path = effortReceiptPath(root, sessionId, detail.toolUseId);
             if (await $.fs.exists(path)) {
               const receipt = JSON.parse(await $.fs.read(path));
+              // Older receipts may record a native effort with routed: false.
               if (receipt?.session_id === sessionId && receipt.tool_use_id === detail.toolUseId &&
                   typeof receipt.routed === 'boolean') {
                 detail.routedEffort = claudeEffort(receipt.effort);

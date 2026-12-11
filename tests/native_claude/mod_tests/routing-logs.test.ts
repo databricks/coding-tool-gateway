@@ -1086,10 +1086,11 @@ test('a receipt from another session cannot supply a decision effort', { options
 });
 
 test('explicit call effort without a routed override is not shown as routed', { options }, async ($, on) => {
+  let spawned: any;
   on('session.id', () => ({ value: 'session-one' }));
   on('ui.open', () => ({ value: { isPlaced: true } }));
   on('tool.call', () => ({ result: 'ok' }));
-  on('agent.spawn', () => ({ agentId: 'child', model: 'claude-sonnet' }));
+  on('agent.spawn', ($, e) => { spawned = e; return { agentId: 'child', model: e.model }; });
   on('env.get', () => ({ value: undefined }));
   on('ui.log', () => ({ value: undefined }));
   on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
@@ -1103,6 +1104,7 @@ test('explicit call effort without a routed override is not shown as routed', { 
     provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
     permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
   });
+  expect(spawned.effort).toBe('low');
   await $.command.run(command);
   const ui = await $.ui.mount(pane);
   await ui.press({ key: 'd1' });

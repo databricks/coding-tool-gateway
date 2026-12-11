@@ -23,6 +23,7 @@ const MAX_EXPLANATION_BYTES = 64 * 1024
 // Effort levels Claude's Agent input accepts; a router value outside this set is
 // dropped rather than risking the child launch with an unknown level.
 const CLAUDE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
+const ROUTED_SPAWN_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 export const claudeEffort = (value: unknown): string | undefined =>
   typeof value === 'string' && CLAUDE_EFFORT_LEVELS.includes(value) ? value : undefined
 const isObject = (value: unknown): value is Record<string, any> =>
@@ -600,9 +601,9 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    // Reuse an existing native effort only for the same model; its presence for a
-    // different parent model says nothing about the routed model's capabilities.
-    const effort = route?.effort && ['low', 'medium', 'high'].includes(route.effort)
+    // Replace an existing native effort only for the same model; an unset effort or
+    // one for a different parent model says nothing about the routed model's capabilities.
+    const effort = route?.effort && ROUTED_SPAWN_EFFORT_LEVELS.includes(route.effort)
       && claudeEffort(e.effort) && launchedSelected(route.model, e.parentModel, route.exactLaunch)
       ? { effort: route.effort } : {}
     const result = await next(route ? { ...e, model: route.model, ...effort, ...(label ? { description: label } : {}) } : e)
