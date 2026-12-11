@@ -59,9 +59,18 @@ test('an orchestrator the session turned off records no root', async () => {
   const runs: Run[] = [];
   const switchHook = captureSwitchHook({ orchestratorInstructions: 'Delegate under the orchestrator.' });
   const engine = switchEngine(runs);
+  const engineBaseGet = engine.env.get;
+  // The launch python stays set so only the session gate can explain an empty record.
   engine.env.get = async (name: string) =>
-    name === 'ENABLE_SMART_ROUTER_ORCHESTRATOR' ? '0' : undefined;
+    name === 'ENABLE_SMART_ROUTER_ORCHESTRATOR' ? '0' : await engineBaseGet(name);
   await switchHook(engine, modelSetEvent('switched-model'), async () => ({ value: undefined }));
+  expect(runs).toEqual([]);
+});
+
+test('an ineligible launch never records even with the session flag on', async () => {
+  const runs: Run[] = [];
+  const switchHook = captureSwitchHook({});
+  await switchHook(switchEngine(runs), modelSetEvent('switched-model'), async () => ({ value: undefined }));
   expect(runs).toEqual([]);
 });
 

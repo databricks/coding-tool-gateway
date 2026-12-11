@@ -2449,7 +2449,9 @@ function registerSavings(on: On, options: PluginOptions, auto?: AutoPicker): voi
       // option alone, because a user can turn the orchestrator off mid-session.
       const confirmed = str(setModel.text.slice(MODEL_SET_PREFIX.length));
       const chosen = confirmed?.startsWith('`') ? confirmed.slice(1).split('`')[0] : undefined;
-      if (await orchestratorSessionActive($, options)) await recordOrchestratorRoot($, auto, chosen || undefined);
+      // An ineligible launch never records, even with the session flag on: without the
+      // orchestrator's own instructions this mod is not the session's orchestrator.
+      if (options.orchestratorInstructions && await orchestratorSessionActive($, options)) await recordOrchestratorRoot($, auto, chosen || undefined);
     }
     return result;
   });
