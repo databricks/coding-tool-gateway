@@ -6,6 +6,7 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,6 +40,7 @@ from .helpers.evidence import (
     assert_inference_evidence,
     canonical_model,
     claude_file_task,
+    completed_turn,
     message_text,
     served_inference_request,
     task_inference_request,
@@ -140,6 +142,94 @@ def _named_claude_child_completion(sessions, existing, prompt, requested_model):
                                 )
                             ):
                                 return assignment
+    return None
+
+
+def _named_codex_child_completion(sessions, existing, prompt, requested_model):
+    """Return the named child's assignment after its and the parent's turns finish."""
+    task = SimpleNamespace(prompt=prompt, value="2")
+    for path, records in sessions.items():
+        if path in existing or is_child_session(CODEX, path, records):
+            continue
+        parent = completed_turn(CODEX, records, task)
+        if parent is None:
+            continue
+        events = [
+            (index, row.get("payload", {}).get("item", {}))
+            for index, row in enumerate(records)
+            if row.get("type") == "event_msg"
+            and row.get("payload", {}).get("type") == "item_completed"
+            and row.get("payload", {}).get("turn_id") == parent.turn_id
+            and isinstance(row.get("payload", {}).get("item"), dict)
+        ]
+        parent_finish = next(
+            index
+            for index, row in enumerate(records)
+            if row.get("type") == "event_msg"
+            and row.get("payload", {}).get("type") == "task_complete"
+            and row["payload"].get("turn_id") == parent.turn_id
+        )
+        for _, item in events:
+            if item.get("type") != "SubAgentActivity" or item.get("kind") != "started":
+                continue
+            model = item.get("model")
+            child_id = item.get("agent_thread_id")
+            child_path = item.get("agent_path")
+            if not isinstance(model, str) or requested_model not in model.lower():
+                continue
+            if not isinstance(child_id, str) or not isinstance(child_path, str):
+                continue
+            if not any(
+                index < parent_finish
+                and event.get("type") == "SubAgentActivity"
+                and event.get("kind") == "completed"
+                and event.get("agent_thread_id") == child_id
+                for index, event in events
+            ):
+                continue
+            for child_file, child_records in sessions.items():
+                if child_file in existing or not is_child_session(CODEX, child_file, child_records):
+                    continue
+                metadata = next(
+                    (
+                        row.get("payload", {})
+                        for row in child_records
+                        if row.get("type") == "session_meta"
+                    ),
+                    {},
+                )
+                if (
+                    metadata.get("id") != child_id
+                    or metadata.get("parent_thread_id") != parent.session_id
+                ):
+                    continue
+                if not any(
+                    re.search(r"(?i)(?<!\w)(?:2|two)(?!\w)", answer)
+                    for answer in assistant_answers(CODEX, child_records)
+                ):
+                    continue
+                for row in child_records:
+                    payload = row.get("payload", {})
+                    if (
+                        row.get("type") != "response_item"
+                        or payload.get("type") != "agent_message"
+                        or payload.get("recipient") != child_path
+                    ):
+                        continue
+                    for part in payload.get("content", []):
+                        if not isinstance(part, dict):
+                            continue
+                        text = part.get("text")
+                        if (
+                            part.get("type") == "input_text"
+                            and isinstance(text, str)
+                            and "\nPayload:\n" in text
+                        ):
+                            return text.split("\nPayload:\n", 1)[1]
+                        if part.get("type") == "encrypted_content" and part.get(
+                            "encrypted_content"
+                        ):
+                            return child_path.rsplit("/", 1)[-1]
     return None
 
 
@@ -1239,14 +1329,6 @@ class TestCujSmartRouting(BaseCujTest):
             recorder.prepare_launch()
             existing_sessions = set(agent_sessions(session, agent))
 
-            def named_child_served():
-                return any(
-                    request.method == "POST"
-                    and request.path == INFERENCE_PATHS[agent]
-                    and requested_model in str(request.payload.get("model", "")).lower()
-                    for request in recorder.requests_after(checkpoint)
-                )
-
             with Terminal(session, f"named-model-{requested_model}-{agent}", [agent]) as tui:
                 tui.boot(timeout=150)
                 tui.submit(prompt)
@@ -1275,10 +1357,27 @@ class TestCujSmartRouting(BaseCujTest):
                     )
                     tui.wait_for_background_tasks()
                 else:
+
+                    def completed_assignment():
+                        return _named_codex_child_completion(
+                            agent_sessions(session, agent),
+                            existing_sessions,
+                            prompt,
+                            requested_model,
+                        )
+
                     tui.wait_until(
-                        named_child_served,
-                        f"the {requested_model} child's inference on the kept model",
+                        completed_assignment,
+                        f"the {requested_model} child and parent to complete",
                         timeout=300,
+                    )
+                    requests = recorder.requests_after(checkpoint)
+                    inference = task_inference_request(
+                        requests, agent, completed_assignment(), after=checkpoint
+                    )
+                    served = served_inference_request(recorder, requests, inference, agent)
+                    assert requested_model in str(served.payload.get("model", "")).lower(), (
+                        served.payload
                     )
                 tui.exit_normally()
 
