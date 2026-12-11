@@ -136,6 +136,11 @@ def test_active_context_names_its_source_and_defers_to_caller_instructions(agent
     assert context is not None
 
     assert "Unity Gateway" in context
+    # The notice names its own agent's instruction surfaces, never the other's.
+    documents = "CLAUDE.md" if agent == AGENT_CLAUDE else "AGENTS.md"
+    other = "AGENTS.md" if agent == AGENT_CLAUDE else "CLAUDE.md"
+    assert documents in context
+    assert other not in context
 
 
 @pytest.mark.parametrize("answer_delivery", [False, True])
