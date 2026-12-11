@@ -1598,7 +1598,13 @@ def _codex_config_model(tool_args: list[str]) -> str | None:
     return model
 
 
-def _codex_launch_model(overlay: dict, launch_args: list[str]) -> str | None:
+def set_codex_default_model(config: dict, model: str) -> None:
+    """Record the model a Codex session starts on in the gateway's metadata: the routed
+    launch carries it in the overlay, the non-routed one in the profile document."""
+    config["responses_api_metadata.default_model"] = model
+
+
+def codex_launch_model(overlay: dict, launch_args: list[str]) -> str | None:
     """The model the launched Codex starts on: the caller's ``-m``/``--model``, else the
     last ``-c``/``--config`` ``model=`` entry, else the overlay's model (``-m`` outranks
     every ``-c`` layer regardless of order; verified against codex-cli 0.172.0)."""
@@ -1668,9 +1674,9 @@ def launch_codex(
     # never does, so the overlay's model applies there; the two cannot diverge from the argv.
     launch_model = (
         start_model if not app_server_launch and not has_explicit_model_arg(tool_args) else None
-    ) or _codex_launch_model(overlay, tool_args)
+    ) or codex_launch_model(overlay, tool_args)
     if launch_model:
-        overlay["responses_api_metadata.default_model"] = launch_model
+        set_codex_default_model(overlay, launch_model)
     overlay["features.hooks"] = True
     overlay["features.multi_agent_v2.non_code_mode_only"] = False
     overlay["features.multi_agent_v2.root_agent_usage_hint_text"] = (

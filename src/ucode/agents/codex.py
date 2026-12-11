@@ -2772,8 +2772,8 @@ def launch(
     # The model this session starts on, so the gateway can compare spend with it. The
     # profile layer is an earlier `-c` than the caller's args, so the same precedence as
     # the routed launch picks what Codex actually starts on.
-    if launch_model := smart_routing_v2._codex_launch_model(profile_doc, tool_args):
-        profile_doc["responses_api_metadata.default_model"] = launch_model
+    if launch_model := smart_routing_v2.codex_launch_model(profile_doc, tool_args):
+        smart_routing_v2.set_codex_default_model(profile_doc, launch_model)
     _run_codex(
         state,
         [binary, *codex_config_args(profile_doc)],

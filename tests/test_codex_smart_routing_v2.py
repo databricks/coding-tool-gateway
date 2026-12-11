@@ -208,7 +208,7 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
     ],
 )
 def test_codex_launch_model_prefers_the_callers_override(overlay_model, tool_args, expected):
-    assert v2._codex_launch_model({"model": overlay_model}, tool_args) == expected
+    assert v2.codex_launch_model({"model": overlay_model}, tool_args) == expected
 
 
 class TestLaunchCodex:
