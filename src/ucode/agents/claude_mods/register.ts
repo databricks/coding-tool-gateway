@@ -2240,10 +2240,14 @@ async function recordOrchestratorRoot($: EngineInterface, auto?: AutoPicker): Pr
     if (!model) return;
     const payload = JSON.stringify({ session_id: await $.session.id() });
     const python = (await $.env.get('UCODE_SMART_ROUTER_PYTHON')) || 'python3';
-    await $.process.run(
+    // The record only touches a local session file, so the /model path never waits on
+    // the interpreter startup; a failure is logged, not silently dropped.
+    void $.process.run(
       [python, '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', model],
       { stdin: payload, timeoutMs: 5000 },
-    );
+    ).catch(() => {
+      $.ui.log('Smart Router could not record the orchestrator root model.');
+    });
   } catch {}
 }
 
