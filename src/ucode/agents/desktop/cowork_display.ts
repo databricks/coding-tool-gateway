@@ -15,7 +15,6 @@ const headerLabel = (original: string, decision: Decision): string => {
 
 type RoutingState = {
   enabled?: boolean;
-  controlGeneration: number; controlsTail: Promise<void>; applied: Set<string>;
   decisions: Map<string, Decision>; attempted: Set<string>;
   guards: Map<string, string>; origins: Map<string, {route_origin: string; display_guard: string}>;
 };
@@ -34,45 +33,32 @@ async function logs($: any, decision?: string) {
   return {text};
 }
 async function controls($: any, state: RoutingState, applied: Set<string>, action = 'status') {
-  const generation = action === 'status' ? state.controlGeneration : ++state.controlGeneration;
-  if (action === 'off') {
-    state.enabled = false;
-    for (const id of state.decisions.keys()) if (!applied.has(id)) state.decisions.delete(id);
+  const result = await hook($, {hook_event_name: 'NativeControl', action});
+  const response = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
+  if (typeof response?.enabled !== 'boolean') throw new Error('Controls unavailable');
+  state.enabled = response.enabled;
+  if (typeof response.controls_path === 'string') {
+    await $.env.set('UCODE_SESSION_ENV_FILE', response.controls_path);
+    await $.env.set('ENABLE_SMART_ROUTING_SUBAGENT_ONLY', response.enabled ? '1' : '0');
+    await $.env.set('SMART_ROUTER_NAME', response.router_name);
   }
-  const pending = state.controlsTail.then(async () => {
-    const result = await hook($, {hook_event_name: 'NativeControl', action});
-    const response = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
-    if (typeof response?.enabled !== 'boolean') throw new Error('Controls unavailable');
-    if (generation !== state.controlGeneration) return response;
-    state.enabled = response.enabled;
-    if (typeof response.controls_path === 'string') {
-      await $.env.set('UCODE_SESSION_ENV_FILE', response.controls_path);
-      await $.env.set('ENABLE_SMART_ROUTING_SUBAGENT_ONLY', response.enabled ? '1' : '0');
-      await $.env.set('SMART_ROUTER_NAME', response.router_name);
-    }
-    if (!response.enabled) for (const id of state.decisions.keys()) if (!applied.has(id)) state.decisions.delete(id);
-    return response;
-  });
-  state.controlsTail = pending.then(() => undefined, () => undefined);
-  return pending;
+  if (!response.enabled) for (const id of state.decisions.keys()) if (!applied.has(id)) state.decisions.delete(id);
+  return response;
 }
 async function route($: any, state: RoutingState, tool: string, id: string, input: Record<string, any>, agentId?: string, origin = 'tool-call') {
   const {decisions, attempted} = state;
   if (attempted.has(id)) return decisions.get(id);
   if (input.resume || input.subagent_type === 'fork') return;
   attempted.add(id);
-  const generation = state.controlGeneration;
   state.origins.set(id, {route_origin: origin, display_guard: state.guards.get(agentId ?? '') ?? 'stream-not-observed'});
   try {
     const result = await hook($, {
       hook_event_name: 'NativeRoute', agent_id: agentId, tool_name: tool,
       tool_use_id: id, tool_input: input, display: {phase: 'selected', ...state.origins.get(id)},
     });
-    if (generation !== state.controlGeneration) return;
+    if (state.enabled === false) return;
     const decision = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
     if (typeof decision?.model !== 'string' || !decision.model || typeof decision.rationale !== 'string') return;
-    if (state.enabled === false) await controls($, state, state.applied);
-    if (generation !== state.controlGeneration || state.enabled === false) return;
     const record: Decision = {...decision, title: clean(typeof input.prompt === 'string' ? input.prompt : 'Subagent task', 80)};
     decisions.set(id, record);
     return record;
@@ -89,8 +75,7 @@ export function register(on: On): void {
   const callLabels = new Set<string>();
   const headers = new Map<string, string>();
   const launches = new Map<string, {model?: string; agentId?: string; deny?: string}>();
-  const state: RoutingState = {decisions, attempted, guards, origins, applied,
-    controlGeneration: 0, controlsTail: Promise.resolve()};
+  const state = {decisions, attempted, guards, origins};
 
   on('session.start', async ($, event, next) => {
     try {

@@ -48,8 +48,6 @@ PLUGIN_NAME = "ug"
 ROUTE_TIMEOUT_SECONDS = routing.REQUEST_TIMEOUT_S
 HOOK_TIMEOUT_SECONDS = 60
 MAX_VALIDATION_SESSIONS = 128
-REQUESTED_ROUTING_KEY = "routing_requested"
-INHERITED_ROUTING_KEY = "workspace_inherited"
 
 
 def is_enabled(state: dict) -> bool:
@@ -180,12 +178,7 @@ def _controls_path(config: dict, payload: dict) -> Path | None:
 def _enabled(config: dict, payload: dict) -> bool:
     path = _controls_path(config, payload)
     if path is not None and path.exists():
-        controls = config_io.read_json_safe(path)
-        flag = controls.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR)
-        if flag not in ("0", "1"):
-            return False
-        if controls.get(INHERITED_ROUTING_KEY) is not True:
-            return flag == "1" or controls.get(REQUESTED_ROUTING_KEY) is True
+        return config_io.read_json_safe(path).get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) == "1"
     full = read_state_file(config_io.APP_DIR / "state.json")
     key = workspace_key(config["workspace"], config.get("workspace_id"))
     saved = full.get("workspaces", {}).get(key, {})
@@ -195,19 +188,18 @@ def _enabled(config: dict, payload: dict) -> bool:
 
 
 def _orchestrator_output(payload: dict, config: dict, controls_config: dict) -> dict:
-    """Refresh changed candidates before enabling orchestration."""
+    """Honor saved controls and the session verdict without validating again."""
     context = orchestrator.DISABLED_CONTEXT
-    _refresh_profile_verdict(config, payload, controls_config)
     path = _validation_path(controls_config, payload)
-    inputs = _validation_path(config, payload)
     verdict = config_io.read_json_safe(path) if path is not None else {}
-    valid = (
-        bool(config.get("models"))
+    inputs = _validation_path(config, payload)
+    if (
+        config.get("models")
         and inputs is not None
         and verdict.get("routing_inputs_key") == inputs.stem
+        and _enabled(controls_config, payload)
         and verdict.get("routing_disabled") is False
-    )
-    if _publish_controls(controls_config, payload, valid):
+    ):
         active = orchestrator.active_context(
             "claude", role_plugin=PLUGIN_NAME, note=ORCHESTRATOR_NOTE
         )
@@ -226,52 +218,6 @@ def session_controls_lock() -> AbstractContextManager[None]:
     return claude_config.locked(config_io.APP_DIR / "cowork-routing-sessions.lock")
 
 
-def _publish_controls(
-    config: dict,
-    payload: dict,
-    available: bool,
-    *,
-    requested: bool | None = None,
-    materialize: bool = False,
-) -> bool:
-    path = _controls_path(config, payload)
-    if path is None:
-        return False
-    with session_controls_lock():
-        saved = config_io.read_json_safe(path)
-        inherited = requested is None and (
-            not path.exists() or saved.get(INHERITED_ROUTING_KEY) is True
-        )
-        if requested is None:
-            requested = _enabled(config, payload)
-        enabled = requested and available
-        if not path.exists() and not materialize and (enabled or not requested):
-            return enabled
-        controls: dict[str, Any] = {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if enabled else "0"}
-        if requested and not available:
-            controls[REQUESTED_ROUTING_KEY] = True
-        if inherited:
-            controls[INHERITED_ROUTING_KEY] = True
-        if saved != controls:
-            config_io.atomic_write_json(path, controls)
-        return enabled
-
-
-def _refresh_profile_verdict(config: dict, payload: dict, controls_config: dict) -> None:
-    if not _enabled(controls_config, payload):
-        return
-    if not config.get("models"):
-        _remember_unavailable_inputs(config, payload, controls_config)
-        return
-    path = _validation_path(controls_config, payload)
-    inputs = _validation_path(config, payload)
-    if path is None or inputs is None:
-        return
-    verdict = config_io.read_json_safe(path)
-    if verdict and verdict.get("routing_inputs_key") != inputs.stem:
-        _validated(config, payload, None, controls_config)
-
-
 def _control_output(config: dict, payload: dict, controls_config: dict) -> dict:
     path = _controls_path(controls_config, payload)
     if path is None or payload.get("agent_id"):
@@ -279,38 +225,44 @@ def _control_output(config: dict, payload: dict, controls_config: dict) -> dict:
     action = payload.get("action", "status")
     if action not in {"on", "off", "status"}:
         return {}
-    if action == "status":
-        _refresh_profile_verdict(config, payload, controls_config)
-    if action == "on":
-        _publish_controls(controls_config, payload, False, requested=True)
     if action == "on" and config.get("models"):
-        validation = _validation_path(controls_config, payload)
-        if validation is not None:
-            validation.unlink(missing_ok=True)
-        token = _routing_token(config, payload, controls_config)
+        with session_controls_lock():
+            validation = _validation_path(controls_config, payload)
+            if validation is not None:
+                validation.unlink(missing_ok=True)
+            config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1"})
+        if config["use_pat"]:
+            ensure_pat_bearer(config["profile"])
+        token = get_databricks_token(config["workspace"], config["profile"])
         if not _validated(config, payload, token, controls_config):
+            with session_controls_lock():
+                config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
             return {
                 "enabled": False,
-                "controls_path": str(path),
-                "router_name": config["router_name"],
                 "text": "Smart Router could not validate this session's model list.",
             }
-    verdict_path = _validation_path(controls_config, payload)
-    verdict = config_io.read_json_safe(verdict_path) if verdict_path else {}
-    available = bool(config.get("models")) and verdict.get("routing_disabled") is not True
-    enabled = _publish_controls(
-        controls_config,
-        payload,
-        available,
-        requested=False if action == "off" else None,
-        materialize=True,
-    )
-    return {
-        "enabled": enabled,
-        "controls_path": str(path),
-        "router_name": config["router_name"],
-        "text": f"Smart Router is {'on' if enabled else 'off'}",
-    }
+    with session_controls_lock():
+        if action == "off" or (action == "on" and not config.get("models")):
+            config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
+            _prune_cache(path.parent)
+        enabled = _enabled(controls_config, payload)
+        verdict_path = _validation_path(controls_config, payload)
+        verdict = config_io.read_json_safe(verdict_path) if verdict_path else {}
+        enabled = (
+            enabled and bool(config.get("models")) and verdict.get("routing_disabled") is not True
+        )
+        if config_io.read_json_safe(path).get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) != (
+            "1" if enabled else "0"
+        ):
+            config_io.atomic_write_json(
+                path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if enabled else "0"}
+            )
+        return {
+            "enabled": enabled,
+            "controls_path": str(path),
+            "router_name": config["router_name"],
+            "text": f"Smart Router is {'on' if enabled else 'off'}",
+        }
 
 
 def _provider(config: dict) -> str | None:
@@ -334,81 +286,29 @@ def _validation_path(config: dict, payload: dict) -> Path | None:
     return directory / f"{key}.json"
 
 
-def _remember_unavailable_inputs(config: dict, payload: dict, controls_config: dict) -> None:
-    path = _validation_path(controls_config, payload)
-    inputs = _validation_path(config, payload)
-    if path is None or inputs is None:
-        return
-    verdict = {
-        "routing_disabled": True,
-        "validation_unavailable": True,
-        "routing_inputs_key": inputs.stem,
-    }
-    if config_io.read_json_safe(path) != verdict:
-        config_io.atomic_write_json(path, verdict)
-        _prune_cache(path.parent)
-
-
-def _routing_token(config: dict, payload: dict, controls_config: dict) -> str | None:
-    """Cached rejections must survive temporary authentication failures."""
-    path = _validation_path(controls_config, payload)
-    inputs = _validation_path(config, payload)
-    verdict = config_io.read_json_safe(path) if path is not None else {}
-    cached_rejection = (
-        inputs is not None
-        and verdict.get("routing_inputs_key") == inputs.stem
-        and verdict.get("routing_disabled") is True
-        and verdict.get("validation_unavailable") is not True
-    )
-    if cached_rejection:
-        return None
-    try:
-        if config["use_pat"]:
-            ensure_pat_bearer(config["profile"])
-        return get_databricks_token(config["workspace"], config["profile"])
-    except Exception:
-        _remember_unavailable_inputs(config, payload, controls_config)
-        raise
-
-
-def _validated(config: dict, payload: dict, token: str | None, controls_config: dict) -> bool:
+def _validated(config: dict, payload: dict, token: str, controls_config: dict) -> bool:
     path = _validation_path(controls_config, payload)
     inputs = _validation_path(config, payload)
     if path is None or inputs is None:
         return False
     verdict = config_io.read_json_safe(path)
-    if verdict.get("routing_inputs_key") != inputs.stem or (
-        verdict.get("validation_unavailable") is True and token is not None
-    ):
-        try:
-            if token is None:
-                if config["use_pat"]:
-                    ensure_pat_bearer(config["profile"])
-                token = get_databricks_token(config["workspace"], config["profile"])
-            verdict = route_validation.validate(
-                config["workspace"],
-                token,
-                routing.route_options_for(config["models"], "claude"),
-                router_name=config["router_name"],
-                provider=_provider(config),
-            )
-        except Exception as exc:  # noqa: BLE001 -- A changed profile can retry when its inputs change again.
-            logging.getLogger(__name__).warning(
-                "Cowork validation unavailable (%s).", type(exc).__name__
-            )
-            verdict = {
-                "routing_disabled": True,
-                "validation_unavailable": True,
-                "reason": "Cowork profile validation unavailable",
-            }
+    if verdict.get("routing_inputs_key") != inputs.stem:
+        verdict = route_validation.validate(
+            config["workspace"],
+            token,
+            routing.route_options_for(config["models"], "claude"),
+            router_name=config["router_name"],
+            provider=_provider(config),
+        )
         verdict = {**verdict, "routing_inputs_key": inputs.stem}
         config_io.atomic_write_json(path, verdict)
         _prune_cache(path.parent)
         if verdict.get("routing_disabled"):
             session_log.append_route_validation(COWORK_HARNESS, payload["session_id"], verdict)
-    valid = verdict.get("routing_disabled") is False
-    _publish_controls(controls_config, payload, valid)
-    return valid
+            controls = _controls_path(controls_config, payload)
+            if controls is not None:
+                config_io.atomic_write_json(controls, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
+    return verdict.get("routing_disabled") is False
 
 
 def _cache_directory(workspace: str, workspace_id: str | None) -> Path:
@@ -460,6 +360,11 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
         return {}
     controls_config = controls_config if controls_config is not None else config
     event = payload.get("hook_event_name")
+    if not config.get("models"):
+        controls = _controls_path(controls_config, payload)
+        if controls is not None:
+            with session_controls_lock():
+                config_io.atomic_write_json(controls, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
     if event == "NativeControl":
         return _control_output(config, payload, controls_config)
     compacted = event == "SessionStart" and payload.get("source") == "compact"
@@ -477,8 +382,10 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
         return {}
     if not config.get("models"):
         return {}
-    token = _routing_token(config, payload, controls_config)
-    if token is None or not _validated(config, payload, token, controls_config):
+    if config["use_pat"]:
+        ensure_pat_bearer(config["profile"])
+    token = get_databricks_token(config["workspace"], config["profile"])
+    if not _validated(config, payload, token, controls_config):
         return (
             {
                 "systemMessage": "Cowork Smart Routing could not validate this model list. Continuing with normal delegation."

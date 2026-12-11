@@ -35,18 +35,12 @@ The configure journey also generates the real routing plugin from a saved manage
 Retained-hook cases cover changed hosts, workspace IDs, selected profiles and missing profiles,
 plus failed MCP/skill refreshes, requiring no authentication for stale bindings. Startup
 auth/cache failures suppress orchestration until successful validation and still permit retries.
-Repeated unchanged prompt and compaction hooks after those failures do not authenticate;
-actual profile edits still trigger refresh.
-Unchanged rejected inventories skip authentication and validation before child routing;
-explicit on still forces a fresh check.
-Profile-edit coverage replaces cached routing candidates, labels and source headers without
-regenerating the plugin, revalidates changed candidates, and preserves session off.
-Prompt and compaction hooks validate changed candidates once before enabling orchestration;
-unchanged inputs reuse cached verdicts. Recovery covers empty, rejected, timed-out and
-unauthenticated profiles, including explicit off during unavailability. Empty inventories
-return disabled controls/context without authentication or failure reports.
-Native cases apply recovered selections, preserve parallel recoveries and explicit off,
-and permit a fresh child to retry after a failed recovery-status request.
+Profile-edit component coverage replaces generated candidates, labels and source headers
+from the active Desktop profile, validates changes before child selection, and preserves
+explicit off. Prompt/compaction hooks suppress stale orchestration without network calls.
+Empty, rejected and timed-out inventories stay off after profile restoration; explicit on
+or a new session can validate again. Automatic recovery is outside this change.
+These are controlled component/native-host checks; live Desktop/gateway verification is pending.
 The delayed-HTTP case reuses the request recorder to correlate prompt, offered models,
 HTTP 200 response and decision identity; its upstream is controlled, not a live gateway.
 

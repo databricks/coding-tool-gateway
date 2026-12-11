@@ -38,12 +38,12 @@ Its component configure journey generates the actual plugin and checks retained 
 MCP/skill refresh failures. Runtime host/selector/profile mismatches must stop before auth.
 Startup failures keep orchestration disabled until validation succeeds, without caching a
 permanent failure. Native-host cases cover readable alias labels with unchanged spawn IDs.
-Repeated unchanged prompt/compaction hooks after startup auth/cache failures stay local;
-these component checks preserve refresh after actual profile changes.
-Cached rejections also stop child hooks before authentication; explicit on can retry.
-Profile-edit component cases validate changed inputs before orchestration and recover from
-empty/rejected/unavailable profiles while preserving explicit off. Unchanged inputs reuse
-cached verdicts; live Desktop verification remains pending.
+Profile-edit component coverage replaces generated candidates, labels and source headers
+from the active Desktop profile, validates changes before child selection, and preserves
+explicit off. Prompt/compaction hooks suppress stale orchestration without network calls.
+Empty, rejected and timed-out inventories stay off after profile restoration; explicit on
+or a new session can validate again. Automatic recovery is outside this change.
+These are controlled component/native-host checks; live Desktop/gateway verification is pending.
 The macOS card assertion waits for asynchronous rendering while retaining per-child card counts;
 configure component fixtures do not depend on a globally installed `ug` executable.
 The existing HTTP recorder now pairs routing requests/responses in the delayed-upstream
