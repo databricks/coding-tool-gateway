@@ -48,7 +48,8 @@ PSQL_ATTEMPTS = 3
 def retry_on_timeout(call, attempts=PSQL_ATTEMPTS, sleep=time.sleep):
     """Run a read-only psql call, retrying TimeoutExpired with 2s/4s backoff: the Lakebase
     pooler's cold connect sometimes exceeds TIMEOUT_SECONDS, and one 15s timeout must not
-    fail a --required run. A timed-out read is always safe to rerun."""
+    fail a --required run. Only --required runs retry (fail-open runs pass attempts=1) so
+    a Lakebase outage cannot stall PR CI. A timed-out read is always safe to rerun."""
     for attempt in range(1, attempts + 1):
         try:
             return call()
@@ -168,7 +169,9 @@ def parse_rows(csv_text: str) -> list[dict[str, object]]:
     ]
 
 
-def run_query(env: dict[str, str], user: str, password: str) -> list[dict[str, object]]:
+def run_query(
+    env: dict[str, str], user: str, password: str, attempts: int = PSQL_ATTEMPTS
+) -> list[dict[str, object]]:
     """One read-only psql query; the repo is a psql variable, never interpolated into the SQL.
     The query goes over stdin because psql only expands :'var' in stdin/-f input, not in -c."""
     command = [
@@ -202,7 +205,7 @@ def run_query(env: dict[str, str], user: str, password: str) -> list[dict[str, o
             check=False,
         )
 
-    result = retry_on_timeout(_attempt)
+    result = retry_on_timeout(_attempt, attempts=attempts)
     if result.returncode != 0:
         raise ValueError(
             f"psql on {env['LAKEBASE_PG_HOST']} -> exit {result.returncode}: {result.stderr.strip()}"
@@ -211,7 +214,7 @@ def run_query(env: dict[str, str], user: str, password: str) -> list[dict[str, o
     return parse_rows(result.stdout)
 
 
-def fetch(env: dict[str, str]) -> list[dict[str, object]]:
+def fetch(env: dict[str, str], psql_attempts: int = PSQL_ATTEMPTS) -> list[dict[str, object]]:
     """The whole chain, tried once per credential source (m2m first, then the static bearer)
     so a workspace the service principal cannot reach still works with the bearer."""
     host = env["LAKEBASE_WORKSPACE_HOST"]
@@ -236,7 +239,7 @@ def fetch(env: dict[str, str]) -> list[dict[str, object]]:
             user = env.get("LAKEBASE_PG_USER", "").strip() or identity_name(base, token)
             print(f"quarantine: CI identity {user} on {host}")
             password = mint_pg_password(base, token, env["LAKEBASE_ENDPOINT"])
-            return run_query(env, user, password)
+            return run_query(env, user, password, psql_attempts)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             print(f"quarantine: {source} credential chain failed: {type(error).__name__}: {error}")
             failures.append(error)
@@ -254,8 +257,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     tests: list[dict[str, object]] = []
+    # Fail-open runs skip the psql retries: an empty quarantine list is acceptable there, so
+    # a Lakebase outage should cost one 15s timeout, not minutes of retries.
+    psql_attempts = PSQL_ATTEMPTS if args.required else 1
     try:
-        tests = fetch(dict(os.environ))
+        tests = fetch(dict(os.environ), psql_attempts)
         print(f"quarantine: {len(tests)} active quarantined test(s)")
     except (
         OSError,

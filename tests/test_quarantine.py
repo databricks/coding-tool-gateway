@@ -213,9 +213,9 @@ def test_run_query_raises_on_psql_failure(monkeypatch):
         )
 
 
-def test_run_query_survives_a_timed_out_psql_attempt(monkeypatch, capsys):
+def test_run_query_survives_a_timed_out_psql_attempt(monkeypatch):
     # A Lakebase pooler cold start once exceeded the 15s per-attempt timeout and failed a
-    # --required run; the read-only query is retried instead.
+    # --required run; the read-only query is retried instead (the rows prove the retry ran).
     _fake_psql(monkeypatch, stdout="test_id,reason,failing_lanes\ntests/t.py::a,r,{}\n", timeouts=1)
     rows = quarantine_fetch.run_query(
         {
@@ -228,7 +228,23 @@ def test_run_query_survives_a_timed_out_psql_attempt(monkeypatch, capsys):
         "p",
     )
     assert rows == [{"test_id": "tests/t.py::a", "reason": "r", "failing_lanes": []}]
-    assert "psql timed out (attempt 1 of 3), retrying" in capsys.readouterr().out
+
+
+def test_run_query_without_retries_surfaces_the_timeout(monkeypatch):
+    # Fail-open runs pass attempts=1 so a Lakebase outage costs one 15s timeout, not minutes.
+    _fake_psql(monkeypatch, timeouts=1)
+    with pytest.raises(subprocess.TimeoutExpired):
+        quarantine_fetch.run_query(
+            {
+                "LAKEBASE_PG_HOST": "pg.example.com",
+                "LAKEBASE_PG_DATABASE": "db",
+                "QUARANTINE_TABLE": "t",
+                "QUARANTINE_REPO": "o/r",
+            },
+            "u",
+            "p",
+            attempts=1,
+        )
 
 
 def test_retry_on_timeout_backs_off_then_succeeds():
