@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import json
 import logging
@@ -1057,7 +1056,7 @@ def _route_claude_subagent(
             selected_decision = pinned
             return pinned, None
         routing_attempted = True
-        decision, routing_failure = _request_claude_routing_decision(
+        decision, routing_failure = request_claude_routing_decision(
             workspace,
             token,
             task,
