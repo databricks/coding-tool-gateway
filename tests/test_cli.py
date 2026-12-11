@@ -11039,7 +11039,9 @@ class TestLaunchGatewayProbeOptOut:
         assert len(destination.requests) == 1
         assert state["web_search_model"] == "system.ai.gpt-5"
 
-    def test_external_bearer_skips_probe_without_marking_verified(self, gateways, monkeypatch):
+    def test_external_bearer_skips_probe_without_marking_verified(
+        self, gateways, monkeypatch, metrics_recorder
+    ):
         monkeypatch.setenv("DATABRICKS_BEARER", "external-token")
         gateway = gateways()
         self._seed(gateway.url)
@@ -11049,6 +11051,11 @@ class TestLaunchGatewayProbeOptOut:
         assert result.exit_code == 0, result.output
         assert gateway.requests == []
         assert "gateway_verified" not in state_mod.load_state()
+        token_fetches = metric_observations(
+            metrics_recorder, metrics_mod.DATABRICKS_TOKEN_FETCH_DURATION_MS
+        )
+        assert token_fetches
+        assert all(labels["token_source"] == "environment" for _, labels in token_fetches)
 
 
 class TestConfigureSharedStateCopilotCatalog:
