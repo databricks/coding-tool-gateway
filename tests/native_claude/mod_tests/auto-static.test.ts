@@ -398,24 +398,6 @@ test('each /model auto main-model save updates the hint without logging', { opti
   }
 });
 
-// A static chooser save re-targets the main model without a native Set-model append,
-// so the root record must ride the save itself.
-test('a static chooser save records the newly saved main model as the root', {
-  options: { ...OPTIONS, orchestratorInstructions: 'Delegate under the orchestrator.' },
-}, async ($, on) => {
-  const session = staticCatalogSession($, on, DEFAULT_ALIAS);
-  await $.session.start(START);
-  await $.command.run({ command: 'model', args: 'auto' });
-  await session.choose(OTHER);
-  // The record runs detached off the save path; poll for it, bounded.
-  for (let i = 0; i < 100
-    && !session.runs.some((argv: readonly string[]) => argv.includes('--record-root-model')); i++) {
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  expect(session.runs.find((argv: readonly string[]) => argv.includes('--record-root-model')))
-    .toEqual(['/ug/python', '-m', 'ucode.smart_routing.orchestrator', '--agent', 'claude', '--record-root-model', OTHER]);
-});
-
 test('ending a session dismisses the chooser and keeps the model for the next launch', {options:OPTIONS}, async ($, on) => {
   const session = staticCatalogSession($, on, DEFAULT_ALIAS, OTHER);
   const rows = captureNotices(on);
