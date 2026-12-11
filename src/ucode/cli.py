@@ -65,6 +65,7 @@ from ucode.agents.args import has_explicit_model_arg
 from ucode.agents.codex import revert_legacy_shared_config
 from ucode.agents.pi import PI_SETTINGS_BACKUP_PATH, PI_SETTINGS_PATH
 from ucode.cloud import app as cloud_app
+from ucode.cloud_probe import probe_json as cloud_probe_json
 from ucode.codex_config import is_codex_app_server_launch, is_codex_interactive_launch
 from ucode.config_io import is_dry_run, restore_file, set_dry_run
 from ucode.constants import (
@@ -270,6 +271,7 @@ from ucode.ug_headers import CODING_AGENT_HEADER, parse_header_line, without_hea
 from ucode.ui import (
     console,
     heading,
+    is_quiet_startup,
     print_err,
     print_heading,
     print_kv,
@@ -2529,6 +2531,13 @@ app.add_typer(
     cloud_app, name="cloud", rich_help_panel="Launch", help="Run agents in Databricks Sandbox."
 )
 
+
+@app.command("cloud-probe", hidden=True)
+def cloud_probe_command(host: str = typer.Argument(..., help="Workspace host.")) -> None:
+    """Print this ug's cloud startup status as JSON. Used by ug cloud on a Sandbox."""
+    typer.echo(cloud_probe_json(host))
+
+
 configure_app = typer.Typer(add_completion=False, no_args_is_help=False)
 app.add_typer(
     configure_app,
@@ -4619,7 +4628,7 @@ def _print_budget_panel(recommendation: dict, tool: str, managed: dict | None = 
         extra_lines=[line] if line else None,
         managed=managed,
     )
-    if panel is not None:
+    if panel is not None and not is_quiet_startup():
         console.print(panel)
 
 

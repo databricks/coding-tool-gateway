@@ -1,0 +1,53 @@
+"""Compatibility path for Sandbox images whose ug predates `ug cloud-probe`.
+
+Everything that exists only for those images lives in this module and in cloud_remote.py. To
+retire the path, delete both files and the `protocol < 1` branch in cloud.py once no supported
+image lacks `ug cloud-probe`.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+# Reported for an image whose probe answer carries no protocol field.
+LEGACY_PROTOCOL = 0
+
+_ADAPTER = Path(__file__).with_name("cloud_remote.py")
+
+# Prints only readiness. Never emits credential contents.
+_LEGACY_PROBE = """
+import configparser, json, pathlib, sys
+from ucode.state import load_state
+cfg = configparser.ConfigParser(interpolation=None)
+cfg.read(pathlib.Path.home() / '.databrickscfg')
+profile = cfg.defaults()
+host = sys.argv[1].rstrip('/')
+credential = bool(profile.get('token', '').strip()) and profile.get('host', '').rstrip('/') == host
+state = load_state()
+ready = credential and state.get('use_pat') is True and state.get('profile') == 'DEFAULT' and state.get('workspace', '').rstrip('/') == host
+print(json.dumps({'credential_available': credential, 'configured': ready}))
+"""
+
+
+def is_legacy_image(stderr: str) -> bool:
+    """Whether a Sandbox's ug rejected `cloud-probe` as an unknown command."""
+    return "No such command" in stderr and "cloud-probe" in stderr
+
+
+def legacy_probe_argv(host: str) -> list[str]:
+    return ["python3", "-c", _LEGACY_PROBE, host]
+
+
+def legacy_launch_argv(agent: str, args: list[str], host: str) -> list[str]:
+    # The adapter filters Rich status output for an image whose ug has no quiet startup.
+    return [
+        "env",
+        "_UCODE_DISPATCH_ACTIVE=1",
+        "python3",
+        "-c",
+        _ADAPTER.read_text(encoding="utf-8"),
+        agent,
+        "--workspace",
+        host,
+        *args,
+    ]
