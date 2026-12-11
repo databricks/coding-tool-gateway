@@ -564,7 +564,8 @@ export const registerSubagentRouting = (
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
     const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}),
-      ...(route.prompt ? { prompt: route.prompt } : {}) } : e)
+      // A forked child continues the parent's context; the brief would drop it.
+      ...(route.prompt && !e.fork ? { prompt: route.prompt } : {}) } : e)
     if (route && result.agentId && !result.deny) {
       route.spawned = { agentId: result.agentId, model: result.model || undefined, background: e.background }
       routedModels.started(route)

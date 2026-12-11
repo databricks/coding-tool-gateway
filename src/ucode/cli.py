@@ -3785,7 +3785,7 @@ def _orchestrator_prompt_route(
 
     from ucode.smart_routing import orchestrator
 
-    if orchestrator.synthetic_prompt(payload.get("prompt")):
+    if orchestrator.synthetic_prompt(payload):
         # A background agent's completion notice continues the current turn: no new route.
         return
     if not orchestrator.prompt_route_active(agent):
@@ -3800,23 +3800,15 @@ def _orchestrator_prompt_route(
     decision = None
     token = _router_hook_token(host, profile, use_pat) if host else None
     if host and token and isinstance(prompt, str) and prompt.strip():
-        if agent == AGENT_CLAUDE:
-            decision, _ = smart_routing_v2._request_claude_routing_decision(
-                host, token, prompt, models, provider
-            )
-        else:
-            from ucode.smart_routing.codex_routing import request_routing_decision
-
-            decision, _ = request_routing_decision(
-                host, token, prompt, models, **({"provider": provider} if provider else {})
-            )
+        decision = orchestrator.request_prompt_decision(
+            agent=agent, host=host, token=token, prompt=prompt, models=models, provider=provider
+        )
     output = orchestrator.prompt_route_output(
         payload,
         decision.model if decision else None,
         decision.rationale if decision else "",
         agent=agent,
     )
-    orchestrator.release_prompt_route_claim(payload)
     if output is not None:
         sys.stdout.write(json.dumps(output))
 

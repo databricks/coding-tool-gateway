@@ -816,7 +816,7 @@ def _claude_route_options(model_ids: list[str]) -> list[tuple[str, str]]:
     )
 
 
-def _request_claude_routing_decision(
+def request_claude_routing_decision(
     workspace: str,
     token: str,
     prompt: str,
@@ -861,7 +861,7 @@ def _route_claude_prompt(
             raise RuntimeError(
                 discovery_error or "Anthropic models endpoint returned no Claude models"
             )
-    decision, error = _request_claude_routing_decision(
+    decision, error = request_claude_routing_decision(
         workspace,
         token,
         prompt,
@@ -964,7 +964,7 @@ def route_claude_subagent(
     """
     started = time.monotonic()
     brief_input = payload.get("tool_input")
-    orchestrator.note_spawn(payload)
+    orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
     payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)
     available_models = orchestrator.explorer_route_models(
         payload, available_models, agent=AGENT_CLAUDE
@@ -986,7 +986,7 @@ def route_claude_subagent(
         decision_fn=lambda task: (
             (routing.RoutingDecision(model=pinned[0], rationale=pinned[1]), None)
             if (pinned := orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE))
-            else _request_claude_routing_decision(
+            else request_claude_routing_decision(
                 workspace,
                 token,
                 task,

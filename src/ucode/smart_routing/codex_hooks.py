@@ -7,7 +7,7 @@ import shlex
 import subprocess
 
 from ucode.databricks import build_auth_token_argv
-from ucode.smart_routing import hooks
+from ucode.smart_routing import hooks, orchestrator
 from ucode.workspace import workspace_id_args
 
 ROUTING_HOOK_COMMAND_MARKER = "codex-router-hook"
@@ -53,8 +53,11 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
             }
         ],
     }
-    prompt_argv = _routing_hook_argv(state, ROUTE_ORCH_PROMPT_EVENT)
-    groups["UserPromptSubmit"] = [{"hooks": [_routing_command_hook(prompt_argv)]}]
+    if orchestrator.feature_enabled(agent="codex"):
+        # The prompt-time route only runs for orchestrated sessions; a routing-only
+        # launch pays no per-prompt hook start.
+        prompt_argv = _routing_hook_argv(state, ROUTE_ORCH_PROMPT_EVENT)
+        groups["UserPromptSubmit"] = [{"hooks": [_routing_command_hook(prompt_argv)]}]
     return groups
 
 

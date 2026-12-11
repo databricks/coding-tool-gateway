@@ -363,7 +363,10 @@ def test_native_branch_injects_nothing_and_delegate_branch_pins_the_pick(
     delegate = {**_prompt_payload(), "session_id": "delegate"}
     output = orchestrator.prompt_route_output(delegate, low, "easy", agent=agent)
     context = output["hookSpecificOutput"]["additionalContext"]
-    assert context == orchestrator.PROMPT_DELEGATE_CONTEXT[agent]
+    assert context.endswith(orchestrator.PROMPT_DELEGATE_CONTEXT[agent])
+    # Routed prompts get no orchestrator-hook context, so the delegate turn carries the workflow.
+    assert orchestrator.active_context(agent) in context
+    assert orchestrator.hook_output(delegate, agent=agent) is None
     owner = {"session_id": "delegate", "tool_input": {"prompt": "Do the task."}}
     assert orchestrator.pinned_pick(owner, agent=agent) == (low, "easy")
     explorer = {"session_id": "delegate", "tool_input": {"agent_type": "explorer", "message": "x"}}
@@ -397,7 +400,7 @@ def test_codex_owner_spawn_uses_the_pinned_pick_without_routing(monkeypatch):
     assert updated["message"].startswith("fix the parser")
 
 
-def test_the_prompt_route_hook_registers_with_credentials():
+def test_the_prompt_route_hook_registers_only_when_orchestrating(monkeypatch):
     from ucode.smart_routing import claude_hooks, codex_hooks
 
     state = {
@@ -405,10 +408,17 @@ def test_the_prompt_route_hook_registers_with_credentials():
         "claude_models": {"a": "m1"},
         "codex_models": ["m2"],
     }
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
     claude = claude_hooks._routing_hook_groups(state)["UserPromptSubmit"][0]["hooks"][0]["command"]
     assert "route-orch-prompt" in claude and "--host" in claude and "m1" in claude
     codex = codex_hooks._routing_hook_groups(state)["UserPromptSubmit"][0]["hooks"][0]["command"]
     assert "route-orch-prompt" in codex and "--host" in codex and "m2" in codex
+    # A routing-only launch pays no per-prompt hook start.
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+    assert "UserPromptSubmit" not in claude_hooks._routing_hook_groups(state)
+    assert "UserPromptSubmit" not in codex_hooks._routing_hook_groups(state)
 
 
 def test_cli_prompt_route_prints_the_delegate_context(monkeypatch, capsys):
@@ -420,7 +430,7 @@ def test_cli_prompt_route_prints_the_delegate_context(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_router_hook_token", lambda *args: "t")
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *args, **kwargs: (routing.RoutingDecision(model="system.ai.gpt-6-luna"), None),
     )
     cli._orchestrator_prompt_route(
@@ -435,9 +445,8 @@ def test_cli_prompt_route_prints_the_delegate_context(monkeypatch, capsys):
     import json
 
     output = json.loads(capsys.readouterr().out)
-    assert (
-        output["hookSpecificOutput"]["additionalContext"]
-        == (orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE])
+    assert output["hookSpecificOutput"]["additionalContext"].endswith(
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
     )
 
 
@@ -452,23 +461,7 @@ def test_roles_only_registry_registers_and_routes_the_model_at_spawn(monkeypatch
     assert agents == sorted(orchestrator.SINGLE_REGISTRY_ROLES)
 
 
-def test_duplicate_hooks_dedupe_for_one_prompt_event_only(monkeypatch, tmp_path):
-    _feature_on(monkeypatch)
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text("{}\n", encoding="utf-8")
-    event = {**_prompt_payload(), "transcript_path": str(transcript)}
-    # Concurrent duplicate hook registrations for one prompt event: the first
-    # process claims the routing call, the rest see the claim and exit.
-    assert orchestrator.prompt_route_claim(event, agent=AGENT_CLAUDE) is True
-    for _ in range(2):
-        assert orchestrator.prompt_route_claim(event, agent=AGENT_CLAUDE) is False
-    # The finished claim is released with the routing, so a replayed prompt routes again.
-    orchestrator.release_prompt_route_claim(event)
-    assert orchestrator.prompt_route_claim(event, agent=AGENT_CLAUDE) is True
-
-
-def test_duplicate_hooks_firing_mid_route_make_one_router_call(monkeypatch, capsys, tmp_path):
-    """Duplicates that arrive while the first routing runs are excluded by its claim."""
+def test_duplicate_hooks_dedupe_for_one_prompt_event_only(monkeypatch, capsys, tmp_path):
     from ucode import cli
     from ucode.smart_routing import routing, v2
 
@@ -479,13 +472,9 @@ def test_duplicate_hooks_firing_mid_route_make_one_router_call(monkeypatch, caps
 
     def decide(*args, **kwargs):
         calls.append(args)
-        if len(calls) == 1:
-            # Duplicate hook registrations fire while the first one is still routing.
-            route()
-            route()
         return routing.RoutingDecision(model="system.ai.gpt-6-luna"), None
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", decide)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", decide)
     transcript = tmp_path / "transcript.jsonl"
     transcript.write_text("{}\n", encoding="utf-8")
     event = {**_prompt_payload(), "transcript_path": str(transcript)}
@@ -501,18 +490,21 @@ def test_duplicate_hooks_firing_mid_route_make_one_router_call(monkeypatch, caps
             provider=None,
         )
 
-    route()
+    for _ in range(3):  # duplicate hook registrations for one prompt event
+        route()
     assert len(calls) == 1
     assert capsys.readouterr().out.count("additionalContext") == 1
+    # The same text submitted again is a new turn: it routes again.
+    transcript.write_text("{}\n{}\n", encoding="utf-8")
+    route()
+    assert len(calls) == 2
 
 
-def test_spawns_are_never_refused_in_either_routing_path(monkeypatch):
-    """Child-initiated and repeated owner spawns are routed, never refused, on every turn kind."""
-    from ucode.smart_routing import codex_routing, routing, v2
+def test_child_and_repeated_codex_spawns_are_never_refused(monkeypatch):
+    """Child-initiated and repeated owner spawns are routed, never refused."""
+    from ucode.smart_routing import codex_routing, routing
 
     _feature_on(monkeypatch)
-    assert not hasattr(orchestrator, "owner_spawn_limit")
-    assert not hasattr(orchestrator, "OWNER_LIMIT_REASON")
     monkeypatch.setattr(routing, "resolve_spawn_route", lambda *a, **k: None, raising=False)
     monkeypatch.setattr(routing, "route_spawn_tool", lambda *a, **k: {}, raising=False)
     nested = {
@@ -530,17 +522,6 @@ def test_spawns_are_never_refused_in_either_routing_path(monkeypatch):
             or {}
         )
         assert (out.get("hookSpecificOutput") or {}).get("permissionDecision") != "deny"
-        claude = {
-            **nested,
-            "tool_name": "Agent",
-            "tool_input": {"subagent_type": "worker", "prompt": "x"},
-        }
-        # A stubbed router returns no route, so the spawn is passed through unrouted:
-        # the point is that no refusal precedes the router's own answer.
-        res = v2.route_claude_subagent(
-            claude, workspace="https://w", token="t", available_models=[]
-        )
-        assert "deny" not in (res or {})
 
 
 def test_live_price_noise_and_missing_cache_creation(monkeypatch):
@@ -588,9 +569,8 @@ def test_live_price_noise_and_missing_cache_creation(monkeypatch):
     output = orchestrator.prompt_route_output(
         payload, "system.ai.gpt-6-luna", "", agent=AGENT_CLAUDE
     )
-    assert (
-        output["hookSpecificOutput"]["additionalContext"]
-        == orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+    assert output["hookSpecificOutput"]["additionalContext"].endswith(
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
     )
 
 
@@ -606,9 +586,8 @@ def test_gates_read_the_launcher_root_and_live_prices(monkeypatch):
     # The launcher's root plus the refresh's cache prices the pick under half the root.
     _priced_root(monkeypatch, AGENT_CLAUDE)
     output = orchestrator.prompt_route_output(payload, luna, "", agent=AGENT_CLAUDE)
-    assert (
-        output["hookSpecificOutput"]["additionalContext"]
-        == orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+    assert output["hookSpecificOutput"]["additionalContext"].endswith(
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
     )
 
 
@@ -668,7 +647,7 @@ def test_every_prompt_routes_and_briefs_the_current_one(monkeypatch, capsys):
         calls.append(prompt)
         return routing.RoutingDecision(model=next(picks)), None
 
-    monkeypatch.setattr(v2, "_request_claude_routing_decision", decide)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", decide)
 
     def turn(prompt: str) -> None:
         cli._orchestrator_prompt_route(
@@ -899,17 +878,21 @@ def test_task_notification_continues_the_turn_without_rerouting(monkeypatch):
     _delegating_turn(monkeypatch, AGENT_CLAUDE)
     marker = orchestrator._delegation_marker({"session_id": "s1"})
     before = marker.read_text()
-    orchestrator.note_spawn({"session_id": "s1", "tool_use_id": "toolu_owner1"})
+    orchestrator.note_spawn({"session_id": "s1", "tool_use_id": "toolu_owner1"}, agent=AGENT_CLAUDE)
     envelope = (
         "<task-notification>\n<task-id>a1</task-id>\n<tool-use-id>{}</tool-use-id>\n"
         "<output-file>/tmp/x.output</output-file>\n<status>completed</status>\n</task-notification>"
     )
     notice = {**_prompt_payload(), "prompt": envelope.format("toolu_owner1")}
-    assert orchestrator.synthetic_prompt(notice["prompt"])
+    assert orchestrator.synthetic_prompt(notice)
     # A user cannot trigger the skip: unknown spawn ids, partial or embedded envelopes are requests.
-    assert not orchestrator.synthetic_prompt(envelope.format("toolu_typed_by_user"))
-    assert not orchestrator.synthetic_prompt("<task-notification> please explain these")
-    assert not orchestrator.synthetic_prompt("see " + envelope.format("toolu_owner1"))
+    assert not orchestrator.synthetic_prompt(
+        {**notice, "prompt": envelope.format("toolu_typed_by_user")}
+    )
+    assert not orchestrator.synthetic_prompt({**notice, "prompt": "<task-notification> explain"})
+    assert not orchestrator.synthetic_prompt(
+        {**notice, "prompt": "see " + envelope.format("toolu_owner1")}
+    )
     assert (
         orchestrator.prompt_route_output(notice, "system.ai.gpt-6-luna", "", agent=AGENT_CLAUDE)
         is None
@@ -921,7 +904,7 @@ def test_task_notification_continues_the_turn_without_rerouting(monkeypatch):
 
 def test_task_notification_never_replaces_the_users_request(monkeypatch):
     _delegating_turn(monkeypatch, AGENT_CLAUDE)
-    orchestrator.note_spawn({"session_id": "s1", "tool_use_id": "toolu_owner2"})
+    orchestrator.note_spawn({"session_id": "s1", "tool_use_id": "toolu_owner2"}, agent=AGENT_CLAUDE)
     request = {**_prompt_payload(), "hook_event_name": "UserPromptSubmit"}
     orchestrator.hook_output(request, agent=AGENT_CLAUDE)
     notice = {

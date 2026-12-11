@@ -1025,7 +1025,7 @@ class TestFirstPromptHook:
         monkeypatch.setattr(cli, "_router_hook_token", lambda *args, **kwargs: "t")
         monkeypatch.setattr(
             v2,
-            "_request_claude_routing_decision",
+            "request_claude_routing_decision",
             lambda *args, **kwargs: (
                 routing.RoutingDecision(model="system.ai.gpt-6-luna"),
                 None,
@@ -1080,9 +1080,8 @@ class TestFirstPromptHook:
         # when the held prompt is replayed: both invocations deliver the same instruction.
         assert replay_context == held_context
         output = json.loads(replay_context)
-        assert (
-            output["hookSpecificOutput"]["additionalContext"]
-            == orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+        assert output["hookSpecificOutput"]["additionalContext"].endswith(
+            orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
         )
 
     def test_first_prompt_hook_is_per_launch(self):
@@ -1614,18 +1613,13 @@ class TestV2Launch:
         for key in (v2.SESSION_ENV_VAR, v2.SESSION_PYTHON_ENV_VAR):
             assert captured["settings"]["env"][key] == os.environ[key]
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV in captured["settings"]["env"]
-        # The prompt-time orchestrator route hook is registered for every smart-routing
-        # launch; the first-prompt model hold rides alongside it.
+        # The prompt-time route hook is wired only for orchestrated launches; this
+        # routing-only launch carries just the first-prompt model hold.
         prompt_commands = [
             group["hooks"][0]["command"]
             for group in captured["settings"]["hooks"]["UserPromptSubmit"]
         ]
-        assert prompt_commands == [
-            "/bin/ug claude-router-hook route-orch-prompt --host https://example.com "
-            "--workspace-id 111 --model system.ai.claude-opus-4-8 "
-            "--model system.ai.claude-sonnet-5",
-            "/bin/ug claude-router-hook route-first-prompt",
-        ]
+        assert prompt_commands == ["/bin/ug claude-router-hook route-first-prompt"]
         command = captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"][
             "routeCommand"
         ]
@@ -1878,16 +1872,18 @@ class TestV2Launch:
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV not in env
         # The managed recipe mod reads its recipe from the environment, not pluginConfigs.
         assert env[routing.ROUTER_NAME_ENV_VAR] == routing.ROUTER_NAME
-        # The prompt-time orchestrator route hook is wired for every smart-routing launch.
-        # The auto picker additionally enables orchestration, which registers the
-        # orchestrator's own prompt hook; the first-prompt hold never runs here.
-        prompt_commands = [
-            group["hooks"][0]["command"] for group in settings["hooks"]["UserPromptSubmit"]
-        ]
-        assert len(prompt_commands) == (2 if auto_picker else 1)
-        assert prompt_commands[0].startswith("/bin/ug claude-router-hook route-orch-prompt")
+        # The prompt-time route hook is wired only for orchestrated launches; the auto
+        # picker enables orchestration, the plain subagent-only launch does not, and a
+        # routing-only launch pays no per-prompt hook start.
         if auto_picker:
+            prompt_commands = [
+                group["hooks"][0]["command"] for group in settings["hooks"]["UserPromptSubmit"]
+            ]
+            assert len(prompt_commands) == 2
+            assert prompt_commands[0].startswith("/bin/ug claude-router-hook route-orch-prompt")
             assert prompt_commands[1].endswith("-m ucode.smart_routing.orchestrator --agent claude")
+        else:
+            assert "UserPromptSubmit" not in settings["hooks"]
         # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
         pretooluse = settings["hooks"]["PreToolUse"]
         assert len(pretooluse) == 1
@@ -2404,7 +2400,7 @@ class TestSubagentRouting:
             )
 
         monkeypatch.setattr(routing, "select_route", fake_select)
-        decision, error = v2._request_claude_routing_decision(
+        decision, error = v2.request_claude_routing_decision(
             "https://example.com",
             "secret-token",
             "inspect the parser",
@@ -2557,7 +2553,7 @@ class TestSubagentRouting:
         gateway_model = "anthropic-aigw-77df06ea-system.ai.glm-5-3"
         monkeypatch.setattr(
             v2,
-            "_request_claude_routing_decision",
+            "request_claude_routing_decision",
             lambda *_args, **_kwargs: (
                 routing.RoutingDecision(model=gateway_model),
                 None,
@@ -2653,7 +2649,7 @@ class TestSubagentRouting:
         # Control only the remote router response; exercise routing and the mod details together.
         monkeypatch.setattr(
             v2,
-            "_request_claude_routing_decision",
+            "request_claude_routing_decision",
             lambda *_args, **_kwargs: (
                 routing.RoutingDecision(model=selected_model),
                 None,
@@ -3452,9 +3448,10 @@ def _prompt_route(payload: dict, monkeypatch) -> dict | None:
 
 
 def _delegates(monkeypatch, payload: dict) -> bool:
-    return (_prompt_route(payload, monkeypatch) or {}).get("hookSpecificOutput", {}).get(
-        "additionalContext"
-    ) == orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+    output = (_prompt_route(payload, monkeypatch) or {}).get("hookSpecificOutput", {})
+    return (output.get("additionalContext") or "").endswith(
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+    )
 
 
 def _skill_context() -> str:

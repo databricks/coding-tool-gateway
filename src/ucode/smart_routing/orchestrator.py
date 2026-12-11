@@ -669,51 +669,34 @@ _TASK_NOTIFICATION = re.compile(
     r"<tool-use-id>(?P<tool_use_id>[A-Za-z0-9_-]+)</tool-use-id>.*</task-notification>\s*",
     re.DOTALL,
 )
-SPAWNED_TOOL_USES_FILE = "orchestrator-spawned-tool-uses"
 
 
-def _spawned_tool_uses_path() -> Path | None:
-    try:
-        return session_env_path().parent / SPAWNED_TOOL_USES_FILE
-    except RuntimeError:
-        return None
-
-
-# Completion-notice recognition only needs recent ids; the cap keeps a long
-# session's file bounded and its per-prompt read small.
-_SPAWNED_TOOL_USES_CAP = 256
-
-
-def note_spawn(payload: object) -> None:
-    """Remember a routed spawn's tool_use_id so its completion notice is recognised.
-
-    The file lives in this session's controls directory and keeps only the most
-    recent ids, so a long session's per-prompt read stays small.
-    """
-    if not isinstance(payload, dict) or payload.get("agent_id"):
+def note_spawn(payload: object, *, agent: str) -> None:
+    """Remember an orchestrated spawn's tool_use_id so its completion notice is recognised."""
+    if not isinstance(payload, dict) or payload.get("agent_id") or not orchestrating(agent):
         return
     tool_use_id = payload.get("tool_use_id")
-    path = _spawned_tool_uses_path()
+    path = _session_file(payload, "spawned-tool-uses")
     if not isinstance(tool_use_id, str) or not tool_use_id or path is None:
         return
     try:
-        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-        lines = [*lines[-(_SPAWNED_TOOL_USES_CAP - 1) :], tool_use_id]
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    except (OSError, UnicodeError):
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(tool_use_id + "\n")
+    except OSError:
         return
 
 
-def synthetic_prompt(prompt: object) -> bool:
+def synthetic_prompt(payload: dict) -> bool:
     """The prompt is the completion notice of a spawn this session routed.
 
     Only a whole, well-formed notification envelope whose tool_use_id matches a spawn UG routed
     in this session counts, so text a user types or pastes is always treated as a new request.
     """
+    prompt = payload.get("prompt")
     if not isinstance(prompt, str):
         return False
     match = _TASK_NOTIFICATION.fullmatch(prompt)
-    path = _spawned_tool_uses_path()
+    path = _session_file(payload, "spawned-tool-uses")
     if match is None or path is None:
         return False
     try:
@@ -735,7 +718,7 @@ def prompt_route_output(payload: dict, model: str | None, rationale: str, *, age
     """
     if not feature_enabled(agent=agent):
         return None
-    if synthetic_prompt(payload.get("prompt")):
+    if synthetic_prompt(payload):
         # A background agent's completion notice belongs to the current turn: keep its state.
         return None
     # Every prompt starts a clean turn, so stale delegate state never outlives a disable.
@@ -763,12 +746,25 @@ def prompt_route_output(payload: dict, model: str | None, rationale: str, *, age
     except OSError:
         return None
     _mark_session(payload, "delegate")
+    # The orchestrator hook stays silent on routed prompts, so the standing workflow
+    # (and the Codex owner contract it carries) rides the delegate instruction, from
+    # the hook that decided the turn.
+    context = PROMPT_DELEGATE_CONTEXT[agent]
+    standing = active_context(agent)
+    if standing:
+        context = f"{standing}\n\n{context}"
+    if agent == AGENT_CLAUDE:
+        context = f"{_answer_delivery_context()}\n\n{context}"
     return {
-        "hookSpecificOutput": {
-            "hookEventName": "UserPromptSubmit",
-            "additionalContext": PROMPT_DELEGATE_CONTEXT[agent],
-        }
+        "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}
     }
+
+
+def _answer_delivery_context() -> str:
+    marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
+    if marker.is_file():
+        return claude_answer_delivery.AVAILABLE_CONTEXT
+    return claude_answer_delivery.UNAVAILABLE_CONTEXT
 
 
 def _reset_turn(payload: dict) -> None:
@@ -884,7 +880,13 @@ def prompt_route_claim(payload: dict, *, agent: str) -> bool:
         with claim.open("x", encoding="utf-8") as handle:
             handle.write(str(os.getpid()))
     except FileExistsError:
-        return False
+        held = _session_file(payload, f"prompt-held-{digest[:16]}")
+        if held is None:
+            return False
+        try:
+            held.unlink()  # the held prompt's replay: exactly one hook claims it
+        except OSError:
+            return False
     except OSError:
         pass
     return True
@@ -905,22 +907,35 @@ def _prompt_event_identity(payload: dict) -> str | None:
     return None
 
 
-def release_prompt_route_claim(payload: dict) -> None:
-    """Drop this prompt event's claim once its routing finished.
+def request_prompt_decision(
+    *, agent: str, host: str, token: str, prompt: str, models: list[str], provider: str | None
+):
+    """The router's model pick for one user prompt; None when the router declines."""
+    if agent == AGENT_CLAUDE:
+        from ucode.smart_routing import v2
 
-    Claude discards a blocked prompt without writing it to the transcript, so a
-    replayed prompt carries the same turn identity; a finished claim must not make
-    the replay read as a duplicate. Concurrent duplicate hooks for the event are
-    still excluded while the routing runs.
+        decision, _ = v2.request_claude_routing_decision(host, token, prompt, models, provider)
+    else:
+        from ucode.smart_routing.codex_routing import request_routing_decision
+
+        decision, _ = request_routing_decision(
+            host, token, prompt, models, **({"provider": provider} if provider else {})
+        )
+    return decision
+
+
+def allow_prompt_route_replay(payload: dict) -> None:
+    """Let the replay of a held first prompt claim its routing call once more.
+
+    Claude discards a blocked prompt without writing it to the transcript, so the replay
+    carries the held event's turn identity and would otherwise read as a duplicate.
     """
     digest = _prompt_claim_digest(payload)
-    if digest is None:
-        return
-    claim = _session_file(payload, f"prompt-routed-{digest[:16]}")
-    if claim is None:
+    marker = _session_file(payload, f"prompt-held-{digest[:16]}") if digest else None
+    if marker is None:
         return
     try:
-        claim.unlink(missing_ok=True)
+        marker.touch()
     except OSError:
         return
 
@@ -929,8 +944,11 @@ def pinned_pick(payload: dict, *, agent: str) -> tuple[str, str] | None:
     """The prompt-time (model, rationale) an owner spawn uses instead of re-routing.
 
     Explorers keep the filtered menu and reviewers the router's pick, so only worker
-    spawns ride the turn's pin; `selective_decline` still gates the router's reviewer.
+    spawns ride the turn's pin; a child's own spawns route independently; and
+    `selective_decline` still gates the router's reviewer.
     """
+    if not isinstance(payload, dict) or payload.get("agent_id"):
+        return None
     if _is_explorer_spawn(payload) or _keeps_routed_model(payload):
         return None
     if not _delegating_turn(payload, agent):
@@ -956,6 +974,8 @@ def with_verbatim_brief(payload: dict, *, agent: str) -> dict:
     spawns, spawns without a plaintext assignment, or briefs that already contain the request,
     the payload is unchanged.
     """
+    if not isinstance(payload, dict) or payload.get("agent_id"):
+        return payload
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return payload
@@ -1042,18 +1062,20 @@ def _quantized_price(price):
 def _record_explorer_filter(payload: dict, offered: list[str], fallback: bool) -> None:
     try:
         path = session_env_path().parent / EXPLORER_FILTER_LOG
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(
-                json.dumps(
-                    {
-                        "session_id": payload.get("session_id"),
-                        "tool_use_id": payload.get("tool_use_id"),
-                        "offered": offered,
-                        "fallback_full_menu": fallback,
-                    }
-                )
-                + "\n"
+        # A diagnostics-only record: appends stay atomic, and the cap bounds the file
+        # (a lost line under a concurrent write costs one log entry, nothing more).
+        lines = path.read_text(encoding="utf-8").splitlines()[-255:] if path.is_file() else []
+        lines.append(
+            json.dumps(
+                {
+                    "session_id": payload.get("session_id"),
+                    "tool_use_id": payload.get("tool_use_id"),
+                    "offered": offered,
+                    "fallback_full_menu": fallback,
+                }
             )
+        )
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     except (OSError, RuntimeError, TypeError, ValueError):
         return
 
@@ -1189,14 +1211,15 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
         return None
     event = payload.get("hook_event_name")
     if event == "UserPromptSubmit":
-        if not synthetic_prompt(payload.get("prompt")):
+        if not synthetic_prompt(payload):
             # A completion notice continues the turn; the user's request stays the task.
             _remember_user_task(payload, agent=agent)
+        if prompt_route_active(agent):
+            # The routing hook's prompt-time decision supplies this session's context.
+            return None
+        # This session's prompts are never routed (subagent-only, or the orchestrator
+        # off), so the standing context rides the prompt as before the detached route.
     elif not (event == "SessionStart" and payload.get("source") == "compact"):
-        return None
-    if prompt_route_active(agent) and native_turn(agent):
-        # A turn the routing hook sent to plain native work runs without orchestrator
-        # context; the routing hook adds any instruction the turn's path needs.
         return None
     context = DISABLED_CONTEXT
     if enabled(agent=agent):
@@ -1210,12 +1233,7 @@ def hook_output(payload: object, *, agent: str) -> dict | None:
             context = INSTALLED_SKILL_CONTEXT
         if agent == AGENT_CLAUDE:
             # Answer delivery concerns the output surface, so it applies under a skill too.
-            marker = session_env_path().parent / claude_answer_delivery.CAPABILITY_FILE
-            delivery = (
-                claude_answer_delivery.AVAILABLE_CONTEXT
-                if marker.is_file()
-                else claude_answer_delivery.UNAVAILABLE_CONTEXT
-            )
+            delivery = _answer_delivery_context()
             context = f"{delivery}\n\n{context}" if context else delivery
         if not context:
             return None

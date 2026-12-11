@@ -184,7 +184,7 @@ def route_pre_tool_use(
                 AGENT_CODEX, payload, task, decision, requested, routing_ms=routing_ms
             )
 
-    orchestrator.note_spawn(payload)
+    orchestrator.note_spawn(payload, agent=AGENT_CODEX)
     payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)
     available_models = orchestrator.explorer_route_models(
         payload, available_models, agent=AGENT_CODEX
