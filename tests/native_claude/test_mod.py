@@ -161,7 +161,9 @@ def test_header_mod_validation_and_merge(native_binary, tmp_path):
             assert "CLAUDE_CODE_GATEWAY_HINT_HEADERS" not in writes
 
 
-def _require_engine_http_hooks():
+def _require_managed_mod_http_hooks():
+    if sys.platform != "linux" or shutil.which("bwrap") is None:
+        pytest.skip("Managed-mod proof needs Linux bubblewrap to isolate OS-managed settings")
     supported = tuple(int(part) for part in os.environ["UCODE_TEST_CLAUDE_VERSION"].split(".")) >= (
         2,
         1,
@@ -175,9 +177,7 @@ def _require_engine_http_hooks():
 
 def test_header_mod_sends_the_print_entrypoint_in_the_user_agent(native_binary, tmp_path):
     """`claude -p` reports isInteractive=false for gateway interaction-mode attribution."""
-    if sys.platform != "linux" or shutil.which("bwrap") is None:
-        pytest.skip("Managed-mod proof needs Linux bubblewrap to isolate OS-managed settings")
-    _require_engine_http_hooks()
+    _require_managed_mod_http_hooks()
     version = os.environ["UCODE_TEST_CLAUDE_VERSION"]
     ug_agent = f"ucode/1.2.3 claude/{version} (linux ubuntu-24.04; x86_64)"
     # The empty managed policy mounted over /etc/claude-code keeps this machine's own policy, and
@@ -202,17 +202,16 @@ def test_header_mod_sends_the_print_entrypoint_in_the_user_agent(native_binary, 
     ):
         assert session.send("Reply with ok.")["result"] == "ok"
     assert requests and headers
-    assert headers[0]["user-agent"] == (
-        f"ucode/1.2.3 claude/{version} claude-code/{version} "
-        "(external, sdk-cli) (linux ubuntu-24.04; x86_64)"
-    )
+    for request_headers in headers:
+        assert request_headers["user-agent"] == (
+            f"ucode/1.2.3 claude/{version} claude-code/{version} "
+            "(external, sdk-cli) (linux ubuntu-24.04; x86_64)"
+        )
 
 
 def test_header_mod_with_configure_written_settings(native_binary, tmp_path, monkeypatch):
     """A configured managed plugin tags requests when launch settings also contain the UA."""
-    if sys.platform != "linux" or shutil.which("bwrap") is None:
-        pytest.skip("Managed-mod proof needs Linux bubblewrap to isolate OS-managed settings")
-    _require_engine_http_hooks()
+    _require_managed_mod_http_hooks()
     from tests.test_claude_header_mod import _managed_env
     from ucode.agents import claude
 
@@ -255,17 +254,16 @@ def test_header_mod_with_configure_written_settings(native_binary, tmp_path, mon
         ) as session:
             assert session.send("Reply with ok.")["result"] == "ok"
     assert requests and headers
-    assert (
-        f"claude-code/{os.environ['UCODE_TEST_CLAUDE_VERSION']} (external, sdk-cli)"
-        in headers[0]["user-agent"]
-    )
+    for request_headers in headers:
+        assert (
+            f"claude-code/{os.environ['UCODE_TEST_CLAUDE_VERSION']} (external, sdk-cli)"
+            in request_headers["user-agent"]
+        )
 
 
 def test_published_config_recipe_mod_tags_print_requests(native_binary, tmp_path, monkeypatch):
     """Published configuration enables the recipe mod without the launch-header mod."""
-    if sys.platform != "linux" or shutil.which("bwrap") is None:
-        pytest.skip("Managed-mod proof needs Linux bubblewrap to isolate OS-managed settings")
-    _require_engine_http_hooks()
+    _require_managed_mod_http_hooks()
     from tests.test_published_agent_config import _manifest, _raw_config
     from ucode import published_agent_config
     from ucode.agents import claude
@@ -308,10 +306,11 @@ def test_published_config_recipe_mod_tags_print_requests(native_binary, tmp_path
         ) as session:
             assert session.send("Reply with ok.")["result"] == "ok"
     assert requests and headers
-    assert (
-        f"claude/2.1.290 claude-code/{os.environ['UCODE_TEST_CLAUDE_VERSION']} (external, sdk-cli)"
-        in headers[0]["user-agent"]
-    )
+    for request_headers in headers:
+        assert (
+            f"claude/2.1.290 claude-code/{os.environ['UCODE_TEST_CLAUDE_VERSION']} (external, sdk-cli)"
+            in request_headers["user-agent"]
+        )
 
 
 def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
@@ -1552,9 +1551,7 @@ def test_managed_cache_boundary_uses_native_fetch_for_parent_and_child(native_bi
     gateway cases omit EXTRA_BODY and prove one trailing system marker moves to the request root
     for parent, ordinary-child, and routed-child requests, with opt-out requests as controls.
     """
-    if sys.platform != "linux" or shutil.which("bwrap") is None:
-        pytest.skip("Managed-mod proof needs Linux bubblewrap to isolate OS-managed settings")
-    _require_engine_http_hooks()
+    _require_managed_mod_http_hooks()
     parent_model = "system.ai.gpt-6-1-terra"
     child_model = "system.ai.gpt-6-1-sol"
     explicit_root_control = {"type": "ephemeral", "ttl": "5m"}

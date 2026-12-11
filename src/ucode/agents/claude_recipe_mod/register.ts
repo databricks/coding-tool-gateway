@@ -8,9 +8,9 @@ import { isRoutingEnabled } from './routing-state.ts';
 // beside ug-headers as the organization's mod and lists it with it in the managed prepend tier.
 // A `/smart-router` toggle lands in the environment during its command, and this mod re-reads
 // the flags on every turn step, so the next request carries it whatever the order of the mods.
-// Only the recipe field is managed: every other request field is preserved, and a session ug did
-// not route is left untouched. This mod also carries Claude's entrypoint on published configurations,
-// which enable the recipe mod without the launch-header mod.
+// Only the recipe field in the request body is managed; other fields and unrouted bodies are left
+// untouched. The mod also tags Claude's entrypoint for published configurations, which enable
+// the recipe mod without the launch-header mod.
 
 // Preserve Claude's entrypoint for gateway interaction-mode parsing.
 export function withEntrypoint(headers: string | undefined, interactive: boolean | undefined, runningVersion?: string): string | undefined {
@@ -20,17 +20,20 @@ export function withEntrypoint(headers: string | undefined, interactive: boolean
   if (index < 0) return undefined;
   const value = lines[index].slice(lines[index].indexOf(':') + 1).trim();
   const configuredVersion = /^ucode\/\S+ claude\/(unknown|\d[A-Za-z0-9._+-]*)(?=\s|$)/.exec(value)?.[1];
-  if (!configuredVersion || /(?:^|\s)claude-(?:cli|code)\//i.test(value)) return undefined;
+  if (!configuredVersion) return undefined;
+  const owned = /(?:^|\s)claude-code\/\S+ \(external, (?:cli|sdk-cli)\)(?=\s|$)/.exec(value);
+  const remaining = owned ? value.slice(0, owned.index) + value.slice(owned.index + owned[0].length) : value;
+  if (/(?:^|\s)claude-(?:cli|code)\//i.test(remaining)) return undefined;
   const validVersion = /^\d[A-Za-z0-9._+-]*$/;
-  const version = runningVersion && validVersion.test(runningVersion)
-    ? runningVersion
-    : validVersion.test(configuredVersion) ? configuredVersion : undefined;
+  const version = [runningVersion, configuredVersion].find((v) => v !== undefined && validVersion.test(v));
   if (!version) return undefined;
   const token = `claude-code/${version} (external, ${interactive ? 'cli' : 'sdk-cli'})`;
-  const platform = /\s+\([^()]*;[^()]*\)$/.exec(value);
-  lines[index] = platform
-    ? `User-Agent: ${value.slice(0, platform.index)} ${token}${platform[0]}`
-    : `User-Agent: ${value} ${token}`;
+  const insertAt = /\s+\([^()]*;[^()]*\)$/.exec(value)?.index ?? value.length;
+  const tagged = owned
+    ? `${value.slice(0, owned.index)} ${token}${value.slice(owned.index + owned[0].length)}`
+    : `${value.slice(0, insertAt)} ${token}${value.slice(insertAt)}`;
+  if (tagged === value) return undefined;
+  lines[index] = `User-Agent: ${tagged}`;
   return lines.join(headers.includes('\r\n') ? '\r\n' : '\n');
 }
 
