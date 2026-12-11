@@ -140,6 +140,51 @@ for (const [show, auto] of [['0', false], ['1', true], ['1', false]] as const) {
   });
 }
 
+for (const show of ['1', '0'] as const) {
+  test(`the hint row names a routed helper, and its model only when the display flag is 1 (${show})`, {
+    options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: show, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' },
+  }, async ($, on) => {
+    const tails: string[] = [];
+    on('session.id', () => ({ value: 'session-1' }));
+    on('env.get', ($, e) => ({ value: e.name === 'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI' ? show
+      : e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
+    on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.glm-5-3-flash', rationale: 'r',
+    }) } }));
+    on('tool.call', () => ({ result: 'ok' }));
+    // The launch receipt names a different model than the selection: the row reports
+    // what actually runs, not the selection the router made.
+    on('agent.spawn', () => ({ agentId: 'child-1', model: 'claude-sonnet-5' }));
+    on('fs.write', () => ({ value: undefined }));
+    on('clock.now', () => ({ value: 10_000 }));
+    on('clock.every', () => ({ value: { cancel: () => {} } }));
+    on('agent.list', () => ({ value: [
+      { id: 'child-1', description: 'x', type: 'Explore', status: 'running' },
+      { id: 'plain', description: 'Explore \u001b[31mdocs\nnow', type: 'Explore', status: 'running' },
+      { id: 'blank', description: '', type: 'Explore', status: 'running' },
+    ] }));
+    on('ui.render', { component: 'PromptHint' }, ($, e) => {
+      tails.push(e.props.tail);
+      return $.ui.resolve(e).Text({ children: ['hint'] });
+    });
+    await $.tool.call({ tool: 'Agent', tool_use_id: 'hint-call', ...originalInput });
+    await $.agent.spawn({
+      tool_use_id: 'hint-call', prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel: 'parent', provider: { plugin: 'engine', tier: 'core' },
+      background: false, fork: false, name: 'hint-call', permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
+    });
+    await $.ui.mount({ ...panel, component: 'PromptHint', props: { tail: '' } });
+    const tail = String(tails.at(-1));
+    // The unrouted helper lists by its description with no model in either mode; the
+    // description is stripped to one line and a blank one falls back to a bare label.
+    // The routed helper names the launched model, never the selected one.
+    expect(tail).toMatch(show === '1'
+      ? /3 subagents running: [A-Z][a-z]+(?: 2)? claude-sonnet-5 0s, Explore docs now 0s, helper 0s$/
+      : /3 subagents running: [A-Z][a-z]+(?: 2)? 0s, Explore docs now 0s, helper 0s$/);
+    expect(tail).not.toContain('glm-5-3-flash');
+  });
+}
+
 test('selected model displays the model name without a gateway alias', async ($, on) => {
   const models = [
     ['anthropic-aigw-77df06ea-system.ai.glm-5-3-flash', 'glm-5-3-flash'],
