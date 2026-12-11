@@ -291,7 +291,11 @@ def _toggle_with_skill(
 @pytest.mark.claude
 @pytest.mark.parametrize(
     "SMART_ROUTER_CONFIG_VERSION",
-    ["first_prompt_and_subagent_no_orch_v0", "subagent_orch_v0"],
+    [
+        "first_prompt_and_subagent_no_orch_v0",
+        "subagent_orch_v0",
+        "subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0",
+    ],
 )
 def test_smart_routing_claude_route_subagent_hook(
     live_session, workspace, SMART_ROUTER_CONFIG_VERSION
@@ -299,8 +303,9 @@ def test_smart_routing_claude_route_subagent_hook(
     """Scenario: the Claude mod's routing CLI receives an Agent call under a supported
     subagent-routing selector.
 
-    Expected: the shared Python client calls the real router and returns only the
-    spawn-ready model and rationale, leaving the mod's reviewed tool input intact.
+    Expected: the shared Python client calls the real router and returns the
+    spawn-ready model and rationale, with an optional eligible effort only for the
+    opt-in selector, leaving the mod's reviewed tool input intact.
     One decision is audited for the session. This checks the mod's CLI protocol;
     no native mod or agent decides to spawn.
     """
@@ -329,7 +334,11 @@ def test_smart_routing_claude_route_subagent_hook(
     output = json.loads(result.stdout)
     assert output["model"] in CLAUDE_MODELS, output
     assert isinstance(output["rationale"], str), output
-    assert set(output) == {"model", "rationale"}, output
+    if SMART_ROUTER_CONFIG_VERSION.endswith("_routed_effort_v0"):
+        assert output.get("effort") in (None, "high"), output
+        assert set(output) <= {"model", "rationale", "effort"}, output
+    else:
+        assert set(output) == {"model", "rationale"}, output
 
     decisions_path = session.home / ".ucode" / "claude-smart-routing-decisions.jsonl"
     assert decisions_path.is_file(), f"hook wrote no routing decision record: {decisions_path}"

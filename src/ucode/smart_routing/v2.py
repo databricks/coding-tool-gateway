@@ -16,7 +16,7 @@ import time
 import urllib.request
 from collections.abc import Callable, Mapping, MutableMapping
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NoReturn, TextIO
@@ -43,6 +43,7 @@ from ucode.constants import (
     AGENT_CODEX,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
@@ -50,6 +51,7 @@ from ucode.constants import (
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
+    TRUE_ENV_VALUES,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token
 from ucode.databricks import (
@@ -107,6 +109,7 @@ from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
+    effective_environment,
     session_env_path,
     start_session,
     validation_result_path,
@@ -350,12 +353,18 @@ def _wait_for_app_server(port: int, timeout: float) -> bool:
     return False
 
 
-def _switch_message(model: str, reason: str) -> str:
-    return routing.format_switch_message(model, reason)
+def _claude_effort(effort: str | None) -> str | None:
+    """Claude's `max` needs the routed model's own level list, which the launch never
+    carries, so it falls back to the model's default; other levels pass through."""
+    return None if effort == "max" else effort
 
 
-def format_routing_notice(model: str, reason: str | None) -> str:
-    return routing.format_switch_message(model, reason or "")
+def _switch_message(model: str, reason: str, effort: str | None = None) -> str:
+    return routing.format_switch_message(model, reason, effort)
+
+
+def format_routing_notice(model: str, reason: str | None, effort: str | None = None) -> str:
+    return routing.format_switch_message(model, reason or "", effort)
 
 
 def _canonical_claude_model_id(model: str) -> str:
@@ -806,17 +815,26 @@ def _request_claude_routing_decision(
     attribution_headers: Mapping[str, str] | None = None,
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
+    accept_subagent_effort: bool = False,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
     route_options = _claude_route_options(model_ids)
     if not route_options:
         return None, "Anthropic models endpoint returned no Claude models"
     if attribution_headers is None:
         attribution_headers = routing.attribution_headers("claude")
+    effort_enabled = accept_subagent_effort and (
+        effective_environment(agent=AGENT_CLAUDE)
+        .get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "")
+        .strip()
+        .lower()
+        in TRUE_ENV_VALUES
+    )
     return routing.select_route(
         workspace,
         token,
         prompt,
         route_options,
+        **({"accept_reasoning_effort": True} if effort_enabled else {}),
         router_name=routing.configured_router_name(),
         provider=provider,
         timeout=CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
@@ -967,12 +985,19 @@ def route_claude_subagent(
             attribution_headers=attribution,
             policy_version=policy_version,
             latest_user_instruction=user_instruction,
+            accept_subagent_effort=True,
         ),
         model_id_mapper=lambda model: model,
     )
     routing_ms = round((time.monotonic() - started) * 1000)
     if route is None:
         return None
+    route = replace(
+        route,
+        decision=replace(
+            route.decision, reasoning_effort=_claude_effort(route.decision.reasoning_effort)
+        ),
+    )
     if audit_decision:
         routing.write_decision_record(
             claude_routing.DECISIONS_PATH,
@@ -997,8 +1022,9 @@ def route_claude_subagent(
         agent_name = updated_input["subagent_type"]
         if orchestrator.enabled(agent=AGENT_CLAUDE):
             agent_name += " [orchestrator on]"
+        # The routed effort is recorded but not applied to Claude spawns.
         routing_message = claude_routing.SUBAGENT_NOTICE_CONFIG.message(
-            route.decision,
+            replace(route.decision, reasoning_effort=None),
             route.routed_model,
             {**updated_input, "subagent_type": agent_name},
         )
@@ -1014,6 +1040,7 @@ def route_claude_subagent(
     output = {
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
+        **({"effort": route.decision.reasoning_effort} if route.decision.reasoning_effort else {}),
     }
     # The mod then reports the bare launch as differing from the selection.
     offered = [model for model, _ in route.decision.route_options]
