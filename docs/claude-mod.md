@@ -335,9 +335,11 @@ guess, and a session carrying neither ug's routing flags nor its marker is left 
 The marker lives in ug's own environment: a plain `claude` started under a ug session — a
 script, a hook, a `claude -p` one-liner — inherits it, counts as part of that session, and
 reports the parent's launch model, while a nested `ug claude` sets its own. A resume keeps
-the session id but is a launch of its own: it reports the model this resume launched with,
-even when it differs from the session's first; a settings reload is not a launch, and the
-reload guarantee covers the 8 most recent sessions.
+the session id but is a launch of its own: when its launch pins a model, ug's marker names
+it and the resume reports that model, even when it differs from the session's first; a
+resume that pins no model keeps the stored snapshot of the session's first launch, and a
+settings reload is not a launch either — the reload guarantee covers the 8 most recent
+sessions.
 The managed mod files changed, so run `ug configure` once after upgrading.
 
 The baseline comes from native plugin options and survives `/clear`, `/compact`, and

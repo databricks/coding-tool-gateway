@@ -338,7 +338,9 @@ added to the request body as `default_model`, routed or not, so the gateway can 
 spend with the model the session would have used; Auto sessions report their main model,
 though a static-Auto launch that pins no model omits the field, since its saved main model
 lives with the routing mod. Set `UG_CLAUDE_SEND_DEFAULT_MODEL=0` to turn the report off
-for a launch. The managed mod files changed, so run `ug configure` once after upgrading.
+for a launch. The report is written by the managed recipe mod, which bare and `--global`
+`ug configure` runs (and a managed run) install; `ug configure --user` and
+`UG_SKIP_OS_SETTINGS=1` launches go without it, so run `ug configure` once after upgrading.
 
 ### TLS certificates behind an inspection proxy
 

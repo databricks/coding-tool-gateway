@@ -708,6 +708,31 @@ def test_default_model_reaches_the_gateway_request_body(native_binary, tmp_path)
     assert requests[-1]["model"] != requests[0]["model"]
 
 
+def test_default_model_opt_out_keeps_the_field_off_the_wire(native_binary, tmp_path):
+    """`UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts this launch out: the recipe still rides the
+    request body, the launch model does not. Uses the savings tests' messages_api recorder.
+    """
+    reply = {
+        "content": [{"type": "text", "text": "ok"}],
+        "usage": {"input_tokens": 10, "output_tokens": 5},
+    }
+    with (
+        messages_api([reply]) as (api, requests),
+        Session(
+            native_binary,
+            tmp_path / "opt-out",
+            {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
+            api=api,
+            extra_process_env={"UG_CLAUDE_SEND_DEFAULT_MODEL": "0"},
+        ) as session,
+    ):
+        assert session.send("Reply with ok.")["result"] == "ok"
+    assert requests, "no /v1/messages request reached the recorder"
+    for request in requests:
+        assert "default_model" not in request
+        assert request["smart_router_recipe_name"] == "task_v3"
+
+
 @pytest.mark.parametrize("flag", [None, "", "0"])
 def test_disabled_savings_does_not_create_usage_file(native_binary, tmp_path, flag):
     root = tmp_path / "session"

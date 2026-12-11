@@ -6,13 +6,18 @@ const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as cons
 const body = '{"caller_field":"keep"}';
 const routed = { ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' };
 
+// A store whose every call rejects, for tests that cover storage failure.
+const unavailableStore = (): never => {
+  throw new Error('Storage unavailable');
+};
+
 function setup(
   on: On,
   env: Record<string, string | undefined>,
   {
     store = {},
     session = 'session-one',
-  }: {store?: Record<string, unknown>; session?: string | (() => string)} = {},
+  }: {store?: Record<string, unknown> | (() => never); session?: string | (() => string)} = {},
 ) {
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => { env[e.name] = e.value; return { value: undefined }; });
@@ -20,9 +25,17 @@ function setup(
   // A `session.id` hook may only be registered once, so a test that changes the session
   // mid-run passes a getter instead of re-registering it.
   on('session.id', () => ({ value: typeof session === 'function' ? session() : session }));
-  on('store.get', (_, e) => ({ value: store[e.key] }));
-  on('store.set', (_, e) => { store[e.key] = e.value; return { value: undefined }; });
-  return {env, store};
+  on('store.get', (_, e) => {
+    if (typeof store === 'function') return store();
+    return { value: store[e.key] };
+  });
+  on('store.set', (_, e) => {
+    if (typeof store === 'function') return store();
+    store[e.key] = e.value;
+    return { value: undefined };
+  });
+  // A rejecting store has no entries to read; tests that assert stored state pass a record.
+  return {env, store: store as Record<string, unknown>};
 }
 
 // The one-chunk turn the gated tests step through, with the stream's recorded expectations.
@@ -437,7 +450,11 @@ test('invalid Cowork controls disable attribution until repaired', async ($, on)
 });
 
 test('unavailable attribution storage preserves an admitted Cowork child', async ($, on) => {
-  setup(on, {...routed, UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json'});
+  setup(
+    on,
+    {...routed, UCODE_SESSION_ENV_FILE: '/session/controls.cowork.json'},
+    {store: unavailableStore},
+  );
   on('fs.read', () => ({value: JSON.stringify(routed)}));
   on('agent.spawn', () => ({agentId: 'child-one', model: 'child-model'}));
   const result = await $.agent.spawn({tool_use_id: 'one', name: 'child', description: 'Read file',
@@ -452,4 +469,19 @@ test('a failing model report still applies the recipe and starts the session', a
   on('session.model', () => { throw new Error('no model to report'); });
   await $.session.start(start);
   expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({ caller_field: 'keep', [RECIPE_FIELD]: 'stable' });
+});
+
+test('unavailable snapshot storage still starts and reports the model', async ($, on) => {
+  // The snapshot store rejects on every call: the session falls back to a plain capture,
+  // losing only the reload and resume guarantees, never the report or the recipe.
+  const {env} = setup(
+    on,
+    { ...routed, CLAUDE_CODE_EXTRA_BODY: body },
+    {store: unavailableStore},
+  );
+  on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
+  await $.session.start(start);
+  expect(JSON.parse(env.CLAUDE_CODE_EXTRA_BODY!)).toEqual({
+    caller_field: 'keep', [RECIPE_FIELD]: 'stable', [DEFAULT_MODEL_FIELD]: 'system.ai.claude-opus-5-5',
+  });
 });
