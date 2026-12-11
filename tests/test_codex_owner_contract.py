@@ -590,9 +590,31 @@ def test_the_brief_attachment_gate_parses_opt_outs_like_the_mod(
 ):
     # register.ts's fallbackOff counts any nonempty value for the traffic flags and only
     # 1/true/yes/on for DO_NOT_TRACK; this pins the same parsing so the two cannot drift.
+    for name in (
+        "CLAUDE_CODE_AUTO_MODE_SERVER",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+        "DISABLE_TELEMETRY",
+        "DO_NOT_TRACK",
+    ):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(flag, value)
     assert orchestrator.brief_attachment_available(agent=AGENT_CLAUDE) is available
     assert orchestrator.brief_attachment_available(agent=AGENT_CODEX) is True
+
+
+def test_the_brief_attachment_gate_reads_only_flags_the_mod_gates():
+    # register.ts's spawn-rewrite gate reads exactly these environment flags; if the mod's
+    # list grows, this trips so the hook's mirror is updated with it.
+    source = (
+        Path(__file__).parents[1] / "src" / "ucode" / "agents" / "claude_mods" / "register.ts"
+    ).read_text(encoding="utf-8")
+    for flag in (
+        "CLAUDE_CODE_AUTO_MODE_SERVER",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+        "DISABLE_TELEMETRY",
+        "DO_NOT_TRACK",
+    ):
+        assert f"$.env.get('{flag}')" in source
 
 
 def test_a_claude_delegate_turn_fits_the_additional_context_limit(monkeypatch, tmp_path):
