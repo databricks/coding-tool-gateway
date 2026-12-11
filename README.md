@@ -335,10 +335,13 @@ Relayed launches are unaffected.
 
 A `ug claude` launch sends its session's launch model to the gateway as `default_model`,
 routed or not, when the managed recipe mod that writes the field is installed (bare or
-`--global` `ug configure`); a `--user` or `UG_SKIP_OS_SETTINGS=1` install sends nothing.
-A launch whose marker pins no model reports the model the session itself starts on, so
-only a static-Auto launch without a model omits the field. This lets spend be compared
-with the model the session would have used; `UG_CLAUDE_SEND_DEFAULT_MODEL=0` opts a
+`--global` `ug configure`; on a machine carrying the published-config marker, a bare run
+skips the machine-wide files, so only the administrator's managed or `--global` run
+installs it). A `--user` or `UG_SKIP_OS_SETTINGS=1` install sends nothing. A launch whose
+marker pins no model reports the model the session itself starts on; the mod omits the
+field for a static-Auto launch without a model, an Auto alias report, an empty report, or
+a failed one. This lets spend be compared with the model the session would have used;
+`UG_CLAUDE_SEND_DEFAULT_MODEL=0` (any false value: `0`, `false`, `no`, `off`) opts a
 launch out — see [docs/claude-mod.md](docs/claude-mod.md) for the field's rules.
 
 ### TLS certificates behind an inspection proxy

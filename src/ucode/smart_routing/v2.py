@@ -1134,7 +1134,7 @@ def launch_claude(
     discovery_catalog: AnthropicModelCatalog | None = None,
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper."""
-    from ucode.agents.args import has_explicit_model_arg
+    from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
     from ucode.agents.claude import (
         CLAUDE_LAUNCH_MODEL_ENV_VAR,
         GATEWAY_MODEL_DISCOVERY_ENV_VAR,
@@ -1449,10 +1449,10 @@ def launch_claude(
             # used without the router (print mode launches on its choice). Auto keeps its
             # alias-to-main-model mapping; static Auto without a launch model starts on the
             # saved main model, which only the routing mod holds, so none is reported. A
-            # forwarded `--model` drops ug's own, so an empty marker makes the mod fall
-            # back to the model the session actually starts on.
+            # forwarded `--model` drops ug's own, so the marker names the forwarded model
+            # the session starts on.
             report_model = (
-                "" if has_explicit_model_arg(remaining) else (launch_model or default_model or "")
+                explicit_model_arg_value(remaining) or launch_model or default_model or ""
             )
             if auto_picker and (
                 is_auto_model(report_model)

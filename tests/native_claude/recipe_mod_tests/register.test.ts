@@ -67,9 +67,9 @@ test('a non-ug launch keeps its request body', async ($, on) => {
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(body);
 });
 
-test('a non-ug session neither captures nor spends a snapshot ring entry', async ($, on) => {
+test('a non-ug session neither captures nor writes a snapshot', async ($, on) => {
   // No routing flags and no launch-model marker: apply would ignore the capture, so it
-  // does not run and the shared store stays untouched.
+  // does not run and the store stays untouched.
   const store: Record<string, unknown> = {};
   setup(on, { SMART_ROUTER_NAME: 'task_v3', CLAUDE_CODE_EXTRA_BODY: body }, '2.1.290', {store});
   on('session.model', () => ({ value: 'system.ai.claude-opus-5-5' }));
@@ -310,7 +310,7 @@ test('a resume keeps the id but reports its own launch model', async ($, on) => 
 
 test('later sessions never drop an earlier session snapshot', async ($, on) => {
   // Snapshots are keyed per session: any number of later starts leaves the first
-  // session's capture intact for its reload, where a shared ring lost it.
+  // session's capture intact for its reload.
   let session = 'session-one';
   const store: Record<string, unknown> = {};
   const env = setup(on, { ...routed, CLAUDE_CODE_EXTRA_BODY: body }, '2.1.290',

@@ -89,7 +89,7 @@ async function resolveLaunchModel(
   launch.gate = !envDisabled(await $.env.get('UG_CLAUDE_SEND_DEFAULT_MODEL'));
   if (!launch.gate) return;
   // The marker is read once here and threaded through the capture. A session that is not
-  // ug's never sends the field, so it neither captures nor spends a ring entry.
+  // ug's never sends the field, so it captures nothing and writes no snapshot.
   const reported = await $.env.get('UG_CLAUDE_LAUNCH_MODEL');
   const knownFlags = flags === undefined ? await routingFlags($) : flags;
   if (typeof reported !== 'string' && knownFlags === null) return;

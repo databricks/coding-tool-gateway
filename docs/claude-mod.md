@@ -336,8 +336,10 @@ model the session would have used. The mod reads the model once, at session star
   failed model report.
 - A session carrying neither ug's routing flags nor its marker is left untouched. The
   marker lives in ug's own environment: a plain `claude` started under a ug session — a
-  script, a hook, a `claude -p` one-liner — inherits it, counts as part of that session,
-  and reports the parent's launch model, while a nested `ug claude` sets its own.
+  script, a hook, a `claude -p` one-liner — counts as part of that session. It inherits a
+  non-empty marker and reports the parent's launch model; a parent that pinned no model
+  leaves an empty marker, so the child captures its own `session.model()`. A nested
+  `ug claude` sets its own.
 - A resume is a launch of its own: its marker names the model this resume starts on,
   while one that pins no model, like a settings reload, keeps the stored snapshot of the
   session's first launch.
