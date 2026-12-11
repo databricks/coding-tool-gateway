@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import builtins
 import json
-from pathlib import PosixPath
+from pathlib import Path, PosixPath
 
 import pytest
 
