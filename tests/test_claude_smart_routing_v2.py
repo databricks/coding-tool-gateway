@@ -4189,7 +4189,7 @@ def test_legacy_hook_leaves_single_registry_spawns_to_the_mod(monkeypatch, tmp_p
     calls = []
     monkeypatch.setattr(
         v2,
-        "_request_claude_routing_decision",
+        "request_claude_routing_decision",
         lambda *_a, **_k: (
             calls.append(1) or (routing.RoutingDecision(model="system.ai.claude-sonnet-5"), None)
         ),
