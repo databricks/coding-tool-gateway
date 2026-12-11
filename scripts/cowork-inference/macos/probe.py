@@ -19,7 +19,7 @@ from controls import (
     model_option_label,
 )
 from desktop_session import DesktopExited, DesktopSession
-from diagnostics import ProbeStopped, capture_connector_trace, record_prompt_failure, redact
+from diagnostics import ProbeStopped, capture_connector_trace_safely, record_prompt_failure, redact
 from terminal import PROBE_TIMEOUT_SECONDS, VM_STARTUP_TIMEOUT_SECONDS, VM_WARMUP_TIMEOUT_SECONDS
 
 from ucode.os_compatibility import subprocess_cross_os as process
@@ -1112,12 +1112,9 @@ def main(private, capability="inference", shared_app=None, mcp_state=None, vm_st
             try:
                 tasks.wait_for_connector(desktop_log, log_offset, log_prefix, deadline)
             except tasks.ConnectorTimeout:
-                try:
-                    capture_connector_trace(Path.home() / ".ucode/mcp-proxy", EVIDENCE, started_ms)
-                except ProbeStopped:
-                    raise
-                except (OSError, ValueError, TypeError, RecursionError):
-                    report["connectorTraceCapture"] = "unavailable"
+                capture_connector_trace_safely(
+                    Path.home() / ".ucode/mcp-proxy", EVIDENCE, started_ms, report
+                )
                 raise
             wait_for_vm_startup(
                 vm_log, vm_checkpoint, app, report, "startup-after-connector", timeout=0

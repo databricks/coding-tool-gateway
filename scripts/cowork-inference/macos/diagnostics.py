@@ -73,6 +73,8 @@ def ci_identifier(name, pattern):
 def _trace_mtime(path):
     try:
         return path.stat().st_mtime_ns
+    except ProbeStopped:
+        raise
     except OSError:
         return 0
 
@@ -94,6 +96,8 @@ def capture_connector_trace(root, evidence, started_ms):
                 truncated |= size > 200_000
                 stream.seek(max(0, size - 200_000))
                 lines = stream.read(200_000).decode("utf-8", errors="replace").splitlines()
+        except ProbeStopped:
+            raise
         except OSError:
             unreadable += 1
             continue
@@ -189,6 +193,15 @@ def capture_connector_trace(root, evidence, started_ms):
         "events": [event for _, _, event in sorted(events)],
     }
     (evidence / "connector-trace.json").write_text(json.dumps(result), encoding="utf-8")
+
+
+def capture_connector_trace_safely(root, evidence, started_ms, report):
+    try:
+        capture_connector_trace(root, evidence, started_ms)
+    except ProbeStopped:
+        raise
+    except (OSError, ValueError, TypeError, RecursionError):
+        report["connectorTraceCapture"] = "unavailable"
 
 
 def record_prompt_failure(output, evidence, base_evidence, capability):

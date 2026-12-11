@@ -2,6 +2,8 @@ import json
 import logging
 import os
 import runpy
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -10,7 +12,8 @@ import pytest
 from ucode.mcp_proxy_daemon import _log_diagnostic
 
 DIAGNOSTICS = Path(__file__).resolve().parents[1] / "scripts/cowork-inference/macos/diagnostics.py"
-capture_connector_trace = runpy.run_path(str(DIAGNOSTICS))["capture_connector_trace"]
+diagnostics = runpy.run_path(str(DIAGNOSTICS))
+capture_connector_trace = diagnostics["capture_connector_trace"]
 
 
 def test_connector_failure_artifact_keeps_correlated_metadata_without_payloads(tmp_path):
@@ -76,12 +79,76 @@ def test_connector_failure_artifact_reports_missing_transport_logs(tmp_path):
     assert result["truncated"] is False
 
 
+def test_connector_trace_reports_unreadable_files(tmp_path):
+    (tmp_path / "proxy" / "session" / "transport.log").mkdir(parents=True)
+    capture_connector_trace(tmp_path / "proxy", tmp_path, 0)
+    result = json.loads((tmp_path / "connector-trace.json").read_text())
+    assert result["filesUnreadable"] == 1
+    assert result["events"] == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="macOS probe uses POSIX signals")
+@pytest.mark.parametrize("phase", ["stat", "open"])
+def test_connector_trace_propagates_real_stop_signals(tmp_path, phase):
+    log = tmp_path / "transport.log"
+    log.write_text("")
+    script = """
+import os, runpy, signal, sys
+from pathlib import Path
+diagnostics = runpy.run_path(sys.argv[1])
+class StopPath(type(Path())):
+    def stat(self, *, follow_symlinks=True):
+        if sys.argv[3] == 'stat':
+            os.kill(os.getpid(), signal.SIGTERM)
+        return super().stat(follow_symlinks=follow_symlinks)
+    def open(self, *args, **kwargs):
+        if sys.argv[3] == 'open':
+            os.kill(os.getpid(), signal.SIGTERM)
+        return super().open(*args, **kwargs)
+class Root:
+    def glob(self, pattern):
+        return iter([StopPath(sys.argv[2])])
+def stop(*args):
+    raise diagnostics['ProbeStopped']('stopped')
+signal.signal(signal.SIGTERM, stop)
+try:
+    diagnostics['capture_connector_trace'](Root(), Path(sys.argv[2]).parent, 0)
+except diagnostics['ProbeStopped']:
+    print('stop propagated')
+else:
+    sys.exit('stop was swallowed')
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(DIAGNOSTICS), str(log), phase],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    assert result.stdout.strip() == "stop propagated"
+
+
 def test_connector_timeout_is_a_distinct_runtime_error(tmp_path):
     readiness = runpy.run_path(str(DIAGNOSTICS.parents[1] / "connector-readiness.py"))
     log = tmp_path / "main.log"
     log.write_text("")
     with pytest.raises(readiness["ConnectorTimeout"], match="web_search connector did not connect"):
         readiness["wait_for_connector"](log, 0, "", time.monotonic() - 1)
+
+
+def test_capture_failure_does_not_replace_connector_timeout(tmp_path):
+    readiness = runpy.run_path(str(DIAGNOSTICS.parents[1] / "connector-readiness.py"))
+    log = tmp_path / "main.log"
+    log.write_text("")
+    (tmp_path / "connector-trace.json").mkdir()
+    report = {}
+    with pytest.raises(readiness["ConnectorTimeout"], match="web_search connector did not connect"):
+        try:
+            readiness["wait_for_connector"](log, 0, "", time.monotonic() - 1)
+        except readiness["ConnectorTimeout"]:
+            diagnostics["capture_connector_trace_safely"](tmp_path / "proxy", tmp_path, 0, report)
+            raise
+    assert report["connectorTraceCapture"] == "unavailable"
 
 
 def test_connector_trace_prefers_recent_files_and_events(tmp_path):
@@ -121,3 +188,16 @@ def test_connector_trace_prefers_recent_files_and_events(tmp_path):
     assert len(timestamps) == 512
     assert min(timestamps) == now - 512
     assert max(timestamps) == now - 1
+
+    path.write_text(
+        "private" * 30_000
+        + "\nmcp-diagnostic "
+        + json.dumps({"event": "session_start", "timestamp_ms": now - 1})
+        + "\n"
+    )
+    capture_connector_trace(root, tmp_path, now - 1000)
+    artifact = (tmp_path / "connector-trace.json").read_text()
+    result = json.loads(artifact)
+    assert result["truncated"] is True
+    assert len(result["events"]) == 1
+    assert "private" not in artifact
