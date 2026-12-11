@@ -1,5 +1,5 @@
 import type { EngineInterface, On, PluginOptions, PromptOrigin } from 'claude-code';
-import { GRACE_MS, WaitState, registerBackgroundWait } from './background-wait.ts';
+import { GRACE_MS, SUPERVISION_STOPPED_MESSAGE, WaitState, registerBackgroundWait } from './background-wait.ts';
 import {
   endStatusBandTurn,
   holdStatusBand,
@@ -66,11 +66,12 @@ async function* trackBackgroundStep(
       // Finish the cancelled step explicitly without consuming its model stream.
       return { turnId: request.turnId, index: request.index, answer: '', toolUses: [] };
     }
+    let send: unknown;
     while (true) {
-      const result = await stream.next();
+      const result = await stream.next(send);
       if (result.done) return result.value;
       if (['text', 'thinking', 'tool', 'input'].includes(result.value.kind)) state.progress(id);
-      yield result.value;
+      send = yield result.value;
     }
   } finally { await stream.return({ turnId: request.turnId, index: request.index, answer: '', toolUses: [] }); }
 }
@@ -98,7 +99,7 @@ async function startBackgroundWait($: EngineInterface, state: WaitState, interac
     catch {
       // The last written value is finite even if the plugin or its APIs fail.
       state.stopObserving();
-      $.ui.log('Background supervision stopped; the native wait limit still applies.');
+      $.ui.log(SUPERVISION_STOPPED_MESSAGE);
     } finally { state.ticking = false; state.tickDone = undefined; }
   });
 }

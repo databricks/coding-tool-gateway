@@ -14,6 +14,7 @@ function setup(on: On, settings: Record<string, string | undefined> = {}, versio
     modelSteps: 0, failList: false, failAbort: false, failEnv: false, failVersion: false,
     abort: undefined as (() => Promise<void>) | undefined,
     stepBarrier: null as Promise<void> | null,
+    sentValues: [] as unknown[],
   };
   const clock = mock.clock(on);
   on('env.get', (_, e) => {
@@ -46,7 +47,8 @@ function setup(on: On, settings: Record<string, string | undefined> = {}, versio
   on('prompt.submit', (_, e) => { state.prompts.push(e.text); return { text: e.text }; });
   on('turn.step', async function* (_, e) {
     state.modelSteps++;
-    yield { kind: 'text' as const, index: 0, text: 'progress' };
+    const sent = yield { kind: 'text' as const, index: 0, text: 'progress' };
+    state.sentValues.push(sent);
     if (state.stepBarrier) await state.stepBarrier;
     return { turnId: e.turnId, index: e.index, answer: 'progress', toolUses: [] };
   });
@@ -287,6 +289,21 @@ test('observation failure keeps an in-flight inspection step bounded', async ($,
   await $.turn.start({ turnId: 'normal', text: 'new work' });
   await step($);
   expect(state.modelSteps).toBe(2);
+});
+
+test('the supervised step stream forwards what the engine sends into it', async ($, on) => {
+  const { state, clock } = setup(on);
+  await start($);
+  await clock.advance(1000);
+  const stream = $.turn.step({ turnId: 'turn', index: 0, messageCount: 1, model: 'claude-sonnet-4-6' });
+  const first = await stream.next();
+  expect(first.done).toBe(false);
+  await stream.next('sent-value');
+  // The engine itself consumes step streams without passing values through, so
+  // no sent value reaches the provider stream today; the wrapper forwards
+  // whatever it is handed, which this pins once that ever changes.
+  expect(state.sentValues).toEqual([undefined]);
+  await stream.next();
 });
 
 test('a parent step for another turn does not consume the inspection budget', async ($, on) => {

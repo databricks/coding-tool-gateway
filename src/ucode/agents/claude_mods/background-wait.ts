@@ -3,6 +3,8 @@ import type { On } from 'claude-code';
 const TOOL_DELIVERY_MS = 10_000;
 // The wall-clock budget of one inspection turn; the step bound lives in register.ts.
 export const GRACE_MS = 60_000;
+// Shared by the observation timer and the inspection deadline's failure paths.
+export const SUPERVISION_STOPPED_MESSAGE = 'Background supervision stopped; the native wait limit still applies.';
 
 type Child = { progress: number; tools: Map<string, number> };
 
@@ -121,7 +123,7 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
             catch {
               // A failed abort stops supervision, like the observation timer's failure path.
               state.stopObserving();
-              $.ui.log('Background supervision stopped; the native wait limit still applies.');
+              $.ui.log(SUPERVISION_STOPPED_MESSAGE);
             }
           });
         } else {
