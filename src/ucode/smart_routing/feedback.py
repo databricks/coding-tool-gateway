@@ -16,11 +16,11 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from ucode.constants import (
+    FEEDBACK_HANDOFF_ENV_VAR,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
     ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR,
     SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING_ENV_VAR,
-    TRUE_ENV_VALUES,
 )
 from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os
@@ -129,8 +129,8 @@ def queue_routing_off_observation(
 ) -> Callable[[], None] | None:
     """Queue the pre-switch boundary and return a nonblocking success confirmation."""
     if (
-        env.get(ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR, "").strip().lower() not in TRUE_ENV_VALUES
-        or env.get("UCODE_FEEDBACK_HANDOFF") == "1"
+        not env_bool(ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR, env)
+        or env.get(FEEDBACK_HANDOFF_ENV_VAR) == "1"
     ):
         return None
     try:

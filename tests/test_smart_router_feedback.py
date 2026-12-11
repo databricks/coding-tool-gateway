@@ -235,6 +235,17 @@ def test_feedback_gate_keeps_ordinary_toggle(inline_feedback, monkeypatch, flag,
     assert popen.call_count == (2 if enabled else 0)
 
 
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_native_handoff_suppresses_duplicate_cli_capture(inline_feedback, monkeypatch, agent):
+    controls, run, popen, _ = inline_feedback
+    monkeypatch.setenv(OBSERVATION_CONTRACT["handoff_environment"], "1")
+
+    assert off(agent=agent).exit_code == 0
+    assert not session_env.session_routing_enabled(controls)
+    run.assert_not_called()
+    popen.assert_not_called()
+
+
 def test_turning_on_needs_no_feedback(inline_feedback):
     controls, run, popen, _ = inline_feedback
     controls.write_text(json.dumps(dict.fromkeys(v2.SMART_ROUTING_ENV_KEYS, "0")))
@@ -430,26 +441,13 @@ def test_native_starts_isaac_with_evidence_and_then_disables(native_router, inli
     assert event["trigger"] == "smart_router_off"
     # The collector selects the prior task; the off command is not its target.
     assert event["run_id"] is None
+    assert "turn_id" not in event
     assert "message" not in event
     assert options["env"][session_env.SESSION_ENV_VAR] == ""
     assert options["env"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1"
     assert not session_env.session_routing_enabled(controls)
     assert "is off" in result["message"]
     assert "already off" in native_call(native_router, "off")["message"]
-    run.assert_not_called()
-    assert popen.call_count == 2
-
-
-def test_native_without_prior_task_uses_isaacs_empty_task_selector(native_router, inline_feedback):
-    _, run, popen, calls = inline_feedback
-    run.side_effect = None
-    run.return_value = subprocess.CompletedProcess(
-        [], 0, json.dumps({"session_id": SESSION_ID, "turn_id": None}), ""
-    )
-    native_call(native_router, "off")
-    event = json.loads(calls[-1][1]["input"])
-    assert event["session_id"] == SESSION_ID
-    assert "turn_id" not in event
     run.assert_not_called()
     assert popen.call_count == 2
 
@@ -510,10 +508,9 @@ def test_native_rejects_unbound_sessions(native_router, inline_feedback, thread_
     popen.assert_not_called()
 
 
-@pytest.mark.parametrize("exit_code", [0, 1])
-def test_native_delivery_result_matches_isaac_exit(native_router, inline_feedback, exit_code):
+def test_native_off_does_not_wait_for_collector_exit(native_router, inline_feedback):
     controls, _, popen, _ = inline_feedback
-    process = Mock(poll=Mock(return_value=exit_code))
+    process = Mock()
     popen.return_value = process
     popen.side_effect = None
     result = native_call(native_router, "off")
@@ -522,6 +519,7 @@ def test_native_delivery_result_matches_isaac_exit(native_router, inline_feedbac
     assert not session_env.session_routing_enabled(controls)
     assert not native_router.uploads
     process.poll.assert_not_called()
+    process.wait.assert_not_called()
 
 
 def test_native_upload_start_failure_keeps_off(native_router, inline_feedback):

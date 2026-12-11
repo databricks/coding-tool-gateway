@@ -1,5 +1,5 @@
 - date: 2026-12-10
-- test: `tests/test_smart_router_feedback.py::test_native_without_prior_task_uses_isaacs_empty_task_selector`
+- test: `tests/test_smart_router_feedback.py::test_native_starts_isaac_with_evidence_and_then_disables`
 - kind: change detector
 - PR: #2289
 

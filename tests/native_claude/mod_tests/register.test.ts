@@ -469,6 +469,9 @@ function feedbackSession(
       if (collector === 'failed') throw new Error('collector unavailable');
       if (collector === 'pending') return new Promise(() => {});
     }
+    if (e.argv.includes('--disable-smart-routing')) {
+      expect(e.init?.env?.[observationContract.handoff_environment]).toBe('1');
+    }
     const exitCode = e.argv.includes('--disable-smart-routing') ? offExitCode : 0;
     return { value: { exitCode, stdout: e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '', stderr: '' } };
   });

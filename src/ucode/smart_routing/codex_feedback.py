@@ -435,6 +435,7 @@ class CodexSmartRouter:
                     "delivery": "unconfirmed",
                     "message": "Feedback delivery could not start.",
                 }
+        # Only confirmation creates a report; Isaac expires abandoned preparations.
         confirm = (
             feedback.queue_routing_off_observation("codex", env)
             if not requested and not manual_model_selection
