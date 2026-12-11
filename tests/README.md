@@ -367,6 +367,15 @@ catalog when a TUI session-copy write fails. Claude checks cover blank-prompt fa
 
 Custom Codex model-service metadata has component coverage in `test_codex_catalog.py`,
 `test_databricks.py`, `test_agent_codex.py`, and `test_published_agent_config.py`.
+Fallback metadata without a known model profile uses a 200,000-token window with
+conservative tool defaults, retaining any explicit baseline compaction limit. Native metadata
+and known hosted-model profiles retain their model-specific windows. Explicit Gemini 4
+Argon, Carbon, Hydrogen, and Neon profiles use 1,048,576 tokens and text and image inputs.
+Argon, Carbon, and Neon support low, medium, high, and xhigh reasoning with medium as the
+default; Hydrogen uses only the provider-default `none` effort. Component checks
+cover these profiles and native metadata precedence; provider acceptance is not established
+by those checks. The 200K fallback is an assumption: unknown services with smaller real windows can
+reject prompts before Codex compacts; that provider-overflow case is not live-tested.
 Checks resolve external and pay-per-token destinations using selected credentials;
 preserve service request IDs; inherit native metadata or known-model fallback capabilities;
 intersect mixed-model capabilities; reject incompatible reasoning/input combinations;

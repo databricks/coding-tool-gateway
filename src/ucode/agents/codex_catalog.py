@@ -27,18 +27,22 @@ _TIMEOUT_SECONDS = 30
 _SERVICE_LOOKUP_SECONDS = 5
 _GPT_FALLBACK_EFFORTS = ("low", "medium", "high")
 _PRE_REASONING_GPT_PREFIXES = ("gpt-3", "gpt-4")
-_DEFAULT_CONTEXT_WINDOW = 32768
+_DEFAULT_CONTEXT_WINDOW = 200_000
 
 # Known hosted-model capabilities, following universe#2591694. These are not
 # universal non-GPT defaults: an arbitrary UC service need not support images,
 # a million-token context, or the same reasoning efforts.
 _HOSTED_CAPABILITIES = {
-    "glm-5-2": (["text"], ["high", "max"]),
-    "glm-5-3": (["text"], ["low", "high", "max"]),
-    "glm-5-3-flash": (["text", "image"], ["low", "high", "max"]),
-    "kimi-k3": (["text", "image"], ["low", "high", "max"]),
-    "deepseek-v4-1-flash": (["text", "image"], ["low", "high", "xhigh", "max"]),
-    "deepseek-v4-1-flash-1017": (["text", "image"], ["low", "high", "xhigh", "max"]),
+    "glm-5-2": (["text"], ["high", "max"], "max"),
+    "glm-5-3": (["text"], ["low", "high", "max"], "max"),
+    "glm-5-3-flash": (["text", "image"], ["low", "high", "max"], "max"),
+    "kimi-k3": (["text", "image"], ["low", "high", "max"], "max"),
+    "deepseek-v4-1-flash": (["text", "image"], ["low", "high", "xhigh", "max"], "max"),
+    "deepseek-v4-1-flash-1017": (["text", "image"], ["low", "high", "xhigh", "max"], "max"),
+    "gemini-4-argon": (["text", "image"], ["low", "medium", "high", "xhigh"], "medium"),
+    "gemini-4-carbon": (["text", "image"], ["low", "medium", "high", "xhigh"], "medium"),
+    "gemini-4-hydrogen": (["text", "image"], ["none"], "none"),
+    "gemini-4-neon": (["text", "image"], ["low", "medium", "high", "xhigh"], "medium"),
 }
 _HOSTED_DEFAULTS = {
     "input_modalities": ["text"],
@@ -110,12 +114,12 @@ def _fallback_metadata(
         )
     capabilities = _HOSTED_CAPABILITIES.get(key)
     if capabilities:
-        modalities, efforts = capabilities
+        modalities, efforts, default = capabilities
         model.update(
             input_modalities=list(modalities),
             context_window=1048576,
             max_context_window=1048576,
-            default_reasoning_level=efforts[-1],
+            default_reasoning_level=default,
             supported_reasoning_levels=_reasoning_levels(efforts),
         )
     model["description"] = f"{name} served on the Databricks Unity Gateway."

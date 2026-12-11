@@ -3224,3 +3224,8 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+The managed Codex fallback journey checks the generated 200K catalog entry and native model
+picker. This suite has no dedicated live fallback compaction-boundary journey; provider overflow
+for services with smaller windows remains unverified. See [component coverage](../README.md)
+for the fallback and known-model profiles.
