@@ -314,6 +314,44 @@ def test_subagent_router_failure_reports_safe_http_status(caplog):
     assert "private task" not in caplog.text
 
 
+def test_named_spawn_model_skips_routing(caplog):
+    from ucode.smart_routing import routing
+
+    caplog.set_level("DEBUG", logger="ucode.smart_routing.routing")
+    result = routing.resolve_spawn_route(
+        {"tool_name": "Agent", "tool_input": {"prompt": "private task", "model": "opus"}},
+        is_spawn_agent=lambda name: name == "Agent",
+        decision_fn=lambda task: pytest.fail("Router must not be consulted for a named model"),
+        model_id_mapper=lambda model: model,
+    )
+    assert result is None
+    assert "private task" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["", "  ", "inherit", "INHERIT", None],
+    ids=["empty", "blank", "inherit", "INHERIT", "absent"],
+)
+def test_blank_or_inherit_spawn_model_still_routes(model):
+    from ucode.smart_routing import routing
+
+    decision = routing.RoutingDecision(
+        model="system.ai.claude-haiku-5-5", rationale="Selected by router."
+    )
+    tool_input = {"prompt": "private task"}
+    if model is not None:
+        tool_input["model"] = model
+    result = routing.resolve_spawn_route(
+        {"tool_name": "Agent", "tool_input": tool_input},
+        is_spawn_agent=lambda name: name == "Agent",
+        decision_fn=lambda task: (decision, None),
+        model_id_mapper=lambda model_id: model_id,
+    )
+    assert result is not None
+    assert result.routed_model == "system.ai.claude-haiku-5-5"
+
+
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_router_hook_reports_http_failure_on_stderr(agent, tmp_path):
     import http.server
@@ -336,7 +374,6 @@ def test_router_hook_reports_http_failure_on_stderr(agent, tmp_path):
         "tool_input": {
             "prompt" if agent == "claude" else "message": "private task",
             "task_name": "check",
-            "model": "original-model",
         },
     }
     environment: dict[str, str] = {
@@ -380,4 +417,71 @@ def test_router_hook_reports_http_failure_on_stderr(agent, tmp_path):
     else:
         updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
         assert updated["message"] == "private task"
-        assert updated["model"] == "original-model"
+        assert "model" not in updated
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_router_hook_keeps_a_named_spawn_model_without_calling_the_router(agent, tmp_path):
+    import http.server
+    import threading
+
+    requests: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            requests.append(self.path)
+            self.send_response(503)
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    payload = {
+        "tool_name": "Agent" if agent == "claude" else "spawn_agent",
+        "tool_input": {
+            "prompt" if agent == "claude" else "message": "private task",
+            "task_name": "check",
+            "model": "opus",
+        },
+    }
+    environment: dict[str, str] = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "DATABRICKS_BEARER": "private-bearer",
+        "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+    }
+    environment.pop("UCODE_SESSION_ENV_FILE", None)
+    environment.pop("SMART_ROUTER_CONFIG_VERSION", None)
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "ucode.cli",
+                f"{agent}-router-hook",
+                "route-subagent-mod" if agent == "claude" else "route-subagent",
+                "--host",
+                f"http://127.0.0.1:{server.server_port}",
+                "--model",
+                "system.ai.claude-sonnet-5-5" if agent == "claude" else "system.ai.gpt-6-luna",
+            ],
+            env=environment,
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert result.returncode == 0, result.stderr
+    assert requests == []
+    if agent == "claude":
+        assert result.stdout == ""
+    else:
+        updated = json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]
+        assert updated["model"] == "opus"

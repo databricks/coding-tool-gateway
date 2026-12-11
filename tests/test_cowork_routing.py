@@ -75,7 +75,6 @@ def spawn(**changes):
             "description": "Read a file",
             "prompt": "Read report.txt and return its value.",
             "run_in_background": True,
-            "model": "haiku",
         },
     }
     payload.update(changes)
@@ -252,6 +251,15 @@ def test_off_immediately_stops_cached_hooks(configured, monkeypatch):
 def test_missing_plaintext_assignment_does_not_authenticate(configured, monkeypatch, task):
     payload = spawn()
     payload["tool_input"] = {"subagent_type": "general-purpose", "prompt": task}
+    monkeypatch.setattr(
+        cowork_routing, "get_databricks_token", lambda *a: pytest.fail("unexpected auth")
+    )
+    assert cowork_routing.hook_output(payload, configured) == {}
+
+
+def test_named_model_skips_routing_without_auth(configured, monkeypatch):
+    payload = spawn()
+    payload["tool_input"]["model"] = "haiku"
     monkeypatch.setattr(
         cowork_routing, "get_databricks_token", lambda *a: pytest.fail("unexpected auth")
     )

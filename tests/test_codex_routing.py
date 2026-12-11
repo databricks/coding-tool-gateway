@@ -422,6 +422,38 @@ def test_spawn_without_plaintext_keeps_requested_model(tmp_path, monkeypatch, me
     assert not decisions.exists()
 
 
+def test_spawn_with_named_model_keeps_the_callers_choice(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
+
+    def unexpected_decision(*args, **kwargs):
+        pytest.fail("Router must not be consulted for a named model")
+
+    monkeypatch.setattr(codex_routing, "request_routing_decision", unexpected_decision)
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
+    payload = {
+        "tool_name": "collaborationspawn_agent",
+        "tool_input": {
+            "task_name": "reviewer",
+            "message": "Review this change.",
+            "model": "gpt-5.5",
+        },
+    }
+    before = json.dumps(payload)
+    assert (
+        codex_routing.route_pre_tool_use(
+            payload,
+            workspace=WS,
+            token="token",
+            available_models=["databricks-gpt-5-5"],
+            audit_decision=True,
+        )
+        is None
+    )
+    assert json.dumps(payload) == before
+    assert not decisions.exists()
+
+
 def test_canary_and_audit_are_written(tmp_path, monkeypatch):
     canary = tmp_path / "canary.json"
     audit = tmp_path / "audit.jsonl"

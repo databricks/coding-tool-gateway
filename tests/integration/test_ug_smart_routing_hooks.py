@@ -312,7 +312,6 @@ def test_smart_routing_claude_route_subagent_hook(
             "description": "Refactor the parser",
             "prompt": "Refactor the parser module into a package and add unit tests.",
             "subagent_type": "general-purpose",
-            "model": "sonnet",
         },
     }
     result = session.run(
@@ -373,7 +372,6 @@ def test_smart_routing_codex_route_subagent_hook(
         "tool_input": {
             "task_name": "Refactor the parser",
             "message": "Refactor the parser module into a package and add unit tests.",
-            "model": "gpt-5.5",
         },
     }
     result = session.run(

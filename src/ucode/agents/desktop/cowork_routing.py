@@ -445,6 +445,9 @@ def _eligible_spawn(payload: dict) -> bool:
         return False
     if tool_input.get("resume") or routing.spawn_assignment(tool_input) is None:
         return False
+    # A caller-named model is an explicit choice; the shared router keeps it.
+    if routing.explicit_spawn_model(tool_input.get("model")) is not None:
+        return False
     allowed = {
         "general-purpose",
         *(f"{PLUGIN_NAME}:{role}" for role in orchestrator.role_names()),
