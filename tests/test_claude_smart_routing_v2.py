@@ -2868,6 +2868,9 @@ class TestV2HeadlessClaude:
         class FakeProc:
             def __init__(self, argv, **kwargs):
                 launched["argv"] = argv
+                # The child's inherited env, so direct launches can prove no
+                # launch-scoped default leaked into them.
+                launched["env"] = dict(os.environ)
                 launched["settings"] = json.loads(
                     Path(argv[argv.index("--settings") + 1]).read_text()
                 )
@@ -3004,7 +3007,7 @@ class TestV2HeadlessClaude:
             return 7
 
         monkeypatch.setattr(v2.claude_answer_delivery, "run", delivery)
-        self._launch(
+        launched, _ = self._launch(
             monkeypatch,
             tmp_path,
             tool_args,
@@ -3012,6 +3015,9 @@ class TestV2HeadlessClaude:
         )
         assert captured.get("wait_env") == expected
         assert os.environ.get(v2.UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR) is None
+        # The direct path proves no default reached the launched process either.
+        if expected is None:
+            assert v2.UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR not in launched["env"]
 
     def test_explicit_headless_wait_setting_wins_over_the_default(self, tmp_path, monkeypatch):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
